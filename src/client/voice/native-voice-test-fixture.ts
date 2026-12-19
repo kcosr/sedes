@@ -25,7 +25,7 @@ export function voiceSnapshot(patch: Partial<Omit<NativeVoiceState, "speech" | "
     actions: voiceActions(), recordingRecovery: null, recovery: [], errors: [], ...patch,
     speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, dictationEnvironment: { preset: "quiet", revision: 0 }, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null, ...patch.speech },
     realtime: { ...emptyRealtimeVoiceState(),
-      timing: patch.realtime?.phase === "active" ? { activeMilliseconds: 0, standbyMilliseconds: 0 } : null,
+      timing: patch.realtime?.phase === "active" ? { activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0 } : null,
       ...patch.realtime },
   };
 }
@@ -61,6 +61,7 @@ export function fakeVoicePlugin() {
     completeComposerHandoff: state(), settleComposerSubmission: state(),
     startManualListen: state(), setNextRecordingTarget: state(), releaseRetainedVoiceTarget: state(), retargetActiveRecognition: state(), retargetInterruption: state(), recordDuringPlayback: state(), skipCurrentPlayback: state(), stopPlayback: state(), stopCurrentInteraction: state(),
     startRealtimeCall: vi.fn(async (_input: Parameters<NativeVoicePlugin["startRealtimeCall"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
+    openRealtimeCamera: vi.fn(async (_input: Parameters<NativeVoicePlugin["openRealtimeCamera"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
     setRealtimeMuted: vi.fn(async (_input: Parameters<NativeVoicePlugin["setRealtimeMuted"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
     endRealtimeCall: vi.fn(async (_input: Parameters<NativeVoicePlugin["endRealtimeCall"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
     speakReply: vi.fn(async (_input: Parameters<NativeVoicePlugin["speakReply"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),

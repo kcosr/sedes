@@ -1,5 +1,7 @@
 package dev.sedes.local;
 
+import android.graphics.Bitmap;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import com.getcapacitor.Bridge;
@@ -14,6 +16,16 @@ public final class SedesWebViewClient extends BridgeWebViewClient {
     private final Bridge bridge;
 
     public SedesWebViewClient(Bridge bridge) { super(bridge); this.bridge = bridge; }
+
+    @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
+        if (bridge.getActivity() instanceof MainActivity activity) activity.closeRealtimeCamera();
+        super.onPageStarted(view, url, favicon);
+    }
+
+    @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+        if (bridge.getActivity() instanceof MainActivity activity) activity.closeRealtimeCamera();
+        return super.onRenderProcessGone(view, detail);
+    }
 
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {

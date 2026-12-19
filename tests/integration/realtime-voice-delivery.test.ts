@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { RealtimeVoiceThreadService } from "../../src/server/conversations/realtime-voice-thread.js";
+import { DEFAULT_APPLICATION_PREFERENCES } from "../../src/server/db/repositories/principal-application-preference-repository.js";
+import type { RealtimeVoiceProvider } from "../../src/server/domain/realtime-voice-provider.js";
+import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
+import { relayEvents } from "../helpers/realtime-voice-relay.js";
 import { conversationItemSchema, queuedInputSummarySchema } from "../../src/shared/protocol/conversation.js";
 import { createInMemoryThreadRuntimeHarness } from "../support/in-memory-thread-runtime-harness.js";
 
@@ -241,6 +245,63 @@ it("checks the call lease again before committing a deferred input", async () =>
       signal: call.signal, isCurrent,
     })).resolves.toBe("not_sent");
     expect(isCurrent).toHaveBeenCalledTimes(2);
+    expect(input()).toBeUndefined();
+  });
+}, 15_000);
+
+it.each(["automatic", "agent_tool"] as const)("queues the intelligent message once, then speaks the %s answer", async replyMode => {
+  await withBusyDefault("queue", async ({ voice, h, threadId, input, releaseRunningTurn }) => {
+    const send = vi.fn();
+    const start = vi.fn<RealtimeVoiceProvider["start"]>(async () => ({
+      answerSdp: "answer", send, appendNotice: async () => "accepted", setCameraSharing: async () => "unavailable",
+      close: async () => true,
+    }));
+    const service = new RealtimeVoiceService({
+      provider: { start }, thread: voice, agentReplies: { thread: voice, unavailableReason: () => null },
+      readPreferences: () => ({ ...DEFAULT_APPLICATION_PREFERENCES, realtimeDelegationSpeech: "intelligent", realtimeReplyMode: replyMode }),
+    });
+    try {
+      const clientId = randomUUID(), callId = randomUUID();
+      await service.start(h.scope, { clientId, callId, deviceName: "Phone", platform: "android",
+        target: { kind: "thread", threadId }, offerSdp: "offer" });
+      service.heartbeat(h.scope, clientId, callId, true);
+      const { onEvent } = start.mock.calls[0]![0];
+      const relay = relayEvents("measure", 700, spokenText);
+      onEvent({ type: "session.input_transcript.delta", event_id: "user", delta: "Measure that for me", start_ms: 50, end_ms: 610 });
+      relay.all.forEach(onEvent);
+      await vi.waitFor(() => expect(input()).toMatchObject({ resolvedDeliveryMode: "queue", state: "pending" }), { timeout: 4_000 });
+      relay.all.forEach(onEvent);
+      expect(h.queueRepository.list(h.scope, threadId).filter(item => item.text === spokenText)).toHaveLength(1);
+      expect(service.listPendingVoiceRequests(h.scope, threadId).requests).toEqual([]);
+      releaseRunningTurn();
+      if (replyMode === "agent_tool") {
+        const requestId = input()!.mutationId;
+        await vi.waitFor(() => expect(service.listPendingVoiceRequests(h.scope, threadId).requests)
+          .toEqual([{ requestId, text: spokenText }]), { timeout: 4_000 });
+        await service.submitVoiceResult(h.scope, threadId, [requestId], "The measured response is complete.");
+      }
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
+        type: "session.commentary.append", delegation_id: null, content: "The measured response is complete.",
+      })), { timeout: 4_000 });
+    } finally { await service.close(); }
+  });
+}, 15_000);
+
+it.each(["automatic", "agent_tool"] as const)("rechecks relay eligibility while %s admission waits", async mode => {
+  await withBusyDefault("queue", async ({ voice, h, call, threadId, input }) => {
+    let eligible = true;
+    const original = h.mutations.admitRealtimeInput.bind(h.mutations);
+    const admission = vi.spyOn(h.mutations, "admitRealtimeInput").mockImplementationOnce((scope, thread, request) => {
+      eligible = false;
+      return original(scope, thread, request);
+    });
+    const target = { scope: h.scope, threadId, clientId: randomUUID(), text: spokenText, signal: call.signal,
+      isCurrent: () => true, eligible: () => eligible };
+    const result = mode === "automatic"
+      ? await voice.submit({ ...target, onAdmitted: vi.fn() })
+      : await voice.admit({ ...target, requestId: randomUUID() });
+    expect(admission).toHaveBeenCalledOnce();
+    expect(result.status).toBe("not_sent");
     expect(input()).toBeUndefined();
   });
 }, 15_000);

@@ -2,11 +2,16 @@ import type {
   ApplicationPreferences, RealtimeCallVoice, RealtimeDelegationSpeech, RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort,
   RealtimeSpeechEagerness,
 } from "../../shared/protocol/application-preferences.js";
-import type { RealtimeVoiceEndReason, RealtimeVoiceEndResponse, RealtimeVoiceHeartbeatResponse, RealtimeVoiceStatus, RealtimeVoiceTarget } from "../../shared/protocol/realtime-voice.js";
+import type {
+  RealtimeVoiceCameraChange, RealtimeVoiceEndReason, RealtimeVoiceEndResponse, RealtimeVoiceHeartbeatResponse,
+  RealtimeVoiceStatus, RealtimeVoiceTarget,
+} from "../../shared/protocol/realtime-voice.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "./errors.js";
+import { cameraAccepted, cameraOffer, RealtimeVoiceCamera } from "./realtime-voice-camera.js";
 import { RealtimeVoiceConversation } from "./realtime-voice-conversation.js";
 import { createRealtimeVoiceNotice, type RealtimeVoiceProvider, type RealtimeVoiceProviderConnection } from "./realtime-voice-provider.js";
+import { RealtimeVoiceRelay } from "./realtime-voice-relay.js";
 import { MAX_VOICE_RESULT_TEXT_LENGTH, type RealtimeVoiceReplyTools, type RealtimeVoiceUpdateResult } from "./realtime-voice-reply-tools-port.js";
 import { fitsRealtimeCommentary } from "./realtime-voice-result.js";
 import type { RealtimeVoiceThread, RealtimeVoiceToolThread } from "./realtime-voice-thread-port.js";
@@ -22,6 +27,7 @@ type TranscriptType = "session.input_transcript.delta" | "session.output_transcr
 
 type StartCall = {
   readonly clientId: string;
+  readonly platform: "android" | "electron" | "browser";
   readonly deviceName: string;
   readonly callId: string;
   readonly target: RealtimeVoiceTarget;
@@ -43,6 +49,7 @@ type ThreadTarget = {
   readonly replyMode: RealtimeReplyMode;
   readonly answerCasualQuestions: boolean;
   readonly acknowledgeHandoffs: boolean;
+  readonly relay?: Pick<ResponsesTarget, "model" | "reasoningEffort">;
 };
 type ResponsesTarget = {
   readonly kind: "responses";
@@ -74,7 +81,9 @@ type Call = {
   cleanup?: Promise<void>;
   untrack?: () => void;
   provider?: RealtimeVoiceProviderConnection;
+  camera?: RealtimeVoiceCamera;
   conversation?: RealtimeVoiceConversation | RealtimeVoiceToolConversation;
+  relay?: RealtimeVoiceRelay;
 };
 
 function scopeKey(scope: RequestScope): string {
@@ -87,7 +96,7 @@ function ended(): DomainError {
 
 function responsesUnavailable(): DomainError {
   return new DomainError("realtime_responses_unavailable",
-    "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.");
+    "The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model.");
 }
 
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -143,20 +152,18 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     }
     // Reserve synchronously before thread validation or the first upstream request.
     const preferences = this.input.readPreferences(scope);
+    const responses = { model: preferences.realtimeResponsesModel, reasoningEffort: preferences.realtimeResponsesReasoningEffort };
     const call: Call = {
       key, scope: { ...scope }, id: request.callId, clientId: request.clientId,
       deviceName: request.deviceName.trim().slice(0, 256) || "another device",
       target: request.target.kind === "thread" ? {
-        ...request.target,
+        kind: "thread", threadId: request.target.threadId,
+        relay: preferences.realtimeDelegationSpeech === "intelligent" ? responses : undefined,
         delegationSpeech: preferences.realtimeDelegationSpeech,
         replyMode: preferences.realtimeReplyMode,
         answerCasualQuestions: preferences.realtimeAnswerCasualQuestions,
         acknowledgeHandoffs: preferences.realtimeReplyMode === "agent_tool" && preferences.realtimeHandoffAcknowledgment,
-      } : {
-        kind: "responses",
-        model: preferences.realtimeResponsesModel,
-        reasoningEffort: preferences.realtimeResponsesReasoningEffort,
-      },
+      } : { kind: "responses", ...responses },
       speechEagerness: preferences.realtimeSpeechEagerness,
       callVoice: preferences.realtimeCallVoice,
       standbySeconds: preferences.realtimeStandbyEnabled ? preferences.realtimeStandbySeconds : null,
@@ -171,7 +178,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     }
     this.#calls.set(key, call);
     this.#arm(call);
-    const preparation = Promise.resolve().then(() => this.#prepare(call, request.offerSdp, provider));
+    const preparation = Promise.resolve().then(() => this.#prepare(call, request, provider));
     call.preparation = preparation;
     const cancel = () => { void this.#beginEnd(call); };
     requestSignal?.addEventListener("abort", cancel, { once: true });
@@ -210,7 +217,8 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
         call.phase = "active";
         call.inactivityDeadline = performance.now() + call.inactivityMilliseconds;
       }
-      return { ...this.#grantLease(call), standby: call.standby };
+      return { ...this.#grantLease(call), standby: call.standby,
+        ...(call.camera && { camera: call.camera.heartbeat(call.inference === "active") }) };
     }
     if (call.phase === "active") {
       void this.#beginEnd(call);
@@ -221,6 +229,15 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
       Math.floor(call.deadline - SERVER_LEASE_GRACE_MILLISECONDS - performance.now()));
     if (leaseMilliseconds <= 0) throw ended();
     return { leaseMilliseconds, standby: false };
+  }
+
+  async camera(scope: RequestScope, clientId: string, callId: string, change: RealtimeVoiceCameraChange): Promise<void> {
+    const call = this.#calls.get(scopeKey(scope));
+    if (!call || call.id !== callId || call.clientId !== clientId || this.#expire(call)) throw ended();
+    if (!call.camera || call.phase !== "active") throw new DomainError("conflict", "This call has no active camera sender.");
+    await call.camera.change(change, call.inference === "active", () => call.conversation?.enableCameraGuard());
+    // A receipt can arrive after hangup, owner revocation or lease expiry.
+    if (this.#expire(call)) throw ended();
   }
 
   end(scope: RequestScope, clientId: string, callId: string): RealtimeVoiceEndResponse {
@@ -295,9 +312,12 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     await Promise.all([...this.#calls.values()].map(call => this.#beginEnd(call)));
   }
 
-  async #prepare(call: Call, offerSdp: string, provider: RealtimeVoiceProvider): Promise<StartAnswer> {
+  async #prepare(call: Call, request: StartCall, provider: RealtimeVoiceProvider): Promise<StartAnswer> {
     const { target, lifetime: { signal } } = call;
     signal.throwIfAborted();
+    const { offerSdp } = request;
+    const model = target.kind === "responses" ? target.model : target.relay?.model;
+    const video = cameraOffer(offerSdp, request.platform === "android", model);
     if (target.kind === "thread") await untilAborted(this.input.thread.checkTarget(call.scope, target.threadId), signal);
     if (this.#expire(call)) throw ended();
     signal.throwIfAborted();
@@ -305,8 +325,10 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
       ? this.#requireReplyTools(call.scope, target.threadId) : undefined;
     const upstream = await provider.start({
       offerSdp,
+      ...(video && { video: true }),
       delegation: target.kind === "thread" ? {
-        type: "client", replyMode: target.replyMode, answerCasualQuestions: target.answerCasualQuestions,
+        ...(target.relay ? { type: "relay" as const, ...target.relay } : { type: "client" as const }),
+        replyMode: target.replyMode, answerCasualQuestions: target.answerCasualQuestions,
         acknowledgeHandoffs: target.acknowledgeHandoffs,
       } : { type: "responses", model: target.model, reasoningEffort: target.reasoningEffort },
       speechEagerness: call.speechEagerness,
@@ -316,15 +338,19 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
         if (this.#expire(call)) return;
         if (event.type === "session.paused" || event.type === "session.resumed") {
           call.standby = event.type === "session.paused";
+          call.relay?.setPaused(call.standby);
+          if (call.standby) call.camera?.pause();
+          else if (call.inference === "paused") call.camera?.resume();
           call.inference = call.standby ? "paused" : "active";
           return;
         }
         if (call.phase !== "active") return;
         this.#observeTranscript(call, event);
-        call.conversation?.receive(event);
+        if (call.relay) call.relay.receive(event);
+        else call.conversation?.receive(event);
       },
       onDisconnect: reason => {
-        if (target.kind === "responses" && reason === "responses_validation_failed" && call.phase !== "ending") {
+        if (model && reason === "responses_validation_failed" && call.phase !== "ending") {
           this.#rememberEnd(call, "responses_unavailable");
         }
         void this.#beginEnd(call);
@@ -333,6 +359,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     call.provider = upstream;
     if (this.#expire(call)) throw ended();
     signal.throwIfAborted();
+    if (video && cameraAccepted(video, upstream.answerSdp)) call.camera = new RealtimeVoiceCamera(upstream);
     if (target.kind === "thread") this.#attachThreadConversation(call, target, upstream, replyTools);
     return { answerSdp: upstream.answerSdp, ...this.#grantLease(call) };
   }
@@ -344,9 +371,11 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     const isCurrent = () => call.phase === "active" && !this.#expire(call);
     const shared = {
       signal,
+      cameraCapable: !!call.camera,
       delegationSpeech: thread.delegationSpeech,
       send: (event: Readonly<Record<string, unknown>>) => {
-        if (isCurrent()) upstream.send(event);
+        // Responses accepts only session-wide commentary and thinking updates.
+        if (isCurrent()) upstream.send(thread.relay ? { ...event, delegation_id: null } : event);
         else if (replyTools) throw ended();
       },
       disconnect: () => { void this.#beginEnd(call); },
@@ -358,20 +387,29 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
         ...shared,
         acknowledgeHandoffs: thread.acknowledgeHandoffs,
         canSubmitResult: () => isCurrent() && !replyTools.unavailableReason(call.scope, thread.threadId),
-        admit: async (requestId, text) => {
+        admit: async (requestId, text, eligible) => {
           if (!isCurrent()) throw ended();
           if (replyTools.unavailableReason(call.scope, thread.threadId)) return { status: "reply_tools_unavailable" };
-          return replyTools.thread.admit({ ...target, requestId, text });
+          return replyTools.thread.admit({ ...target, requestId, text, eligible });
         },
         readDelivery: requestId => replyTools.thread.readDelivery(call.scope, thread.threadId, requestId),
       });
     } else {
       call.conversation = new RealtimeVoiceConversation({
         ...shared,
-        submit: (text, onAdmitted) => {
+        submit: (text, onAdmitted, eligible) => {
           if (!isCurrent()) throw ended();
-          return this.input.thread.submit({ ...target, text, onAdmitted });
+          return this.input.thread.submit({ ...target, text, onAdmitted, eligible });
         },
+      });
+    }
+    if (thread.relay) {
+      const conversation = call.conversation;
+      call.relay = new RealtimeVoiceRelay({
+        acknowledgeHandoffs: thread.acknowledgeHandoffs,
+        isCurrent, disconnect: shared.disconnect,
+        send: event => upstream.send(event),
+        handoff: request => conversation.handoff(request),
       });
     }
   }
@@ -418,7 +456,8 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     if (now < call.deadline) {
       const inactivityDeadline = call.inactivityDeadline;
       if (inactivityDeadline === undefined || now < inactivityDeadline) return false;
-      if (!call.inactivityGraceUsed && call.conversation?.awaitingReply && now < inactivityDeadline + INACTIVITY_REPLY_GRACE_MILLISECONDS) {
+      if (!call.inactivityGraceUsed && (call.conversation?.awaitingReply || call.relay?.pending) &&
+          now < inactivityDeadline + INACTIVITY_REPLY_GRACE_MILLISECONDS) {
         call.inactivityGraceUsed = true;
         call.inactivityDeadline = inactivityDeadline + INACTIVITY_REPLY_GRACE_MILLISECONDS;
         return false;
@@ -451,6 +490,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     clearTimeout(call.timer);
     call.cleanup = this.#drain(call);
     call.lifetime.abort();
+    call.relay?.close();
     call.conversation?.close();
     return call.cleanup;
   }

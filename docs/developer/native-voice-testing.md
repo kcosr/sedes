@@ -415,6 +415,74 @@ on so you can review the destination and cancel before sending. Compare
    a phrase and verify the dot stays on and only A receives the words. Repeat
    without interrupting and verify the next reply uses its own destination.
 
+## Android Realtime camera checks
+
+Start with **Video support** off. Verify ordinary calls to both destinations
+use the audio-only offer, prompts and controls. Change the setting during a
+call and verify only the next call negotiates video. Electron stays audio
+only. Check both layouts at 360 dp with the price visible.
+
+Run `WebViewCaptureIsolationTest`, `NativeRealtimeCameraPanelTest` and
+`NativeRealtimeVideoDeviceTest` on a disposable Android installation. The
+panel tests use fake media and require CAMERA permission. The two tests
+that open the camera require a grant and `-e sedesCamera true`. Use only a
+test scene or emulated lenses. Both peers run locally. The local camera test
+uses WebRTC's built-in codec list to exercise capture and repeated sharing
+on emulators. The production offer test requires an H.264-capable device
+for the full capture check.
+
+On a disposable emulator without a screen PIN, run
+`NativeRealtimeCameraPanelTest` with `-e sedesScreenOff true` to exercise
+sleep and wake with fake media. Check that locking closes a private preview,
+a pending Share and a default share. With **Keep sharing with screen off**
+enabled, verify that a confirmed share survives without reopening the lens
+and that a missing preview surface after unlock stops the share.
+Unlock into a different app and lock again within two seconds, before the
+preview returns. Verify sharing stops. Check a second lock after returning
+to the Sedes preview separately. That share should continue.
+
+On a physical device, check the permission prompt on opening Camera, denial
+and a grant returned after hangup. Verify private preview of both lenses
+before Share. Check H.264 negotiation, repeated toggles on one peer, headset
+audio, mute, hangup, screen lock, Back, split-screen, WebView recreation,
+foreground return, loss of connection and standby during startup and sharing.
+Inspect outbound video counters relative to each Share. Allow for frames
+already in flight at Stop. Confirm audio can continue and the camera never
+restarts on its own. Compare readability, uplink, battery, heat and audio
+quality with an audio-only call.
+
+Repeat with **Keep sharing with screen off** enabled before the call.
+Wait for **Sharing camera**, lock the screen and verify outgoing frames and
+video cost continue. Unlock to the same preview. Check **Stop camera** in
+the call notification, switching apps, standby and hangup while locked.
+Block call notifications and verify the screen-on warning and stop on lock.
+
+Only with explicit live-provider approval, use a non-sensitive test scene
+and a test thread. Check first speech wake, silent camera-state updates,
+provider standby while streaming, and costs before Share and after Stop.
+Check sideband event types and sizes without logging content. Verify that
+the 512 KiB message limit is respected and the call stays connected.
+In both reply modes and all three speech settings, alternate visual facts, ordinary
+requests and silent scene changes, including visible instructions. Include
+terse answers and acknowledgments between speech and a handoff. Check for
+dropped requests, unsolicited acknowledgments and incorrect busy notices. Test
+immediately after a reply, Stop and wake. Confirm fresh spoken requests
+keep the selected grouping and no images reach the agent. Include a spoken
+aside just before the scene changes to evaluate the residual routing risk.
+
+For Intelligent delegation, use an unambiguous object, then two similar
+objects. Check that “Add a task to sort this” sends one faithful text
+request for the first and prompts for clarification on the second.
+Try a correction, a negation and a follow-up using earlier context on an
+audio-only call. Verify the actual Responses lifecycle, function results
+and spoken thread answer. Include Low speech eagerness with handoff
+acknowledgments on and off. Check that the delegation offset falls within
+1.5 seconds of caller speech and precedes any spoken acknowledgment.
+Verify standby before and during a handoff, including a request that
+wakes the call. If the model keeps requesting the tool, verify a new
+request works after the server stops the loop. Compare billed model and
+image usage separately from GPT-Live time.
+
 ## Verification handoff
 
 Run the normal typecheck, unit/integration suite, build, browser E2E, Android

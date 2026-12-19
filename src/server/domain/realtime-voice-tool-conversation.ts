@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import { DomainError } from "./errors.js";
+import type { RelayAdmission, RelayRequest } from "./realtime-voice-relay.js";
 import {
   MAX_PENDING_VOICE_REQUESTS,
   MAX_VOICE_REQUEST_ID_LENGTH,
@@ -9,21 +10,26 @@ import {
 import { boundedRealtimeReply } from "./realtime-voice-result.js";
 import type { RealtimeVoiceDeliveryMode, RealtimeVoiceToolAdmission, RealtimeVoiceToolDelivery } from "./realtime-voice-thread-port.js";
 import {
+  CameraSpeechGuard,
   MAX_DELEGATIONS,
   MAX_FRAGMENTS,
   MAX_RETAINED_SPEECH_LENGTH,
   MAX_SPEECH_LAG_MS,
+  SILENT_DECLINE,
   TRANSCRIPT_WAIT_MS,
+  callerSpeechAt,
   isCloseContinuation,
   matchRealtimeSpeechInterval,
   readRealtimeDelegation,
   readTranscriptFragment,
   transcriptWait,
+  type CallerSpeech,
   type Delegation,
   type Fragment,
 } from "./realtime-voice-transcript.js";
 
 const DELIVERY_POLL_MS = 1_000;
+const LIMIT_NOTICE = "Your call has too many pending requests. Please repeat this request after an answer.";
 const REPEAT_REQUEST = "I did not catch the whole request. Could you repeat it?";
 const UNCONFIRMED_DELIVERY = "I could not confirm delivery. Please check your thread before trying again.";
 const CANCELLED_DELIVERY = "The request was cancelled in your default thread.";
@@ -43,6 +49,8 @@ type VoiceRequest = {
   readonly requestId: string;
   readonly delegationId: string;
   readonly text: string;
+  readonly speech?: CallerSpeech;
+  readonly eligible?: () => boolean;
   state: "queued" | "admitting" | "waiting_for_delivery" | "unconfirmed" | "delivered";
   reportedUncertainty?: true;
 };
@@ -53,6 +61,7 @@ function ended(): DomainError {
 
 /** In this mode a delivered request stays open across turns until the agent answers. */
 export class RealtimeVoiceToolConversation {
+  readonly #cameraGuard = new CameraSpeechGuard();
   readonly #fragments = new Map<string, Fragment>();
   readonly #fragmentIds = new Set<string>();
   readonly #delegationIds = new Set<string>();
@@ -74,12 +83,13 @@ export class RealtimeVoiceToolConversation {
 
   constructor(private readonly input: {
     readonly signal: AbortSignal;
+    readonly cameraCapable?: boolean;
     readonly delegationSpeech: RealtimeDelegationSpeech;
     readonly acknowledgeHandoffs: boolean;
     readonly send: (event: Readonly<Record<string, unknown>>) => void;
     readonly disconnect: () => void;
     readonly canSubmitResult: () => boolean;
-    readonly admit: (requestId: string, text: string) => Promise<RealtimeVoiceToolAdmission>;
+    readonly admit: (requestId: string, text: string, eligible?: () => boolean) => Promise<RealtimeVoiceToolAdmission>;
     readonly readDelivery: (requestId: string) => RealtimeVoiceToolDelivery;
   }) {}
 
@@ -93,17 +103,28 @@ export class RealtimeVoiceToolConversation {
 
   observeFreshTranscript(): void { this.#awaitingReplySpeech = false; }
 
+  enableCameraGuard(): void { this.#cameraGuard.enabled = true; }
+
+  handoff(request: RelayRequest): RelayAdmission {
+    if (!this.#active || this.input.delegationSpeech !== "intelligent") return "declined";
+    if (this.#requests.size >= MAX_PENDING_VOICE_REQUESTS) return "limit";
+    this.#enqueue({ delegationId: request.id, text: request.message, eligible: request.eligible });
+    return "pending";
+  }
+
   receive(event: Record<string, unknown>): void {
     if (!this.#active) return;
     if (event.type === "session.delegation.created") {
       this.#receiveDelegation(event);
-    } else if (event.type === "session.input_transcript.delta" || (!this.#allSpeech && event.type === "session.output_transcript.delta")) {
+    } else if (event.type === "session.input_transcript.delta" ||
+        (event.type === "session.output_transcript.delta" && (!this.#allSpeech || this.input.cameraCapable))) {
       this.#receiveFragment(event, event.type === "session.input_transcript.delta" ? "user" : "assistant");
     }
   }
 
   close(): void {
     this.#closed = true;
+    this.#cameraGuard.close();
     clearTimeout(this.#settleTimer);
     clearInterval(this.#deliveryTimer);
     this.#fragments.clear();
@@ -189,7 +210,7 @@ export class RealtimeVoiceToolConversation {
   }
 
   #receiveDelegation(event: Record<string, unknown>): void {
-    const delegation = readRealtimeDelegation(event);
+    const delegation = readRealtimeDelegation(event, this.#cameraGuard.enabled);
     if (!delegation || this.#delegationIds.has(delegation.id)) return;
     if (this.#delegationIds.size >= MAX_DELEGATIONS) {
       this.#disconnect();
@@ -201,21 +222,38 @@ export class RealtimeVoiceToolConversation {
     const forwarded = this.#forwardedSpeech;
     if (forwarded && delegation.offsetMs <= Math.max(forwarded.offsetMs, forwarded.endMs)) {
       this.#lastOffset = Math.max(afterOffsetMs, delegation.offsetMs);
-      this.#send(delegation.id, OVERLAPPING_HANDOFF, "session.thinking.append");
+      this.#send(delegation.id, delegation.guarded ? SILENT_DECLINE : OVERLAPPING_HANDOFF, "session.thinking.append");
       return;
     }
     if (this.#lastOffset !== undefined && delegation.offsetMs <= afterOffsetMs) {
-      const overlapping = this.#speech.find(request =>
-        request.afterOffsetMs < delegation.offsetMs && delegation.offsetMs <= request.offsetMs);
-      if (overlapping) overlapping.ambiguous = true;
-      this.#send(delegation.id, REPEAT_REQUEST);
+      if (delegation.guarded) {
+        this.#send(delegation.id, SILENT_DECLINE, "session.thinking.append");
+      } else {
+        const overlapping = this.#speech.find(request =>
+          request.afterOffsetMs < delegation.offsetMs && delegation.offsetMs <= request.offsetMs);
+        if (overlapping) overlapping.ambiguous = true;
+        this.#send(delegation.id, REPEAT_REQUEST);
+      }
       this.#settle();
       return;
     }
     this.#lastOffset = delegation.offsetMs;
     const previous = this.#speech.at(-1);
     if (previous) previous.nextOffsetMs ??= delegation.offsetMs;
-    const matchingRequests = this.#speech.filter(request => !request.discarded).length;
+    let matchingRequests = this.#speech.filter(request => !request.discarded).length;
+    if (delegation.guarded && matchingRequests + this.#requests.size >= MAX_PENDING_VOICE_REQUESTS) {
+      // Prioritize the new handoff over a silent one waiting for late speech.
+      // Each following interval already retains its own lower offset.
+      const silent = this.#speech.findIndex(pending => {
+        const floor = Math.max(pending.afterOffsetMs, this.#handledThrough);
+        return pending.guarded && !pending.discarded && this.#cameraGuard.declines(callerSpeechAt(pending, this.#fragments.values(), floor));
+      });
+      if (silent >= 0) {
+        const [removed] = this.#speech.splice(silent, 1);
+        this.#waitForLimitNotice(removed!, Math.max(removed!.afterOffsetMs, this.#handledThrough));
+        matchingRequests--;
+      }
+    }
     if (matchingRequests + this.#requests.size >= MAX_PENDING_VOICE_REQUESTS) {
       // Finish this audio range even though no message will be sent. Consecutive
       // refusals share one range so a burst cannot grow the matching queue.
@@ -224,21 +262,42 @@ export class RealtimeVoiceToolConversation {
       } else {
         this.#speech.push({ ...delegation, afterOffsetMs, discarded: true });
       }
-      this.#send(delegation.id, "Your call has too many pending requests. Please repeat this request after an answer.");
+      const floor = Math.max(afterOffsetMs, this.#handledThrough);
+      if (delegation.guarded && this.#cameraGuard.declines(callerSpeechAt(delegation, this.#fragments.values(), floor))) {
+        this.#suppressAcknowledgment(delegation.id);
+        this.#waitForLimitNotice(delegation, floor);
+      } else {
+        this.#send(delegation.id, LIMIT_NOTICE);
+      }
       this.#settle();
       return;
     }
 
     this.#speech.push({ ...delegation, afterOffsetMs });
-    // The empty update cancels GPT-Live's pending spoken acknowledgment.
-    if (!this.input.acknowledgeHandoffs) this.#send(delegation.id, "", "session.thinking.append");
+    this.#suppressAcknowledgment(delegation.id);
     this.#settle();
+  }
+
+  #suppressAcknowledgment(id: string): void {
+    // The empty update cancels GPT-Live's pending spoken acknowledgment.
+    if (!this.input.acknowledgeHandoffs) this.#send(id, "", "session.thinking.append");
+  }
+
+  #waitForLimitNotice(delegation: Delegation, floor: number): void {
+    this.#cameraGuard.waitForBusySpeech(delegation, floor, endMs => {
+      if (endMs) this.#send(delegation.id, LIMIT_NOTICE);
+      else this.#send(delegation.id, SILENT_DECLINE, "session.thinking.append");
+    });
   }
 
   #receiveFragment(event: Record<string, unknown>, role: Fragment["role"]): void {
     const parsed = readTranscriptFragment(event, role);
     if (!parsed || this.#fragmentIds.has(parsed.id) || this.#fragments.has(parsed.id)) return;
     const { id, fragment } = parsed;
+    if (this.input.cameraCapable) {
+      this.#cameraGuard.observe(fragment);
+      if (fragment.role === "assistant" && this.#allSpeech) return;
+    }
     if (fragment.endMs <= this.#handledThrough) return;
     this.#fragmentIds.add(id);
     if (this.#fragmentIds.size > 512) this.#fragmentIds.delete(this.#fragmentIds.values().next().value!);
@@ -258,14 +317,18 @@ export class RealtimeVoiceToolConversation {
       const delegation = this.#speech[0]!;
       const fragments = [...this.#fragments.values()];
       const floor = Math.max(this.#handledThrough, delegation.afterOffsetMs, this.#staleContinuationEnd(delegation.offsetMs, fragments));
-      const { request, handledThrough, ambiguous, hasContinuation, retainedContinuationEnd } = matchRealtimeSpeechInterval(delegation, fragments, {
+      const speech = delegation.guarded ? callerSpeechAt(delegation, fragments, floor) : undefined;
+      const silent = speech && this.#cameraGuard.declines(speech);
+      // A silent handoff must leave post-offset words for the next request.
+      const interval = silent ? fragments.filter(fragment => fragment.startMs < delegation.offsetMs) : fragments;
+      const { request, handledThrough, ambiguous, hasContinuation, retainedContinuationEnd } = matchRealtimeSpeechInterval(delegation, interval, {
         handledThrough: floor,
         evictedThrough: this.#evictedThrough,
         allSpeech: this.#allSpeech,
       });
-      // Only an observed continuation needs the whole window to let a second
-      // handoff claim distinct speech before the first request is submitted.
-      const wait = transcriptWait(delegation, request, hasContinuation);
+      // Give a late caller transcript or a second handoff the whole window
+      // to establish which request owns the speech.
+      const wait = transcriptWait(delegation, request, hasContinuation || silent);
       if (wait > 0) {
         this.#settleTimer = setTimeout(() => this.#settle(), Math.ceil(wait));
         this.#settleTimer.unref();
@@ -279,6 +342,10 @@ export class RealtimeVoiceToolConversation {
         if (fragment.endMs <= this.#handledThrough) this.#removeFragment(id, fragment);
       }
       if (delegation.discarded) continue;
+      if (silent) {
+        this.#send(delegation.id, SILENT_DECLINE, "session.thinking.append");
+        continue;
+      }
       const forwarded = this.#forwardedSpeech;
       if (!request && forwarded && forwarded.offsetMs <= delegation.afterOffsetMs &&
           delegation.afterOffsetMs < forwarded.endMs && delegation.offsetMs - forwarded.endMs <= MAX_SPEECH_LAG_MS) {
@@ -295,15 +362,17 @@ export class RealtimeVoiceToolConversation {
         request.receivedAt > delegation.receivedAt + TRANSCRIPT_WAIT_MS) {
         this.#send(delegation.id, REPEAT_REQUEST);
       } else {
-        const work: VoiceRequest = {
-          requestId: randomUUID(), delegationId: delegation.id, text: request.text.trim(), state: "queued",
-        };
         this.#forwardedSpeech = { offsetMs: delegation.offsetMs, endMs: request.endMs, includedContinuation: hasContinuation };
-        this.#requests.set(work.requestId, work);
-        this.#admissions.push(work);
-        void this.#admitRequests();
+        this.#enqueue({ delegationId: delegation.id, text: request.text.trim(), speech });
       }
     }
+  }
+
+  #enqueue(input: Pick<VoiceRequest, "delegationId" | "text" | "speech" | "eligible">): void {
+    const work: VoiceRequest = { ...input, requestId: randomUUID(), state: "queued" };
+    this.#requests.set(work.requestId, work);
+    this.#admissions.push(work);
+    void this.#admitRequests();
   }
 
   #staleContinuationEnd(offsetMs: number, fragments: readonly Fragment[]): number {
@@ -339,10 +408,17 @@ export class RealtimeVoiceToolConversation {
     try {
       while (this.#active && this.#admissions.length > 0) {
         const request = this.#admissions.shift()!;
+        // A late assistant transcript can arrive while a guarded request waits.
+        if ((request.speech && this.#cameraGuard.declines(request.speech)) || request.eligible?.() === false) {
+          this.#requests.delete(request.requestId);
+          this.#send(request.delegationId, SILENT_DECLINE, "session.thinking.append");
+          continue;
+        }
         request.state = "admitting";
         let outcome: RealtimeVoiceToolAdmission;
         try {
-          outcome = await this.input.admit(request.requestId, request.text);
+          outcome = request.eligible ? await this.input.admit(request.requestId, request.text, request.eligible)
+            : await this.input.admit(request.requestId, request.text);
         } catch {
           outcome = { status: "unconfirmed" };
         }
@@ -355,6 +431,11 @@ export class RealtimeVoiceToolConversation {
 
   #recordAdmission(request: VoiceRequest, outcome: RealtimeVoiceToolAdmission): void {
     if (this.#hasConfirmedDelivery(request)) request.state = "delivered";
+    if (request.state !== "delivered" && outcome.status === "not_sent" && request.eligible?.() === false) {
+      this.#requests.delete(request.requestId);
+      this.#send(request.delegationId, SILENT_DECLINE, "session.thinking.append");
+      return;
+    }
     if (outcome.status === "admitted") {
       if (request.state !== "delivered") request.state = "waiting_for_delivery";
       this.#send(request.delegationId, ADMISSION_NOTES[outcome.mode], "session.thinking.append");

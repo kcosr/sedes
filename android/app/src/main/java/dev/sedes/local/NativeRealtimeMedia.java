@@ -16,26 +16,32 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BooleanSupplier;
 import org.webrtc.AudioSource;
 import org.webrtc.DataChannel;
+import org.webrtc.DefaultVideoDecoderFactory;
+import org.webrtc.DefaultVideoEncoderFactory;
+import org.webrtc.EglBase;
 import org.webrtc.IceCandidate;
 import org.webrtc.MediaConstraints;
 import org.webrtc.MediaStream;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
+import org.webrtc.RtpTransceiver;
 import org.webrtc.SdpObserver;
 import org.webrtc.SessionDescription;
 import org.webrtc.audio.JavaAudioDeviceModule;
 
-/** An audio-only WebRTC peer. The existing Android foreground service owns its lifetime. */
+/** The service owns audio and signaling. Only a visible Activity can supply the optional video track. */
 final class NativeRealtimeMedia {
     interface Listener {
         void offered(String offerSdp);
         void connected();
+        void cameraUnavailable();
         void failed(String code);
     }
     private static final long CUE_DRAIN_TIMEOUT_MS = 2000;
     private static boolean initialized;
     private final Context context;
     private final Listener listener;
+    private final boolean offerVideo;
     private final AudioManager manager;
     private final NativeRealtimeCallCues cues;
     private final AudioAttributes callAudio = new AudioAttributes.Builder()
@@ -55,6 +61,11 @@ final class NativeRealtimeMedia {
     // The peer, track, SDP state and Android audio-route changes run on the worker.
     private PeerConnectionFactory factory;
     private PeerConnection peer;
+    private volatile PeerObserver observer;
+    private EglBase egl;
+    private RtpTransceiver video;
+    private volatile NativeRealtimeCamera camera;
+    private volatile long leaseDeadline;
     private AudioSource source;
     private org.webrtc.AudioTrack microphone;
     private DataChannel events;
@@ -64,8 +75,9 @@ final class NativeRealtimeMedia {
     private volatile boolean focusLost;
     private boolean setLocal, gathered, offered, answered, connected, reportedConnected;
 
-    NativeRealtimeMedia(Context context, int cueGain, Listener listener) {
+    NativeRealtimeMedia(Context context, int cueGain, boolean offerVideo, Listener listener) {
         this.context = context;
+        this.offerVideo = offerVideo;
         this.listener = listener;
         manager = context.getSystemService(AudioManager.class);
         cues = new NativeRealtimeCallCues(cueGain, this::playCue);
@@ -104,24 +116,48 @@ final class NativeRealtimeMedia {
             device.setMicrophoneMute(true);
             device.setSpeakerMute(true);
         }
-        factory = PeerConnectionFactory.builder().setAudioDeviceModule(device).createPeerConnectionFactory();
+        openPeer(offerVideo && NativeRealtimeCamera.supported(context));
+    }
+
+    private void openPeer(boolean withVideo) {
+        PeerObserver attempt = new PeerObserver(withVideo);
+        observer = attempt;
+        try {
+            PeerConnectionFactory.Builder builder = PeerConnectionFactory.builder().setAudioDeviceModule(device);
+            if (withVideo) {
+                egl = EglBase.create();
+                builder.setVideoEncoderFactory(new DefaultVideoEncoderFactory(egl.getEglBaseContext(), false, false))
+                    .setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext()));
+            }
+            factory = builder.createPeerConnectionFactory();
+            createOffer(attempt);
+        } catch (RuntimeException | LinkageError error) {
+            offerFailed(attempt);
+        }
+    }
+
+    private void createOffer(PeerObserver attempt) {
         PeerConnection.RTCConfiguration configuration = new PeerConnection.RTCConfiguration(Collections.emptyList());
         configuration.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
-        peer = factory.createPeerConnection(configuration, new PeerObserver());
-        if (peer == null) { fail("realtime_audio_failed"); return; }
+        peer = factory.createPeerConnection(configuration, attempt);
+        if (peer == null) { offerFailed(attempt); return; }
         peer.setAudioRecording(false);
         peer.setAudioPlayout(false);
         source = factory.createAudioSource(new MediaConstraints());
         microphone = factory.createAudioTrack("sedes-microphone", source);
         microphone.setEnabled(false);
-        if (peer.addTrack(microphone) == null) { fail("realtime_audio_failed"); return; }
+        if (peer.addTrack(microphone) == null) { offerFailed(attempt); return; }
+        if (attempt.withVideo) {
+            video = NativeRealtimeVideo.reserve(factory, peer);
+            if (video == null) { offerFailed(attempt); return; }
+        }
         events = peer.createDataChannel("oai-events", new DataChannel.Init());
-        if (events == null) { fail("realtime_audio_failed"); return; }
-        peer.createOffer(new SdpCallbacks() {
+        if (events == null) { offerFailed(attempt); return; }
+        peer.createOffer(new SdpCallbacks(attempt) {
             @Override public void onCreateSuccess(SessionDescription offer) {
-                run(() -> peer.setLocalDescription(new SdpCallbacks() {
+                attempt.post(() -> peer.setLocalDescription(new SdpCallbacks(attempt) {
                     @Override public void onSetSuccess() {
-                        run(() -> {
+                        attempt.post(() -> {
                             setLocal = true;
                             gathered |= peer.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE;
                             reportOffer();
@@ -132,16 +168,32 @@ final class NativeRealtimeMedia {
         }, new MediaConstraints());
     }
 
-    private static synchronized void initialize(Context context) {
+    /** A second local peer is allowed only before we submit the first and only paid session request. */
+    private void offerFailed(PeerObserver attempt) {
+        if (observer != attempt) return;
+        if (!attempt.withVideo || offered) { fail("realtime_audio_failed"); return; }
+        discardPeer();
+        setLocal = gathered = connected = false;
+        openPeer(false);
+    }
+
+    static synchronized void initialize(Context context) {
         if (initialized) return;
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions());
         initialized = true;
     }
 
     void answer(String sdp) {
-        run(() -> peer.setRemoteDescription(new SdpCallbacks() {
+        run(() -> peer.setRemoteDescription(new SdpCallbacks(observer) {
             @Override public void onSetSuccess() {
                 run(() -> {
+                    try {
+                        if (video != null && NativeRealtimeVideo.accepted(video, sdp))
+                            camera = new NativeRealtimeCamera(context, egl, factory, peer, video.getSender(), worker,
+                                () -> soundAuthorized() && SystemClock.elapsedRealtime() < leaseDeadline, listener::cameraUnavailable);
+                    } catch (RuntimeException | LinkageError ignored) {
+                        // An unsupported camera leaves the negotiated audio call intact.
+                    }
                     answered = true;
                     reportConnected();
                 });
@@ -152,7 +204,11 @@ final class NativeRealtimeMedia {
     private void reportOffer() {
         if (offered || !setLocal || !gathered) return;
         SessionDescription offer = peer.getLocalDescription();
-        if (offer == null || offer.description == null || offer.description.isEmpty()) { fail("realtime_audio_failed"); return; }
+        if (offer == null || offer.description == null || offer.description.isEmpty() ||
+            video != null && !NativeRealtimeVideo.h264Section(offer.description, video.getMid(), "sendonly")) {
+            offerFailed(observer);
+            return;
+        }
         offered = true;
         listener.offered(offer.description);
     }
@@ -161,6 +217,13 @@ final class NativeRealtimeMedia {
         if (!connected || !answered || reportedConnected) return;
         reportedConnected = true;
         listener.connected();
+    }
+
+    void updateLease(long deadline) { leaseDeadline = deadline; }
+    boolean videoNegotiated() { return camera() != null; }
+    NativeRealtimeCamera camera() {
+        NativeRealtimeCamera current = camera;
+        return current != null && current.available() ? current : null;
     }
 
     void authorize(boolean muted) {
@@ -219,6 +282,7 @@ final class NativeRealtimeMedia {
             stopped = true;
             silence();
         }
+        if (camera != null) camera.stop();
         worker.execute(() -> {
             try {
                 cues.finish(hangup, () -> audioFocus && !focusLost, this::closePeer, this::releaseCallAudio);
@@ -230,6 +294,15 @@ final class NativeRealtimeMedia {
     }
 
     private void closePeer() {
+        discardPeer();
+        synchronized (sound) {
+            if (device != null) { release(device::release); device = null; }
+        }
+    }
+
+    private void discardPeer() {
+        observer = null;
+        if (camera != null) camera.close();
         if (microphone != null) release(() -> microphone.setEnabled(false));
         if (peer != null) {
             release(() -> peer.setAudioRecording(false));
@@ -240,9 +313,15 @@ final class NativeRealtimeMedia {
         if (microphone != null) release(microphone::dispose);
         if (source != null) release(source::dispose);
         if (factory != null) release(factory::dispose);
-        synchronized (sound) {
-            if (device != null) { release(device::release); device = null; }
-        }
+        if (camera != null) camera.releaseEglAfterCapture();
+        else if (egl != null) release(egl::release);
+        peer = null;
+        events = null;
+        microphone = null;
+        source = null;
+        factory = null;
+        video = null;
+        egl = null;
     }
 
     private void releaseCallAudio() {
@@ -316,6 +395,7 @@ final class NativeRealtimeMedia {
             authorized = false;
             silence();
         }
+        if (camera != null) camera.stop();
         listener.failed(code);
     }
 
@@ -332,26 +412,37 @@ final class NativeRealtimeMedia {
     }
 
     private class SdpCallbacks implements SdpObserver {
+        private final PeerObserver owner;
+        SdpCallbacks(PeerObserver owner) { this.owner = owner; }
         @Override public void onCreateSuccess(SessionDescription sdp) {}
         @Override public void onSetSuccess() {}
-        @Override public void onCreateFailure(String reason) { fail("realtime_audio_failed"); }
-        @Override public void onSetFailure(String reason) { fail("realtime_audio_failed"); }
+        @Override public void onCreateFailure(String reason) { owner.post(() -> offerFailed(owner)); }
+        @Override public void onSetFailure(String reason) { owner.post(() -> offerFailed(owner)); }
     }
 
     private final class PeerObserver implements PeerConnection.Observer {
+        final boolean withVideo;
+        PeerObserver(boolean withVideo) { this.withVideo = withVideo; }
+        void post(Runnable action) {
+            run(() -> {
+                if (observer != this) return;
+                try { action.run(); }
+                catch (RuntimeException | LinkageError error) { offerFailed(this); }
+            });
+        }
         @Override public void onConnectionChange(PeerConnection.PeerConnectionState state) {
             switch (state) {
                 case CONNECTED:
-                    run(() -> { connected = true; reportConnected(); }); break;
+                    post(() -> { connected = true; reportConnected(); }); break;
                 case DISCONNECTED:
                 case FAILED:
                 case CLOSED:
-                    fail("realtime_media_disconnected"); break;
+                    if (observer == this) fail("realtime_media_disconnected"); break;
                 default: break;
             }
         }
         @Override public void onIceGatheringChange(PeerConnection.IceGatheringState state) {
-            if (state == PeerConnection.IceGatheringState.COMPLETE) run(() -> { gathered = true; reportOffer(); });
+            if (state == PeerConnection.IceGatheringState.COMPLETE) post(() -> { gathered = true; reportOffer(); });
         }
         @Override public void onSignalingChange(PeerConnection.SignalingState state) {}
         @Override public void onIceConnectionChange(PeerConnection.IceConnectionState state) {}

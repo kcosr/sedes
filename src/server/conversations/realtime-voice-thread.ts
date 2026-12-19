@@ -84,7 +84,10 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread, Realtime
     const current = () => !signal.aborted && isCurrent();
     if (!current()) return { status: "interrupted" };
     const request = {
-      mutationId: operationId, origin: { clientId }, text, signal, isCurrent,
+      mutationId: operationId, origin: { clientId }, text, signal,
+      // The thread mailbox and dispatcher may wait while the call pauses
+      // or a late transcript disqualifies an as-yet uncommitted handoff.
+      isCurrent: () => isCurrent() && input.eligible?.() !== false,
       ...(inputOrigin ? { inputOrigin } : {}),
     };
     const immediate = await this.input.mutations.submitRealtimeInput(scope, threadId, request);

@@ -22,6 +22,8 @@ export interface RealtimeVoiceThread {
     text: string;
     signal: AbortSignal;
     isCurrent: () => boolean;
+    /** Checked up to admission. It cannot revoke an already delivered turn. */
+    eligible?: () => boolean;
     onAdmitted: (mode: RealtimeVoiceDeliveryMode) => void;
   }): Promise<RealtimeVoiceTurnOutcome>;
 }
@@ -35,6 +37,7 @@ export interface RealtimeVoiceToolThread {
     text: string;
     signal: AbortSignal;
     isCurrent: () => boolean;
+    eligible?: () => boolean;
   }): Promise<RealtimeVoiceToolAdmission>;
   readDelivery(scope: RequestScope, threadId: string, requestId: string): RealtimeVoiceToolDelivery;
 }

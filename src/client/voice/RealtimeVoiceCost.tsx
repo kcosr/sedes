@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { Video, X } from "lucide-react";
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Button } from "../components/ui/button.js";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../components/ui/popover.js";
@@ -12,9 +12,8 @@ function duration(milliseconds: number): string {
 }
 
 /** The closed badge wakes only when the displayed cent changes. Timers never advance the call clock. */
-export const RealtimeVoiceCost = memo(function RealtimeVoiceCost({ clock, standby, visible, fallbackFocus }: {
+export const RealtimeVoiceCost = memo(function RealtimeVoiceCost({ clock, visible, fallbackFocus }: {
   clock: RealtimeClock;
-  standby: boolean;
   visible: boolean;
   fallbackFocus?: RefObject<HTMLElement | null>;
 }) {
@@ -34,18 +33,19 @@ export const RealtimeVoiceCost = memo(function RealtimeVoiceCost({ clock, standb
     function refresh() {
       const sampled = performance.now();
       setNow(sampled);
-      const timing = elapsedCallTime(clock, standby, sampled);
-      const { nextChangeMilliseconds } = estimateVoiceCost(timing, standby);
+      const timing = elapsedCallTime(clock, sampled);
+      const { nextChangeMilliseconds } = estimateVoiceCost(timing, clock.phase);
       const nextSecond = 1000 - (timing.activeMilliseconds + timing.standbyMilliseconds) % 1000;
       timer = setTimeout(refresh, open ? Math.min(nextSecond, nextChangeMilliseconds) : nextChangeMilliseconds);
     }
     refresh();
     return () => clearTimeout(timer);
-  }, [clock, standby, open, visible]);
+  }, [clock, open, visible]);
 
-  const timing = elapsedCallTime(clock, standby, now);
-  const { activeMilliseconds: active, standbyMilliseconds: paused } = timing;
-  const { amount } = estimateVoiceCost(timing, standby);
+  const timing = elapsedCallTime(clock, now);
+  const { activeMilliseconds: active, standbyMilliseconds: paused, videoMilliseconds: video } = timing;
+  const showVideo = video > 0 || clock.phase === "video";
+  const { amount } = estimateVoiceCost(timing, clock.phase);
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <button ref={trigger} type="button" className="voice-cost" aria-label={`Estimated voice cost ${amount}`}>{amount}</button>
@@ -71,11 +71,20 @@ export const RealtimeVoiceCost = memo(function RealtimeVoiceCost({ clock, standb
           <span className="size-2 rounded-full bg-info" />Active
         </dt>
         <dd>{duration(active)}</dd><dd>{voiceRates.active}¢/min</dd>
+        {showVideo && <>
+          <dt className="flex items-center gap-1.5 pl-4">
+            <Video className="size-3.5" aria-hidden="true" />With video
+          </dt>
+          <dd>{duration(video)}</dd><dd>+{voiceRates.video}¢/min</dd>
+        </>}
         <dt className="flex items-center gap-2 text-(length:--text-ui) text-foreground">
           <span className="size-2 rounded-full bg-(--purple)" />Standby
         </dt>
         <dd>{duration(paused)}</dd><dd>{voiceRates.standby}¢/min</dd>
       </dl>
+      {showVideo && <p className="text-(length:--text-meta) text-muted-foreground">
+        Video time counts as active time. Image, model and tool charges are separate.
+      </p>}
     </PopoverContent>
   </Popover>;
 });

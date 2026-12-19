@@ -300,6 +300,28 @@ describe("voice settings page", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Audio mode" }), { target: { value: "realtime" } });
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Realtime is unavailable on this server."));
     expect(screen.getByRole("combobox", { name: label })).toHaveAccessibleDescription(help);
+    const video = screen.queryByRole("switch", { name: "Video support" });
+    const screenOff = () => screen.queryByRole("switch", { name: "Keep sharing with screen off" });
+    expect(screenOff()).toBeNull();
+    if (electron) expect(video).toBeNull();
+    else {
+      expect(video).not.toBeChecked();
+      expect(video).toHaveAccessibleDescription(/new calls.*Share camera/u);
+      fireEvent.click(video!);
+      expect(video).toBeChecked();
+      expect(localStorage.getItem("sedes-device-realtime-video")).toBe("true");
+      expect(screenOff()).not.toBeChecked();
+      expect(screenOff()).toHaveAccessibleDescription(/new calls.*camera sharing continues.*screen turns off or locks.*Switching apps still stops sharing/u);
+      fireEvent.click(screenOff()!);
+      expect(screenOff()).toBeChecked();
+      expect(localStorage.getItem("sedes-device-keep-sharing-with-screen-off")).toBe("true");
+      fireEvent.click(video!);
+      expect(screenOff()).toBeNull();
+      fireEvent.click(video!);
+      expect(screenOff()).toBeChecked();
+      expect(fake.plugin.updateSettings).toHaveBeenCalledOnce();
+      expect(fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
+    }
     expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
     expect(fake.plugin.refreshSpeechCatalog).not.toHaveBeenCalled();
     store.dispose();
@@ -313,11 +335,11 @@ describe("voice settings page", () => {
     );
     expect(screen.getByRole("status")).toHaveTextContent("Ready · Realtime");
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, realtime: { ...native.realtime,
-      phase: "active", generation: 6, muted: true, timing: { activeMilliseconds: 3_000, standbyMilliseconds: 0 },
+      phase: "active", generation: 6, muted: true, timing: { activeMilliseconds: 3_000, standbyMilliseconds: 0, videoMilliseconds: 0 },
       target: { kind: "thread", threadId: "named", threadTitle: "Release review" } } }));
     expect(screen.getByRole("status")).toHaveTextContent("Call active · Muted · Release review");
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 3, realtime: { ...native.realtime,
-      phase: "active", generation: 7, standby: true, timing: { activeMilliseconds: 0, standbyMilliseconds: 0 },
+      phase: "active", generation: 7, standby: true, timing: { activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0 },
       target: { kind: "responses" } } }));
     expect(screen.getByRole("status")).toHaveTextContent("Call standby · GPT call");
     store.dispose();
@@ -354,6 +376,7 @@ describe("voice settings page", () => {
     expect(select).toHaveAccessibleDescription(/Latest utterance starts over after pauses longer than one second/);
     expect(screen.getByRole("option", { name: "Latest utterance" })).toHaveValue("latest_utterance");
     expect(screen.getByRole("option", { name: "All speech since last delegation" })).toHaveValue("all_since_last_delegation");
+    expect(screen.getByRole("option", { name: "Intelligent delegation" })).toHaveValue("intelligent");
     const casualQuestions = screen.getByRole("switch", { name: "Answer casual questions in the call" });
     expect(casualQuestions).not.toBeChecked();
     const replies = screen.getByRole("combobox", { name: "Spoken replies" });
@@ -362,13 +385,14 @@ describe("voice settings page", () => {
     expect(screen.getByRole("option", { name: "Agent tool replies" })).toHaveValue("agent_tool");
     const gptModel = screen.getByRole("combobox", { name: "GPT call model" });
     expect(gptModel).toHaveValue(savedModel);
-    expect(gptModel).toHaveAccessibleDescription("Applies to new GPT calls on all your devices connected to this server.");
+    expect(gptModel).toHaveAccessibleDescription("Used for new GPT calls and Intelligent delegation across your devices on this server.");
     expect(screen.getByRole("option", { name: "GPT-6 Luna" })).toHaveValue("gpt-6-luna");
     expect(screen.getByRole("option", { name: "GPT-6 Sol" })).toHaveValue("gpt-6-sol");
     expect(screen.getByRole("option", { name: "GPT-6.1 Terra" })).toHaveValue("gpt-6.1-terra");
     expect(screen.getByRole("option", { name: "GPT-6.2 Sol" })).toHaveValue("gpt-6.2-sol");
     const reasoningEffort = screen.getByRole("combobox", { name: "GPT call reasoning effort" });
     expect(reasoningEffort).toHaveValue("default");
+    expect(reasoningEffort).toHaveAccessibleDescription(/new GPT calls and Intelligent delegation/);
     const eagerness = screen.getByRole("combobox", { name: "Speech eagerness" });
     expect(eagerness).toHaveValue("medium");
     expect(within(eagerness).getAllByRole("option").map(option => option.textContent)).toEqual(["Low", "Medium (default)", "High"]);
@@ -521,6 +545,14 @@ describe("voice settings page", () => {
     expect(voice).toHaveValue("luciernaga");
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
       realtimeCallVoice: "luciernaga", realtimeSpeechEagerness: timing, realtimeResponsesModel: nextModel, expectedRevision: 17,
+    }));
+    fireEvent.change(select, { target: { value: "intelligent" } });
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(select).toHaveValue("intelligent");
+    expect(select).toHaveAccessibleDescription(/new default thread calls.*conversation.*shared camera context.*text request.*OpenAI charges extra/);
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+      realtimeDelegationSpeech: "intelligent", realtimeResponsesModel: nextModel, realtimeResponsesReasoningEffort: null,
+      realtimeReplyMode: nextReply, realtimeAnswerCasualQuestions: true, expectedRevision: 18,
     }));
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));

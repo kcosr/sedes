@@ -640,6 +640,14 @@ realtimePreferencesTest("Realtime quick settings share new-call preferences with
   await save(() => speech.selectOption("all_since_last_delegation"));
   await expect(speech).toBeFocused();
   await expect(sheet).toContainText("Includes asides");
+  await save(() => speech.selectOption("intelligent"));
+  await expect(speech).toBeFocused();
+  await expect(speech).toHaveValue("intelligent");
+  const delegationHelp = /GPT-6\.2 Sol.*conversation.*shared camera context.*text request.*OpenAI charges extra/;
+  await expect(speech).toHaveAccessibleDescription(delegationHelp);
+  await sheet.getByText(/OpenAI charges extra/).scrollIntoViewIfNeeded();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-quick-intelligent-320.png");
   const repliesButton = sheet.getByRole("button", { name: "Spoken replies" });
   await repliesButton.click();
   const replies = page.getByRole("dialog", { name: "Spoken replies" });
@@ -663,6 +671,9 @@ realtimePreferencesTest("Realtime quick settings share new-call preferences with
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
   await expect(timing).toHaveValue("low");
+  const fullSpeech = page.getByRole("combobox", { name: "Speech sent to thread" });
+  await expect(fullSpeech).toHaveValue("intelligent");
+  await expect(fullSpeech).toHaveAccessibleDescription(delegationHelp);
   const fullVoice = page.getByRole("combobox", { name: "Call voice" });
   await expect(fullVoice).toHaveValue("luciernaga");
   await fullVoice.focus();
@@ -684,6 +695,10 @@ realtimePreferencesTest("Realtime quick settings share new-call preferences with
   await expect(desktopSheet.getByRole("radio", { name: "High", exact: true })).toBeChecked();
   await expect(desktopSheet.getByRole("combobox", { name: "Call voice" })).toHaveValue("halo");
   await expect(desktopSheet.getByRole("button", { name: "Spoken replies" })).toHaveAccessibleDescription("Agent tool replies");
+  const desktopSpeech = desktopSheet.getByRole("combobox", { name: "Speech sent to thread" });
+  await expect(desktopSpeech).toHaveValue("intelligent");
+  await expect(desktopSpeech).toHaveAccessibleDescription(delegationHelp);
+  await expect(desktopSheet.getByRole("button", { name: "Model & reasoning" })).toHaveAccessibleDescription("GPT-6.2 Sol · High effort");
   await expect(desktopSheet.getByRole("switch", { name: "Recognition cues" })).toHaveCount(0);
   await expect(desktopSheet.getByRole("switch", { name: "Show call cost" })).toBeChecked();
   await expect(desktopSheet.getByRole("combobox", { name: "Microphone input" })).toHaveValue("");

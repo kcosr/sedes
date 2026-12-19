@@ -222,19 +222,38 @@ describe("voice quick sheet", () => {
     store.dispose();
   });
 
-  it("edits new-call settings without redirecting an active default thread call", async () => {
+  it.each([
+    { client: "Android", reply: "automatic" },
+    { client: "Electron", reply: "agent_tool" },
+  ] as const)("edits new-call settings without redirecting an active default thread call on $client", async ({ client, reply }) => {
+    platform.electron = client === "Electron";
     const account = accountFixture();
+    account.read.mockResolvedValueOnce({ ...callPreferences, realtimeReplyMode: reply, realtimeSpeechEagerness: "low" });
     const target = { kind: "thread" as const, threadId: "standup", threadTitle: "Daily standup notes" };
     const native = voiceSnapshot({
       settings: voiceSettings({ audioMode: "realtime", voiceThreadId: target.threadId }),
       realtime: { availability: "available", phase: "active", generation: 1, target },
     });
     const { store, sheet, fake } = await renderSheet(native, account.sheet);
+    const speech = within(sheet).getByRole("combobox", { name: "Speech sent to thread" });
+    expect(speech).toHaveAccessibleDescription(/Pauses over a second/);
+    expect(within(speech).getAllByRole("option").map(option => option.textContent)).toEqual([
+      "Latest utterance", "All speech since last delegation", "Intelligent delegation",
+    ]);
+    await act(async () => fireEvent.change(speech, { target: { value: "intelligent" } }));
+    expect(speech).toHaveValue("intelligent");
+    expect(speech).toHaveAccessibleDescription(/new default thread calls.*GPT-6 Luna.*conversation.*shared camera context.*text request.*OpenAI charges extra/);
+    const { revision, ...previous } = callPreferences;
+    expect(account.update).toHaveBeenCalledExactlyOnceWith({
+      ...previous, expectedRevision: revision, realtimeReplyMode: reply, realtimeSpeechEagerness: "low", realtimeDelegationSpeech: "intelligent",
+    });
     await act(async () => fireEvent.click(within(sheet).getByRole("radio", { name: "High" })));
     expect(account.update).toHaveBeenCalledWith(expect.objectContaining({ realtimeSpeechEagerness: "high" }));
     const voice = within(sheet).getByRole("combobox", { name: "Call voice" });
     await act(async () => fireEvent.change(voice, { target: { value: "meridian" } }));
-    expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({ realtimeSpeechEagerness: "high", realtimeCallVoice: "meridian" }));
+    expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      realtimeSpeechEagerness: "high", realtimeCallVoice: "meridian", realtimeDelegationSpeech: "intelligent", realtimeReplyMode: reply,
+    }));
     expect(patches(fake)).toEqual([]);
     fireEvent.click(within(sheet).getByRole("button", { name: "Default thread" }));
     const picker = await screen.findByRole("dialog", { name: "Default thread" });
@@ -289,7 +308,7 @@ describe("voice quick sheet", () => {
     const current = store.getSnapshot().native!;
     act(() => fake.emit("stateChanged", { ...current, stateRevision: 3,
       realtime: { ...current.realtime, availability: "available", phase: "active", generation: 1,
-        timing: { activeMilliseconds: 0, standbyMilliseconds: 0 }, target: { kind: "responses" } } }));
+        timing: { activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0 }, target: { kind: "responses" } } }));
     expect(picker).toBeDisabled();
     expect(sheet).toHaveTextContent("Finish the call to change microphones.");
     act(() => fake.emit("stateChanged", { ...current, stateRevision: 4 }));

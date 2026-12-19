@@ -11,7 +11,7 @@ import { eyebrowClass } from "../components/ui/floating.js";
 import { SegmentedControl, SegmentedControlItem } from "../components/ui/segmented-control.js";
 import { cn } from "../lib/utils.js";
 import {
-  callVoiceLabel, CallVoiceOptions,
+  callVoiceLabel, CallVoiceOptions, intelligentDelegationHelp,
   delegationSpeechLabels, realtimeResponsesModelLabels, realtimeResponsesReasoningEffortLabels, realtimeSpeechEagernessLabels,
   ReasoningEffortSelect, RealtimePreferenceError, replyModeLabels, useRealtimePreferences,
 } from "./RealtimePreferenceFields.js";
@@ -21,8 +21,8 @@ export function VoiceSheetHeading({ children, divider }: { children: ReactNode; 
   return <h3 className={cn(eyebrowClass, "mx-3 text-muted-foreground", divider ? "border-t border-border pt-2" : "mt-2")}>{children}</h3>;
 }
 
-function Hint({ children }: { children: ReactNode }) {
-  return <p className="voice-sheet-help mx-3 flex gap-2 rounded-(--radius-ctl) bg-code p-2">
+function Hint({ id, children }: { id?: string; children: ReactNode }) {
+  return <p id={id} className="voice-sheet-help mx-3 flex gap-2 rounded-(--radius-ctl) bg-code p-2">
     <Info aria-hidden="true" className="mt-0.5 size-(--icon-sm) shrink-0" /><span>{children}</span>
   </p>;
 }
@@ -74,6 +74,7 @@ export function RealtimeQuickSettings({ controls, layer }: { controls: Applicati
   const { preferences, saving, update } = account;
   const group = useId();
   const paceId = useId();
+  const speechHintId = useId();
   if (!preferences) return account.error ? <RealtimePreferenceError account={account} />
     : <p className="voice-sheet-help mx-3" aria-live="polite">Loading call settings…</p>;
 
@@ -81,6 +82,9 @@ export function RealtimeQuickSettings({ controls, layer }: { controls: Applicati
     realtimeReplyMode: replies, realtimeResponsesModel: model, realtimeResponsesReasoningEffort: effort } = preferences;
   const effortLabel = effort === null ? "Model default" : effort === "none" ? "No reasoning"
     : `${realtimeResponsesReasoningEffortLabels[effort]} effort`;
+  const speechHint = speech === "intelligent" ? intelligentDelegationHelp(model)
+    : speech === "all_since_last_delegation" ? "Includes asides and questions GPT-Live already answered."
+    : pace === "low" ? "Pauses over a second still start a new utterance, even on Low." : null;
   return <>
     <VoiceSheetHeading>All calls</VoiceSheetHeading>
     <div className="mx-3 mt-2 grid gap-1.5">
@@ -103,9 +107,9 @@ export function RealtimeQuickSettings({ controls, layer }: { controls: Applicati
       description={standby ? `Pause after ${preferences.realtimeStandbySeconds} seconds of quiet` : "Stay active during pauses"}
       onCheckedChange={realtimeStandbyEnabled => void update({ realtimeStandbyEnabled })} />
 
-    <VoiceSheetHeading divider>GPT calls</VoiceSheetHeading>
+    <VoiceSheetHeading divider>GPT calls &amp; Intelligent delegation</VoiceSheetHeading>
     <Submenu layer={layer} icon={<Sparkles aria-hidden="true" />} label="Model & reasoning"
-      choice={`${realtimeResponsesModelLabels[model]} · ${effortLabel}`} description="For new GPT calls">
+      choice={`${realtimeResponsesModelLabels[model]} · ${effortLabel}`} description="For new GPT calls and Intelligent delegation">
       <div role="radiogroup" aria-label="GPT call model" className="grid gap-1">
         <p className={cn(eyebrowClass, "text-muted-foreground")}>GPT call model</p>
         {realtimeResponsesModelSchema.options.map(value => <Choice key={value} name={group}
@@ -122,12 +126,11 @@ export function RealtimeQuickSettings({ controls, layer }: { controls: Applicati
 
     <VoiceSheetHeading divider>Default thread calls</VoiceSheetHeading>
     <VoiceSheetSelect icon={<TextQuote aria-hidden="true" />} label="Speech sent to thread" value={speech}
-      choice={delegationSpeechLabels[speech]} pending={saving}
+      choice={delegationSpeechLabels[speech]} pending={saving} describedBy={speechHint ? speechHintId : undefined}
       onChange={value => void update({ realtimeDelegationSpeech: realtimeDelegationSpeechSchema.parse(value) })}>
       {realtimeDelegationSpeechSchema.options.map(value => <option key={value} value={value}>{delegationSpeechLabels[value]}</option>)}
     </VoiceSheetSelect>
-    {speech === "all_since_last_delegation" ? <Hint>Includes asides and questions GPT-Live already answered.</Hint>
-      : pace === "low" ? <Hint>Pauses over a second still start a new utterance, even on Low.</Hint> : null}
+    {speechHint && <Hint id={speechHintId}>{speechHint}</Hint>}
     <SwitchRow icon={<MessagesSquare aria-hidden="true" />} label="Answer casual questions in the call"
       checked={preferences.realtimeAnswerCasualQuestions} locked={saving}
       onCheckedChange={realtimeAnswerCasualQuestions => void update({ realtimeAnswerCasualQuestions })} />

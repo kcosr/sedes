@@ -71,6 +71,9 @@ export type NativeRealtimeVoiceTarget = z.infer<typeof nativeRealtimeVoiceTarget
 const realtimeTimingSchema = z.strictObject({
   activeMilliseconds: z.number().int().nonnegative(),
   standbyMilliseconds: z.number().int().nonnegative(),
+  videoMilliseconds: z.number().int().nonnegative(),
+}).refine(time => time.videoMilliseconds <= time.activeMilliseconds, {
+  message: "Camera sharing is part of active call time.",
 });
 export type RealtimeTiming = z.infer<typeof realtimeTimingSchema>;
 export const nativeRealtimeVoiceStateSchema = z.strictObject({
@@ -78,6 +81,8 @@ export const nativeRealtimeVoiceStateSchema = z.strictObject({
   phase: z.enum(["idle", "connecting", "active", "ending"]),
   generation: z.number().int().nonnegative(),
   standby: z.boolean(),
+  videoAvailable: z.boolean(),
+  videoSharing: z.boolean(),
   timing: realtimeTimingSchema.nullable(),
   muted: z.boolean(),
   target: nativeRealtimeVoiceTargetSchema.nullable(),
@@ -86,17 +91,22 @@ export const nativeRealtimeVoiceStateSchema = z.strictObject({
   endedForInactivity: z.boolean(),
 }).refine(state => (state.phase === "active") === (state.timing !== null), {
   message: "Only a connected local call carries elapsed time.",
+}).refine(state => !state.videoAvailable || (state.phase === "active" && state.target !== null && state.otherCall === null), {
+  message: "Camera preview requires a connected local call.",
+}).refine(state => !state.videoSharing || (state.videoAvailable && !state.standby), {
+  message: "Sharing requires an active local call with video.",
 });
 export type NativeRealtimeVoiceState = z.infer<typeof nativeRealtimeVoiceStateSchema>;
 export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
   return {
     availability: "unknown", phase: "idle", generation: 0, standby: false, timing: null, muted: false,
+    videoAvailable: false, videoSharing: false,
     target: null, otherCall: null, error: null, endedForInactivity: false,
   };
 }
 const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
 export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
-export const NATIVE_VOICE_BRIDGE_VERSION = 31;
+export const NATIVE_VOICE_BRIDGE_VERSION = 33;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
@@ -168,7 +178,12 @@ export interface NativeVoicePlugin {
   /** A null mode releases the hold without authorizing another recording. */
   settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string; admittedMode: DirectInputReceipt["admittedMode"] | null }): Promise<NativeVoiceState>;
   startManualListen(input: NativeVoiceCommandContext & { threadId?: string; threadTitle?: string; continuous?: boolean }): Promise<NativeVoiceState>;
-  startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number; target: NativeRealtimeVoiceTarget["kind"] }): Promise<NativeVoiceState>;
+  startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number; target: NativeRealtimeVoiceTarget["kind"] } & (
+    | { video?: never; keepSharingWithScreenOff?: never }
+    | { video: true; keepSharingWithScreenOff?: true }
+  )): Promise<NativeVoiceState>;
+  /** Android opens a private preview. Permission and sharing stay in the native panel. */
+  openRealtimeCamera(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;
   setRealtimeMuted(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number; muted: boolean }): Promise<NativeVoiceState>;
   endRealtimeCall(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;
   setNextRecordingTarget(input: NativeVoiceCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;

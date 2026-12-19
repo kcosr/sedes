@@ -692,6 +692,16 @@ Client protocol 216 adds [Call voice](clients/voice.md#gpt-live-calls-on-android
 to account preferences. Upgrade the server and clients together. Migration
 204 keeps existing accounts on Marin and preserves other settings and revisions.
 
+Client protocol 217 and native voice bridge 33 add optional Android
+[camera sharing](clients/voice.md#gpt-live-calls-on-android-and-electron).
+Update the server and packaged clients together. Video support starts off
+on each device. It requires no account migration or new server credential.
+
+Client protocol 218 adds optional [Intelligent delegation](clients/voice.md#gpt-live-calls-on-android-and-electron)
+for default thread calls. Update the server and clients together. Migration
+205 preserves existing speech selections and revisions. The relay uses the
+server's OpenAI key and the account's GPT call model. Separate charges apply.
+
 Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,

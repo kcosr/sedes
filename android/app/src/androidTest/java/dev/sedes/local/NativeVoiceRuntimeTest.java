@@ -2304,6 +2304,45 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void cameraNotificationOffersACallScopedStopAndRedactsTheThreadOnTheLockScreen() throws Exception {
+        try (NativeVoiceTestContext context = new NativeVoiceTestContext()) {
+            NativeVoiceRuntimeService service = new NativeVoiceRuntimeService();
+            Method attach = android.content.ContextWrapper.class.getDeclaredMethod("attachBaseContext", Context.class);
+            attach.setAccessible(true); attach.invoke(service, context);
+            set(service, "sessionStartId", "camera-notification-test-" + UUID.randomUUID());
+            Method build = NativeVoiceRuntimeService.class.getDeclaredMethod("build", JSONObject.class);
+            build.setAccessible(true);
+            JSONObject call = NativeVoiceJson.object("phase", "active", "generation", 1, "videoAvailable", true,
+                "videoSharing", false, "target", NativeVoiceJson.object("kind", "thread", "threadTitle", "Private thread"));
+            JSONObject state = NativeVoiceJson.object("connectionGeneration", 1, "realtime", call);
+            android.app.Notification preview = (android.app.Notification) build.invoke(service, state);
+            NativeVoiceJson.put(call, "videoSharing", true);
+            android.app.Notification sharing = (android.app.Notification) build.invoke(service, state);
+            NativeVoiceJson.put(call, "generation", 2);
+            android.app.Notification replacement = (android.app.Notification) build.invoke(service, state);
+            try {
+                assertEquals(2, preview.actions.length);
+                assertEquals(3, sharing.actions.length);
+                assertEquals("Stop camera", sharing.actions[0].title.toString());
+                assertEquals("Mute", sharing.actions[1].title.toString());
+                assertEquals("End call", sharing.actions[2].title.toString());
+                assertNotEquals(sharing.actions[0].actionIntent, replacement.actions[0].actionIntent);
+                assertEquals("Private thread", sharing.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString());
+                android.app.Notification redacted = sharing.publicVersion;
+                assertNotNull(redacted);
+                assertEquals("Sedes voice", redacted.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString());
+                assertEquals("Sharing camera", redacted.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString());
+                assertEquals(1, redacted.actions.length);
+                assertEquals(sharing.actions[0].actionIntent, redacted.actions[0].actionIntent);
+            } finally {
+                for (android.app.Notification notification : new android.app.Notification[] { preview, sharing, replacement }) {
+                    notification.contentIntent.cancel();
+                    for (android.app.Notification.Action action : notification.actions) action.actionIntent.cancel();
+                }
+            }
+        }
+    }
+
     @Test public void builtNotificationsLabelRecordingPreparationAndCaptureAsCancelAndPlaybackAsStop() throws Exception {
         try (NativeVoiceTestContext context = new NativeVoiceTestContext()) {
             NativeVoiceRuntimeService service = new NativeVoiceRuntimeService();
@@ -6614,7 +6653,7 @@ public class NativeVoiceRuntimeTest {
     }
 
     @Test public void onlyConnectingThreadCallsDependOnTheConfiguredDefaultThread() throws Exception {
-        for (String kind : new String[] { "thread", "responses" }) {
+        for (String kind : new String[] { "thread", "responses" }) for (NativeRealtimeVoice.CameraMode mode : NativeRealtimeVoice.CameraMode.values()) {
             try (Fixture f = new Fixture(false, false)) {
                 boolean thread = kind.equals("thread");
                 NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
@@ -6627,10 +6666,38 @@ public class NativeVoiceRuntimeTest {
                 f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", thread ? f.target : null));
                 JSONObject request = NativeVoiceJson.object("expectedSettingsRevision", f.runtime.snapshot().getLong("settingsRevision"),
                     "target", kind);
+                if (mode != NativeRealtimeVoice.CameraMode.OFF) NativeVoiceJson.put(request, "video", true);
+                if (mode == NativeRealtimeVoice.CameraMode.KEEP_WITH_SCREEN_OFF) NativeVoiceJson.put(request, "keepSharingWithScreenOff", true);
                 assertNull(f.command("startRealtimeCall", request));
 
                 JSONObject connecting = f.runtime.snapshot().getJSONObject("realtime");
                 assertEquals("connecting", connecting.getString("phase"));
+                assertFalse(connecting.getBoolean("videoAvailable"));
+                assertFalse(connecting.getBoolean("videoSharing"));
+                f.onOwner(() -> {
+                    NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
+                    assertEquals(mode != NativeRealtimeVoice.CameraMode.OFF, field(field(realtime, "session"), "camera") != null);
+                    assertEquals(mode == NativeRealtimeVoice.CameraMode.KEEP_WITH_SCREEN_OFF,
+                        realtime.keepSharingWithScreenOff(connecting.getLong("generation")));
+                });
+                JSONObject open = NativeVoiceJson.object("expectedConnectionGeneration", f.runtime.snapshot().getLong("connectionGeneration"),
+                    "expectedRealtimeGeneration", connecting.getLong("generation"));
+                JSONObject override = NativeVoiceJson.copy(open);
+                NativeVoiceJson.put(override, "keepSharingWithScreenOff", true);
+                AsyncCommand expanded = new AsyncCommand();
+                f.runtime.openRealtimeCamera(override, (panel, screenOff) -> fail("Opening a panel cannot change call policy"), expanded);
+                assertEquals("unknown_field", expanded.await());
+                AsyncCommand premature = new AsyncCommand();
+                f.runtime.openRealtimeCamera(open, (panel, screenOff) -> fail("Cannot preview before negotiation"), premature);
+                assertEquals("realtime_camera_unavailable", premature.await());
+                NativeVoiceJson.put(open, "expectedRealtimeGeneration", connecting.getLong("generation") - 1);
+                AsyncCommand stale = new AsyncCommand();
+                f.runtime.openRealtimeCamera(open, (panel, screenOff) -> fail("A prior call cannot open a panel"), stale);
+                assertEquals("realtime_call_changed", stale.await());
+                NativeVoiceJson.put(open, "expectedConnectionGeneration", f.runtime.snapshot().getLong("connectionGeneration") + 1);
+                AsyncCommand wrongConnection = new AsyncCommand();
+                f.runtime.openRealtimeCamera(open, (panel, screenOff) -> fail("An unrelated connection cannot open a panel"), wrongConnection);
+                assertEquals("connection_changed", wrongConnection.await());
                 JSONObject target = connecting.getJSONObject("target");
                 assertEquals(kind, target.getString("kind"));
                 if (thread) assertEquals(f.target, target.getString("threadId"));
@@ -6651,8 +6718,54 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void cameraSignalsAreScopedToTheCallAndOldResponsesCannotSettleANewerRequest() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
+            long connection = f.runtime.snapshot().getLong("connectionGeneration");
+            f.onOwner(() -> {
+                realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"),
+                    NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject()), 0,
+                    NativeRealtimeVoice.CameraMode.VISIBLE_ONLY);
+                Object call = field(realtime, "session");
+                set(call, "phase", "active");
+                set(call, "timing", new NativeRealtimeVoice.CallTime(0, 0, 0, android.os.SystemClock.elapsedRealtime()));
+                set(call, "leaseDeadline", android.os.SystemClock.elapsedRealtime() + 15_000);
+            });
+            Object call = field(realtime, "session");
+            NativeRealtimeCameraControl.Owner signals = (NativeRealtimeCameraControl.Owner) call;
+            NativeRealtimeCameraControl.Change share = new NativeRealtimeCameraControl.Change(1, 0, true);
+            NativeRealtimeCameraControl.Change stop = new NativeRealtimeCameraControl.Change(2, 0, false);
+            AtomicReference<Boolean> first = new AtomicReference<>(), second = new AtomicReference<>();
+            f.onOwner(() -> signals.signal(share, first::set));
+            CameraRequest start = f.cameraRequests.remove();
+            assertEquals("/api/realtime-voice/calls/" + field(call, "id") + "/camera", start.path());
+            assertTrue(share.acknowledged(200, start.body()));
+            okhttp3.Call pending = (okhttp3.Call) field(call, "cameraCall");
+            f.onOwner(() -> signals.signal(stop, second::set));
+            assertTrue(pending.isCanceled());
+            CameraRequest stopped = f.cameraRequests.remove();
+            assertTrue(stop.acknowledged(200, stopped.body()));
+            start.result().done(200, start.body(), null);
+            stopped.result().done(200, stopped.body(), null);
+            f.flush();
+            assertNull(first.get());
+            assertEquals(Boolean.TRUE, second.get());
+            assertNull(field(call, "cameraTimeout"));
+
+            f.onOwner(() -> signals.signal(new NativeRealtimeCameraControl.Change(3, 0, true), first::set));
+            CameraRequest late = f.cameraRequests.remove();
+            okhttp3.Call abandoned = (okhttp3.Call) field(call, "cameraCall");
+            f.onOwner(() -> realtime.stop(null));
+            assertTrue(abandoned.isCanceled());
+            assertNull(field(call, "cameraTimeout"));
+            late.result().done(200, late.body(), null);
+            f.flush();
+            assertNull(first.get());
+        }
+    }
+
     @Test public void responsesEndReasonExplainsAutomaticMediaClosureDuringSetup() throws Exception {
-        for (boolean manuallyEnded : new boolean[] { false, true }) {
+        for (String kind : new String[] { "thread", "responses" }) for (boolean manuallyEnded : new boolean[] { false, true }) {
             try (Fixture f = new Fixture(false, false)) {
                 f.realtimeEndReason.set("responses_unavailable");
                 CountDownLatch finished = new CountDownLatch(1);
@@ -6667,10 +6780,12 @@ public class NativeVoiceRuntimeTest {
                         NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
                         long connection = f.runtime.snapshot().getLong("connectionGeneration");
                         realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"),
-                            NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject()), 0);
+                            NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", kind),
+                                NativeVoiceJson.object("voiceThreadId", f.target)), 0,
+                            NativeRealtimeVoice.CameraMode.OFF);
                         Object call = field(realtime, "session");
                         // Exercise the worker teardown without opening WebRTC or recording audio.
-                        set(call, "media", new NativeRealtimeMedia(f.context, 0, null));
+                        set(call, "media", new NativeRealtimeMedia(f.context, 0, false, null));
                         set(call, "hasOffer", true);
                         if (manuallyEnded) realtime.end(1);
                         else realtime.stop("realtime_media_disconnected");
@@ -6698,7 +6813,8 @@ public class NativeVoiceRuntimeTest {
                 set(f.runtime, "active", null);
                 set(f.runtime, "settings", enabled);
                 realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"),
-                    NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), enabled.value), 0);
+                    NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), enabled.value), 0,
+                    NativeRealtimeVoice.CameraMode.OFF);
                 set(field(realtime, "session"), "standby", true);
                 f.invoke("publish", new Class<?>[0]);
             });
@@ -6714,7 +6830,7 @@ public class NativeVoiceRuntimeTest {
                 // Set up an active coordinator without starting a real WebRTC peer.
                 Object call = field(realtime, "session");
                 set(call, "phase", "active");
-                set(call, "timing", new NativeRealtimeVoice.CallTime(8000, 0, android.os.SystemClock.elapsedRealtime() - 2000));
+                set(call, "timing", new NativeRealtimeVoice.CallTime(8000, 0, 0, android.os.SystemClock.elapsedRealtime() - 2000));
                 set(call, "muted", true);
                 set(f.runtime, "settings", enabled.patch(enabled.revision, NativeVoiceJson.object("headsetControls", false)));
                 f.invoke("publish", new Class<?>[0]);
@@ -6741,12 +6857,13 @@ public class NativeVoiceRuntimeTest {
                     assertTrue(state.getBoolean("muted"));
                     assertTrue(state.getJSONObject("timing").getLong("activeMilliseconds") >= 8000);
                     assertTrue(state.getJSONObject("timing").getLong("standbyMilliseconds") >= 2000);
+                    assertEquals(0, state.getJSONObject("timing").getLong("videoMilliseconds"));
                 }
                 // Simulate a minute in the background without waiting or generating a state change.
                 JSONObject published = f.runtime.snapshot();
                 JSONObject timing = published.getJSONObject("realtime").getJSONObject("timing");
                 set(call, "timing", new NativeRealtimeVoice.CallTime(timing.getLong("activeMilliseconds"),
-                    timing.getLong("standbyMilliseconds"), android.os.SystemClock.elapsedRealtime() - 60000));
+                    timing.getLong("standbyMilliseconds"), 0, android.os.SystemClock.elapsedRealtime() - 60000));
                 f.invoke("publish", new Class<?>[0]);
                 assertEquals(published.getLong("stateRevision"), f.runtime.snapshot().getLong("stateRevision"));
             });
@@ -8249,7 +8366,7 @@ public class NativeVoiceRuntimeTest {
                 SpeechJob announcement = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(announcement);
                 assertEquals("Replying to Current destination.", announcement.text);
                 JSONObject state = f.runtime.snapshot(), actions = state.getJSONObject("actions");
-                assertEquals("announcing", state.getString("phase")); assertEquals(22, state.getInt("version"));
+                assertEquals("announcing", state.getString("phase")); assertEquals(33, state.getInt("version"));
                 assertEquals("Current destination", state.getJSONObject("active").getString("recognitionThreadTitle"));
                 assertFalse(actions.getBoolean("canSkip")); assertFalse(actions.getBoolean("canRecordDuringPlayback")); assertTrue(actions.getBoolean("canStop"));
                 assertNull(field(field(f.runtime, "active"), "recordingId"));
@@ -9100,6 +9217,7 @@ public class NativeVoiceRuntimeTest {
             return callback;
         }
     }
+    private record CameraRequest(String path, JSONObject body, NativeVoiceHttp.Result result) {}
     private static final class Fixture implements AutoCloseable {
         private static final String IDENTITY = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         final NativeVoiceTestContext context = new NativeVoiceTestContext();
@@ -9116,6 +9234,7 @@ public class NativeVoiceRuntimeTest {
         final AtomicReference<JSONObject> lastRequest = new AtomicReference<>();
         final AtomicReference<JSONObject> receiptResponse = new AtomicReference<>(NativeVoiceJson.object("status", "notObserved"));
         final AtomicReference<String> realtimeEndReason = new AtomicReference<>();
+        final BlockingQueue<CameraRequest> cameraRequests = new LinkedBlockingQueue<>();
         final BlockingQueue<NativeVoiceHttp.Result> inputs = new LinkedBlockingQueue<>(), sessions = new LinkedBlockingQueue<>(), contexts = new LinkedBlockingQueue<>();
         final BlockingQueue<NativeVoiceHttp.Result> authentications = new LinkedBlockingQueue<>();
         final BlockingQueue<String> contextTargets = new LinkedBlockingQueue<>();
@@ -9171,6 +9290,8 @@ public class NativeVoiceRuntimeTest {
                         result.done(200, NativeVoiceJson.object("available", true, "call", null), null);
                     else if (method.equals("POST") && path.startsWith("/api/realtime-voice/calls/") && path.endsWith("/end"))
                         result.done(200, NativeVoiceJson.object("reason", realtimeEndReason.get()), null);
+                    else if (method.equals("POST") && path.startsWith("/api/realtime-voice/calls/") && path.endsWith("/camera"))
+                        cameraRequests.add(new CameraRequest(path, NativeVoiceJson.copy(body), result));
                     else if (method.equals("PUT") && path.endsWith("/early-reply")) {
                         interests.add(NativeVoiceJson.copy(body)); if (holdInterest) interestResults.add(result); else result.done(204, null, null);
                     }

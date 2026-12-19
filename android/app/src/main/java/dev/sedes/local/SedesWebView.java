@@ -2,6 +2,7 @@ package dev.sedes.local;
 
 import android.content.Context;
 import android.util.AttributeSet;
+import android.webkit.WebChromeClient;
 import com.getcapacitor.CapacitorWebView;
 
 /**
@@ -14,6 +15,12 @@ public final class SedesWebView extends CapacitorWebView {
     private boolean rejectedLegacyBridge;
     public SedesWebView(Context context, AttributeSet attributes) {
         super(context, attributes);
+    }
+
+    @Override public void setWebChromeClient(WebChromeClient client) {
+        // Capacitor installs its own client before loading the first document.
+        // Leave the default-deny WebView in place until the guarded client is ready.
+        if (client == null || client instanceof SedesWebChromeClient) super.setWebChromeClient(client);
     }
 
     @Override

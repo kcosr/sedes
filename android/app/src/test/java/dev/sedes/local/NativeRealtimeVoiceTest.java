@@ -14,15 +14,61 @@ public final class NativeRealtimeVoiceTest {
     private static final String CALL_ID = "00000000-0000-4000-8000-000000000002";
 
     @Test public void connectedClockFoldsOnlyElapsedTimeAcrossStandbyAndWebViewRefreshes() throws Exception {
-        NativeRealtimeVoice.CallTime start = new NativeRealtimeVoice.CallTime(0, 0, 5_000);
-        NativeRealtimeVoice.CallTime paused = start.at(13_000, false);
+        NativeRealtimeVoice.CallTime start = new NativeRealtimeVoice.CallTime(0, 0, 0, 5_000);
+        NativeRealtimeVoice.CallTime paused = start.at(13_000, false, false);
         // Sampling while the WebView is open must not consume time from the running segment.
-        assertEquals(1_000, paused.at(14_000, true).standbyMilliseconds());
-        NativeRealtimeVoice.CallTime resumed = paused.at(33_000, true);
-        JSONObject afterBackground = resumed.at(45_000, false).snapshot();
+        assertEquals(1_000, paused.at(14_000, true, false).standbyMilliseconds());
+        NativeRealtimeVoice.CallTime resumed = paused.at(33_000, true, false);
+        JSONObject afterBackground = resumed.at(45_000, false, false).snapshot();
         assertEquals(20_000, afterBackground.getLong("activeMilliseconds"));
         assertEquals(20_000, afterBackground.getLong("standbyMilliseconds"));
-        assertEquals(0, start.at(5_000, true).activeMilliseconds());
+        assertEquals(0, afterBackground.getLong("videoMilliseconds"));
+        assertEquals(0, start.at(5_000, true, false).activeMilliseconds());
+    }
+
+    @Test public void videoClockCountsOnlyAttachedActiveSegmentsWithoutDoubleCountingSnapshots() throws Exception {
+        NativeRealtimeVoice.CallTime start = new NativeRealtimeVoice.CallTime(0, 0, 0, 10_000);
+        NativeRealtimeVoice.CallTime attached = start.at(13_000, false, false);
+        assertEquals(500, attached.at(13_500, false, true).videoMilliseconds());
+        NativeRealtimeVoice.CallTime paused = attached.at(14_000, false, true);
+        NativeRealtimeVoice.CallTime resumed = paused.at(18_000, true, true);
+        assertEquals(1000, resumed.videoMilliseconds());
+        NativeRealtimeVoice.CallTime attachedAgain = resumed.at(19_000, false, false);
+        NativeRealtimeVoice.CallTime stopped = attachedAgain.at(21_000, false, true);
+        JSONObject elapsed = stopped.at(23_000, false, false).snapshot();
+        assertEquals(9000, elapsed.getLong("activeMilliseconds"));
+        assertEquals(4000, elapsed.getLong("standbyMilliseconds"));
+        assertEquals(3000, elapsed.getLong("videoMilliseconds"));
+        // A delayed callback cannot move the current segment boundary backwards.
+        assertEquals(stopped, stopped.at(19_000, false, true));
+    }
+
+    @Test public void screenOffSharingRequiresBothExplicitCameraOptIns() {
+        assertEquals(NativeRealtimeVoice.CameraMode.OFF, NativeRealtimeVoice.CameraMode.fromStart(new JSONObject()));
+        assertEquals(NativeRealtimeVoice.CameraMode.VISIBLE_ONLY,
+            NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("video", true)));
+        assertEquals(NativeRealtimeVoice.CameraMode.KEEP_WITH_SCREEN_OFF,
+            NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("video", true, "keepSharingWithScreenOff", true)));
+        assertThrows(IllegalArgumentException.class,
+            () -> NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("keepSharingWithScreenOff", true)));
+        for (Object invalid : new Object[] { false, "true", 1, null }) {
+            assertThrows(IllegalArgumentException.class,
+                () -> NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("video", invalid)));
+            assertThrows(IllegalArgumentException.class,
+                () -> NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("video", true, "keepSharingWithScreenOff", invalid)));
+        }
+    }
+
+    @Test public void foregroundServiceAddsCameraOnlyWhenRequestedAndSupported() {
+        int playback = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+        int audio = playback | android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        int camera = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+        assertEquals(playback, NativeVoiceRuntimeService.foregroundTypes(29, false));
+        assertEquals(playback, NativeVoiceRuntimeService.foregroundTypes(29, true));
+        for (int sdk : new int[] { 30, 34, 36 }) {
+            assertEquals(audio, NativeVoiceRuntimeService.foregroundTypes(sdk, false));
+            assertEquals(audio | camera, NativeVoiceRuntimeService.foregroundTypes(sdk, true));
+        }
     }
 
     @Test public void realtimePreferenceRetainsTheAuthenticatedBindingAndDisablesOrdinaryVoice() {
@@ -103,11 +149,41 @@ public final class NativeRealtimeVoiceTest {
 
     @Test public void heartbeatCarriesProviderStandbyWithTheLease() {
         for (boolean standby : new boolean[] { false, true }) {
-            assertEquals(new NativeRealtimeVoice.HeartbeatLease(15000L, standby),
+            assertEquals(new NativeRealtimeVoice.HeartbeatLease(15000L, standby, null),
                 NativeRealtimeVoice.heartbeatLease(NativeVoiceJson.object("leaseMilliseconds", 15000, "standby", standby)));
         }
         assertThrows(IllegalArgumentException.class,
             () -> NativeRealtimeVoice.heartbeatLease(NativeVoiceJson.object("leaseMilliseconds", 15000)));
+    }
+
+    @Test public void cameraHeartbeatsRequireExplicitWakeAndStrictPauseEvidence() {
+        JSONObject camera = NativeVoiceJson.object("ready", true, "pauseRevision", 2);
+        JSONObject heartbeat = NativeVoiceJson.object("leaseMilliseconds", 15000, "standby", false, "camera", camera);
+        assertEquals(new NativeRealtimeCameraControl.Readiness(true, 2), NativeRealtimeVoice.heartbeatLease(heartbeat).camera());
+        NativeVoiceJson.put(heartbeat, "standby", true);
+        assertEquals(new NativeRealtimeCameraControl.Readiness(false, 2), NativeRealtimeVoice.heartbeatLease(heartbeat).camera());
+        for (Object invalid : new Object[] { null, false, NativeVoiceJson.object("pauseRevision", 1),
+            NativeVoiceJson.object("ready", true, "pauseRevision", -1), NativeVoiceJson.object("ready", false),
+            NativeVoiceJson.object("ready", "true", "pauseRevision", 1),
+            NativeVoiceJson.object("ready", true, "pauseRevision", 1, "unknown", true) }) {
+            NativeVoiceJson.put(heartbeat, "camera", invalid);
+            assertThrows(IllegalArgumentException.class, () -> NativeRealtimeVoice.heartbeatLease(heartbeat));
+        }
+    }
+
+    @Test public void onlyAnExactCameraAcknowledgmentAuthorizesTheRequestedChange() {
+        NativeRealtimeCameraControl.Change request = new NativeRealtimeCameraControl.Change(3, 1, true);
+        assertTrue(request.acknowledged(200, request.body()));
+        assertFalse(request.acknowledged(409, request.body()));
+        assertFalse(request.acknowledged(200, null));
+        for (String name : new String[] { "revision", "pauseRevision", "sharing", "unknown" }) {
+            JSONObject invalid = request.body();
+            NativeVoiceJson.put(invalid, name, name.equals("sharing") ? false : 2);
+            assertFalse(request.acknowledged(200, invalid));
+        }
+        JSONObject invalid = request.body();
+        NativeVoiceJson.put(invalid, "sharing", "true");
+        assertFalse(request.acknowledged(200, invalid));
     }
 
     @Test public void onlyBoundedPositiveServerLeasesAreAccepted() {
@@ -129,7 +205,7 @@ public final class NativeRealtimeVoiceTest {
             assertEquals(code, NativeRealtimeVoice.startError(thread, 409, unavailable));
             assertEquals(code, NativeRealtimeVoice.heartbeatFailure(thread, 409, unavailable));
             assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatFailure(thread, 404, unavailable));
-            assertFalse(NativeRealtimeVoice.canConfirmEndReason(thread, "active", code));
+            assertFalse(NativeRealtimeVoice.canConfirmEndReason("active", code));
         }
         assertEquals("Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.",
             NativeVoiceRuntime.message(grants));
@@ -140,16 +216,24 @@ public final class NativeRealtimeVoiceTest {
         assertEquals("realtime_call_in_progress", NativeRealtimeVoice.startError(responses, 409, inProgress));
         assertEquals("realtime_default_thread_unavailable", NativeRealtimeVoice.startError(thread, 404, null));
         assertEquals("realtime_start_failed", NativeRealtimeVoice.startError(responses, 404, null));
-        String responsesUnavailable = "realtime_responses_unavailable";
-        JSONObject providerUnavailable = NativeVoiceJson.object("error", NativeVoiceJson.object("code", responsesUnavailable));
-        assertEquals("realtime_start_failed", NativeRealtimeVoice.startError(thread, 503, providerUnavailable));
-        assertEquals(responsesUnavailable, NativeRealtimeVoice.startError(responses, 503, providerUnavailable));
-        assertEquals(responsesUnavailable, NativeRealtimeVoice.heartbeatFailure(responses, 503, providerUnavailable));
-        assertNull(NativeRealtimeVoice.heartbeatFailure(thread, 503, providerUnavailable));
-        assertNull(NativeRealtimeVoice.heartbeatFailure(responses, 503, null));
-        assertEquals("The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.",
-            NativeVoiceRuntime.message(responsesUnavailable));
         assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatFailure(thread, 404, null));
+    }
+
+    @Test public void modelUnavailableEndsSetupAndHeartbeatForEitherCallTarget() {
+        String code = "realtime_responses_unavailable";
+        JSONObject unavailable = NativeVoiceJson.object("error", NativeVoiceJson.object("code", code));
+        JSONObject unrelated = NativeVoiceJson.object("error", NativeVoiceJson.object("code", "runtime_unavailable"));
+        for (String kind : new String[] { "thread", "responses" }) {
+            NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", kind),
+                NativeVoiceJson.object("voiceThreadId", THREAD_ID));
+            assertEquals(code, NativeRealtimeVoice.startError(target, 503, unavailable));
+            assertEquals(code, NativeRealtimeVoice.heartbeatFailure(target, 503, unavailable));
+            assertEquals("realtime_start_failed", NativeRealtimeVoice.startError(target, 503, unrelated));
+            assertNull(NativeRealtimeVoice.heartbeatFailure(target, 503, unrelated));
+            assertNull(NativeRealtimeVoice.heartbeatFailure(target, 503, null));
+            assertNull(NativeRealtimeVoice.heartbeatFailure(target, 502, unavailable));
+        }
+        assertEquals("The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model.", NativeVoiceRuntime.message(code));
     }
 
     @Test public void onlyANormalEndOfAnActiveCallQualifiesForTheHangupCue() {
@@ -163,19 +247,14 @@ public final class NativeRealtimeVoiceTest {
     }
 
     @Test public void automaticMediaOrLeaseClosureCanConfirmTheServerReason() {
-        NativeRealtimeVoice.Target thread = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"),
-            NativeVoiceJson.object("voiceThreadId", THREAD_ID));
-        NativeRealtimeVoice.Target responses = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject());
         for (String code : new String[] { "realtime_call_ended", "realtime_media_disconnected", "realtime_lease_expired" }) {
-            assertTrue(NativeRealtimeVoice.canConfirmEndReason(thread, "active", code));
-            assertFalse(NativeRealtimeVoice.canConfirmEndReason(thread, "connecting", code));
-            assertTrue(NativeRealtimeVoice.canConfirmEndReason(responses, "active", code));
-            assertTrue(NativeRealtimeVoice.canConfirmEndReason(responses, "connecting", code));
+            assertTrue(NativeRealtimeVoice.canConfirmEndReason("active", code));
+            assertTrue(NativeRealtimeVoice.canConfirmEndReason("connecting", code));
         }
-        assertFalse(NativeRealtimeVoice.canConfirmEndReason(thread, "active", "audio_focus_lost"));
-        assertFalse(NativeRealtimeVoice.canConfirmEndReason(responses, "connecting", "audio_focus_lost"));
-        assertFalse(NativeRealtimeVoice.canConfirmEndReason(responses, "active", null));
-        assertFalse(NativeRealtimeVoice.canConfirmEndReason(responses, "connecting", null));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason("active", "audio_focus_lost"));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason("connecting", "audio_focus_lost"));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason("active", null));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason("connecting", null));
     }
 
     @Test public void endResponseRequiresAKnownReasonOnASuccessfulStrictResponse() {
@@ -220,6 +299,10 @@ public final class NativeRealtimeVoiceTest {
         assertEquals("Call standby · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
         NativeVoiceJson.put(call, "standby", false);
         assertEquals("Call active · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
+        NativeVoiceJson.put(call, "videoSharing", true);
+        assertEquals("Call active · Sharing camera · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
+        NativeVoiceJson.put(call, "standby", true);
+        assertEquals("Call standby · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
         NativeVoiceJson.put(call, "phase", "connecting");
         assertEquals("Connecting Realtime call", NativeVoiceRuntimeService.realtimeLabel(call));
         NativeVoiceJson.put(call, "phase", "ending");

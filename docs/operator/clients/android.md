@@ -84,11 +84,17 @@ Android package verification compiles these on-device instrumentation tests;
 running them on a supported device or emulator is a separate validation step.
 
 The package supports [native voice](voice.md) through an Android foreground
-service. Its reviewed permission set includes network access, microphone,
-notifications, foreground media playback/microphone service types, audio routing,
+service. Its reviewed permission set includes network access, microphone, camera,
+notifications, foreground media playback, microphone and camera service types, audio routing,
 and wake locks. It requests no broad storage permission and contains no Sedes
 backend or provider credentials. Microphone permission is requested when enabling
-voice; notification permission controls the normal notification presentation.
+voice. Notification permission controls the normal notification presentation.
+The optional camera permission is requested only when opening a local
+[Realtime preview](voice.md#gpt-live-calls-on-android-and-electron).
+Sharing starts in the visible activity. When **Keep sharing with screen off**
+is enabled for the call, Android 11 and later add the camera service type
+at Share. This requires call notifications. Switching apps stops video even
+when sharing can continue with the screen locked.
 
 ## Saved connections and pairing
 

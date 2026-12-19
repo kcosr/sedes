@@ -351,6 +351,44 @@ describe("principal application preferences", () => {
     }
   });
 
+  it("preserves both saved delegation modes and their owners when adding intelligent delegation", () => {
+    const { database, scope } = savedAgentDatabase(204);
+    try {
+      const other = { ...scope, tenantId: "other-tenant" };
+      database.prepare("INSERT INTO tenants(id, created_at) VALUES (?, 100)").run(other.tenantId);
+      database.prepare(`
+        INSERT INTO principals(tenant_id, id, kind, created_at) VALUES (?, ?, 'local_human', 100)
+      `).run(other.tenantId, other.principalId);
+      const insert = database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills, realtime_delegation_speech,
+          realtime_call_voice, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, ?, ?, ?, 100, 120)
+      `);
+      insert.run(scope.tenantId, scope.principalId, "all_since_last_delegation", "halo", 8);
+      insert.run(other.tenantId, other.principalId, "latest_utterance", "cedar", 3);
+      const rows = () => database.prepare(`
+        SELECT * FROM principal_application_preferences ORDER BY tenant_id, owner_principal_id
+      `).all();
+      const before = rows();
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      expect(rows()).toEqual(before);
+
+      const repository = new PrincipalApplicationPreferenceRepository(database);
+      const { revision, ...preferences } = repository.read(scope);
+      expect(repository.update(scope, {
+        ...preferences, realtimeDelegationSpeech: "intelligent", expectedRevision: revision, now: 130,
+      })).toEqual({ ...preferences, realtimeDelegationSpeech: "intelligent", revision: 9 });
+      expect(repository.read(other)).toMatchObject({ realtimeDelegationSpeech: "latest_utterance", revision: 3 });
+      const setMode = database.prepare("UPDATE principal_application_preferences SET realtime_delegation_speech = ?");
+      expect(() => setMode.run("invalid")).toThrow(/CHECK constraint failed/);
+      expect(() => setMode.run(null)).toThrow(/NOT NULL constraint failed/);
+      expect(database.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
+
   it("preserves the saved model and revision while adding GPT call settings", () => {
     const current = savedAgentDatabase(197);
     try {

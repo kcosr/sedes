@@ -1,0 +1,298 @@
+package dev.sedes.local;
+
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
+import org.json.JSONObject;
+import org.webrtc.SurfaceViewRenderer;
+
+/** Call-scoped authorization on the voice handler. Only an explicit native Share can attach a track. */
+final class NativeRealtimeCameraControl {
+    interface Owner {
+        boolean current();
+        void signal(Change change, Consumer<Boolean> result);
+        void sharing(boolean sharing, long at);
+        void mute(boolean muted);
+        void end();
+    }
+
+    interface PreviewFactory {
+        NativeRealtimeCamera.Preview preview(SurfaceViewRenderer renderer, boolean front, BooleanSupplier visible,
+            NativeRealtimeCamera.Listener listener);
+    }
+
+    record Readiness(boolean ready, long pauseRevision) {
+        static Readiness parse(JSONObject value) {
+            NativeVoiceJson.keys(value, "ready", "pauseRevision");
+            return new Readiness(NativeVoiceJson.bool(value, "ready"),
+                NativeVoiceJson.integer(value, "pauseRevision", 0, NativeVoiceJson.MAX_SAFE_INTEGER));
+        }
+    }
+
+    record Change(long revision, long pauseRevision, boolean sharing) {
+        JSONObject body() {
+            return NativeVoiceJson.object("revision", revision, "pauseRevision", pauseRevision, "sharing", sharing);
+        }
+
+        boolean acknowledged(int status, JSONObject value) {
+            if (status != 200 || value == null) return false;
+            try {
+                NativeVoiceJson.keys(value, "revision", "pauseRevision", "sharing");
+                return revision == NativeVoiceJson.integer(value, "revision", 1, NativeVoiceJson.MAX_SAFE_INTEGER) &&
+                    pauseRevision == NativeVoiceJson.integer(value, "pauseRevision", 0, NativeVoiceJson.MAX_SAFE_INTEGER) &&
+                    sharing == NativeVoiceJson.bool(value, "sharing");
+            } catch (IllegalArgumentException invalid) { return false; }
+        }
+    }
+
+    private final Owner owner;
+    private final Executor handler, main;
+    private final LongSupplier clock;
+    private volatile Readiness readiness;
+    private volatile long deadline;
+    private volatile boolean muted;
+    private long revision, pauseRevision;
+    private Panel panel;
+    private Attempt requested;
+    private Change pendingStop;
+    private boolean sendingStop, sharing;
+
+    NativeRealtimeCameraControl(Owner owner, Executor handler, Executor main, LongSupplier clock) {
+        this.owner = owner;
+        this.handler = handler;
+        this.main = main;
+        this.clock = clock;
+    }
+
+    boolean available() { return readiness != null && clock.getAsLong() < deadline; }
+
+    void heartbeat(Readiness next, long leaseDeadline) {
+        if (next == null || next.pauseRevision() < pauseRevision) {
+            unavailable();
+            return;
+        }
+        boolean paused = next.pauseRevision() != pauseRevision;
+        boolean changed = !next.equals(readiness);
+        pauseRevision = next.pauseRevision();
+        // A pause also revokes the server grant, even if the call woke again between heartbeats.
+        if (paused) clearPendingStop();
+        // Retiring a failed local sender need not retire the call. Still reconcile a lost Stop.
+        if (pendingStop != null && !sendingStop) sendStop();
+        if (!owner.current()) { unavailable(); return; }
+        deadline = leaseDeadline;
+        readiness = next;
+        if (requested != null && (paused || !next.ready())) revoke("realtime_camera_standby");
+        if (panel != null && changed) panel.changed();
+    }
+
+    void unavailable() {
+        readiness = null;
+        closePanel();
+    }
+
+    void closePanel() {
+        if (panel != null) panel.close();
+        if (requested != null) revoke(null);
+    }
+
+    void muted(boolean value) {
+        muted = value;
+        if (panel != null) panel.changed();
+    }
+
+    NativeRealtimeCameraSession open(PreviewFactory factory) {
+        if (!available() || !owner.current() || panel != null && !panel.closed.get())
+            throw new IllegalStateException("realtime_camera_unavailable");
+        panel = new Panel(factory);
+        return panel;
+    }
+
+    private void begin(Attempt attempt, Readiness expected) {
+        if (!owner.current() || !attempt.current()) {
+            attempt.cancel("realtime_camera_stopped");
+            return;
+        }
+        if (expected == null || !expected.ready() || !expected.equals(readiness)) {
+            attempt.cancel("realtime_camera_standby");
+            return;
+        }
+        if (requested != null) revoke(null);
+        clearPendingStop();
+        requested = attempt;
+        Change change = new Change(++revision, pauseRevision, true);
+        owner.signal(change, accepted -> {
+            if (requested != attempt || attempt.authorized) return;
+            if (!accepted || !owner.current() || !attempt.current() || !expected.equals(readiness)) {
+                revoke("realtime_camera_share_failed");
+                return;
+            }
+            // stop() can race this call. The preview itself is permanently revoked once stopped.
+            attempt.authorized = true;
+            try { attempt.preview.share(); }
+            catch (RuntimeException failure) { revoke("realtime_camera_share_failed"); }
+        });
+    }
+
+    private void attached(Attempt attempt, long at) {
+        if (requested != attempt || !attempt.authorized || sharing) return;
+        if (!owner.current() || !attempt.current()) {
+            revoke("realtime_camera_stopped");
+            return;
+        }
+        sharing = true;
+        owner.sharing(true, at);
+        attempt.notifyPanel(NativeRealtimeCameraSession.Listener::attached);
+    }
+
+    private void revoke(String code) {
+        Attempt attempt = requested;
+        attempt.cancel(code);
+        stopped(attempt, clock.getAsLong());
+    }
+
+    private void stopped(Attempt attempt, long at) {
+        if (requested != attempt) return;
+        requested = null;
+        if (sharing) {
+            sharing = false;
+            owner.sharing(false, at);
+        }
+        // A lost response does not imply a lost request. Order Stop after even an unconfirmed Share.
+        pendingStop = new Change(++revision, pauseRevision, false);
+        sendStop();
+    }
+
+    private void clearPendingStop() {
+        pendingStop = null;
+        sendingStop = false;
+    }
+
+    private void sendStop() {
+        Change change = pendingStop;
+        sendingStop = true;
+        owner.signal(change, accepted -> {
+            if (pendingStop != change) return;
+            sendingStop = false;
+            if (accepted) pendingStop = null;
+            // A failed Stop is retried on the existing heartbeat, never on a second polling loop.
+        });
+    }
+
+    /** The Activity owns this handle, including cancellation of its permission prompt on navigation. */
+    private final class Panel implements NativeRealtimeCameraSession {
+        private final PreviewFactory factory;
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private volatile Attempt attempt;
+        private Listener listener;
+
+        Panel(PreviewFactory factory) { this.factory = factory; }
+
+        @Override public boolean valid() { return !closed.get() && available(); }
+        @Override public boolean awake() { Readiness state = readiness; return state != null && state.ready(); }
+        @Override public boolean muted() { return muted; }
+        @Override public void listen(Listener listener) { this.listener = listener; }
+
+        void changed() {
+            main.execute(() -> { if (valid() && listener != null) listener.changed(); });
+        }
+
+        @Override public void mute(boolean value) {
+            handler.execute(() -> { if (valid() && owner.current()) owner.mute(value); });
+        }
+
+        @Override public void end() {
+            if (closed.get()) return;
+            close();
+            handler.execute(owner::end);
+        }
+
+        @Override public void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            stop();
+            handler.execute(() -> { if (panel == this) panel = null; });
+            main.execute(() -> {
+                if (listener != null) listener.closed();
+                listener = null;
+            });
+        }
+
+        @Override public void preview(SurfaceViewRenderer renderer, boolean front, BooleanSupplier visible) {
+            stop();
+            if (!valid()) { close(); return; }
+            Attempt next = new Attempt(this, visible);
+            attempt = next;
+            try {
+                if (!next.current()) { next.cancel("realtime_camera_stopped"); return; }
+                next.preview = factory.preview(renderer, front, next::current, next);
+                if (!next.current()) {
+                    // Revocation may have arrived while the renderer was being initialized.
+                    next.preview.stop();
+                    next.cancel("realtime_camera_stopped");
+                }
+            } catch (RuntimeException failure) { next.cancel("realtime_camera_start_failed"); }
+        }
+
+        @Override public void share() {
+            Attempt current = attempt;
+            if (current == null || !current.ready || current.started) return;
+            current.started = true;
+            Readiness expected = readiness;
+            handler.execute(() -> begin(current, expected));
+        }
+
+        @Override public void stop() {
+            Attempt current = attempt;
+            attempt = null;
+            if (current != null) current.cancel(null);
+        }
+    }
+
+    /** A single lens and renderer. Late callbacks cannot target a replacement preview or panel. */
+    private final class Attempt implements NativeRealtimeCamera.Listener {
+        final Panel source;
+        final BooleanSupplier visible;
+        final AtomicBoolean stopped = new AtomicBoolean();
+        volatile NativeRealtimeCamera.Preview preview;
+        boolean ready, started, authorized;
+
+        Attempt(Panel source, BooleanSupplier visible) {
+            this.source = source;
+            this.visible = visible;
+        }
+
+        boolean current() {
+            return !stopped.get() && source.attempt == this && source.valid() && visible.getAsBoolean();
+        }
+
+        void notifyPanel(Consumer<NativeRealtimeCameraSession.Listener> event) {
+            main.execute(() -> { if (current() && source.listener != null) event.accept(source.listener); });
+        }
+
+        void cancel(String code) {
+            if (!stopped.compareAndSet(false, true)) return;
+            long at = clock.getAsLong();
+            NativeRealtimeCamera.Preview active = preview;
+            if (active != null) active.stop();
+            handler.execute(() -> stopped(this, at));
+            if (code != null) main.execute(() -> {
+                if (source.attempt != this || source.closed.get()) return;
+                source.attempt = null;
+                if (source.listener != null) source.listener.failed(code);
+            });
+        }
+
+        @Override public void ready() { notifyPanel(listener -> { ready = true; listener.ready(); }); }
+        @Override public void attached() {
+            long at = clock.getAsLong();
+            handler.execute(() -> NativeRealtimeCameraControl.this.attached(this, at));
+        }
+        @Override public void sharing() {
+            handler.execute(() -> {
+                if (requested == this && sharing) notifyPanel(NativeRealtimeCameraSession.Listener::sharing);
+            });
+        }
+        @Override public void failed(String code) { cancel(code); }
+    }
+}

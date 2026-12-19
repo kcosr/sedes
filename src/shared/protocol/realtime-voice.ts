@@ -30,8 +30,22 @@ const realtimeVoiceLeaseSchema = z.strictObject({
 });
 export const realtimeVoiceStartResponseSchema = realtimeVoiceLeaseSchema.extend({ answerSdp: sdpSchema });
 export const realtimeVoiceHeartbeatSchema = z.strictObject({ mediaConnected: z.boolean() });
-export const realtimeVoiceHeartbeatResponseSchema = realtimeVoiceLeaseSchema.extend({ standby: z.boolean() });
+// Present only on a call with an accepted Android video section. A pause can
+// begin and end between heartbeats, so readiness alone cannot authorize a share.
+export const realtimeVoiceHeartbeatResponseSchema = realtimeVoiceLeaseSchema.extend({
+  standby: z.boolean(),
+  camera: z.strictObject({
+    ready: z.boolean(),
+    pauseRevision: z.number().int().nonnegative(),
+  }).optional(),
+});
 export type RealtimeVoiceHeartbeatResponse = z.infer<typeof realtimeVoiceHeartbeatResponseSchema>;
+export const realtimeVoiceCameraChangeSchema = z.strictObject({
+  revision: z.number().int().positive(),
+  pauseRevision: z.number().int().nonnegative(),
+  sharing: z.boolean(),
+});
+export type RealtimeVoiceCameraChange = z.infer<typeof realtimeVoiceCameraChangeSchema>;
 const realtimeVoiceEndReasonSchema = z.enum(["inactivity", "responses_unavailable"]);
 export type RealtimeVoiceEndReason = z.infer<typeof realtimeVoiceEndReasonSchema>;
 export const realtimeVoiceEndResponseSchema = z.strictObject({ reason: realtimeVoiceEndReasonSchema.nullable() });

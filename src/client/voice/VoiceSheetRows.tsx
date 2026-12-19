@@ -31,15 +31,16 @@ export function pendingPickerProps(pending: boolean): Pick<ComponentProps<"selec
 }
 
 /** Give the native picker the full row hit area. Its visible value can wrap on small screens. */
-export function VoiceSheetSelect({ icon, label, choice, value, disabled, pending, onChange, children }: {
-  icon: ReactNode; label: string; choice: string; value: string; disabled?: boolean; pending: boolean; onChange: (value: string) => void; children: ReactNode;
+export function VoiceSheetSelect({ icon, label, choice, value, disabled, pending, describedBy, onChange, children }: {
+  icon: ReactNode; label: string; choice: string; value: string; disabled?: boolean; pending: boolean; describedBy?: string;
+  onChange: (value: string) => void; children: ReactNode;
 }) {
   const id = useId();
   return <label className={cn(rowClass, pending && "pointer-events-none opacity-(--disabled-opacity)", "has-[:disabled]:opacity-(--disabled-opacity) has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring")}>
     {icon}<RowText id={id} label={label} description={choice} wrap />
     <ChevronDown className={trailClass} aria-hidden="true" />
     <select className="absolute inset-0 size-full cursor-pointer opacity-0 disabled:cursor-not-allowed" aria-labelledby={`${id}-label`}
-      {...pendingPickerProps(pending)} value={value} disabled={disabled}
+      {...pendingPickerProps(pending)} value={value} disabled={disabled} aria-describedby={describedBy}
       onChange={event => { if (!pending && !disabled) onChange(event.currentTarget.value); }}>{children}</select>
   </label>;
 }

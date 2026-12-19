@@ -132,7 +132,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private SessionStarter testSessionStarter;
     private long connectionGeneration, stateRevision, policyGeneration = -1, streamGeneration;
     private JSONObject policy;
-    private NativeVoiceRuntimeService service;
+    private volatile NativeVoiceRuntimeService service;
     private Call stream;
     private Active active;
     /** Audio callbacks submit to the bounded coordinator directly, never an unbounded actor PCM queue. */
@@ -302,7 +302,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         composerSubmissionScheduler = (callback, delayMs) -> handler.postDelayed(callback, delayMs);
         audio = new NativeVoiceAudio(context, this);
         clientControls = new NativeClientControls(http, handler, this);
-        realtime = new NativeRealtimeVoice(context, handler, new NativeRealtimeVoice.Owner() {
+        realtime = new NativeRealtimeVoice(context, handler, main, new NativeRealtimeVoice.Owner() {
             @Override public boolean registered(long generation, String clientId) {
                 return generation == connectionGeneration && binding != null && csrf != null && clientConnectionToken != null &&
                     originId != null && (clientId == null || clientId.equals(originId));
@@ -953,7 +953,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         return NativeVoiceJson.integer(args, "expectedRealtimeGeneration", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
     }
     private void startRealtimeCall(JSONObject args, boolean userInitiated) {
-        NativeVoiceJson.keys(args, "expectedSettingsRevision", "target");
+        NativeVoiceJson.keys(args, "expectedSettingsRevision", "target", "video", "keepSharingWithScreenOff");
+        NativeRealtimeVoice.CameraMode cameraMode = NativeRealtimeVoice.CameraMode.fromStart(args);
         long revision = NativeVoiceJson.integer(args, "expectedSettingsRevision", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
         if (!settings.realtime()) throw new IllegalStateException("realtime_mode_required");
         if (revision != settings.revision) throw new IllegalStateException("settings_revision_conflict");
@@ -961,8 +962,45 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (!audio.hasPermission()) throw new IllegalStateException("realtime_microphone_permission_required");
         NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(args, settings.value);
         int cueGain = settings.flag("recognitionCues") ? settings.number("cueGain") : 0;
-        realtime.prepare(connectionGeneration, originId, target, cueGain);
+        realtime.prepare(connectionGeneration, originId, target, cueGain, cameraMode);
         scheduleSessionStart();
+    }
+    boolean canPromoteCamera(NativeVoiceRuntimeService candidate) {
+        return nativeVisible && service == candidate;
+    }
+    void openRealtimeCamera(JSONObject args,
+            BiConsumer<NativeRealtimeCameraSession, NativeRealtimeCameraSession.ScreenOff> show, Reply reply) {
+        handler.post(() -> {
+            final NativeRealtimeCameraSession camera;
+            final NativeVoiceRuntimeService screenOff;
+            try {
+                NativeVoiceJson.keys(args, "expectedConnectionGeneration", "expectedRealtimeGeneration");
+                if (NativeVoiceJson.integer(args, "expectedConnectionGeneration", 0, NativeVoiceJson.MAX_SAFE_INTEGER) != connectionGeneration)
+                    throw new IllegalStateException("connection_changed");
+                if (!nativeVisible || !settings.realtime()) throw new IllegalStateException("realtime_camera_unavailable");
+                long generation = realtimeGeneration(args);
+                boolean keepSharing = realtime.keepSharingWithScreenOff(generation);
+                screenOff = keepSharing ? service : null;
+                if (keepSharing && screenOff == null) throw new IllegalStateException("realtime_camera_unavailable");
+                camera = realtime.openCamera(generation);
+            } catch (RuntimeException failure) {
+                String code = code(failure);
+                reply.failed(code, message(code));
+                return;
+            }
+            main.post(() -> {
+                try {
+                    if (!nativeVisible || !camera.valid()) throw new IllegalStateException();
+                    show.accept(camera, screenOff);
+                    if (!camera.valid()) throw new IllegalStateException();
+                } catch (RuntimeException failure) {
+                    camera.close();
+                    reply.failed("realtime_camera_unavailable", message("realtime_camera_unavailable"));
+                    return;
+                }
+                reply.done(snapshot());
+            });
+        });
     }
     void realtimeNotificationAction(String action, long connection, long generation) {
         handler.post(() -> {
@@ -970,6 +1008,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             try {
                 if (action.equals("realtime_mute") || action.equals("realtime_unmute"))
                     realtime.mute(generation, action.equals("realtime_mute"));
+                else if (action.equals(NativeVoiceRuntimeService.REALTIME_STOP_CAMERA)) realtime.stopCamera(generation);
                 else if (action.equals("realtime_end") ||
                     (action.equals(NativeVoiceRuntimeService.REALTIME_HEADSET_END) &&
                         settings.flag("headsetControls") && realtime.active())) realtime.end(generation);
@@ -1087,6 +1126,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         boolean leftThread = foregroundThread != null && !foregroundThread.equals(nextThread);
         boolean cancelledVoice = false;
         if (foregroundVisible && nextVisible && !Objects.equals(foregroundThread, nextThread)) {
+            realtime.closeCameraPanel();
             boolean ownNavigation = active != null && active.clientNavigationPending && Objects.equals(active.targetId, nextThread);
             if (ownNavigation) active.clientNavigationPending = false;
             else { clientActions.discardListens(); cancelledVoice = cancelPreparingClientVoice(); }
@@ -4623,7 +4663,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 31, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 33, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready, "realtime", realtime.state(),
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,
@@ -4705,9 +4745,10 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             case "realtime_call_in_progress": return "A Realtime call is already in progress.";
             case "realtime_call_not_active": return "The Realtime call is not active yet.";
             case "realtime_call_changed": return "The Realtime call has changed.";
+            case "realtime_camera_unavailable": return "Camera sharing is unavailable for this call.";
             case "realtime_audio_failed": return "Android could not set up call audio.";
             case "realtime_start_failed": return "Sedes could not start the Realtime call.";
-            case "realtime_responses_unavailable": return "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.";
+            case "realtime_responses_unavailable": return "The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model.";
             case "realtime_start_timeout": return "The Realtime call did not connect in time.";
             case "realtime_lease_expired": return "Sedes stopped responding. The Realtime call ended.";
             case "realtime_media_disconnected": return "Call audio disconnected.";

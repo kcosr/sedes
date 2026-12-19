@@ -10,7 +10,7 @@ import { SettingsPage } from "../components/settings/SettingsPage.js";
 import { SettingsSection } from "../components/settings/SettingsSection.js";
 import { SettingsField, SwitchField } from "../components/settings/SettingsField.js";
 import {
-  CallVoiceOptions, delegationSpeechLabels, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
+  CallVoiceOptions, delegationSpeechLabels, intelligentDelegationHelp, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
   ReasoningEffortSelect, RealtimePreferenceError, useRealtimePreferences,
 } from "./RealtimePreferenceFields.js";
 import type { ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
@@ -34,7 +34,8 @@ import { useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.
 import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
-import { useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
+import { useRealtimeVideoSettings, useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
+import { voiceRates } from "./realtime-voice-cost.js";
 
 const earlyReplyOptions = [
   ["off", "Off", "Wait for the progress update or turn to finish."],
@@ -81,6 +82,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   const [picker, setPicker] = useState(false);
   const [showBarWhenOff, setShowBarWhenOff] = useShowVoiceBarWhenOff();
   const [showCallCost, setShowCallCost] = useShowCallCost();
+  const video = useRealtimeVideoSettings();
   const native = state.native;
   const realtime = useRealtimeVoiceView(native, threads);
   const resetOverrides = <ResetThreadPlayback store={applicationStore.threadPlayback} fallbackFocus={heading} />;
@@ -128,6 +130,9 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
         {defaultThreadField}
         <SwitchField label="Show call cost" checked={showCallCost} onCheckedChange={setShowCallCost}
           description="Show estimated voice cost on this device’s Voice bar. Excludes model and tool charges." />
+        {video && <SwitchField {...video.support}
+          description={`Offer Camera on new calls when this device supports video. Preview stays private until you tap Share camera. Sharing adds ${voiceRates.video}¢/min. Image charges may apply.`} />}
+        {video?.screenOff && <SwitchField {...video.screenOff} />}
         {applicationPreferences ? <RealtimeAccountSettings controls={applicationPreferences} /> : null}
       </> : resetOverrides}
       {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
@@ -225,18 +230,20 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         <CallVoiceOptions />
       </NativeSelect>
     </SettingsField>
-    <SettingsField label="GPT call model" description="Applies to new GPT calls on all your devices connected to this server.">
+    <SettingsField label="GPT call model" description="Used for new GPT calls and Intelligent delegation across your devices on this server.">
       <NativeSelect value={account.preferences?.realtimeResponsesModel ?? ""} disabled={!account.preferences || account.saving}
         onChange={event => account.selectModel(realtimeResponsesModelSchema.parse(event.currentTarget.value))}>
         {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
         {realtimeResponsesModelSchema.options.map(model => <option key={model} value={model}>{realtimeResponsesModelLabels[model]}</option>)}
       </NativeSelect>
     </SettingsField>
-    <SettingsField label="GPT call reasoning effort" description="Applies to delegated work in new GPT calls.">
+    <SettingsField label="GPT call reasoning effort" description="Applies to new GPT calls and Intelligent delegation.">
       <ReasoningEffortSelect account={account} />
     </SettingsField>
     <SettingsField label="Speech sent to thread"
-      description="In new default thread calls, Latest utterance starts over after pauses longer than one second, even on Low. Choose All speech since last delegation to include earlier words.">
+      description={account.preferences?.realtimeDelegationSpeech === "intelligent"
+        ? intelligentDelegationHelp(account.preferences.realtimeResponsesModel)
+        : "In new default thread calls, Latest utterance starts over after pauses longer than one second, even on Low. Choose All speech since last delegation to include earlier words."}>
       <NativeSelect className="max-[359px]:[&_select]:text-sm"
         value={account.preferences?.realtimeDelegationSpeech ?? ""} disabled={!account.preferences || account.saving}
         onChange={event => void account.update({ realtimeDelegationSpeech: realtimeDelegationSpeechSchema.parse(event.currentTarget.value) })}>

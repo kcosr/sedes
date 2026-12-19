@@ -1229,22 +1229,51 @@ describe("native voice state authority", () => {
     plugin.setConnection.mockResolvedValue(call);
     await store.initialize();
     const clock = store.getSnapshot().realtimeClock;
-    expect(clock).toEqual({ activeMilliseconds: 0, standbyMilliseconds: 0, sampledAt: 0 });
+    expect(clock).toEqual({ activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0, phase: "audio", sampledAt: 0 });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(plugin.getState).not.toHaveBeenCalled();
     listeners.get("stateChanged")!(call);
     expect(store.getSnapshot().realtimeClock).toBe(clock);
-    const timing = { activeMilliseconds: 90_000, standbyMilliseconds: 0 };
+    const timing = { activeMilliseconds: 90_000, standbyMilliseconds: 0, videoMilliseconds: 0 };
     plugin.getState.mockResolvedValue({ ...call, realtime: { ...call.realtime, timing } });
     store.foreground();
     await vi.advanceTimersByTimeAsync(0);
-    expect(store.getSnapshot().realtimeClock).toEqual({ ...timing, sampledAt: 60_000 });
+    expect(store.getSnapshot().realtimeClock).toEqual({ ...timing, phase: "audio", sampledAt: 60_000 });
     listeners.get("stateChanged")!(call);
     expect(store.getSnapshot().realtimeClock).toMatchObject(timing);
     listeners.get("stateChanged")!({ ...call, stateRevision: 2, realtime: { ...call.realtime, generation: 4 } });
-    expect(store.getSnapshot().realtimeClock).toEqual({ activeMilliseconds: 0, standbyMilliseconds: 0, sampledAt: 60_000 });
+    expect(store.getSnapshot().realtimeClock).toEqual({ activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0, phase: "audio", sampledAt: 60_000 });
     listeners.get("stateChanged")!(snapshot({ stateRevision: 3 }));
     expect(store.getSnapshot().realtimeClock).toBeUndefined();
+    store.dispose();
+  });
+  it("resamples on camera transitions and video duration changes even when audio totals match", async () => {
+    vi.useFakeTimers();
+    const { store, plugin, listeners } = fixture();
+    const timing = { activeMilliseconds: 30_000, standbyMilliseconds: 0, videoMilliseconds: 0 };
+    const call = snapshot({ settings: voiceSettings({ audioMode: "realtime" }),
+      realtime: { phase: "active", generation: 3, target: { kind: "responses" }, videoAvailable: true, timing } });
+    plugin.setConnection.mockResolvedValue(call);
+    await store.initialize();
+    const emit = (stateRevision: number, videoSharing: boolean, videoMilliseconds: number, standby = false) =>
+      listeners.get("stateChanged")!({ ...call, stateRevision, realtime: {
+        ...call.realtime, videoSharing, standby, timing: { ...timing, videoMilliseconds },
+      } });
+    await vi.advanceTimersByTimeAsync(1);
+    emit(2, true, 0);
+    expect(store.getSnapshot().realtimeClock).toMatchObject({ phase: "video", sampledAt: 1, videoMilliseconds: 0 });
+    await vi.advanceTimersByTimeAsync(1);
+    emit(3, true, 1);
+    const sharing = store.getSnapshot().realtimeClock;
+    expect(sharing).toMatchObject({ phase: "video", sampledAt: 2, videoMilliseconds: 1 });
+    await vi.advanceTimersByTimeAsync(1);
+    emit(3, true, 0);
+    expect(store.getSnapshot().realtimeClock).toBe(sharing);
+    emit(4, false, 1);
+    expect(store.getSnapshot().realtimeClock).toMatchObject({ phase: "audio", sampledAt: 3, videoMilliseconds: 1 });
+    emit(5, false, 1, true);
+    emit(3, true, 1);
+    expect(store.getSnapshot().realtimeClock).toMatchObject({ phase: "standby", videoMilliseconds: 1 });
     store.dispose();
   });
   it("reconnects at once on foreground, rehydrates a live connection, and retries after native drops this binding", async () => {

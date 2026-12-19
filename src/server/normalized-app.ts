@@ -22,6 +22,7 @@ import type { ClientControlService } from "./domain/client-control-service.js";
 import type { RealtimeVoiceService } from "./domain/realtime-voice-service.js";
 import {
   realtimeVoiceCallParametersSchema,
+  realtimeVoiceCameraChangeSchema,
   realtimeVoiceEndResponseSchema,
   realtimeVoiceHeartbeatSchema,
   realtimeVoiceHeartbeatResponseSchema,
@@ -404,7 +405,7 @@ export interface NormalizedAppDependencies {
   readonly turnBookmarks: Pick<ConversationTurnBookmarkService, "list" | "set">;
   /** Production always supplies turn reply speech; isolated service fixtures may omit it. */
   readonly turnReplySpeech?: Pick<TurnReplySpeechService, "read">;
-  readonly realtimeVoice?: Pick<RealtimeVoiceService, "status" | "start" | "heartbeat" | "end">;
+  readonly realtimeVoice?: Pick<RealtimeVoiceService, "status" | "start" | "heartbeat" | "camera" | "end">;
   readonly threadGroups: ThreadGroupService;
   readonly composerAttachments: ComposerAttachmentService;
   readonly outputArtifacts: OutputArtifactService;
@@ -904,7 +905,7 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
     const input = realtimeVoiceStartRequestSchema.parse(request.body);
     const result = await realtimeVoice().start(
       requestScope,
-      { ...input, clientId: client.clientId, deviceName: client.name },
+      { ...input, clientId: client.clientId, deviceName: client.name, platform: client.platform },
       workspaceFileRequestSignal(request, response),
     );
     response.json(realtimeVoiceStartResponseSchema.parse(result));
@@ -914,6 +915,14 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
     const { callId } = realtimeVoiceCallParametersSchema.parse(request.params);
     const { mediaConnected } = realtimeVoiceHeartbeatSchema.parse(request.body);
     response.json(realtimeVoiceHeartbeatResponseSchema.parse(realtimeVoice().heartbeat(requestScope, client.clientId, callId, mediaConnected)));
+  });
+  routes.post("/api/realtime-voice/calls/:callId/camera", async (request, response) => {
+    const { requestScope, client } = await realtimeClient(request, response);
+    if (client.platform !== "android") throw new ApiError(403, "authentication_scope_denied", "Camera sharing requires Android.");
+    const { callId } = realtimeVoiceCallParametersSchema.parse(request.params);
+    const change = realtimeVoiceCameraChangeSchema.parse(request.body);
+    await realtimeVoice().camera(requestScope, client.clientId, callId, change);
+    response.json(change);
   });
   routes.post("/api/realtime-voice/calls/:callId/end", async (request, response) => {
     const { requestScope, client } = await realtimeClient(request, response);
