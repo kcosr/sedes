@@ -424,12 +424,18 @@ only. Check both layouts at 360 dp with the price visible.
 
 Run `WebViewCaptureIsolationTest`, `NativeRealtimeCameraPanelTest` and
 `NativeRealtimeVideoDeviceTest` on a disposable Android installation. The
-panel tests use fake media and require CAMERA permission. The two tests
-that open the camera require a grant and `-e sedesCamera true`. Use only a
-test scene or emulated lenses. Both peers run locally. The local camera test
-uses WebRTC's built-in codec list to exercise capture and repeated sharing
-on emulators. The production offer test requires an H.264-capable device
-for the full capture check.
+panel tests use fake media and require CAMERA permission. Their
+picture-in-picture (PiP) cases require a supported device with PiP allowed
+for Sedes. They check dismissal over Sedes and Android Settings by finishing
+the camera activity. The tests that open the camera require a grant and
+`-e sedesCamera true`. Use only a test scene or emulated lenses.
+Both peers run locally. The local camera test uses WebRTC's built-in codec
+list to exercise capture and repeated sharing on emulators.
+`explicitlyAuthorizedCameraKeepsSendingInPictureInPicture` checks that
+encoded frame and byte counters advance over both Sedes and Android
+Settings without a camera foreground service. It also checks that the
+sender detaches on dismissal. The production offer test requires an
+H.264-capable device for the full capture check.
 
 On a disposable emulator without a screen PIN, run
 `NativeRealtimeCameraPanelTest` with `-e sedesScreenOff true` to exercise
@@ -437,9 +443,10 @@ sleep and wake with fake media. Check that locking closes a private preview,
 a pending Share and a default share. With **Keep sharing with screen off**
 enabled, verify that a confirmed share survives without reopening the lens
 and that a missing preview surface after unlock stops the share.
-Unlock into a different app and lock again within two seconds, before the
-preview returns. Verify sharing stops. Check a second lock after returning
-to the Sedes preview separately. That share should continue.
+From full screen, unlock into a different app and lock again within two
+seconds, before the preview returns. Verify sharing stops. Repeat with
+another share, waiting for the preview to return before the second lock.
+That share should continue.
 
 On a physical device, check the permission prompt on opening Camera, denial
 and a grant returned after hangup. Verify private preview of both lenses
@@ -451,10 +458,21 @@ already in flight at Stop. Confirm audio can continue and the camera never
 restarts on its own. Compare readability, uplink, battery, heat and audio
 quality with an audio-only call.
 
-Repeat with **Keep sharing with screen off** enabled before the call.
+On a device with PiP, check that **Pop out** appears only at **Sharing
+camera**. Tap it and verify the previous Sedes screen is immediately
+usable. Move the window, open another thread and switch apps. Confirm the
+same share continues at the same rate. Tap the window to test mute, unmute
+and full-screen expansion. Switching apps from full screen should stop video.
+On separate shares, use Android's PiP close control, the window's stop
+action and **Stop camera** in the notification. Each should stop only
+video, leaving the current screen in place without reopening the panel.
+Verify standby and screen lock stop a default
+share in PiP. Check that devices without PiP still support full-screen sharing.
+
+Repeat in full screen and PiP with **Keep sharing with screen off** enabled.
 Wait for **Sharing camera**, lock the screen and verify outgoing frames and
 video cost continue. Unlock to the same preview. Check **Stop camera** in
-the call notification, switching apps, standby and hangup while locked.
+the call notification, standby and hangup while locked.
 Block call notifications and verify the screen-on warning and stop on lock.
 
 Only with explicit live-provider approval, use a non-sensitive test scene

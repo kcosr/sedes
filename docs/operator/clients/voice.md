@@ -86,20 +86,30 @@ the next call. Electron continues to use audio only.
    the front or rear camera. Speak to wake the call if needed.
 2. Tap **Share camera** to send video to GPT-Live. Keep the subject in view
    as you speak. Muting the microphone leaves the video running.
-3. Tap **Stop sharing** to stop video and stay in the camera panel. Android
-   **Back** and **Close** both stop video and return to Sedes with the voice
-   call still connected. You can also use **Stop camera** in the call notification.
+3. On devices with Android picture-in-picture, **Pop out** appears when
+   the panel says **Sharing camera**. Tap it to return immediately to Sedes
+   with the camera floating above your current screen. You can browse threads,
+   move the window or switch apps while sharing. Tap the window to mute or
+   unmute, stop sharing or expand back to full screen.
+   If you see **Picture-in-picture unavailable**, check whether Android
+   allows it for Sedes.
 
-A private preview times out after 90 seconds. Leaving the app or reaching
-standby stops sharing. Standby is detected on the next call heartbeat.
+Closing the floating window, stopping video there or using **Stop camera**
+in the call notification keeps you on your current screen with the call
+connected. In full screen, **Stop sharing** keeps the camera panel open.
+Android **Back** and **Close** stop video and return to Sedes.
+
+A private preview times out after 90 seconds. Switching apps from full screen
+stops video. Call standby stops sharing in either view on the next heartbeat.
 Returning to the app or waking the call never restarts video.
 
-Locking the screen normally stops video. To keep an existing share running,
-enable **Keep sharing with screen off** below **Video support** before the
-call. It starts off on each Android device. Allow call notifications, share
-the camera and wait for **Sharing camera** before locking. The panel tells
-you to keep the screen on if Android cannot enable this option. Private
-preview and startup always require the screen to stay on. If Android reports
+Locking the screen normally stops video, even in picture-in-picture.
+To keep an existing share running, enable **Keep sharing with screen off**
+below **Video support** before the call. It starts off on each Android device.
+Allow call notifications, share the camera and wait for **Sharing camera**
+before locking. The panel tells you to keep the screen on if Android
+cannot enable this option. Private preview and startup always require
+the screen to stay on. If Android reports
 that call notifications were blocked during a screen-off share, or if the
 preview cannot return after unlock, sharing stops. Time with the screen off
 counts toward the same video estimate. After unlocking, wait for the Sedes
@@ -137,7 +147,8 @@ The calling device shows an estimated US dollar amount while connected.
 updates. Turning it back on shows the estimate for the entire call.
 Tap the amount to see active and standby time at the [GPT-Live-1.2 rates](https://developers.openai.com/api/docs/pricing#live-session-duration)
 of 5¢ and 2¢ per minute respectively. Sharing adds 2¢ per active minute,
-for 7¢ per minute with video. The estimate counts private preview as audio only.
+for 7¢ per minute in full screen or picture-in-picture. The estimate counts
+private preview as audio only.
 Muting alone keeps the active rate.
 The device uses local connected time and switches rates when a heartbeat
 reports a change. Billing can differ, especially for short calls. OpenAI

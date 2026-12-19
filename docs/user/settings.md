@@ -719,17 +719,24 @@ app does not wait for voice.
 - **Video support** starts off on Android and applies to new Realtime calls
   on this device. Tap **Camera** during a supported call for a private preview.
   Choose the lens and tap **Share camera**. Mute leaves the camera on.
-  **Stop sharing**, switching apps and call standby stop video. Tap Share
-  again to restart. The estimate includes the extra 2¢ per minute while sharing.
+  Switching apps from full screen stops video. **Stop sharing** and call
+  standby also stop video. Tap **Share camera** again to restart.
+  The estimate includes the extra 2¢ per minute while sharing.
   GPT-Live can answer simple questions about the current view even with
   **Answer casual questions in the call** off. The thread receives text only.
   From the first Share through hangup, sending a message requires
   recent speech without a detected reply. **All speech since last delegation**
   can still include earlier remarks. See [camera and delegation details](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
+- On Android devices with picture-in-picture, **Pop out** appears when
+  the panel says **Sharing camera**. Tap it to return to Sedes and keep
+  sharing at the same rate while browsing threads or switching apps.
+  Tap the window to mute or unmute, stop video or expand to full screen.
+  Closing the window stops video and keeps the call connected without
+  leaving your current screen.
 - **Keep sharing with screen off** starts off. Enable it before your next
-  Android call to keep sending video when you lock the screen. Allow call
-  notifications and wait for **Sharing camera** before locking. Use
-  **Stop camera** in the call notification to end video and keep talking.
+  Android call to keep sharing when you lock the screen, including in
+  picture-in-picture. Allow call notifications and wait for **Sharing camera**
+  before locking. **Stop camera** in the call notification ends video only.
   Locking always closes a private preview or a share that is still starting.
   Video charges continue while sharing with the screen off.
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. In **Input**, Auto-listen can open the mic after a turn finishes only if you keep that thread on screen until listening starts.

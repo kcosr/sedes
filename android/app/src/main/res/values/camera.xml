@@ -14,6 +14,8 @@
     <string name="camera_settings">Open app settings</string>
     <string name="camera_share">Share camera</string>
     <string name="camera_stop">Stop sharing</string>
+    <string name="camera_pop_out">Pop out</string>
+    <string name="camera_pop_out_unavailable">Picture-in-picture unavailable.</string>
     <string name="camera_close">Close</string>
     <string name="camera_rear">Rear</string>
     <string name="camera_front">Front</string>

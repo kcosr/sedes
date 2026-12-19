@@ -546,6 +546,9 @@ describe("voice controls card", () => {
     expect(lines()[1]).toBe("Sharing camera · Muted");
     expect(bar.queryByRole("button", { name: /^Estimated voice cost/ })).toBeNull();
     expect(camera).toHaveAttribute("data-sharing");
+    expect(camera).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(camera);
+    expect(voice.fake.plugin.openRealtimeCamera).toHaveBeenCalledOnce();
     expect(bar.getByRole("button", { name: "Unmute microphone" })).toBeEnabled();
     expect(bar.getByRole("button", { name: "Hang up" })).toBeEnabled();
     act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 5,

@@ -16,7 +16,7 @@ export function useRealtimeVideoSettings() {
     support: { label: "Video support", checked: video, onCheckedChange: setVideo },
     screenOff: video && {
       label: "Keep sharing with screen off",
-      description: "On new calls, camera sharing continues when the screen turns off or locks. Switching apps still stops sharing.",
+      description: "On new calls, camera sharing continues when the screen turns off or locks. To switch apps while sharing, use Pop out.",
       checked: keepSharing, onCheckedChange: setKeepSharing,
     },
   };
@@ -131,10 +131,11 @@ export function RealtimeVoiceActions({ store, native, pending, view }: {
   };
   return <>
     {android && phase === "active" && videoAvailable && <button type="button" className="voice-card-button"
-      aria-label="Camera" title="Camera" aria-haspopup="dialog" data-sharing={videoSharing || undefined}
-      aria-disabled={pending || undefined} onClick={event => {
-        if (pending) return;
-        // Android returns focus to the WebView when the native panel closes.
+      aria-label="Camera" title={videoSharing ? "Use the floating camera window to control sharing" : "Camera"}
+      aria-haspopup="dialog" data-sharing={videoSharing || undefined}
+      aria-disabled={pending || videoSharing || undefined} onClick={event => {
+        // The same native window owns the camera until the caller dismisses it.
+        if (pending || videoSharing) return;
         event.currentTarget.focus({ preventScroll: true });
         void store.run(() => store.plugin.openRealtimeCamera(context)).catch(() => undefined);
       }}><Video strokeWidth={1.8} aria-hidden="true" /></button>}

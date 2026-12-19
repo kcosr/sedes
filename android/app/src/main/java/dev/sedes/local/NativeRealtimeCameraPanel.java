@@ -3,13 +3,12 @@ package dev.sedes.local;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.View;
-import android.view.ViewGroup;
-import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -17,10 +16,10 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import org.webrtc.RendererCommon;
 import org.webrtc.SurfaceViewRenderer;
@@ -28,25 +27,23 @@ import org.webrtc.VideoFrame;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
-/** A native modal above the WebView. Camera control and call actions stay usable
- * independently of JavaScript. Each local preview gets a new, one-use surface. */
+/** Each preview owns its renderer for the lifetime of the attempt, including PiP. */
 final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Listener {
     private enum State { PERMISSION, DENIED, SETTINGS, OPENING, PRIVATE, STARTING, SHARING, STOPPED, UNAVAILABLE }
     private static final long PREVIEW_LIMIT_MS = 90_000;
-    private final MainActivity activity;
+    private final NativeRealtimeCameraActivity activity;
     private final NativeRealtimeCameraSession session;
     private final NativeRealtimeCameraSession.ScreenOff screenOff;
-    private boolean promoted;
-    private final WebView web;
-    private final int accessibility, focusable;
-    private final boolean touchFocusable;
+    private boolean promoted, compact;
+    private Insets safe = Insets.NONE;
     private final LinearLayout panel, content;
+    private final View header;
     private final FrameLayout stage;
     private final RadioGroup lenses;
     private final RadioButton rear, front;
     private final TextView status, info;
     private final ScrollView controls;
-    private final Button action, mute;
+    private final Button action, mute, popOut;
     private State state = State.PERMISSION;
     private boolean dismissed;
     private int message = R.string.camera_permission_info;
@@ -56,16 +53,14 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         @Override public void handleOnBackPressed() { closed(); }
     };
 
-    NativeRealtimeCameraPanel(MainActivity activity, NativeRealtimeCameraSession session,
+    NativeRealtimeCameraPanel(NativeRealtimeCameraActivity activity, NativeRealtimeCameraSession session,
             NativeRealtimeCameraSession.ScreenOff screenOff) {
         this.activity = activity;
         this.session = session;
         this.screenOff = screenOff;
-        web = activity.getBridge().getWebView();
-        accessibility = web.getImportantForAccessibility();
-        focusable = web.getFocusable();
-        touchFocusable = web.isFocusableInTouchMode();
-        panel = (LinearLayout) activity.getLayoutInflater().inflate(R.layout.realtime_camera, host(), false);
+        activity.setContentView(R.layout.realtime_camera);
+        panel = activity.findViewById(R.id.camera_panel);
+        header = panel.findViewById(R.id.camera_header);
         content = panel.findViewById(R.id.camera_content);
         stage = panel.findViewById(R.id.camera_stage);
         lenses = panel.findViewById(R.id.camera_lenses);
@@ -76,6 +71,10 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         controls = panel.findViewById(R.id.camera_controls);
         action = panel.findViewById(R.id.camera_action);
         mute = panel.findViewById(R.id.camera_mute);
+        popOut = panel.findViewById(R.id.camera_pop_out);
+        popOut.setOnClickListener(view -> {
+            if (!compact && popOut.isShown() && canPopOut() && !suspended() && previewVisible() && current()) activity.popOut();
+        });
         panel.findViewById(R.id.camera_close).setOnClickListener(view -> closed());
         panel.findViewById(R.id.camera_hang_up).setOnClickListener(view -> { session.end(); closed(); });
         mute.setOnClickListener(view -> session.mute(!session.muted()));
@@ -84,35 +83,43 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         front.setOnClickListener(view -> select(true));
     }
 
-    private ViewGroup host() { return (ViewGroup) web.getParent(); }
-
     void show() {
-        web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        web.setFocusable(false);
-        WindowCompat.getInsetsController(activity.getWindow(), web).hide(WindowInsetsCompat.Type.ime());
         ViewCompat.setOnApplyWindowInsetsListener(panel, (view, insets) -> {
-            Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            applyInsets();
             return insets;
         });
         ViewCompat.setAccessibilityPaneTitle(panel, activity.getString(R.string.camera_title));
         panel.addOnLayoutChangeListener((view, left, top, right, bottom, l, t, r, b) -> resize(right - left, bottom - top));
-        resize(web.getWidth(), web.getHeight());
-        host().addView(panel);
         panel.requestApplyInsets();
         panel.requestFocus();
-        // Capacitor re-registers its navigation callback on each Activity start.
-        // Follow the same lifecycle so the panel still gets Back first after unlock.
         activity.getOnBackPressedDispatcher().addCallback(activity, back);
         session.listen(this);
         render();
     }
 
+    void setCompact(boolean compact) {
+        if (this.compact == compact) return;
+        this.compact = compact;
+        // Leave the secure, aspect-fit renderer in place across both animations.
+        header.setVisibility(compact ? View.GONE : View.VISIBLE);
+        controls.setVisibility(compact ? View.GONE : View.VISIBLE);
+        applyInsets();
+        panel.requestApplyInsets();
+    }
+
+    private void applyInsets() {
+        Insets padding = compact ? Insets.NONE : safe;
+        panel.setPadding(padding.left, padding.top, padding.right, padding.bottom);
+        resize(panel.getWidth(), panel.getHeight());
+    }
+
     private void resize(int width, int height) {
         float density = activity.getResources().getDisplayMetrics().density;
-        boolean wide = width > height;
+        boolean wide = !compact && width > height;
         int direction = wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
-        int rail = Math.min(Math.round(212 * density), (width - panel.getPaddingLeft() - panel.getPaddingRight()) / 2);
+        int available = Math.max(0, width - panel.getPaddingLeft() - panel.getPaddingRight());
+        int rail = Math.min(Math.round(212 * density), available / 2);
         if (content.getOrientation() == direction && (!wide || controls.getLayoutParams().width == rail)) return;
         content.setOrientation(direction);
         stage.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : MATCH_PARENT, wide ? MATCH_PARENT : 0, 1));
@@ -195,9 +202,21 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         return true;
     }
 
-    boolean canShareAsleep() {
-        return promoted && state == State.SHARING && session.valid() && preview != null && preview.active;
+    boolean canPopOut() {
+        return !dismissed && state == State.SHARING && session.valid() && preview != null && preview.active;
     }
+
+    Rect previewBounds() {
+        Rect bounds = new Rect();
+        if (previewVisible() && !preview.getGlobalVisibleRect(bounds)) bounds.setEmpty();
+        return bounds;
+    }
+
+    void popOutUnavailable() {
+        if (!dismissed) Toast.makeText(activity, R.string.camera_pop_out_unavailable, Toast.LENGTH_SHORT).show();
+    }
+
+    boolean canShareAsleep() { return promoted && canPopOut(); }
 
     boolean suspended() { return canShareAsleep() && preview.suspended; }
 
@@ -214,9 +233,8 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         panel.setKeepScreenOn(false);
         Preview old = preview;
         if (old == null) return;
-        old.active = false;
         preview = null;
-        session.stop();
+        old.stopCapture();
         if (promoted) {
             promoted = false;
             screenOff.disable();
@@ -268,11 +286,6 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         revoke();
         session.close();
         back.remove();
-        if (panel.getParent() instanceof ViewGroup parent) parent.removeView(panel);
-        web.setImportantForAccessibility(accessibility);
-        web.setFocusable(focusable);
-        web.setFocusableInTouchMode(touchFocusable);
-        if (web.isAttachedToWindow()) web.requestFocus();
     }
 
     private void render() {
@@ -293,6 +306,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         if (!title.contentEquals(status.getText())) status.setText(title);
         stage.findViewById(R.id.camera_placeholder).setVisibility(preview == null ? View.VISIBLE : View.GONE);
         lenses.setVisibility(local ? View.VISIBLE : View.GONE);
+        popOut.setVisibility(canPopOut() && activity.supportsPopOut() ? View.VISIBLE : View.GONE);
         front.setEnabled(state == State.PRIVATE);
         rear.setEnabled(state == State.PRIVATE);
         int notice = message;
@@ -317,14 +331,15 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         action.setEnabled(state != State.PERMISSION && state != State.OPENING && !wake);
         action.setAlpha(action.isEnabled() ? 1f : 0.55f);
         mute.setText(muted ? R.string.camera_unmute : R.string.camera_mute);
+        activity.cameraChanged();
     }
 
     private final class Preview extends SurfaceViewRenderer {
         final boolean front;
         // Screen sleep may destroy just the display surface. Keep the existing
-        // sender and skip preview rendering until this same panel regains focus.
-        volatile boolean active, suspended;
-        private boolean started, destroyed, hasSurface;
+        // sender and skip preview rendering until the panel is visible again.
+        volatile boolean active, suspended, hasSurface;
+        private boolean started, destroyed;
 
         Preview(boolean front) {
             super(activity);
@@ -335,13 +350,13 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         }
 
         @Override public void onFrame(VideoFrame frame) {
-            if (active && !suspended) super.onFrame(frame);
+            if (active && hasSurface && !suspended) super.onFrame(frame);
         }
 
         @Override public void surfaceCreated(SurfaceHolder holder) {
             super.surfaceCreated(holder);
             hasSurface = true;
-            if (suspended && preview == this) activity.checkCameraVisibility();
+            if (preview == this) activity.checkCameraVisibility();
             if (started || destroyed || preview != this) return;
             started = true;
             post(() -> {
@@ -352,16 +367,23 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
             });
         }
 
+        // Surface loss can precede onStop. Fence frames immediately, even if
+        // panel removal and service demotion have to wait for the next UI turn.
+        void stopCapture() {
+            if (!active) return;
+            active = false;
+            session.stop();
+        }
+
         @Override public void surfaceDestroyed(SurfaceHolder holder) {
             hasSurface = false;
-            if (preview == this && activity.retainScreenOffCamera()) {
+            if (preview == this && activity.retainCameraSurface()) {
                 super.surfaceDestroyed(holder);
                 return;
             }
             destroyed = true;
             if (preview == this) {
-                active = false;
-                session.stop();
+                stopCapture();
                 // Let SurfaceView finish its own teardown before removing it from the stage.
                 panel.post(() -> { if (preview == this) stop(0); });
             }

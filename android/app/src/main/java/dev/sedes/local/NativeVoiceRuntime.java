@@ -966,7 +966,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         scheduleSessionStart();
     }
     boolean canPromoteCamera(NativeVoiceRuntimeService candidate) {
-        return nativeVisible && service == candidate;
+        return service == candidate && NativeRealtimeCameraActivity.canPromoteCamera(candidate);
     }
     void openRealtimeCamera(JSONObject args,
             BiConsumer<NativeRealtimeCameraSession, NativeRealtimeCameraSession.ScreenOff> show, Reply reply) {
@@ -1126,7 +1126,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         boolean leftThread = foregroundThread != null && !foregroundThread.equals(nextThread);
         boolean cancelledVoice = false;
         if (foregroundVisible && nextVisible && !Objects.equals(foregroundThread, nextThread)) {
-            realtime.closeCameraPanel();
+            realtime.closeCameraPanelOnNavigation();
             boolean ownNavigation = active != null && active.clientNavigationPending && Objects.equals(active.targetId, nextThread);
             if (ownNavigation) active.clientNavigationPending = false;
             else { clientActions.discardListens(); cancelledVoice = cancelPreparingClientVoice(); }

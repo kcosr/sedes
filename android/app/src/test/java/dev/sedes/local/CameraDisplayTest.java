@@ -1,6 +1,6 @@
 package dev.sedes.local;
 
-import static dev.sedes.local.MainActivity.CameraDisplay.*;
+import static dev.sedes.local.NativeRealtimeCameraActivity.CameraDisplay.*;
 import static org.junit.Assert.assertEquals;
 
 import org.junit.Test;

@@ -9,6 +9,7 @@
     android:background="@color/camera_background">
 
     <LinearLayout
+        android:id="@+id/camera_header"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
@@ -39,6 +40,15 @@
                 style="@style/CameraLens"
                 android:text="@string/camera_front" />
         </RadioGroup>
+        <Button
+            android:id="@+id/camera_pop_out"
+            style="@style/CameraButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
+            android:filterTouchesWhenObscured="true"
+            android:textSize="15sp"
+            android:text="@string/camera_pop_out" />
         <Button
             android:id="@+id/camera_close"
             style="@style/CameraButton"
