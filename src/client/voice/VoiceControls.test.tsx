@@ -147,7 +147,7 @@ describe("voice controls card", () => {
         fireEvent.keyUp(send, { key: "Enter" });
         expect(voice.fake.plugin.setContinuousDictation).toHaveBeenLastCalledWith({
           expectedConnectionGeneration: 1, recordingId: "recording", enabled });
-        expect(send).toHaveAttribute("aria-description", enabled ? "Hold to turn off continuous dictation" : "Hold to turn on continuous dictation");
+        expect(send).toHaveAttribute("aria-description", enabled ? "Hold to turn off Hands-free" : "Hold to turn on Hands-free");
       }
       expect(voice.fake.plugin.sendRecording).not.toHaveBeenCalled();
       expect(voice.fake.plugin.setContinuousDictation).toHaveBeenCalledTimes(2);
@@ -230,10 +230,61 @@ describe("voice controls card", () => {
     // Only a confirmed native switch may move the bar. A recording with speech stays on First.
     act(() => voice.fake.emit("stateChanged", { ...initial, stateRevision: 2, active: { ...initial.active!,
       recognitionThreadId: "named", recognitionThreadTitle: "Release review" } }));
-    expect(lines()).toEqual(["Release review", "Listening · Continuous"]);
+    expect(lines()).toEqual(["Release review", "Listening · Hands-free"]);
     expect(buttons()).not.toContain("Target this thread: Release review");
     expect(voice.fake.plugin.retargetActiveRecognition).not.toHaveBeenCalled();
     if (android) expect(card()).toHaveAttribute("data-voice-thread-matches-route");
+  });
+
+  it.each([true, false])("keeps Hands-free on the confirmed thread across mic and playback changes (Android=%s)", async android => {
+    voice.android = android;
+    navigate(threadPath("named"), { replace: true });
+    const target = { recognitionThreadId: "named", recognitionThreadTitle: "Release review", continuous: true as const };
+    const initial = listening(target);
+    voice.fake.plugin.setConnection.mockResolvedValue(initial);
+    renderControls();
+    const bar = await findCard();
+    const marker = bar.querySelector(".voice-card-loop");
+    const status = within(bar).getByRole("status");
+    let stateRevision = initial.stateRevision;
+    const emit = (state: NativeVoiceState) => act(() => voice.fake.emit("stateChanged", { ...state, stateRevision: ++stateRevision }));
+    const check = (label: string, hasMic: boolean) => {
+      expect(marker).toBeVisible();
+      expect(bar).toHaveAttribute("data-hands-free");
+      expect(bar).toHaveAttribute("data-voice-thread-matches-route");
+      expect(bar.querySelector(".voice-card-phase")).toHaveTextContent(label);
+      expect(status).toHaveTextContent("Hands-free");
+      expect(!!bar.querySelector(".voice-card-tile .lucide-mic")).toBe(hasMic);
+    };
+    check("Listening", true);
+    for (const [phase, label] of [["recognizing", "Recognizing"], ["submitting", "Sending"],
+      ["waiting_for_update", "Waiting for update"]] as const) {
+      emit(ready({ phase, active: item(target), actions: voiceActions({ canStop: true, canSkip: phase === "waiting_for_update" }) }));
+      check(label, false);
+    }
+    const reply = { id: "reply", continuous: true as const, threadId: "named", threadTitle: "Release review" };
+    emit(speaking(reply, { phase: "synthesizing" }));
+    check("Preparing speech", false);
+    emit(speaking(reply));
+    check("Speaking", false);
+    expect(status).not.toHaveTextContent("Mic on");
+    if (android) {
+      const interruption = { threadId: "named", threadTitle: "Release review", armed: true, speechDetected: false };
+      emit(speaking({ ...reply, interruption }));
+      check("Speaking", true);
+      expect(status).toHaveTextContent("Speaking · Mic on");
+      emit(speaking({ ...reply, interruption: { ...interruption, threadId: "untitled", threadTitle: "Other" } }));
+      expect(bar).not.toHaveAttribute("data-voice-thread-matches-route");
+      expect(lines()[0]).toBe("Other");
+      expect(marker).toBeVisible();
+    }
+    emit(ready({ phase: "arming", active: item(target), actions: voiceActions({ canStop: true }) }));
+    check("Preparing microphone", false);
+    emit(listening(target));
+    check("Listening", true);
+    emit(ready());
+    expect(lines()[1]).toContain("Ready");
+    expect(marker).not.toBeInTheDocument();
   });
 
   it("can skip the wait for the first update without starting a second interaction", async () => {
@@ -243,10 +294,10 @@ describe("voice controls card", () => {
     voice.fake.plugin.skipCurrentPlayback.mockResolvedValue({ ...listening({ recognitionThreadId: "named", continuous: true }), stateRevision: 2 });
     renderControls();
     const now = await screen.findByRole("button", { name: "Listen now" });
-    expect(lines()).toEqual(["Release review", "Waiting for update… · Continuous"]);
+    expect(lines()).toEqual(["Release review", "Waiting for update… · Hands-free"]);
     expect(screen.getByRole("button", { name: "Stop voice interaction" })).toBeEnabled();
     fireEvent.click(now);
-    await waitFor(() => expect(lines()).toEqual(["Release review", "Listening · Continuous"]));
+    await waitFor(() => expect(lines()).toEqual(["Release review", "Listening · Hands-free"]));
     expect(voice.fake.plugin.skipCurrentPlayback).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, interactionId: "item" });
     expect(voice.fake.plugin.startManualListen).not.toHaveBeenCalled();
   });
@@ -888,7 +939,7 @@ describe("voice controls card", () => {
     renderControls();
     const label = keepListeningByDefault ? "Start recording with Keep listening" : "Start voice recording";
     const start = await screen.findByRole("button", { name: label });
-    expect(start).toHaveAttribute("title", label + " · Hold to start continuous dictation");
+    expect(start).toHaveAttribute("title", label + " · Hold to start Hands-free");
     expect(start).not.toHaveAttribute("aria-pressed");
     expect(start.querySelector(keepListeningByDefault ? ".lucide-infinity" : ".lucide-mic")).not.toBeNull();
     fireEvent.click(start);

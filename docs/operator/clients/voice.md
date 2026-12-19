@@ -532,9 +532,9 @@ redirects an interruption.
   is on. With it on, Sedes uses that thread's selected mode and checks for a
   current Steer target. An unavailable preference or target falls back to
   Queue. An idle thread receives a new message.
-- **Auto-listen** controls ordinary follow-ups. During [continuous
-  dictation](#continuous-dictation), the session remembers where to listen
-  next, even if you interrupt a reply from another thread.
+- **Auto-listen** controls ordinary follow-ups. A [Hands-free](#hands-free)
+  session remembers where to listen next, even if you interrupt a reply
+  from another thread.
 - On Android 12 or later, choose **Settings → Voice → Microphone input**.
   The choice also applies to ordinary dictation. Realtime calls use their
   own communication route.
@@ -548,7 +548,7 @@ redirects an interruption.
 
 Android must confirm the selected devices. With several connected devices
 or an unclear headset identity, choose the microphone explicitly. If **Mic on**
-stays off, use **Record reply** or **Listen now** during continuous dictation.
+stays off, use **Record reply** or, in Hands-free, **Listen now**.
 Sedes waits up to 30 seconds before retrying a failed route. Losing the
 route or microphone access ends monitoring.
 
@@ -577,7 +577,7 @@ Keep that thread visible until the microphone opens. Switching threads or apps,
 minimizing the window, or locking the phone drops the pending request. Returning to the
 thread won't start an old request. A recording already listening keeps its
 destination. If Android receives a blank transcript, a silent Auto-listen
-retry also requires the thread to be visible. Continuous dictation and
+retry also requires the thread to be visible. Hands-free and
 manual replay keep their own behavior.
 Recording cues and destination announcements remain available.
 
@@ -745,7 +745,7 @@ then the viewed thread if distinct, followed by other available threads in
 descending order of last activity. Its checkmark identifies the recording
 destination. When choosing a default in Settings, the saved thread comes first
 as **Current default thread**. Recordings keep their target when you switch threads
-except during [continuous dictation](#continuous-dictation). **Only play
+except during [Hands-free](#hands-free). **Only play
 from default thread** filters automatic playback and listening. This
 preference follows the device, but each connection needs its own default thread.
 Until one is selected, the idle card says **Default thread needed** and
@@ -792,7 +792,7 @@ ended service session clears it.
 
 By default, recognized input queues behind a running turn. **Follow composer's
 selected mode** instead captures the client-wide Queue/Steer preference when
-capture ends. In continuous dictation, if you have moved to another thread,
+capture ends. In Hands-free, if you have moved to another thread,
 the original thread uses Queue. Steer applies to the current target. If that
 target is no longer available or other queued input must deliver first, the
 input queues. Backend support remains explicit: Codex and Pi use a turn target,
@@ -859,20 +859,23 @@ off and the device remembers your choice across connections.
 The panel stays in place in Input and Speak modes. Tap
 **Record** when idle. While listening, use **Keep listening**, **Cancel** or
 **Send**. During playback, use **Stop**, **Record reply** or **Next** when
-available. The compact bar still handles thread selection. When a recording
+available. Hands-free playback offers **Stop** and **Listen now**.
+The compact bar still handles thread selection. When a recording
 needs recovery, **Review saved dictation** opens the Voice quick sheet.
 **Review voice settings** opens that sheet for storage and resume issues.
 Turning the panel off leaves recording and playback alone.
 
-The voice card under the composer appears while voice is connected and set to
-Input or Speak, and whenever the selected connection has saved dictation. Wherever no composer is shown, including read-only threads
-and pages without a thread, it sits on its own with a top margin and divider.
-A state tile and two lines show the card's thread and its state. The first
-line always names the thread: the one being spoken, the recording target, or,
-when idle, the thread a recording would use. An explicit pending selection comes
-first, then the pinned default, retained voice thread, visible thread, or default.
-With neither, the card asks you to choose a thread. The second line shows the
-current state, such as **Ready**, **Speaking**, **Listening** or **Sending**.
+The voice card appears under the composer in Input or Speak while voice is
+connected, and whenever the selected connection has saved dictation. On pages
+without a composer it sits on its own with a top margin and divider.
+
+The first line names the recording destination. During playback it shows
+the spoken thread or the destination you chose for an interruption. When
+idle, it shows the target for the next recording. An explicit choice comes
+first, followed by the pinned default, retained voice thread, visible thread
+or saved default. Without a target, the card asks you to choose a thread.
+The second line shows **Ready**, **Speaking**, **Listening** or another
+current state.
 
 **Listening** means the microphone is open. A dot in the microphone's upper
 right corner appears when the device first detects speech and stays through
@@ -903,21 +906,24 @@ it does not navigate or start recording. A finishing recording keeps its destina
 On mobile, the picker does not focus its search field automatically.
 The compact bar keeps its title and status beside 40 px action buttons on all
 screen widths. Ordinary playback shows **Next**, **Stop**, **Record**, hiding Next
-when the queue is empty and Auto-listen is off. During playback in continuous
-dictation, the controls stay on **Stop** and **Listen now**. Recording shows
+when the queue is empty and Auto-listen is off. During Hands-free playback,
+the controls stay on **Stop** and **Listen now**. Recording shows
 **Keep listening**, **Cancel**, **Send**, with **Target this thread** immediately
 left of Keep listening when available. Idle shows **Target this thread** beside
 the infinity or microphone Start button when its destination differs from the
 viewed thread. It uses the same target icon and hides
 unavailable target and Stop actions so the text can use their space.
 Record/Send stays at the right edge, and microphone preparation shows progress
-there. During **Speaking**, the Android voice bar uses the thread of the item
-currently playing. During **Listening**, it uses the confirmed recording
-destination. When that chat is visible and the sidebar is closed, the outline,
-status icon and label are purple while recording in continuous mode. They
-are blue for other recordings and all playback. They are red elsewhere, including playback
-without a thread. New arrivals in the queue affect the color only when they
-start playing.
+there.
+
+In **Hands-free**, the outline, status icon and phase stay purple while
+the chat named in the bar is visible. They turn red when that chat is
+elsewhere, the thread drawer or another panel covers it, or a notice has
+no thread. The purple repeat icon stays visible throughout the session.
+Outside Hands-free, Android uses blue for recording or playback in the
+visible chat and red elsewhere. Electron uses red for recording and blue
+for playback in every view. A queued reply affects the color only when
+it starts playing.
 
 While **Listening** on a different thread, the target icon offers **Target this
 thread** when the viewed thread can accept a recording. It moves the entire
@@ -930,40 +936,52 @@ automatic recording explicit and clears deferred server-issued voice actions.
 Queued replies keep their original destinations; a later reply's Auto-listen
 can start recording on its own thread again.
 
-### Continuous dictation
+### Hands-free
 
-On Android and Electron, hold **Record** for about half a second to start
-continuous dictation. While recording, hold **Send** to turn continuous
-dictation on or off, even before you speak. The recording stays open and keeps
-any speech already captured. If silence ends the recording during the hold,
+**Hands-free** is a temporary session for sending several messages in a row.
+After each successful send, Sedes listens again. The purple repeat icon stays
+on while Sedes is sending or speaking. Wait for **Listening** to speak. On
+Android, **Speaking · Mic on** means you can also talk over the reply.
+
+On Android or Electron, choose **Input** or **Speak**. Hold **Record** for
+about half a second, or open the **Voice** sheet and tap **Start hands-free**.
+The sheet shows the destination or asks you to choose a thread. It explains
+when listening resumes with your current settings. The start button appears
+when recording is available and no saved dictation needs attention.
+
+While recording, use the **Hands-free** switch in the sheet or hold **Send**
+to turn the session on or off without sending. The recording stays open and
+keeps any speech already captured. If silence ends capture during the hold,
 the message sends as usual and the hold can still change whether the mic
 reopens while that send is in progress. With a keyboard, hold Space or Enter
 on the focused button.
 
-| While continuous dictation is on | Result |
+| While Hands-free is on | Result |
 | --- | --- |
 | Tap **Send** or pause until silence ends the recording | Send one message and listen again. |
 | Switch threads before speaking | The bar shows the new thread, **Target this thread** disappears and the wait for speech starts over. |
 | Switch threads after speech begins, including while sending | Finish the message on its original thread and listen next on the selected thread. |
 | Tap **Target this thread** or use the picker while listening | Move the entire unsent message to the chosen thread, including speech already recorded. |
-| Hold **Send** | Turn off continuous dictation and keep recording. Tap **Send** or pause to finish the message. |
+| Hold **Send** | Turn off Hands-free and keep recording. Tap **Send** to finish the message. |
 | Tap **Cancel** | Discard the current unsent recording and end the session. |
 | Say “stop listening” and pause | End without sending when stop commands and silence detection are enabled. |
 
-Wait for **Listening** before speaking again. Each message finishes recognition
-and needs a successful Sedes send before the mic can reopen. The repeat icon
-marks a continuous session. A failed or uncertain send, a draft kept for review,
-a speech-wait timeout or switching voice off ends the session. An empty
+**Keep listening** (∞) lets you pause within one message. **Auto-listen**
+opens the mic for a follow-up after eligible notifications. Hands-free leaves
+both preferences and **Interrupt by voice** unchanged.
+
+A failed or uncertain send, a draft kept for review, a speech-wait
+timeout or switching voice off ends the session. An empty
 transcript never sends a message. Android's ordinary single retry for detected
 speech with a blank transcript still applies.
 
-**Pin default thread** chooses the initial destination. Once you start
-continuous dictation, opening another thread changes where your next message
-goes. The thread shown in the voice bar is the destination of the current
+**Pin default thread** sets the initial destination unless you choose one.
+Once you start Hands-free, opening another thread changes where your next
+message goes. The thread shown in the voice bar is the destination of the current
 recording. Locking the screen keeps that destination. Ordinary recordings and
 notification-triggered Auto-listen keep their original targets.
 
-When you open a thread that is still loading, continuous dictation waits up to
+When you open a thread that is still loading, Hands-free waits up to
 ten seconds for it. If the bar already says **Listening**, you can speak while
 it loads. The wait for speech starts over once the thread is ready if you
 haven't spoken yet. Sedes holds delivery until it confirms the destination.
@@ -981,15 +999,15 @@ even with **Auto-listen** off. Your saved settings stay the same.
   recording. Once the dot appears, replies wait through pauses. Recordings
   you start yourself and recordings you put on **Keep listening** stay open
   even if a reply arrives before you speak.
-- Audible items play in queue order across threads. When you see **Mic on**,
-  you can interrupt the thread you hear. For example, if you sent to A
-  and interrupt B, your interruption goes to B. Listening then returns to A,
-  or to the thread you opened in the meantime. Wait for **Listening** before
-  speaking when **Mic on** is absent.
+- Replies play in queue order across threads. When you see **Mic on**,
+  your interruption goes to the thread shown in the bar. If you sent to A
+  and the bar now shows B, talking over the reply sends to B. Listening then
+  returns to A or the thread you opened in the meantime. **Listen now**
+  skips B and goes straight to that next recording destination.
 - Listening resumes without another start tone after the queued replies
   or while an early reply waits for more text.
-  **Listen now** skips the current reply and gives you the mic ahead of the
-  rest. **Stop** ends the session and leaves the remaining replies queued.
+  **Listen now** takes priority over queued replies. **Stop** ends the
+  session and leaves the remaining replies queued.
 
 Otherwise the mic reopens as soon as the send succeeds. To hear an initial
 reply first, choose **Speak** and **Read aloud → Messages**, set **Turn progress**
@@ -1000,7 +1018,7 @@ When a message starts a new turn, the bar shows **Waiting for update**.
 The mic reopens after the first spoken progress update finishes, or after
 the final response if it comes first. If playback hasn't started after eight
 seconds, listening resumes. **Listen now** skips the wait or the current
-update. **Stop** ends continuous dictation and leaves other replies queued.
+update. **Stop** ends Hands-free and leaves other replies queued.
 Switching threads before playback starts listening on the new thread. An
 unheard update stays in the queue if you switch threads or the wait expires.
 If the update is already playing, let it finish or tap **Listen now** to
@@ -1013,8 +1031,8 @@ checks. **Auto-listen** still
 controls eligible replies after playback. The usual Queue and Steer rules apply.
 
 On Android the active voice service can keep going with the screen locked.
-Use the notification to send or cancel. The session is temporary and cannot
-restart from saved dictation. Toggle **Recognition cues** in the **Voice**
+Use the notification to send or cancel. Saved dictation cannot restart
+Hands-free. Toggle **Recognition cues** in the **Voice**
 sheet to silence recording and recognition tones.
 
 ### Keep listening and Send
@@ -1040,7 +1058,7 @@ foreground composer handoff as automatic completion, or native submission when
 that composer is not eligible. Blank speech, recognized automatic stop commands,
 and cancelled recordings leave the composer untouched.
 The chevron picker and **Target this thread** can move the entire recording
-until finishing. During continuous dictation, navigation alone can move the
+until finishing. During Hands-free, navigation alone can move the
 current recording only before speech starts.
 
 **Long dictation timeout** defaults to 60 minutes and accepts 1–1,440 whole minutes.
@@ -1057,8 +1075,8 @@ thread**, **Only play from default thread**, **Default thread**, and
 **All voice settings**, which opens
 **Settings → Voice**. The default thread picker in either place edits the same
 choice as **Settings → General** and the thread sidebar menu.
-Its status line reports readiness or the latest error, and it offers **Resume
-voice** when a session needs it.
+The sheet shows the current Hands-free phase, readiness or the latest error.
+It offers **Resume voice** when a session needs it.
 
 - **Record** ends current speech and starts a new reply to the spoken thread
   or the destination you selected with **Target this thread** during playback,
@@ -1071,7 +1089,7 @@ voice** when a session needs it.
   unsent recording if the microphone starts before the tap arrives. While idle,
   the target icon releases the retained voice destination; headset and
   notification Next do the same.
-- **Stop** during continuous dictation ends the session and leaves the other
+- **Stop** during Hands-free ends the session and leaves the other
   replies queued. **Stop** during ordinary playback cancels the current interaction and its automatic
   listen, clears queued speech including manual replays, and cancels pending
   agent-requested voice actions. It also releases the retained voice destination,
@@ -1095,32 +1113,40 @@ voice** when a session needs it.
 - With **Recognize stop command**, only the complete utterances “stop” and
   “stop listening” are consumed locally. “Stop the server” is ordinary input.
 
-Tapping the service notification opens the thread of the current interaction.
-While idle, it uses the same destination as Start: explicit choice, pinned
-default, retained destination, visible thread, or saved default.
-Its actions are **Stop** during an interaction,
-**Start** when recording can begin and that target is available, a mode button labelled **Input** or **Speak**
-that switches to the other mode, and **Rearm on** or **Rearm off**, which
-toggles Auto-listen. While speech plays, the expanded notification shows Record,
-Next, Stop, the mode button, and Rearm. During ordinary recording, the expanded
-notification shows Send, Cancel, the mode button, and Rearm. With an idle retained
-destination, it shows Start, Next, the mode button, and Rearm. During Keep listening, it offers **Cancel** and
-**Send**. During Keep listening, headset Play/Pause finishes recognition and
+Tap the Android service notification to open the current voice thread.
+While idle, it uses the same destination as **Start**, in order of priority
+from explicit choice to pinned default, retained destination, visible thread
+or saved default. **Start** is available when recording can begin there.
+The **Input** or **Speak** button switches modes.
+
+During Hands-free, the notification adds **Hands-free** after the phase
+and hides **Rearm**. **Speaking · Mic on · Hands-free** means you can
+interrupt the reply. Use **Send** or **Cancel** while recording and
+**Listen now** or **Stop** while waiting or hearing a reply.
+
+Outside Hands-free, **Rearm on** or **Rearm off** toggles Auto-listen.
+During playback, the expanded notification shows Record, Next, Stop, the
+mode button and Rearm. During ordinary recording, it shows Send, Cancel,
+the mode button and Rearm. With an idle retained destination, it shows
+Start, Next, the mode button and Rearm. During Keep listening, it offers
+**Cancel** and **Send**.
+
+During Keep listening, headset Play/Pause finishes recognition and
 sends any transcribed speech. Once any Send is finishing or sending, Play/Pause
 leaves it in progress, including ordinary recordings sent from the on-screen arrow.
 During microphone preparation, Play/Pause cancels the start. During ordinary
 recording, Play/Pause cancels and discards
 the unsent recording. Headset Stop always cancels and discards unsent recording,
 including Keep listening. After cancellation or an empty transcript, queued
-speech continues; with no queued work, voice returns to idle. During speech,
-headset Play/Pause
-starts a reply to the spoken thread when Auto-listen is on and recording is
-available; otherwise it skips the speech and follow-up. Dedicated headset Next
-skips both during speech, releases an idle retained destination, and leaves an
-active recording unchanged.
+speech continues. With no queued work, voice returns to idle. During ordinary
+playback, headset Play/Pause starts a reply when Auto-listen is on and
+recording is available. Otherwise it skips the speech and follow-up.
+Dedicated headset Next skips both. During Hands-free playback, Play/Pause
+and Next both act as **Listen now**. Next also releases an idle retained
+destination and leaves an active recording unchanged.
 Neither the normal headset Play/Pause tap nor dedicated Next clears queued
-playback. The explicit Stop button in the app or playback notification clears
-the queue and releases the retained voice destination. Dedicated headset Stop
+playback. During ordinary playback, **Stop** in the app or notification
+clears the queue and releases the retained voice destination. Dedicated headset Stop
 keeps its existing cancellation behavior and preserves retention.
 Headset controls apply only during an active voice session. Android controls
 lock-screen visibility and any promoted presentation; these are not guaranteed.

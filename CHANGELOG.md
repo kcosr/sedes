@@ -147,9 +147,9 @@ User-facing changes are collected here before release. See the
   at work in Card and Compact views. See [thread groups](docs/user/organize-work.md#stack-related-rows).
   ([#252](https://github.com/kcosr/sedes/pull/252))
 
-- Android Speak can now listen for interruptions during spoken replies. Turn on
-  **Interrupt by voice** to reply hands-free to the thread you hear while
-  keeping other replies queued. In continuous dictation, queued replies play
+- In Android Speak mode, turn on **Interrupt by voice** to talk over a
+  reply when the bar says **Mic on**. Your message goes to the thread you
+  hear. In Hands-free, queued replies can play
   between messages until you start speaking. Listening resumes after playback.
   A dot shows when the mic detects possible speech. **Target this thread**
   redirects your reply to the open chat without stopping playback.
@@ -162,9 +162,11 @@ User-facing changes are collected here before release. See the
   Bluetooth media audio with headphones.
   ([#250](https://github.com/kcosr/sedes/pull/250))
 
-- Hold **Record** to start [continuous dictation](docs/operator/clients/voice.md#continuous-dictation)
-  on Android and Electron. Hold **Send** to turn it on or off without sending.
-  On Android, purple marks continuous recording in the visible chat.
+- Start [Hands-free](docs/operator/clients/voice.md#hands-free) from the Voice
+  sheet or hold **Record** on Android and Electron. During recording, toggle
+  it in the sheet or hold **Send** without sending. The purple loop stays
+  visible through recording, sending and replies. Red warns when the voice
+  target is outside the visible chat.
   The microphone follows thread switches between messages
   and waits up to ten seconds for a newly opened thread to become ready.
   Choose whether to hear the first spoken update before listening again, and toggle

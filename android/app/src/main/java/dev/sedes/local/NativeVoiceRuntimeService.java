@@ -257,6 +257,14 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
                 Objects.equals(nullable(foreground, "threadId"), nullable(retained, "threadId"))) &&
             actions != null && actions.optBoolean("canReleaseRetainedTarget");
     }
+    private static boolean handsFree(JSONObject active) {
+        return active != null && active.optBoolean("continuous");
+    }
+    static String voiceLabel(String phase, JSONObject active) {
+        JSONObject interruption = active == null ? null : active.optJSONObject("interruption");
+        boolean armed = interruption != null && interruption.optBoolean("armed");
+        return label(phase) + (armed ? " · Mic on" : "") + (handsFree(active) ? " · Hands-free" : "");
+    }
     private Notification build(JSONObject state) {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL);
         JSONObject settings = state.optJSONObject("settings"), actions = state.optJSONObject("actions"), target = notificationTarget(state);
@@ -266,8 +274,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
             .putExtra("voiceThreadId", threadId).putExtra("voiceProfileId", nullable(state, "profileId"))
             .putExtra("voiceServerOrigin", nullable(state, "serverOrigin")).putExtra("voiceIdentity", nullable(state, "identity"));
         JSONObject active = state.optJSONObject("active");
-        JSONObject interruption = active == null ? null : active.optJSONObject("interruption");
-        String status = label(phase) + (interruption != null && interruption.optBoolean("armed") ? " · Mic on" : "") + (active != null && active.optBoolean("continuous") ? " · Continuous" : "");
+        String status = voiceLabel(phase, active);
         builder.setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle(title).setContentText(status)
             .setContentIntent(PendingIntent.getActivity(this, NOTIFICATION, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setCategory(NotificationCompat.CATEGORY_SERVICE);
@@ -293,6 +300,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
             return builder.build();
         }
         String mode = settings != null && settings.optString("audioMode").equals("input") ? "Input" : "Speak";
+        boolean handsFree = handsFree(active);
         String rearm = settings != null && settings.optBoolean("autoListen") ? "Rearm on" : "Rearm off";
         JSONObject recording = active == null ? null : active.optJSONObject("recording");
         boolean held = recording != null && recording.optBoolean("keepListening");
@@ -305,8 +313,9 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
             controls.setTextViewText(R.id.voice_notification_title, title);
             controls.setTextViewText(R.id.voice_notification_status, status);
             controls.setTextViewText(R.id.voice_notification_mode, mode);
-            controls.setTextViewText(R.id.voice_notification_rearm, rearm);
-            boolean update = active != null && active.optBoolean("continuous") && actions.optBoolean("canSkip");
+            controls.setViewVisibility(R.id.voice_notification_rearm, handsFree ? View.GONE : View.VISIBLE);
+            if (!handsFree) controls.setTextViewText(R.id.voice_notification_rearm, rearm);
+            boolean update = handsFree && actions.optBoolean("canSkip");
             controls.setViewVisibility(R.id.voice_notification_record, update ? View.GONE : View.VISIBLE);
             controls.setTextViewText(R.id.voice_notification_record, retainedIdle ? "Start" : ordinarySend ? "Send" : "Record");
             controls.setBoolean(R.id.voice_notification_record, "setEnabled", retainedIdle
@@ -319,7 +328,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
             if (update) controls.setTextViewText(R.id.voice_notification_next, "Listen now");
             controls.setOnClickPendingIntent(R.id.voice_notification_next, pending(retainedIdle ? "release" : "skip", state));
             controls.setOnClickPendingIntent(R.id.voice_notification_mode, pending("mode", state));
-            controls.setOnClickPendingIntent(R.id.voice_notification_rearm, pending("rearm", state));
+            controls.setOnClickPendingIntent(R.id.voice_notification_rearm, handsFree ? null : pending("rearm", state));
             builder.setCustomBigContentView(controls).setStyle(new NotificationCompat.DecoratedCustomViewStyle());
         } else {
             if (Build.VERSION.SDK_INT >= 36) builder.setRequestPromotedOngoing(true);
@@ -330,7 +339,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
             if (actions != null && actions.optBoolean("canStart") && threadId != null) builder.addAction(action("Start", "start", android.R.drawable.ic_btn_speak_now, state));
             if (settings != null && !held) {
                 builder.addAction(action(mode, "mode", android.R.drawable.ic_menu_manage, state));
-                builder.addAction(action(rearm, "rearm", android.R.drawable.ic_menu_rotate, state));
+                if (!handsFree) builder.addAction(action(rearm, "rearm", android.R.drawable.ic_menu_rotate, state));
             }
         }
         return builder.build();

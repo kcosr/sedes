@@ -743,6 +743,20 @@ app does not wait for voice.
   Locking always closes a private preview or a share that is still starting.
   Video charges continue while sharing with the screen off.
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. In **Input**, Auto-listen can open the mic after a turn finishes only if you keep that thread on screen until listening starts.
+- [Hands-free](../operator/clients/voice.md#hands-free) listens again after
+  each successful send. In **Input** or **Speak**, hold **Record** or open
+  the Voice sheet, check the destination and tap **Start hands-free**.
+  Choose a thread if prompted. While recording, hold **Send** or use the
+  **Hands-free** switch in the sheet to turn it on or off without sending.
+- The purple repeat icon marks the session, even during playback. The bar
+  is purple when the target chat is visible and red elsewhere. Wait for
+  **Listening** to speak. On Android, **Mic on** means you can interrupt.
+  Your words go to the thread shown in the bar. **Listen now** skips playback
+  and starts the next recording. **Stop** ends the session.
+- **Keep listening** (∞) lets you pause within one message. **Auto-listen**
+  reopens the mic after eligible notifications. **Interrupt by voice** lets
+  you talk over replies on Android in **Speak**. Hands-free leaves these
+  settings unchanged.
 - With this device in **Input** or **Speak** mode, open **Voice playback** in the thread’s header or sidebar menu. On mobile, the controls open in the same bottom sheet. Choose **Override for thread**, then set **Read aloud** and **Announce events**. For example, choose **Full replies** on your summarizer and leave announcements off. With your device in Speak mode, its regular answers play even with **Turn completed → Voice** off. Its notification-started replies still follow **Allow voice for the recipient’s reply**. Summaries it publishes use the source thread’s playback settings.
 - **Use default** restores that thread to each device’s preferences.
   **Reset thread overrides…** in **Settings → Voice** does this for all your

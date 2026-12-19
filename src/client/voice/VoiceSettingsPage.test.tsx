@@ -61,14 +61,18 @@ describe("voice settings page", () => {
       stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, interruptByVoice: false } }));
     const toggle = screen.getByRole("switch", { name: "Interrupt by voice" });
     expect(toggle).toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(/talk over replies only when you see “Mic on”/);
+    const wait = screen.getByRole("switch", { name: "Wait for first update" });
+    expect(wait).toHaveAccessibleDescription("Interrupt by voice takes priority. In Hands-free, replies can play between messages.");
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(wait).toHaveAccessibleDescription(/In Hands-free, wait up to 8 seconds/);
     expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
       expectedRevision: 0, patch: { interruptByVoice: false } });
     store.dispose();
   });
 
-  it("saves the continuous dictation wait independently of recording defaults", async () => {
+  it("saves the Hands-free wait independently of recording defaults", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak" }) });
     const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
       stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, waitForFirstUpdate: true } }));
@@ -763,7 +767,7 @@ describe("voice settings page", () => {
     const preference = screen.getByRole("switch", { name: "Keep listening by default" });
     expect(preference).not.toBeChecked();
     expect(preference).toBeEnabled();
-    expect(preference).toHaveAccessibleDescription("Use Keep listening for new manual and auto-listen recordings. The ∞ control changes only the current recording.");
+    expect(preference).toHaveAccessibleDescription("Record through pauses as one message. Applies to new manual and automatic recordings. Use ∞ to change just the current recording.");
     fireEvent.click(preference);
     await waitFor(() => expect(preference).toBeChecked());
     await waitFor(() => expect(preference).toBeEnabled());
@@ -1109,7 +1113,8 @@ describe("desktop voice settings", () => {
     expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("server");
     expect(screen.getByRole("option", { name: "OpenAI" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Speech API endpoint" })).toHaveValue("https://speech.test/v1");
-    expect(screen.getByRole("switch", { name: "Auto-listen" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Auto-listen" })).toHaveAccessibleDescription(
+      "Open the mic for one follow-up after an eligible notification. Hands-free reopens it after each successful send, even with Auto-listen off.");
     expect(screen.getByRole("switch", { name: "Keep listening by default" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Recognition cues" })).toBeInTheDocument();
     expect(screen.getByRole("spinbutton", { name: "Long dictation timeout (minutes)" })).toHaveAccessibleDescription(

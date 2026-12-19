@@ -410,8 +410,8 @@ test("large Android controls stay docked through idle, queued playback and recor
   const listening = await page.evaluate(() => window.__voiceFixture.state);
   const send = bar.getByRole("button", { name: "Send voice recording" });
   await hold(send, 1);
-  await expect(bar.getByRole("status")).toContainText("Continuous");
-  await expect(send).toHaveAttribute("aria-description", "Hold to turn off continuous dictation");
+  await expect(bar.getByRole("status")).toContainText("Hands-free");
+  await expect(send).toHaveAttribute("aria-description", "Hold to turn off Hands-free");
   expect(await page.evaluate(() => window.__voiceFixture.state.phase)).toBe("listening");
   await send.tap();
   await expect.poll(() => page.evaluate(() => window.__voiceFixture.state.phase)).toBe("recognizing");
@@ -438,7 +438,7 @@ test("large Android controls stay docked through idle, queued playback and recor
   await toggle.tap();
   await publishVoiceState(page, { phase: "listening", actions: listening.actions, active: { ...listening.active!,
     continuous: true, recording: { id: "next-recording", keepListening: false, reconnecting: false } } });
-  await expect(bar.getByRole("status")).toContainText("Continuous");
+  await expect(bar.getByRole("status")).toContainText("Hands-free");
   await expect(bar.getByRole("status")).toContainText("12 queued");
   await expect(bar.locator(".voice-card-queued")).toBeVisible();
   const sizes = await bar.locator(".voice-card-sub").evaluate(el => ({ content: el.scrollWidth, available: el.clientWidth }));
@@ -446,7 +446,7 @@ test("large Android controls stay docked through idle, queued playback and recor
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-continuous-narrow.png");
   await hold(send, 3);
-  await expect(send).toHaveAttribute("aria-description", "Hold to turn on continuous dictation");
+  await expect(send).toHaveAttribute("aria-description", "Hold to turn on Hands-free");
   expect(await page.evaluate(() => window.__voiceFixture.state.phase)).toBe("listening");
   // Silence can end capture while a finger is down. Only that existing press may finish.
   await hold(send, 4, true);

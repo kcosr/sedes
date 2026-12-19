@@ -917,7 +917,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       if (enabled && active.finishing !== "automatic" && active.pendingFinish !== false) return this.#snapshot();
     } else {
       if (!active.recording || this.#state.phase !== "listening" || active.retargeting)
-        throw new Error("This recording cannot change continuous dictation now.");
+        throw new Error("You can’t change Hands-free for this recording right now.");
       if (enabled === !!active.continuous) return this.#snapshot();
       active.recording.policy.restartSpeechWait();
     }

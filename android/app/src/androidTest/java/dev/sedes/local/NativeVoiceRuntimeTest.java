@@ -2356,19 +2356,23 @@ public class NativeVoiceRuntimeTest {
                 "settings", settings, "active", active, "actions", NativeVoiceJson.object("canStop", true, "canSkip", false));
             String[][] phases = { { "validating", "Cancel" }, { "announcing", "Cancel" }, { "arming", "Cancel" },
                 { "listening", "Cancel" }, { "recognizing", "Cancel" }, { "submitting", "Stop" }, { "recovering", "Stop" }, { "cancelling", "Stop" } };
-            for (String[] phase : phases) {
+            for (boolean handsFree : new boolean[] { true, false }) for (String[] phase : phases) {
+                NativeVoiceJson.put(active, "continuous", handsFree);
                 NativeVoiceJson.put(state, "phase", phase[0]);
                 android.app.Notification notification = (android.app.Notification) build.invoke(service, state);
                 try {
-                    assertNotNull(phase[0], notification.actions); assertEquals(phase[0], 3, notification.actions.length);
+                    assertNotNull(phase[0], notification.actions); assertEquals(phase[0], handsFree ? 2 : 3, notification.actions.length);
                     assertEquals(phase[0], phase[1], notification.actions[0].title.toString());
                     assertNotNull(notification.actions[0].actionIntent);
-                    assertEquals("Speak", notification.actions[1].title.toString()); assertEquals("Rearm on", notification.actions[2].title.toString());
+                    assertEquals("Speak", notification.actions[1].title.toString());
+                    if (!handsFree) assertEquals("Rearm on", notification.actions[2].title.toString());
+                    assertEquals(handsFree, notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().contains("Hands-free"));
                 } finally {
                     notification.contentIntent.cancel();
                     for (android.app.Notification.Action action : notification.actions) action.actionIntent.cancel();
                 }
             }
+            active.remove("continuous");
             for (boolean held : new boolean[] { false, true }) {
                 NativeVoiceJson.put(state, "phase", "listening");
                 NativeVoiceJson.put(active, "recording", NativeVoiceJson.object("id", UUID.randomUUID().toString(), "keepListening", held));
@@ -2406,20 +2410,30 @@ public class NativeVoiceRuntimeTest {
             NativeVoiceJson.put(state.getJSONObject("actions"), "canSend", false);
             NativeVoiceJson.put(state.getJSONObject("actions"), "canSkip", true);
             NativeVoiceJson.put(state.getJSONObject("actions"), "canRecordDuringPlayback", true);
-            for (String phase : new String[] { "synthesizing", "speaking" }) {
+            for (boolean handsFree : new boolean[] { true, false }) for (String phase : new String[] { "synthesizing", "speaking" }) {
+                NativeVoiceJson.put(active, "continuous", handsFree);
+                NativeVoiceJson.put(active, "interruption", NativeVoiceJson.object("armed", phase.equals("speaking")));
                 NativeVoiceJson.put(state, "phase", phase);
                 android.app.Notification notification = (android.app.Notification) build.invoke(service, state);
                 try {
                     assertNotNull(phase, notification.bigContentView);
                     InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                         android.view.View controls = notification.bigContentView.apply(context, null);
+                        android.widget.TextView status = controls.findViewById(R.id.voice_notification_status);
+                        String expected = phase.equals("speaking") ? "Speaking · Mic on" : "Preparing speech";
+                        assertEquals(expected + (handsFree ? " · Hands-free" : ""), status.getText().toString());
+                        assertEquals(handsFree ? android.view.View.GONE : android.view.View.VISIBLE,
+                            controls.findViewById(R.id.voice_notification_rearm).getVisibility());
+                        android.widget.TextView next = controls.findViewById(R.id.voice_notification_next);
+                        assertTrue(next.hasOnClickListeners());
+                        if (handsFree) assertEquals("Listen now", next.getText().toString());
                         android.widget.TextView stop = controls.findViewById(R.id.voice_notification_stop);
                         assertEquals(android.view.View.VISIBLE, stop.getVisibility()); assertEquals("Stop", stop.getText().toString());
                     });
                 } finally {
                     notification.contentIntent.cancel();
                     Method pending = NativeVoiceRuntimeService.class.getDeclaredMethod("pending", String.class, JSONObject.class); pending.setAccessible(true);
-                    for (String action : new String[] { "record", "stop_playback", "skip", "mode", "rearm" })
+                    for (String action : new String[] { "record", handsFree ? "stop" : "stop_playback", "skip", "mode", "rearm" })
                         ((android.app.PendingIntent) pending.invoke(service, action, state)).cancel();
                 }
             }
