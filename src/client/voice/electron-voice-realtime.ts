@@ -5,6 +5,7 @@ import {
 } from "../../shared/protocol/realtime-voice.js";
 import type { ElectronVoiceConnectionLike } from "./electron-voice-connection.js";
 import { emptyRealtimeVoiceState, type NativeRealtimeVoiceState, type NativeRealtimeVoiceTarget } from "./native-voice-plugin.js";
+import { elapsedCallTime, type RealtimeClock } from "./realtime-voice-cost.js";
 
 const callsPath = "/api/realtime-voice/calls";
 const statusInterval = 4_000;
@@ -45,6 +46,7 @@ interface LiveCall {
   expiry?: ReturnType<typeof setTimeout>;
   renewal?: ReturnType<typeof setTimeout>;
   deadline?: number;
+  clock?: RealtimeClock;
   endRequest?: () => Promise<RealtimeVoiceEndResponse>;
   answerApplied: boolean;
   renewing: boolean;
@@ -119,7 +121,12 @@ export class ElectronRealtimeVoice {
     this.#now = options.now ?? (() => performance.now());
   }
 
-  get state(): NativeRealtimeVoiceState { return this.#state; }
+  get state(): NativeRealtimeVoiceState {
+    const clock = this.#call?.clock;
+    return this.#state.phase === "active" && clock
+      ? { ...this.#state, timing: elapsedCallTime(clock, this.#state.standby, this.#now()) }
+      : this.#state;
+  }
 
   /** Runtime owns connection selection. Losing a registration never restarts a call. */
   bind(connection: Connection | undefined): void {
@@ -305,10 +312,12 @@ export class ElectronRealtimeVoice {
       call.expiry = setTimeout(() => this.#stop(call, "The Sedes Realtime lease ended."), deadline - now);
       if (mediaConnected && call.peer?.connectionState === "connected" && this.#state.phase === "connecting") {
         clearTimeout(call.setup);
+        call.clock = { activeMilliseconds: 0, standbyMilliseconds: 0, sampledAt: Math.floor(now) };
         this.#change({ phase: "active", standby });
         this.#applyMute(call);
         this.#playOutput(call);
-      } else if (this.#state.phase === "active" && this.#state.standby !== standby) {
+      } else if (call.clock && this.#state.standby !== standby) {
+        call.clock = { ...elapsedCallTime(call.clock, this.#state.standby, now), sampledAt: Math.floor(now) };
         this.#change({ standby });
       }
       const connectedSinceRequest = !mediaConnected && call.peer?.connectionState === "connected";

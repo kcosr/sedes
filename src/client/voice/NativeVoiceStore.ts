@@ -4,11 +4,13 @@ import type { DirectInputReceipt } from "../../shared/protocol/thread-input.js";
 import { initialThreadDeliveryPreference } from "../../shared/protocol/conversation.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import { beginResumeWork } from "../app/android-resume-timing.js";
+import type { RealtimeClock } from "./realtime-voice-cost.js";
 import { nativeRecordingTextSchema, nativeVoiceComposerHandoffSchema, nativeVoiceInputSubmittedSchema, nativeVoiceStateSchema, type NativeDictationEnvironment, type NativeRecordingRecoveryCommandContext, type NativeReplySpeech, type NativeVoiceCommandContext, type NativeVoiceComposerHandoff, type NativeVoiceInputSubmitted, type NativeVoiceInteractionCommandContext, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
 
 type NativeVoiceError = NativeVoiceState["errors"][number];
 export interface VoiceClientState {
   readonly native?: NativeVoiceState;
+  readonly realtimeClock?: RealtimeClock;
   readonly loading: boolean;
   readonly pending: boolean;
   /** The latest action, connection, or runtime failure. It stays until the next user action, a reconnect, or progress. */
@@ -656,7 +658,15 @@ export class NativeVoiceStore {
     const dismissedErrors = dismissed && dismissed.connectionGeneration !== state.connectionGeneration
       ? { connectionGeneration: state.connectionGeneration, errors: dismissed.errors.filter(error => error.code === UNCERTAIN_INPUT_CODE) }
       : dismissed;
-    this.#set({ ...this.#state, native: state, error: progressed ? undefined : this.#state.error, dismissedErrors,
+    // A command reply can repeat a published snapshot. Don't restart the running phase on a duplicate.
+    const { timing, generation, standby } = state.realtime;
+    const clock = this.#state.realtimeClock;
+    const samePhase = previous?.connectionGeneration === state.connectionGeneration &&
+      previous.realtime.generation === generation && previous.realtime.standby === standby;
+    const realtimeClock = !timing ? undefined : samePhase && clock &&
+      timing.activeMilliseconds <= clock.activeMilliseconds && timing.standbyMilliseconds <= clock.standbyMilliseconds
+      ? clock : { ...timing, sampledAt: Math.floor(performance.now()) };
+    this.#set({ ...this.#state, native: state, realtimeClock, error: progressed ? undefined : this.#state.error, dismissedErrors,
       uncertainInputWarning: newUncertain?.message ?? this.#state.uncertainInputWarning });
   }
   #error(error: unknown): void {

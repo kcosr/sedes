@@ -371,6 +371,12 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         trace(event, item.notification == null ? null : item.id, item.event, item.chunk, reason);
     }
     JSONObject snapshot() { return NativeVoiceJson.copy(state); }
+    // A foreground refresh or a new WebView can arrive long after the last published call change.
+    private JSONObject currentSnapshot() {
+        JSONObject result = snapshot();
+        if (realtime.active()) NativeVoiceJson.put(result.optJSONObject("realtime"), "timing", realtime.timing());
+        return result;
+    }
     void observe(Observer observer) { observers.add(observer); audio.monitorDevices(true); handler.post(this::deliverPendingOpen); }
     void unobserve(Observer observer) { observers.remove(observer); if (observers.isEmpty()) audio.monitorDevices(false); }
     @Override public void inputDevicesChanged() { handler.post(() -> emit("inputDevicesChanged", NativeVoiceJson.object("devices", audio.devices()))); }
@@ -466,7 +472,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                     case "resumeInput": NativeVoiceJson.keys(args, "mutationId"); resumeInput(NativeVoiceJson.string(args, "mutationId", 160)); break;
                     case "discardInput": NativeVoiceJson.keys(args, "mutationId"); discardInput(NativeVoiceJson.string(args, "mutationId", 160)); break;
                     case "listInputDevices": NativeVoiceJson.keys(args); reply.done(NativeVoiceJson.object("devices", audio.devices())); return;
-                    case "getState": NativeVoiceJson.keys(args); reply.done(snapshot()); return;
+                    case "getState": NativeVoiceJson.keys(args); reply.done(currentSnapshot()); return;
                     default: throw new IllegalArgumentException("unknown_voice_action");
                 }
                 publish(); reply.done(snapshot());
@@ -500,7 +506,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 return;
             }
             if (clientConnectionToken == null || reconnect) clientControls.reconnect(reconnect);
-            reply.done(snapshot()); return;
+            reply.done(currentSnapshot()); return;
         }
         disconnect(true);
         profileId = nextProfile; origin = nextOrigin; phase = "starting";
@@ -4617,7 +4623,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 30, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 31, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready, "realtime", realtime.state(),
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,
@@ -4640,6 +4646,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         String fingerprint = next.toString();
         if (fingerprint.equals(published)) return;
         published = fingerprint;
+        // Elapsed time travels with a snapshot, but must never cause a publication by itself.
+        NativeVoiceJson.put(next.optJSONObject("realtime"), "timing", realtime.timing());
         NativeVoiceJson.put(next, "stateRevision", ++stateRevision);
         state = next;
         emit("stateChanged", snapshot());

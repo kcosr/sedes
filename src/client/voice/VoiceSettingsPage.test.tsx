@@ -313,10 +313,12 @@ describe("voice settings page", () => {
     );
     expect(screen.getByRole("status")).toHaveTextContent("Ready · Realtime");
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, realtime: { ...native.realtime,
-      phase: "active", generation: 6, muted: true, target: { kind: "thread", threadId: "named", threadTitle: "Release review" } } }));
+      phase: "active", generation: 6, muted: true, timing: { activeMilliseconds: 3_000, standbyMilliseconds: 0 },
+      target: { kind: "thread", threadId: "named", threadTitle: "Release review" } } }));
     expect(screen.getByRole("status")).toHaveTextContent("Call active · Muted · Release review");
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 3, realtime: { ...native.realtime,
-      phase: "active", generation: 7, standby: true, target: { kind: "responses" } } }));
+      phase: "active", generation: 7, standby: true, timing: { activeMilliseconds: 0, standbyMilliseconds: 0 },
+      target: { kind: "responses" } } }));
     expect(screen.getByRole("status")).toHaveTextContent("Call standby · GPT call");
     store.dispose();
   });

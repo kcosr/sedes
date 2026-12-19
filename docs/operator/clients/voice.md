@@ -78,6 +78,17 @@ speak. The call device updates its label on the next heartbeat, and other
 devices update on their next status check. Standby keeps the mute and hangup
 controls available.
 
+The calling device shows an estimated US dollar amount while connected.
+**Show call cost** is on by default. Change it on the Voice sheet under
+**This device** or in **Settings → Voice**. Hiding the amount stops display
+updates. Turning it back on shows the estimate for the entire call.
+Tap the amount to see active and standby time at the [GPT-Live-1.2 audio rates](https://developers.openai.com/api/docs/models/gpt-live-1.2)
+of 5¢ and 2¢ per minute respectively. Muting alone keeps the active rate.
+The device uses local connected time and switches rates when a heartbeat
+reports a change. Billing can differ, especially for short calls. OpenAI
+[credits the initial 15 seconds against running time](https://developers.openai.com/api/docs/guides/voice-latency-cost).
+The estimate excludes initialization and separate backend model and tool charges.
+
 In **Settings → Voice → Voice session**, use **Standby** to allow GPT-Live to
 pause in the same call. **Standby after** accepts 5–60 whole seconds and defaults
 to 60. Turning Standby off keeps the saved interval and GPT-Live continues

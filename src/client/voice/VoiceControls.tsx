@@ -15,13 +15,14 @@ import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js
 import { useVoiceDestinationThreads } from "./use-voice-destination-threads.js";
 import type { ThreadReferenceLocation } from "../app/thread-picker-locations.js";
 import { voiceDestinationChoices } from "./voice-destination-choices.js";
-import { useLargeVoiceControls, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useLargeVoiceControls, useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { nativeThreadTitle, type NativeRecordingCommandContext, type NativeVoiceInteractionCommandContext, type NativeVoiceState } from "./native-voice-plugin.js";
 import { DiscardSavedDictationDialog, recordingRecoveryContext, recordingRecoveryLabel, recordingRecoveryStatus, recordingRecoveryTitle, savedRecording } from "./VoiceRecordingRecovery.js";
 import { voiceRecordingTarget } from "./voice-recording-target.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import { RealtimeVoiceActions, useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
+import { RealtimeVoiceCost } from "./RealtimeVoiceCost.js";
 import { VoicePressButton } from "./VoicePressButton.js";
 import "./voice.css";
 
@@ -51,6 +52,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   const route = useRoute();
   const documentVisible = useSyncExternalStore(subscribeDocumentVisibility, () => document.visibilityState !== "hidden");
   const [showWhenOff] = useShowVoiceBarWhenOff();
+  const [showCallCost] = useShowCallCost();
   const [largeControls, setLargeControls] = useLargeVoiceControls();
   const [picker, setPicker] = useState<"start" | "retarget" | "next" | null>(null);
   const pickerAnchor = useRef<HTMLDivElement>(null);
@@ -420,6 +422,9 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
         {closeDrawer && openButton}
         <div className="voice-card-body">
           {text}
+          {showCallCost && realtime && native.realtime.phase === "active" && state.realtimeClock &&
+            <RealtimeVoiceCost key={`${native.connectionGeneration}:${native.realtime.generation}`}
+              clock={state.realtimeClock} standby={native.realtime.standby} visible={documentVisible} fallbackFocus={tileButton} />}
         </div>
         {canExpand && <button type="button" className="voice-card-button voice-card-size" role="switch"
           aria-label="Large voice controls" aria-checked={largeControls} title={largeControls ? "Hide large voice controls" : "Show large voice controls"}

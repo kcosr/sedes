@@ -661,7 +661,9 @@ connection. The caret on the voice card opens the **Voice** sheet. Choose
   **Answer casual questions in the call**. Open **Spoken replies** to choose
   **Automatic replies** or **Agent tool replies**. With agent tools, you can
   also toggle **Acknowledge handoffs**.
-- **This device** lets you choose or clear the **Default thread**. Android
+- **This device** includes **Show call cost**, on by default. You can hide
+  the amount during a call and turn it back on to see the estimate for the
+  whole call. This section also lets you choose or clear the **Default thread**. Android
   offers **Recognition cues** for call tones. Both choices apply to new calls.
   Electron lets you choose the **Microphone input** while idle.
 
@@ -682,7 +684,10 @@ app does not wait for voice.
   **GPT call** with web search. Set its model and reasoning effort in the sheet or
   under **Voice session**. Use the handset to call your default thread. While
   connected, use the microphone button to mute or unmute and the red handset
-  to hang up.
+  to hang up. Tap the dollar amount to see estimated GPT-Live audio cost,
+  time connected and the active and standby rates. Muting alone keeps the
+  active rate. The estimate excludes separate model and tool charges and
+  disappears when you hang up.
   **Speech eagerness** controls how soon GPT-Live starts replying during a
   pause. Choose **Low** for more time to finish or **High** for earlier
   replies. **Medium** is the default. New calls to either destination use

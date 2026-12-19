@@ -13,6 +13,18 @@ public final class NativeRealtimeVoiceTest {
     private static final String THREAD_ID = "00000000-0000-4000-8000-000000000001";
     private static final String CALL_ID = "00000000-0000-4000-8000-000000000002";
 
+    @Test public void connectedClockFoldsOnlyElapsedTimeAcrossStandbyAndWebViewRefreshes() throws Exception {
+        NativeRealtimeVoice.CallTime start = new NativeRealtimeVoice.CallTime(0, 0, 5_000);
+        NativeRealtimeVoice.CallTime paused = start.at(13_000, false);
+        // Sampling while the WebView is open must not consume time from the running segment.
+        assertEquals(1_000, paused.at(14_000, true).standbyMilliseconds());
+        NativeRealtimeVoice.CallTime resumed = paused.at(33_000, true);
+        JSONObject afterBackground = resumed.at(45_000, false).snapshot();
+        assertEquals(20_000, afterBackground.getLong("activeMilliseconds"));
+        assertEquals(20_000, afterBackground.getLong("standbyMilliseconds"));
+        assertEquals(0, start.at(5_000, true).activeMilliseconds());
+    }
+
     @Test public void realtimePreferenceRetainsTheAuthenticatedBindingAndDisablesOrdinaryVoice() {
         String binding = NativeVoiceStore.binding("profile", "https://sedes.example",
             "1111111111111111111111111111111111111111111111111111111111111111");

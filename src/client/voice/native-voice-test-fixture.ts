@@ -24,7 +24,9 @@ export function voiceSnapshot(patch: Partial<Omit<NativeVoiceState, "speech" | "
     nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, queue: { count: 0, audibleCount: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
     actions: voiceActions(), recordingRecovery: null, recovery: [], errors: [], ...patch,
     speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, dictationEnvironment: { preset: "quiet", revision: 0 }, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null, ...patch.speech },
-    realtime: { ...emptyRealtimeVoiceState(), ...patch.realtime },
+    realtime: { ...emptyRealtimeVoiceState(),
+      timing: patch.realtime?.phase === "active" ? { activeMilliseconds: 0, standbyMilliseconds: 0 } : null,
+      ...patch.realtime },
   };
 }
 export function voiceActions(patch: Partial<NativeVoiceState["actions"]> = {}): NativeVoiceState["actions"] {

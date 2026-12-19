@@ -5,7 +5,7 @@ import { applicationPreferencesSchema } from "../../src/shared/protocol/applicat
 import { expect, test } from "./fixtures.js";
 import { capture, createDraftThread, expectNoPageOverflow, fillAndPersistDraft, openSettingsPage, openWorkspaceDirectory, returnFromSettings, sendCurrentDraft } from "./helpers.js";
 import { loadE2ERunContext } from "./run-context.js";
-import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
+import { installVoiceFixture, publishVoiceState, realtimePreferencesTest, voiceFixtureState } from "./voice-controls-fixture.js";
 
 test("native dictation keeps its controls reachable on narrow screens and retains saved recovery while Off", async ({ page }, testInfo) => {
   const workspace = path.join(loadE2ERunContext().workspacesDirectory, "voice-controls");
@@ -813,7 +813,7 @@ test("saved dictation appends to its original composer without losing drafts or 
   await expect(composer).toHaveText("Keep this other draft.");
 });
 
-test("reply playback stays reachable on touch and Realtime uses the Voice bar", async ({ page, browser }, testInfo) => {
+realtimePreferencesTest("reply playback stays reachable on touch and Realtime uses the Voice bar", async ({ page, browser }, testInfo) => {
   const workspace = path.join(loadE2ERunContext().workspacesDirectory, "voice-replay");
   await mkdir(workspace, { recursive: true });
   await installVoiceFixture(page);
@@ -956,8 +956,12 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   expect(await requestedTargets()).toEqual(["responses"]);
   const connecting = await page.evaluate(() => window.__voiceFixture.state.realtime);
   expect(connecting.target).toEqual({ kind: "responses" });
-  await publishVoiceState(page, { realtime: { ...connecting, phase: "active" } });
+  const cost = toolbar.getByRole("button", { name: /^Estimated voice cost/ });
+  await expect(cost).toHaveCount(0);
+  await publishVoiceState(page, { realtime: { ...connecting, phase: "active",
+    timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000 } } });
   await expect(cardStatus).toHaveText("Call active");
+  await expect(cost).toHaveText("$0.14");
   await actions.getByRole("button", { name: "Mute microphone", exact: true }).click();
   await expect(actions.getByRole("button", { name: "Unmute microphone", exact: true })).toBeEnabled();
   const composer = page.getByRole("textbox", { name: "Message Scripted agent", exact: true });
@@ -967,7 +971,28 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   expect((await typedSend.boundingBox())!.x).toBe(chatSendPosition);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-active-narrow.png");
+  await cost.click();
+  const breakdown = page.getByRole("dialog", { name: "Estimated voice cost" });
+  await expect(breakdown).toContainText("5¢/min");
+  await expect(breakdown).toContainText("2¢/min");
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-realtime-cost-narrow.png");
+  await breakdown.getByRole("button", { name: "Close cost details" }).click();
+  await expect(breakdown).toBeHidden();
+  await expect(cost).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await publishVoiceState(page, { realtime: { ...connecting, phase: "active", standby: true,
+    timing: { activeMilliseconds: 420_000, standbyMilliseconds: 60_000 } } });
+  await expect(cost).toHaveText("$0.37");
+  await cost.focus();
+  await page.keyboard.press("Enter");
+  await expect(breakdown).toContainText("$0.37");
+  await capture(page, testInfo, "voice-realtime-cost-wide.png");
+  await page.keyboard.press("Escape");
+  await expect(cost).toBeFocused();
+  await page.setViewportSize({ width: 320, height: 780 });
   await hangUp.click();
+  await expect(cost).toHaveCount(0);
   await expect(startGptCall).toBeEnabled();
   await expect(startThreadCall).toBeDisabled();
   await expect(composer).toHaveText("A typed draft during the call.");
@@ -984,10 +1009,21 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   const secondCall = await page.evaluate(() => window.__voiceFixture.state.realtime);
   expect(await requestedTargets()).toEqual(["responses", "thread"]);
   expect(secondCall.target).toEqual({ kind: "thread", threadId, threadTitle: "Voice replay" });
-  await publishVoiceState(page, { realtime: { ...secondCall, phase: "active" } });
+  await publishVoiceState(page, { realtime: { ...secondCall, phase: "active",
+    timing: { activeMilliseconds: 0, standbyMilliseconds: 0 } } });
   await expect(cardStatus).toHaveText("Call active");
+  await expect(cost).toHaveText("$0.00");
+  await page.getByRole("button", { name: "Open thread navigation", exact: true }).click();
+  await cost.click();
+  await expect(breakdown).toBeVisible();
+  await expect(breakdown.getByRole("button", { name: "Close cost details" })).toBeFocused();
   await publishVoiceState(page, { realtime: { ...base.realtime, generation: secondCall.generation,
     availability: "available", endedForInactivity: true } });
+  await expect(breakdown).toHaveCount(0);
+  await expect(cost).toHaveCount(0);
+  await expect(toolbar.getByRole("button", { name: "Open voice controls" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Open thread navigation", exact: true })).toBeVisible();
   await expect(cardStatus).toHaveText("Call ended due to inactivity");
   await expect(startThreadCall).toBeEnabled();
   await expect(startGptCall).toBeEnabled();

@@ -29,7 +29,7 @@ import { nativeThreadTitle, type NativeEarlyReplyPlaybackMode, type NativeVoiceS
 import { hasRecordingWork, VoiceMicrophone } from "./VoiceMicrophone.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
-import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
@@ -79,6 +79,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   const heading = useRef<HTMLHeadingElement>(null);
   const [picker, setPicker] = useState(false);
   const [showBarWhenOff, setShowBarWhenOff] = useShowVoiceBarWhenOff();
+  const [showCallCost, setShowCallCost] = useShowCallCost();
   const native = state.native;
   const realtime = useRealtimeVoiceView(native, threads);
   const resetOverrides = <ResetThreadPlayback store={applicationStore.threadPlayback} fallbackFocus={heading} />;
@@ -124,6 +125,8 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
       </> : null}
       {realtime ? <>
         {defaultThreadField}
+        <SwitchField label="Show call cost" checked={showCallCost} onCheckedChange={setShowCallCost}
+          description="Show estimated voice cost on this device’s Voice bar. Excludes model and tool charges." />
         {applicationPreferences ? <RealtimeAccountSettings controls={applicationPreferences} /> : null}
       </> : resetOverrides}
       {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"

@@ -11,6 +11,24 @@ status on a provider pause event. A resume event or a nonempty input or output
 transcript clears it. The server reads these events on its sideband and returns
 the latest standby state with each heartbeat.
 The connected phase continues to authorize microphone, mute and hangup.
+
+Native voice bridge v31 carries `realtime.timing` only as elapsed active and
+standby milliseconds for a connected local call. In every other phase it is
+`null`. Android and Electron start a monotonic clock on media authorization,
+record transitions on existing heartbeats, and sample the current phase for
+the WebView or renderer. Muting leaves the clock running. Android resamples
+on foreground reads and WebView reattachment without publishing timer events.
+
+The Voice bar anchors each new sample to its own monotonic clock. It rounds
+the combined [audio estimate](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
+to the nearest cent. After the first half cent the amount changes every
+12 active or 30 standby seconds. A rate change preserves fractional cents.
+Only the visible breakdown updates durations every second. Returning to the
+foreground refreshes the display. **Show call cost** defaults on and uses
+the device's Voice bar preferences across connections. Hiding the amount
+removes the display timer. The call controller retains elapsed time in
+memory until the call ends. The client makes no extra requests.
+
 Client protocol 202 adds the account's Standby switch and delay to application
 preferences. The server snapshots both at call reservation and omits
 `idle_timeout_s` when Standby is off. Speech remains the initial wake policy.

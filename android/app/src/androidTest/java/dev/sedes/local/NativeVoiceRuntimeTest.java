@@ -6708,11 +6708,13 @@ public class NativeVoiceRuntimeTest {
             f.flush();
             assertEquals("connecting", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
             assertFalse(f.runtime.snapshot().getJSONObject("realtime").getBoolean("standby"));
+            assertEquals(JSONObject.NULL, f.runtime.snapshot().getJSONObject("realtime").get("timing"));
 
             f.onOwner(() -> {
                 // Set up an active coordinator without starting a real WebRTC peer.
                 Object call = field(realtime, "session");
                 set(call, "phase", "active");
+                set(call, "timing", new NativeRealtimeVoice.CallTime(8000, 0, android.os.SystemClock.elapsedRealtime() - 2000));
                 set(call, "muted", true);
                 set(f.runtime, "settings", enabled.patch(enabled.revision, NativeVoiceJson.object("headsetControls", false)));
                 f.invoke("publish", new Class<?>[0]);
@@ -6737,8 +6739,23 @@ public class NativeVoiceRuntimeTest {
                     assertEquals(f.target, state.getJSONObject("target").getString("threadId"));
                     assertEquals(standby, state.getBoolean("standby"));
                     assertTrue(state.getBoolean("muted"));
+                    assertTrue(state.getJSONObject("timing").getLong("activeMilliseconds") >= 8000);
+                    assertTrue(state.getJSONObject("timing").getLong("standbyMilliseconds") >= 2000);
                 }
+                // Simulate a minute in the background without waiting or generating a state change.
+                JSONObject published = f.runtime.snapshot();
+                JSONObject timing = published.getJSONObject("realtime").getJSONObject("timing");
+                set(call, "timing", new NativeRealtimeVoice.CallTime(timing.getLong("activeMilliseconds"),
+                    timing.getLong("standbyMilliseconds"), android.os.SystemClock.elapsedRealtime() - 60000));
+                f.invoke("publish", new Class<?>[0]);
+                assertEquals(published.getLong("stateRevision"), f.runtime.snapshot().getLong("stateRevision"));
             });
+            JSONObject previous = f.runtime.snapshot().getJSONObject("realtime").getJSONObject("timing");
+            AsyncCommand read = f.beginCommand("getState", new JSONObject());
+            assertNull(read.await());
+            JSONObject sampled = read.value.getJSONObject("realtime").getJSONObject("timing");
+            assertEquals(previous.getLong("activeMilliseconds"), sampled.getLong("activeMilliseconds"));
+            assertTrue(sampled.getLong("standbyMilliseconds") >= previous.getLong("standbyMilliseconds") + 60000);
             f.runtime.realtimeNotificationAction(end, connection, generation);
             f.flush();
             assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
@@ -6752,6 +6769,7 @@ public class NativeVoiceRuntimeTest {
             f.runtime.realtimeNotificationAction(end, connection, generation);
             f.flush();
             assertEquals("idle", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            assertEquals(JSONObject.NULL, f.runtime.snapshot().getJSONObject("realtime").get("timing"));
         }
     }
 

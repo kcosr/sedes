@@ -244,6 +244,52 @@
   border-radius: var(--radius-ctl);
 }
 
+.voice-cost {
+  position: relative;
+  z-index: calc(var(--z-sticky) + 1);
+  flex: none;
+  margin-inline: 4px;
+  padding-inline: 8px;
+  height: 32px;
+  border-radius: var(--radius-ctl);
+  background: var(--info-soft);
+  color: var(--info);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+}
+
+.voice-cost::before {
+  content: "";
+  position: absolute;
+  inset-block: calc((100% - var(--control-touch)) / 2);
+  inset-inline: 0;
+}
+
+.voice-cost:is(:hover, [aria-expanded="true"]) {
+  box-shadow: inset 0 0 0 1px var(--info-border);
+}
+
+/* Leave the entire status line available for “Call standby · Muted”. */
+@container voice-dock (width < 350px) {
+  .voice-card-body:has(.voice-cost) .voice-card-heading {
+    padding-inline-end: 60px;
+  }
+  .voice-cost {
+    position: absolute;
+    inset-inline-end: 0;
+    top: 6px;
+    margin-inline: 0;
+    height: 23px;
+    padding-inline: 6px;
+    font-size: var(--text-meta);
+  }
+  .voice-cost::before {
+    inset-block: -5px -16px;
+  }
+}
+
 /* With the mobile drawer up, the Open thread button covers the dock. Keep
    controls above it. Only the compact row lets taps through its gaps. */
 .voice-dock[data-drawer-target] {

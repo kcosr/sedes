@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures.js";
 import { capture, createDraftThread, expectNoPageOverflow, openSedesWorkspace, overlaySettled } from "./helpers.js";
-import { installElectronVoiceFixture, installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
+import { installElectronVoiceFixture, installVoiceFixture, publishVoiceState, realtimePreferencesTest, voiceFixtureState } from "./voice-controls-fixture.js";
 import { openPanel, quickButton } from "./workspace-panel-helpers.js";
 
 test.use({ hasTouch: true });
@@ -588,7 +588,7 @@ test("mobile Quick settings controls voice alongside notification and reply pref
   await expect(voice).toBeChecked();
 });
 
-test("Realtime quick settings share new-call preferences with Voice settings and keep device controls local", async ({ page, browser }, testInfo) => {
+realtimePreferencesTest("Realtime quick settings share new-call preferences with Voice settings and keep device controls local", async ({ page, browser }, testInfo) => {
   await installVoiceFixture(page);
   await page.setViewportSize({ width: 320, height: 780 });
   await page.goto("/settings/voice");
@@ -645,12 +645,17 @@ test("Realtime quick settings share new-call preferences with Voice settings and
   await page.keyboard.press("Escape");
   await expect(repliesButton).toBeFocused();
   await expect(repliesButton).toHaveAccessibleDescription("Agent tool replies");
+  const showCost = sheet.getByRole("switch", { name: "Show call cost" });
+  await expect(showCost).toBeChecked();
+  await showCost.tap();
+  await expect(showCost).not.toBeChecked();
   await sheet.getByRole("button", { name: "All voice settings" }).scrollIntoViewIfNeeded();
   expect(await sheet.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await capture(page, testInfo, "voice-quick-android-320.png");
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
   await expect(timing).toHaveValue("low");
+  await expect(page.getByRole("switch", { name: "Show call cost" })).not.toBeChecked();
   await expect(page.getByRole("combobox", { name: "GPT call reasoning effort" })).toHaveValue("high");
   await save(() => timing.selectOption("high"));
 
@@ -664,6 +669,7 @@ test("Realtime quick settings share new-call preferences with Voice settings and
   await expect(desktopSheet.getByRole("radio", { name: "High", exact: true })).toBeChecked();
   await expect(desktopSheet.getByRole("button", { name: "Spoken replies" })).toHaveAccessibleDescription("Agent tool replies");
   await expect(desktopSheet.getByRole("switch", { name: "Recognition cues" })).toHaveCount(0);
+  await expect(desktopSheet.getByRole("switch", { name: "Show call cost" })).toBeChecked();
   await expect(desktopSheet.getByRole("combobox", { name: "Microphone input" })).toHaveValue("");
   await expectNoPageOverflow(desktop);
   await capture(desktop, testInfo, "voice-quick-electron.png");

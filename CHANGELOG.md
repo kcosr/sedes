@@ -19,7 +19,7 @@ User-facing changes are collected here before release. See the
   [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
-- Upgrade server and clients together for client protocol **215**, native voice bridge **30** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **215**, native voice bridge **31** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231), [#255](https://github.com/kcosr/sedes/pull/255))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -231,7 +231,9 @@ User-facing changes are collected here before release. See the
   [Voice sheet](docs/user/settings.md#voice) to change **Speech eagerness**,
   standby, the GPT model and reasoning effort, or default thread call settings.
   Low eagerness allows longer pauses, Medium is the default, and High
-  encourages earlier replies.
+  encourages earlier replies. Tap the dollar amount on the Voice bar during
+  a call to see estimated GPT-Live audio cost, active time and standby time.
+  Turn off **Show call cost** to hide the amount on this device.
   Spoken requests use Send, Steer, or Queue in the device's default thread, and replies
   use the Live API's 500-token budget. Calls show **Call active** on connection
   and after waking, and **Call standby** when GPT-Live pauses. Standby can be

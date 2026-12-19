@@ -188,26 +188,34 @@ describe("Electron Realtime audio", () => {
   it.each(callTargets)("reflects standby and preserves mute and hangup for $target.kind", async ({ target }) => {
     const h = fixture();
     await h.start(target);
+    expect(h.voice.state.timing).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
     h.setStandby(true);
     h.connectPeer();
     await vi.advanceTimersByTimeAsync(0);
     const generation = h.voice.state.generation;
     expect(h.voice.state).toMatchObject({ phase: "active", target, standby: true, muted: false });
+    expect(h.voice.state.timing).toEqual({ activeMilliseconds: 0, standbyMilliseconds: 0 });
     expect(h.input.track.enabled).toBe(true);
 
     h.voice.setMuted(generation, true);
     h.setStandby(false);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(h.voice.state).toMatchObject({ phase: "active", generation, standby: false, muted: true });
+    expect(h.voice.state.timing).toEqual({ activeMilliseconds: 0, standbyMilliseconds: 5_000 });
     expect(h.input.track.enabled).toBe(false);
 
     h.setStandby(true);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(h.voice.state).toMatchObject({ phase: "active", generation, standby: true, muted: true });
+    expect(h.voice.state.timing).toEqual({ activeMilliseconds: 5_000, standbyMilliseconds: 5_000 });
+    await vi.advanceTimersByTimeAsync(1_250);
+    expect(h.voice.state.timing).toEqual({ activeMilliseconds: 5_000, standbyMilliseconds: 6_250 });
     expect(h.peer.close).not.toHaveBeenCalled();
     h.voice.setMuted(generation, false);
     expect(h.input.track.enabled).toBe(true);
     h.voice.end(generation);
+    expect(h.voice.state.timing).toBeNull();
     await vi.advanceTimersByTimeAsync(0);
     expect(h.endRequest).toHaveBeenCalledOnce();
     expect(h.voice.state).toMatchObject({ phase: "idle", standby: false });

@@ -1,6 +1,6 @@
 import "./voice-sheet.css";
 import { useRef, useState } from "react";
-import { Bell, ChevronRight, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Repeat2, Settings2, Volume2 } from "lucide-react";
+import { Bell, ChevronRight, CircleDollarSign, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Repeat2, Settings2, Volume2 } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { isAndroidClient, isElectronClient } from "../app/client-platform.js";
 import { MOBILE_DRAWER_CONTENT_ID } from "../app/navigation-controls.js";
@@ -24,6 +24,7 @@ import type { ApplicationPreferenceControls } from "../components/settings/use-a
 import { RealtimeQuickSettings, VoiceSheetHeading } from "./RealtimeQuickSettings.js";
 import { VoiceMicrophone } from "./VoiceMicrophone.js";
 import { useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
+import { useShowCallCost } from "./voice-bar-preference.js";
 
 const modes = [
   ["off", "Off", MicOff, "pauses voice. Choose an audio mode to use voice."],
@@ -45,6 +46,7 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
   closeDrawer?: () => void;
 }): React.JSX.Element {
   const state = useVoiceState(store);
+  const [showCallCost, setShowCallCost] = useShowCallCost();
   const [picker, setPicker] = useState<"default" | "start" | null>(null);
   const pickerGeneration = useRef<number | null>(null);
   const route = useRoute();
@@ -160,6 +162,8 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
           {realtime && <>
             {open && applicationPreferences && <RealtimeQuickSettings key={native.connectionGeneration} controls={applicationPreferences} layer={nestedLayer} />}
             <VoiceSheetHeading>This device</VoiceSheetHeading>
+            <SwitchRow icon={<CircleDollarSign aria-hidden="true" />} label="Show call cost"
+              description="Estimated voice cost on the Voice bar" wrap checked={showCallCost} onCheckedChange={setShowCallCost} />
           </>}
           <VoiceSheetButton icon={<MessageSquare aria-hidden="true" />} label="Default thread" choice={defaultThread} locked={locked}
             onClick={() => { pickerGeneration.current = native.connectionGeneration; setPicker("default"); }} />
