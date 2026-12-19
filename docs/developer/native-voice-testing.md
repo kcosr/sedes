@@ -437,6 +437,9 @@ sleep and wake with fake media. Check that locking closes a private preview,
 a pending Share and a default share. With **Keep sharing with screen off**
 enabled, verify that a confirmed share survives without reopening the lens
 and that a missing preview surface after unlock stops the share.
+Unlock into a different app and lock again within two seconds, before the
+preview returns. Verify sharing stops. Check a second lock after returning
+to the Sedes preview separately. That share should continue.
 
 On a physical device, check the permission prompt on opening Camera, denial
 and a grant returned after hangup. Verify private preview of both lenses

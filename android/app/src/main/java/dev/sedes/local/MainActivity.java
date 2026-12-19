@@ -35,7 +35,8 @@ public class MainActivity extends BridgeActivity {
     private final NativeCameraPermission cameraPermission = new NativeCameraPermission();
     private final Runnable cameraTimeout = this::closeRealtimeCamera;
     private final Runnable cameraWakeTimeout = () -> {
-        if (camera != null && camera.suspended() && unlocked() && !resumeCameraPreview()) closeRealtimeCamera();
+        // A second lock can beat its display broadcast to the timeout.
+        if (camera != null && camera.suspended() && !resumeCameraPreview()) closeRealtimeCamera();
     };
     private ActivityResultLauncher<String> requestCamera;
     private boolean displayReceiverRegistered;
@@ -228,22 +229,33 @@ public class MainActivity extends BridgeActivity {
         if (camera != null && camera.lostScreenOffControls()) closeRealtimeCamera();
     }
 
+    enum CameraDisplay {
+        FOREGROUND, SUSPEND, RESTORE, STOP;
+
+        static CameraDisplay check(boolean interactive, boolean keyguardLocked, boolean suspended, boolean wakePending) {
+            // Keyguard can take focus before the display goes to sleep.
+            // A second lock cannot renew a share that never returned to Sedes.
+            if (!interactive || keyguardLocked) return wakePending ? STOP : SUSPEND;
+            return suspended ? RESTORE : FOREGROUND;
+        }
+    }
+
     // Focus, pause and SurfaceView teardown can all precede the screen-off
     // broadcast. Only a confirmed, foreground-service-backed share can survive.
     boolean retainScreenOffCamera() {
         if (camera == null || !camera.canShareAsleep() || !cameraGranted() || isFinishing() || isDestroyed()) return false;
-        if (!getSystemService(PowerManager.class).isInteractive()) {
+        boolean wakePending = main.hasCallbacks(cameraWakeTimeout);
+        CameraDisplay display = CameraDisplay.check(getSystemService(PowerManager.class).isInteractive(),
+            getSystemService(KeyguardManager.class).isKeyguardLocked(), camera.suspended(), wakePending);
+        if (display == CameraDisplay.SUSPEND) {
             if (camera.lostScreenOffControls()) return false;
-            main.removeCallbacks(cameraWakeTimeout);
             camera.suspendPreview(true);
             return true;
         }
-        if (!camera.suspended()) return false;
-        if (getSystemService(KeyguardManager.class).isKeyguardLocked()) return true;
-        if (resumeCameraPreview()) return false;
+        if (display != CameraDisplay.RESTORE || resumeCameraPreview()) return false;
         // Unlock can precede resume, window focus or the new display surface.
         // Stop if Android returns to a different app or a blank camera panel.
-        if (!main.hasCallbacks(cameraWakeTimeout)) main.postDelayed(cameraWakeTimeout, 2_000);
+        if (!wakePending) main.postDelayed(cameraWakeTimeout, 2_000);
         return true;
     }
 

@@ -99,7 +99,9 @@ you to keep the screen on if Android cannot enable this option. Private
 preview and startup always require the screen to stay on. If Android reports
 that call notifications were blocked during a screen-off share, or if the
 preview cannot return after unlock, sharing stops. Time with the screen off
-counts toward the same video estimate.
+counts toward the same video estimate. After unlocking, wait for the Sedes
+preview to return before locking again. Locking again before it returns
+stops camera sharing.
 
 On GPT calls and default thread calls using **Intelligent delegation**,
 the selected GPT model may use
