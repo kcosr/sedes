@@ -1010,7 +1010,8 @@ even with **Auto-listen** off. Your saved settings stay the same.
   goes to that same thread, Android keeps the mic open. You can start speaking
   as the reply ends. Sedes holds up to five seconds of new audio on the phone
   while it checks the destination and starts recognition. If the checks fail,
-  Sedes discards those words. When the destination changes, wait for
+  Sedes discards those words. If setup takes longer than five seconds,
+  wait for **Listening** to return and repeat your message. When the destination changes, wait for
   **Listening** on the new thread.
   **Listen now** takes priority over queued replies. **Stop** ends the
   session and leaves the remaining replies queued.

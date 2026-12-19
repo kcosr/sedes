@@ -1193,7 +1193,12 @@ and discards the buffer on cancellation or failed validation. A confirmed
 interruption takes priority. Otherwise only frames read after drain enter the
 buffer, with a residual echo check for the first 300 ms. The ordinary capture
 policy sees the buffered samples before the queue can preempt a silent mic.
-Another destination or an already queued reply releases the monitor.
+Only the last chunk of a reply is eligible. Another destination or an already
+queued reply releases the monitor. Consecutive chunks and replies can reuse
+the communication route. If the local buffer expires, the speaker changes
+or the user disables interruptions before attachment, Sedes drops the buffer
+and continues ordinary capture after validation. Loss of microphone permission
+or audio focus stops the handoff.
 
 The device preference `waitForFirstUpdate` defaults to false. A recording can
 span other input on the same thread, so the client refreshes the input revision

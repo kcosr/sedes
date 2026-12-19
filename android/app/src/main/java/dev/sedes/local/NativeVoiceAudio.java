@@ -108,7 +108,7 @@ final class NativeVoiceAudio {
     private Focus focus;
     private String interruptedCaptureId;
     private long generation, focusRelease, warmUntil;
-    private String request, submittedRequest, drainedRequest;
+    private String request, submittedRequest, drainedRequest, retryableHandoff;
     private int rate, previousMode;
     private long frames, trackBase;
     private boolean drainPadded;
@@ -292,6 +292,11 @@ final class NativeVoiceAudio {
         }
     }
     boolean armed(String id) { return monitor(id).armed(); }
+    // The readiness callback may be queued ahead of the worker's failure callback.
+    // A full buffer or lost output route permits a fresh mic. Revoked input or focus does not.
+    boolean canRetryHandoff(String id) {
+        synchronized (lock) { return id.equals(retryableHandoff) && hasPermission(); }
+    }
     /** Called by Record reply on the runtime owner. A drain, cancellation or route failure can win. */
     int reserveInterruption(String id) {
         synchronized (lock) {
@@ -310,7 +315,7 @@ final class NativeVoiceAudio {
         synchronized (lock) {
             if (interruption == null || !interruption.reserved || !interruption.armed ||
                 !id.equals(request) || !hasPermission() || focus == null) return false;
-            if (interruption.route != null && !interruption.route.acceptsOutput(null, false)) return false;
+            if (!interruption.acceptsOutput(null)) return false;
             request = captureId;
             capture = true;
             if (!requestFocus(true)) { stop(); return false; }
@@ -331,6 +336,14 @@ final class NativeVoiceAudio {
             this.id = id; this.route = route; this.fixture = fixture;
         }
         void stopMic() { if (mic != null) mic.stop(); }
+
+        // Under lock. A changed speaker invalidates the duplex pair, but the selected
+        // microphone can still be opened independently by ordinary Hands-free capture.
+        boolean acceptsOutput(AudioTrack output) {
+            if (route == null || route.acceptsOutput(output, capture)) return true;
+            if (afterPlayback && !capture && focus != null && !focus.ducked) retryableHandoff = id;
+            return false;
+        }
 
         private boolean awaitOutput() throws InterruptedException {
             long deadline = SystemClock.elapsedRealtime() + 500;
@@ -374,6 +387,7 @@ final class NativeVoiceAudio {
                         boolean finished = captureFinishing;
                         disarm();
                         if (reserved) {
+                            if (afterPlayback && !capture && failure.equals("interruption_timeout")) retryableHandoff = id;
                             stop();
                             if (finished) listener.captureEnded(owner); else listener.failed(owner, failure);
                         } else listener.interruptionChanged(id);
@@ -405,7 +419,7 @@ final class NativeVoiceAudio {
                 boolean starting = attached == null;
                 synchronized (lock) {
                     if (interruption != this || captureFinishing) return "microphone_device_unavailable";
-                    if (validate && route != null && !route.acceptsOutput(track, capture))
+                    if (validate && !acceptsOutput(track))
                         return "microphone_device_unavailable";
                     if (validate && !reserved && !confirmed && route != null) {
                         // A stalled TTS stream must not leave a silent microphone open.
@@ -415,8 +429,13 @@ final class NativeVoiceAudio {
                     }
                     if (!armed) { armed = true; listener.interruptionChanged(id); }
                     resuming = afterPlayback;
-                    if (resuming && !beganAfterDrain) continue; // Never carry an unconfirmed playback frame into dictation.
-                    if (capture) attached = request;
+                    if (capture && (!resuming || beganAfterDrain)) attached = request;
+                }
+                if (resuming && !beganAfterDrain) {
+                    // Keep the comparison clock continuous. Never send a frame that
+                    // straddled the playback boundary to dictation.
+                    detector.observeVoice(frame);
+                    continue;
                 }
                 // The last sound can still be arriving at the mic after Android reports drain.
                 // Keep the 20 ms echo comparison for the first 300 ms, even on a fast attach.
@@ -1138,6 +1157,7 @@ final class NativeVoiceAudio {
     private void expireHandoff(String id) {
         synchronized (lock) {
             if (!id.equals(request) || capture || interruption == null || !interruption.afterPlayback) return;
+            retryableHandoff = id;
             stop();
         }
         listener.failed(id, "interruption_timeout");
@@ -1153,7 +1173,8 @@ final class NativeVoiceAudio {
     }
     private void stop(boolean consecutivePlayback) {
         synchronized (lock) {
-            boolean warmRoute = consecutivePlayback && request == null && duplex != null && focus != null;
+            boolean drainedMonitor = interruption != null && interruption.afterPlayback && physicallyDrained(request);
+            boolean warmRoute = consecutivePlayback && (request == null || drainedMonitor) && duplex != null && focus != null;
             generation++; request = null; capture = false; captureFinishing = false;
             disarm();
             if (!warmRoute) releaseDuplex();

@@ -423,12 +423,11 @@ public class NativeVoiceRuntimeTest {
     }
 
     @Test public void handsFreeNaturalDrainDropsUnvalidatedAudioOnRevocation() throws Exception {
-        for (String reason : new String[]{"stop", "lost", "disable", "superseded", "navigate"}) try (Fixture f = new Fixture(false, false)) {
+        for (String reason : new String[]{"stop", "lost", "superseded", "navigate"}) try (Fixture f = new Fixture(false, false)) {
             InterruptMic mic = new InterruptMic();
             NativeVoiceHttp.Result gate = drainHandsFreeReply(f, mic);
             mic.speaking = true;
             if (reason.equals("stop")) assertNull(f.command("stopCurrentInteraction", new JSONObject()));
-            if (reason.equals("disable")) f.settings(NativeVoiceJson.object("interruptByVoice", false));
             if (reason.equals("lost")) {
                 mic.lost = true;
                 mic.awaitArmed(f, false);
@@ -440,6 +439,81 @@ public class NativeVoiceRuntimeTest {
             assertNull(reason, field(field(f.runtime, "audio"), "interruption"));
             assertTrue(reason, f.speech.transcriptions.isEmpty());
             assertTrue(reason, f.inputs.isEmpty());
+        }
+    }
+
+    @Test public void handsFreeNaturalDrainRestartsWithoutBufferedAudioAfterExpiryOrDisablingInterruptions() throws Exception {
+        for (boolean disable : new boolean[]{true, false}) try (Fixture f = new Fixture(false, false)) {
+            InterruptMic mic = new InterruptMic();
+            NativeVoiceHttp.Result gate = drainHandsFreeReply(f, mic);
+            mic.speaking = true;
+            long deadline = android.os.SystemClock.elapsedRealtime() + 8000;
+            while (mic.frames.get() < 5 && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(10);
+            assertTrue(mic.frames.get() >= 5);
+            if (disable) f.settings(NativeVoiceJson.object("interruptByVoice", false));
+            else while (f.runtime.snapshot().getJSONObject("active").has("interruption")
+                && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(10);
+            assertNull(field(field(f.runtime, "audio"), "interruption"));
+            assertEquals("validating", f.runtime.snapshot().getString("phase"));
+            gate.done(200, Fixture.inputContext(f.target), null);
+            f.validateClientTarget(f.target);
+            RecognitionJob recognition = f.nextRecognition();
+            recognition.ready();
+            checkFreshListening(f, recognition);
+        }
+    }
+
+    @Test public void handsFreeNaturalDrainReadyCallbackQueuedAheadOfExpiryStillResumes() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            InterruptMic mic = new InterruptMic();
+            NativeVoiceHttp.Result gate = drainHandsFreeReply(f, mic);
+            f.holdReadyValidation = true;
+            gate.done(200, Fixture.inputContext(f.target), null);
+            RecognitionJob recognition = f.nextRecognition();
+            recognition.ready();
+            NativeVoiceHttp.Result ready = f.takeClientTarget(f.target);
+            f.onOwner(() -> {
+                // The thread is ready, but the buffer expires before the owner can attach.
+                ready.done(200, Fixture.inputContext(f.target), null);
+                NativeVoiceAudio audio = (NativeVoiceAudio) field(f.runtime, "audio");
+                Method expire = NativeVoiceAudio.class.getDeclaredMethod("expireHandoff", String.class);
+                expire.setAccessible(true);
+                expire.invoke(audio, field(field(f.runtime, "active"), "monitorId"));
+            });
+            checkFreshListening(f, recognition);
+        }
+    }
+
+    private static void checkFreshListening(Fixture f, RecognitionJob recognition) throws Exception {
+        long deadline = android.os.SystemClock.elapsedRealtime() + 3000;
+        while (!"listening".equals(f.runtime.snapshot().getString("phase")) && android.os.SystemClock.elapsedRealtime() < deadline)
+            Thread.sleep(10);
+        assertEquals("listening", f.runtime.snapshot().getString("phase"));
+        assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
+        assertEquals(0, recognition.bytes);
+        assertFalse(recognition.cancelled);
+        assertEquals(0, f.errors("interruption_timeout"));
+        assertTrue(f.cues.isEmpty());
+    }
+
+    @Test public void handsFreeNaturalDrainReservesOnlyTheFinalChunk() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            String handoff = f.conversationalHandoff();
+            f.settings(NativeVoiceJson.object("speechTextLimit", 14));
+            f.settleContinuous(handoff, "submit");
+            f.openContinuousMic(f.target);
+            f.receiveReply("Second chunk. Third chunk.", false);
+            InterruptMic mic = new InterruptMic();
+            SpeechJob first = mic.play(f);
+            Object audio = field(f.runtime, "audio");
+            assertFalse((boolean)field(audio, "listenAfterDrain"));
+            first.listener.completed(first.id);
+            SpeechJob last = mic.play(f);
+            assertEquals("Third chunk.", last.text);
+            assertTrue((boolean)field(audio, "listenAfterDrain"));
+            last.listener.completed(last.id);
+            f.takeClientTarget(f.target);
+            assertTrue(f.runtime.snapshot().getJSONObject("active").getJSONObject("interruption").getBoolean("armed"));
         }
     }
 

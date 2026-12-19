@@ -423,7 +423,10 @@ on so you can review the destination and cancel before sending. Compare
    Let A reply and speak immediately after its last syllable. Check that
    **Speaking · Listening** changes to **Listening**, the first word arrives
    intact and the end of the reply doesn't become part of the recording.
-   Repeat without speaking and check there is no send.
+   Repeat without speaking and check there is no send. Include a long reply
+   with several chunks and check that the Bluetooth route stays connected.
+   Delay the thread check for more than five seconds, then verify a fresh mic
+   opens and no expired speech reaches recognition.
    During silent listening let B reply again. Interrupt B when **Speaking · Listening**
    appears. Check the message reaches B and listening returns to A.
 6. Repeat while speaking before B replies. Check the dot stays lit through

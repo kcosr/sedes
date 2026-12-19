@@ -43,7 +43,7 @@ final class NativeVoiceInterruptionDetector {
         if (confirmed || frame.length != FRAME_BYTES) throw new IllegalStateException("invalid_interruption_frame");
         if (history.size() == HISTORY) history.removeFirst();
         history.addLast(frame);
-        updateVoice(frame);
+        observeVoice(frame);
         if (cooldown > 0) { cooldown--; return Change.NONE; }
         boolean speech = voiced();
         if (lowered == 0) {
@@ -69,10 +69,10 @@ final class NativeVoiceInterruptionDetector {
     }
     /** Keep the sample clock intact while excluding residual copies of the reply. */
     void suppressPlaybackEcho(byte[] frame) {
-        updateVoice(frame);
+        observeVoice(frame);
         if (level > 0 && echo()) java.util.Arrays.fill(frame, (byte) 0);
     }
-    private void updateVoice(byte[] pcm) {
+    void observeVoice(byte[] pcm) {
         System.arraycopy(voice, SAMPLES, voice, 0, PREVIOUS);
         previousLevel = 0;
         for (int i = 0; i < PREVIOUS; i++) previousLevel += voice[i] * voice[i];

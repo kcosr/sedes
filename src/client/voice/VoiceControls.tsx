@@ -483,7 +483,8 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
         {/* Idle navigation stays quiet; active target changes remain live so retargeting is confirmed. */}
         {threadDescription !== undefined ? <span id={`${statusId}-thread`} className="sr-only">{threadDescription}.</span> : null}
         <span id={statusId} className="sr-only" role="status" aria-live={quiet ? "off" : undefined}>
-          {[line1, line2].filter(line => busy || !("thread" in line)).map(line => lineText(line, alerting).replace(/\.$/u, "")).filter(Boolean).join(". ")}</span>
+          {[line1, line2].filter(line => busy || !("thread" in line)).map(line => lineText(line, alerting).replace(/\.$/u, "")).filter(Boolean).join(". ")}
+          {handsFree && ". Hands-free"}</span>
         {alerting ? <span id={`${statusId}-alert`} className="sr-only" role="alert">{message}</span> : null}
         {inputActions && keepBlocked ? <span id={`${statusId}-keep-blocked`} className="sr-only">{keepBlocked}</span> : null}
       </div>

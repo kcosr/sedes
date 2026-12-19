@@ -254,6 +254,7 @@ describe("voice controls card", () => {
       expect(bar).toHaveAttribute("data-voice-thread-matches-route");
       expect(bar.querySelector(".voice-card-phase")).toHaveTextContent(label);
       expect(within(bar).getByRole("img", { name: "Hands-free" })).toBe(marker);
+      expect(status).toHaveTextContent(/\. Hands-free$/u);
       expect(!!bar.querySelector(".voice-card-tile .lucide-mic")).toBe(hasMic);
     };
     check("Listening", true);

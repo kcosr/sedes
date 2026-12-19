@@ -897,7 +897,15 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             !Objects.equals(NativeVoiceInput.read(previous.value), NativeVoiceInput.read(next.value))) {
             audio.disableInterruption();
             if (active != null && active.monitorId != null && captureOwner != active &&
-                (phase.equals("validating") || phase.equals("arming"))) cancelActive(false, "stopped", false);
+                (phase.equals("validating") || phase.equals("arming"))) {
+                if (active.interrupted() || !next.active()) cancelActive(false, "stopped", false);
+                else {
+                    // Interrupt by voice can change independently of Hands-free. Retire
+                    // its buffered audio and let the normal recording checks finish.
+                    audio.stop();
+                    active.monitorId = null;
+                }
+            }
         }
         boolean defaultChanged = !Objects.equals(previous.text("voiceThreadId"), next.text("voiceThreadId"));
         if (previous.realtime() && (!next.realtime() || defaultChanged && realtime.connectingToThread())) realtime.stop(null);
@@ -2428,14 +2436,17 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             item.recording.observe(item.inputTrace);
         }
         item.lastAudioId = item.captureId; captureOwner = item;
-        boolean started = item.monitorId != null ? audio.attachMonitor(item.monitorId, item.captureId)
-            : audio.record(item.captureId, NativeVoiceInput.read(item.recordingSettings.value), item.blankRetryOf);
-        if (!started) {
-            if (item.monitorId != null) {
+        if (item.monitorId != null) {
+            if (audio.attachMonitor(item.monitorId, item.captureId)) return;
+            if (item.interrupted() || !audio.canRetryHandoff(item.monitorId)) {
                 captureOwner = null;
                 abortBeforeAudio(item, "audio_focus_lost", false, false);
                 return;
             }
+            item.monitorId = null;
+            publish();
+        }
+        if (!audio.record(item.captureId, NativeVoiceInput.read(item.recordingSettings.value), item.blankRetryOf)) {
             cancelActive(false, "audio_focus_lost"); drain();
         }
     }
@@ -2838,9 +2849,15 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             item.notification != null && item.notification.interruptible(settings) ? settings : null;
     }
     private boolean canContinueMonitor(Active item) {
-        return item.continuous && item.resume != null && item.listenOrigin == ListenOrigin.AFTER_PLAYBACK &&
-            !item.stopped && conversationalListening() && item.nextThreadId == null &&
-            item.resume.threadId.equals(item.replyThread);
+        if (!item.continuous || item.resume == null || item.listenOrigin != ListenOrigin.AFTER_PLAYBACK ||
+            item.stopped || !conversationalListening() || item.nextThreadId != null ||
+            !item.resume.threadId.equals(item.replyThread)) return false;
+        // Regular replies can have several chunks without prefetching a staged spool.
+        if (item.notification != null && !item.notification.opening()) {
+            for (int next = item.chunk + 1; next < item.chunks.size(); next++)
+                if (!blank(item.chunks.get(next))) return false;
+        }
+        return true;
     }
     public void interruptionChanged(String id) { handler.post(() -> {
         if (active != null && id.equals(active.ttsId)) publish();
@@ -3068,7 +3085,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (origin != ListenOrigin.EXPLICIT && conversationalListening() && !composerSubmissionPlaybackBlocked()) {
             NativeVoiceQueue.Item playback;
             while ((playback = nextPlayback(true)) != null) {
-                if (monitorId != null) { audio.stop(); monitorId = null; }
+                if (monitorId != null) { audio.finishPlayback(monitorId, false); monitorId = null; }
                 if (startPlayback(playback, target, null)) return;
             }
         }
@@ -3502,6 +3519,11 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (item == null) return;
         if (requestId.equals(item.monitorId) && captureOwner != item &&
             (phase.equals("validating") || phase.equals("arming"))) {
+            if (!item.interrupted() && !reason.equals("audio_focus_lost") && audio.canRetryHandoff(requestId)) {
+                item.monitorId = null;
+                publish(); drain();
+                return;
+            }
             boolean reportFailure = !reason.equals("audio_focus_lost");
             if (waitingBeforeAudio(item)) abortBeforeAudio(item, reason, reportFailure, false);
             else {
