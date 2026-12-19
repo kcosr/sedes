@@ -8,6 +8,7 @@ import type { UsageSink } from "../../usage/contracts.js";
 import { CodexUsageCapture } from "./codex-usage-capture.js";
 import type { ThreadEnvironmentResolver } from "../../environment-variables/runtime-environment.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { rememberBoundedReceipt } from "../bounded-receipts.js";
 import type {
   BackendCapabilityDocument,
@@ -554,6 +555,9 @@ export class CodexConversationHandle implements ConversationHandle {
     | undefined;
   #nativeTurnById = new Map<string, CodexThread["turns"][number]>();
   #streamingNativeItems = new Map<string, Set<string>>();
+  // A hydrated item may be replayed by the very resume that supplied its
+  // snapshot. A live start can only be replayed by a subsequent response.
+  readonly #earliestResumeSequence = new WeakMap<CodexThreadItem, number>();
   #historyNonce = randomUUID();
   readonly #usageCapture: CodexUsageCapture | undefined;
   #usage: UsageSnapshot = {};
@@ -3384,7 +3388,10 @@ export class CodexConversationHandle implements ConversationHandle {
               signal,
             },
           );
-          if (!resumed) {
+          // A retained sidecar snapshot reads stored history. Only a native
+          // resume includes or replays unfinished items with their live text.
+          // Use the retained read's status since a turn can start after inspection.
+          if (!resumed || resumed.result.thread.status.type === "active") {
             if (desiredBeforeResume) {
               try {
                 this.#executionSettings.assertExecutionPolicyAllowed(desiredBeforeResume);
@@ -3646,7 +3653,7 @@ export class CodexConversationHandle implements ConversationHandle {
             inspected.result.thread,
             inspected.generation,
             inspected.result.thread,
-            inferLiveProjectionItems(inspected.result.thread),
+            undefined,
             undefined,
             inspected.inboundSequence,
           );
@@ -3858,7 +3865,7 @@ export class CodexConversationHandle implements ConversationHandle {
             projectionThread,
             resumed.generation,
             projectionThread,
-            inferLiveProjectionItems(projectionThread),
+            undefined,
             paginatedInstallation,
             resumed.inboundSequence,
           );
@@ -3905,7 +3912,7 @@ export class CodexConversationHandle implements ConversationHandle {
           projectionThread,
           resumed.generation,
           projectionThread,
-          inferLiveProjectionItems(projectionThread),
+          undefined,
           paginatedInstallation,
           resumed.inboundSequence,
         );
@@ -3937,8 +3944,9 @@ export class CodexConversationHandle implements ConversationHandle {
     settledNativeThread: CodexThread,
     generation: number,
     liveNativeThread: CodexThread = settledNativeThread,
-    streamingNativeItems: CodexStreamingNativeItems = inferLiveProjectionItems(
+    streamingNativeItems: CodexStreamingNativeItems = inferStreamingNativeItems(
       liveNativeThread,
+      projection.itemTimestamps,
     ),
     paginatedInstallation?: {
       readonly adapter: CodexPaginatedHistoryAdapter;
@@ -4058,6 +4066,13 @@ export class CodexConversationHandle implements ConversationHandle {
       );
       this.#streamingNativeItems =
         copyStreamingNativeItems(streamingNativeItems);
+      const activeTurn = retainedSettled.turns.at(-1);
+      if (coveredInboundSequence !== undefined && activeTurn?.status === "inProgress") {
+        const streaming = this.#streamingNativeItems.get(activeTurn.id);
+        for (const item of activeTurn.items) {
+          if (streaming?.has(item.id)) this.#earliestResumeSequence.set(item, coveredInboundSequence);
+        }
+      }
       this.#projectionInvalidated = false;
       this.#terminalErrorRecoveryGeneration = undefined;
       this.#terminalErrorFallbackThread = undefined;
@@ -4720,7 +4735,7 @@ export class CodexConversationHandle implements ConversationHandle {
       normalized,
       normalized.turns.length,
       SNAPSHOT_TURN_LIMIT,
-      this.#streamingNativeItemsForProjection(normalized),
+      this.#streamingNativeItemsForProjection(normalized, itemTimestamps),
       undefined,
       itemTimestamps,
     );
@@ -4741,9 +4756,10 @@ export class CodexConversationHandle implements ConversationHandle {
 
   #streamingNativeItemsForProjection(
     thread: CodexThread,
+    itemTimestamps?: CodexHistoryItemTimestamps,
   ): CodexStreamingNativeItems {
     if (!this.#establishing) return this.#streamingNativeItems;
-    return inferStreamingNativeItems(thread);
+    return inferStreamingNativeItems(thread, itemTimestamps);
   }
 
   #withStreamingNativeItem(
@@ -5754,6 +5770,7 @@ export class CodexConversationHandle implements ConversationHandle {
           notification.sequence,
           notification.method,
           notification.params,
+          notification.resumeResponseSequence,
         ))
       ) {
         this.#invalidateProjection("contradictory_state");
@@ -5769,6 +5786,7 @@ export class CodexConversationHandle implements ConversationHandle {
     sequence: number,
     method: CodexC2NotificationMethod,
     params: unknown,
+    resumeResponseSequence?: number,
   ): Promise<boolean> {
     const thread = this.#nativeThread;
     if (!thread) return false;
@@ -6069,21 +6087,9 @@ export class CodexConversationHandle implements ConversationHandle {
         const currentItem = currentTurn?.items.find(
           ({ id }) => id === parsed.item.id,
         );
-        if (
-          !currentTurn ||
-          (method === "item/started" && currentItem !== undefined) ||
-          (method === "item/completed" &&
-            currentItem !== undefined &&
-            currentItem.type !== parsed.item.type)
-        ) {
+        if (!currentTurn || (currentItem && currentItem.type !== parsed.item.type)) {
           return false;
         }
-        const updated = replaceNativeTurnItem(
-          thread,
-          parsed.turnId,
-          parsed.item,
-        );
-        if (!updated) return false;
         const coordinate = codexNativeItemCoordinate(parsed.turnId, parsed.item.id);
         const previousTimestamps = this.#itemTimestamps.get(coordinate) ?? {
           startedAtMs: null, completedAtMs: null,
@@ -6099,6 +6105,27 @@ export class CodexConversationHandle implements ConversationHandle {
               completedAtMs !== previousTimestamps.completedAtMs)) {
           return false;
         }
+        if (method === "item/started" && currentItem) {
+          // A metadata-only resume replays each unfinished item once. Keep the
+          // original start and its overlay, including any unflushed deltas.
+          const earliestResume = this.#earliestResumeSequence.get(currentItem);
+          if (
+            resumeResponseSequence === undefined || earliestResume === undefined ||
+            !(earliestResume <= resumeResponseSequence && resumeResponseSequence < sequence) ||
+            currentTurn.status !== "inProgress" ||
+            !this.#streamingNativeItems.get(parsed.turnId)?.has(currentItem.id) ||
+            startedAtMs === null || previousTimestamps.startedAtMs !== startedAtMs ||
+            !("startedAtMs" in parsed) || parsed.startedAtMs !== startedAtMs ||
+            previousTimestamps.completedAtMs !== null ||
+            currentItem.completedAtMs != null || parsed.item.completedAtMs != null ||
+            !isDeepStrictEqual(itemStartIdentity(currentItem), itemStartIdentity(parsed.item))
+          ) return false;
+          this.#earliestResumeSequence.set(currentItem, sequence + 1);
+          return true;
+        }
+        const updated = replaceNativeTurnItem(thread, parsed.turnId, parsed.item);
+        if (!updated) return false;
+        if (method === "item/started") this.#earliestResumeSequence.set(parsed.item, sequence + 1);
         const timestamps = refineCodexItemLifecycleTimestamps({
           startedAtMs: startedAtMs ?? previousTimestamps.startedAtMs,
           completedAtMs: completedAtMs ?? previousTimestamps.completedAtMs,
@@ -7413,43 +7440,30 @@ function copyStreamingNativeItems(
 
 function inferStreamingNativeItems(
   thread: CodexThread,
+  itemTimestamps?: CodexHistoryItemTimestamps,
 ): Map<string, Set<string>> {
   const activeTurn = thread.turns.at(-1);
   if (activeTurn?.status !== "inProgress") return new Map();
+  const streaming = new Set<string>();
   const lastItem = activeTurn.items.at(-1);
-  if (
-    lastItem?.type !== "agentMessage" &&
-    lastItem?.type !== "plan" &&
-    lastItem?.type !== "reasoning"
-  ) {
-    return new Map();
-  }
-  // Native history has no lifecycle field for delta-bearing text items. On
-  // attach, the last such item of an active turn is the only truthful live
-  // candidate until item/completed supplies the terminal boundary. Persist
-  // this inference when the projection installs so unrelated notifications
-  // cannot prematurely make the item terminal.
-  return new Map([[activeTurn.id, new Set([lastItem.id])]]);
-}
-
-function inferLiveProjectionItems(
-  thread: CodexThread,
-): Map<string, Set<string>> {
-  const inferred = inferStreamingNativeItems(thread);
-  const activeTurn = thread.turns.at(-1);
-  if (activeTurn?.status !== "inProgress") return inferred;
+  // Codex can replay any unfinished item, including tools without a delta
+  // stream. Only untimed text needs the last-item inference on attach.
   for (const item of activeTurn.items) {
-    if (
-      supportsLiveProjection(item) &&
-      "status" in item &&
-      item.status === "inProgress"
+    const timing = itemTimestamps?.get(codexNativeItemCoordinate(activeTurn.id, item.id));
+    if (item.completedAtMs != null || timing?.completedAtMs != null) continue;
+    if ("status" in item) {
+      if (item.status === (item.type === "imageGeneration" ? "in_progress" : "inProgress")) {
+        streaming.add(item.id);
+      }
+    } else if (
+      item.startedAtMs != null || timing?.startedAtMs != null ||
+      (item === lastItem &&
+        (item.type === "agentMessage" || item.type === "plan" || item.type === "reasoning"))
     ) {
-      const items = inferred.get(activeTurn.id) ?? new Set<string>();
-      items.add(item.id);
-      inferred.set(activeTurn.id, items);
+      streaming.add(item.id);
     }
   }
-  return inferred;
+  return streaming.size ? new Map([[activeTurn.id, streaming]]) : new Map();
 }
 
 function liveProjectionSeeds(
@@ -7665,6 +7679,26 @@ function replaceById<Item extends { readonly id: string }>(
   return items.map((item, itemIndex) =>
     itemIndex === index ? replacement : item,
   );
+}
+
+// Resolved lifecycle times are checked separately since paginated history
+// can record them on the entry. Ignore only fields updated by live progress,
+// including command output that may be a truncated suffix on replay.
+function itemStartIdentity(item: CodexThreadItem) {
+  const { startedAtMs: _start, completedAtMs: _end, ...payload } = item;
+  switch (item.type) {
+    case "agentMessage":
+    case "plan":
+      return { ...payload, text: "" };
+    case "reasoning":
+      return { ...payload, summary: [], content: [] };
+    case "fileChange":
+      return { ...payload, changes: [] };
+    case "commandExecution":
+      return { ...payload, aggregatedOutput: null };
+    default:
+      return payload;
+  }
 }
 
 function replaceNativeTurnItem(

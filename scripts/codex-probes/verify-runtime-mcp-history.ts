@@ -34,6 +34,8 @@ type Model = Awaited<ReturnType<typeof startMockResponsesServer>>;
 type McpItem = Extract<CodexThreadItem, { type: "mcpToolCall" }>;
 
 const LIST_LIMIT = 30;
+const PREVIOUS_RELEASE = "0.177.1";
+const PREVIOUS_LINUX_X64_SHA256 = "601d7a778446c76f8d1df3521d5a72b4a302fd758785f07d533e6ae185230b40";
 const TOOL_MARKERS = Array.from({ length: 14 }, (_, index) => `fixture-mcp-${index + 1}`);
 const SUMMARY = "Fixture conversation summary from manual compaction.";
 const MCP_FIXTURE = fileURLToPath(new URL("./mcp-history-fixture.mjs", import.meta.url));
@@ -188,7 +190,8 @@ async function verifyMode(
   if (previousBinary) {
     // The old runtime creates native history. Only the selected production
     // parser reads it, through the new runtime after restarting the server.
-    const created = await client.request<{ thread: { id: string } }>("thread/start", start);
+    const created = await client.request<{ thread: { id: string; historyMode: HistoryMode } }>("thread/start", start);
+    assert.equal(created.thread.historyMode, mode);
     threadId = created.thread.id;
     const accepted = await client.request<{ turn: { id: string } }>("turn/start", { threadId, input: prompt });
     turnId = accepted.turn.id;
@@ -315,7 +318,7 @@ required = true
 
 const previousBinary = process.argv[2];
 assert(process.argv.length <= 3 && (!previousBinary || path.isAbsolute(previousBinary)),
-  "Usage: verify:codex-mcp-history -- [/absolute/path/to/codex-0.172.0]");
+  `Usage: verify:codex-mcp-history -- [/absolute/path/to/codex-${PREVIOUS_RELEASE}]`);
 const pinned = assertPinnedCodexRelease();
 const historyModes = ["legacy", "paginated"] as const;
 const evidence = {
@@ -331,14 +334,14 @@ async function verifyPreviousStore(executable: string) {
   assert.equal(process.platform, "linux");
   assert.equal(process.arch, "x64");
   const hash = createHash("sha256").update(await readFile(executable)).digest("hex");
-  assert.equal(hash, "ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d");
+  assert.equal(hash, PREVIOUS_LINUX_X64_SHA256);
   const version = execFileSync(executable, ["--version"], {
     encoding: "utf8",
     timeout: 10_000,
   }).trim();
-  assert.equal(version, "codex-cli 0.172.0");
+  assert.equal(version, `codex-cli ${PREVIOUS_RELEASE}`);
   return {
-    release: "0.172.0",
+    release: PREVIOUS_RELEASE,
     nativeExecutableSha256: hash,
     histories: await runScenarios(executable),
   };

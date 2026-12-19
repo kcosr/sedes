@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 2,
+  "release": "0.179.0",
+  "nativeExecutableSha256": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+  "creationIdempotencyKey": false,
+  "clientAssignedThreadId": false,
+  "responseAndNotificationCorrelated": true,
+  "confirmedEmptyStartDurableAfterRestart": false,
+  "crashAfterResponseBeforeBindingDurableAfterRestart": false,
+  "acceptedStartResponseCapturedBeforeCrash": true,
+  "acceptedStartResponseWithheldFromCaller": true,
+  "acceptedStartCallerOutcomeAfterCrash": "response_unknown",
+  "acceptedStartDurableAfterRestart": false,
+  "fixtureBindingRecordWrittenBeforeFirstTurn": true,
+  "materializedThreadDurableAfterRestart": true,
+  "candidateCreationSequence": "persist Sedes intent; start once; correlate within generation; persist binding; only then start first turn; invalidate generation and never retry on uncertainty",
+  "gateDisposition": "requires explicit user approval of empty-orphan risk or import-only creation before C3"
+}

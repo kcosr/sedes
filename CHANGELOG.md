@@ -19,8 +19,8 @@ User-facing changes are collected here before release. See the
   [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
-- Upgrade server and clients together for client protocol **214**, native voice bridge **30** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231))
+- Upgrade server and clients together for client protocol **215**, native voice bridge **30** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231), [#255](https://github.com/kcosr/sedes/pull/255))
 
 - Update the server, sidecars, and Sedes tool executables together for
   `agent_tools_cli@8`, the 64 KiB discovery budget, and the Execution catalog
@@ -44,13 +44,16 @@ User-facing changes are collected here before release. See the
   See [native Pi setup](docs/operator/backends/pi-native.md).
   ([#143](https://github.com/kcosr/sedes/pull/143))
 
-- Codex app-servers, managed TUI, and Codex CLI research now require **0.177.1 or
-  newer**. Upgrade the Codex commands, the server, and execution sidecars in the
-  same maintenance window. Remove retired native Guardian and search settings
-  before startup. See
-  [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility).
-  ([#136](https://github.com/kcosr/sedes/pull/136)) ([#164](https://github.com/kcosr/sedes/pull/164))
-  ([#235](https://github.com/kcosr/sedes/pull/235))
+- Codex app-servers, managed TUI and Codex CLI research still support stable
+  **0.177.1 or newer**. Sedes is tested through **0.179.0**. Settle active
+  work, then upgrade the Sedes server and execution sidecars together for
+  Codex runtime protocol **6**. Existing supported Codex installs can stay in place.
+  Managed TUI requires `codex_managed_tui@3`. Remove retired native Guardian
+  and search settings before startup. See
+  [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility),
+  [Persistent Speed](docs/operator/backends/codex.md#persistent-speed) and
+  [Codex archival](docs/operator/backends/codex.md#archiving-conversations).
+  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112), [#136](https://github.com/kcosr/sedes/pull/136), [#164](https://github.com/kcosr/sedes/pull/164), [#235](https://github.com/kcosr/sedes/pull/235), [#255](https://github.com/kcosr/sedes/pull/255))
 
 - Android now requires Android 10 (API 29) or newer for native Opus encoding.
   ([#128](https://github.com/kcosr/sedes/pull/128))
@@ -121,13 +124,6 @@ User-facing changes are collected here before release. See the
   The operator CLI attaches to existing threads. See the
   [automation CLI](docs/operator/automation-cli.md).
   ([#88](https://github.com/kcosr/sedes/pull/88))
-
-- Upgrade Codex execution sidecars with the server for Codex runtime protocol
-  **5**, which adds exact-target Speed publication and retains archive invalidation.
-  Managed-TUI capability **3** adds ordered settings handoffs.
-  See [Persistent Speed](docs/operator/backends/codex.md#persistent-speed) and
-  [Codex archival](docs/operator/backends/codex.md#archiving-conversations).
-  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112))
 
 - This client protocol also includes account-wide automatic model retry settings
   and automatic follow-up attribution, explicit skill-catalog refresh intent,
@@ -231,8 +227,10 @@ User-facing changes are collected here before release. See the
   [Search all threads](docs/user/organize-work.md#search-all-threads).
   ([#215](https://github.com/kcosr/sedes/pull/215))
 
-- Android and Electron can start a GPT-Live call in **Realtime** mode. Spoken
-  requests use Send, Steer, or Queue in the device's default thread, and replies
+- **Realtime** calls on Android and Electron use GPT-Live-1.2. Choose
+  **Speech eagerness** for new calls. Low allows longer pauses, Medium
+  is the default, and High encourages earlier replies.
+  Spoken requests use Send, Steer, or Queue in the device's default thread, and replies
   use the Live API's 500-token budget. Calls show **Call active** on connection
   and after waking, and **Call standby** when GPT-Live pauses. Standby can be
   turned off or set to 5–60 seconds, with 60 seconds as the default. Android
@@ -245,7 +243,7 @@ User-facing changes are collected here before release. See the
   minutes by default. The Voice bar identifies an inactivity disconnect, and
   Android plays the hangup cue when cues are enabled. Configure the
   [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
-  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212), [#214](https://github.com/kcosr/sedes/pull/214))
+  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212), [#214](https://github.com/kcosr/sedes/pull/214), [#255](https://github.com/kcosr/sedes/pull/255))
 
 - **Agent tool replies** lets GPT-Live accept several requests quietly. Enable
   the voice tools on the default thread to have the agent answer one or more
@@ -815,10 +813,11 @@ User-facing changes are collected here before release. See the
   ([#228](https://github.com/kcosr/sedes/pull/228))
 - Archiving a released Codex thread now reconciles successful Steer receipts from earlier runtimes using the same exact acceptance checks as turn starts.
 
-- Codex live turns and saved history accept the current app-server's turn and
-  item metadata. Account notifications accept the new Enterprise plans. See
+- Codex paginated history accepts item revisions and expanded turn metadata.
+  Opening the managed TUI during a reply preserves text already streamed to
+  chat. Account notifications accept the new Enterprise plans. See
   [Codex version compatibility](docs/operator/backends/codex.md#version-compatibility).
-  ([#213](https://github.com/kcosr/sedes/pull/213), [#235](https://github.com/kcosr/sedes/pull/235))
+  ([#213](https://github.com/kcosr/sedes/pull/213), [#235](https://github.com/kcosr/sedes/pull/235), [#255](https://github.com/kcosr/sedes/pull/255))
 
 - Antigravity threads return to idle after Stop withdraws a Steer and a later message finishes.
   ([#208](https://github.com/kcosr/sedes/pull/208))
@@ -1173,7 +1172,7 @@ User-facing changes are collected here before release. See the
   answered forms cannot reappear from an older interaction read.
   ([#93](https://github.com/kcosr/sedes/pull/93))
 
-- Codex 0.169.0 conversations accept native moderation, completion-token,
+- Codex conversations accept native moderation, completion-token,
   executor-environment and audio-reference metadata without losing streaming or
   history. Native metadata adds no audio playback or extra-executor authority;
   file-backed generated images remain unavailable. See

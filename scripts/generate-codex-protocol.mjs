@@ -23,7 +23,7 @@ import {
   serverRequests,
 } from "./provider-protocol/codex-adoption-inventory.mjs";
 
-const RELEASE = "0.177.1";
+const RELEASE = "0.179.0";
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const releaseRoot = path.join(
   repositoryRoot,

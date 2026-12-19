@@ -24,11 +24,21 @@ delegation events on an authenticated sideband. It retains only the transcript
 fragments needed to identify the current thread request. Inputs delegated to
 the default thread and its replies appear in the ordinary thread transcript.
 
+Client protocol 215 adds **Speech eagerness** to the principal's application
+preferences. The server snapshots it at call reservation for both destinations
+and sends `session.speech_eagerness` (`low`, `medium` by default, or `high`)
+when creating the audio-only `gpt-live-1.2` session. Changes apply to new calls.
+This sets provider reply timing. It leaves the handoff acknowledgment delay
+and Sedes transcript selection rules in effect.
+
 The server reads the authenticated principal's **Speech sent to thread**
 preference when reserving a Realtime call. Client protocol 200 carries it on
-the revisioned application preferences API. **Latest utterance** uses the
-existing pause and assistant-turn boundaries. **All speech since last
-delegation** selects new user fragments by the delegation's audio offset and
+the revisioned application preferences API. **Latest utterance** starts a
+new group after a gap over one second or an intervening assistant turn.
+The final group must end within 1.5 seconds before the delegation offset or
+continue through it. These limits apply at every eagerness level.
+**All speech since last delegation** selects new user fragments by the
+delegation's audio offset and
 includes a fragment crossing its end once. It can also include a continuation
 that starts within one second of both the delegation and the collected speech.
 The mode retains up to 8,000 UTF-16 code units of transcript and accepts up to

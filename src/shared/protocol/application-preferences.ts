@@ -9,6 +9,9 @@ export type RealtimeDelegationSpeech = z.infer<typeof realtimeDelegationSpeechSc
 export const realtimeReplyModeSchema = z.enum(["automatic", "agent_tool"]);
 export type RealtimeReplyMode = z.infer<typeof realtimeReplyModeSchema>;
 
+export const realtimeSpeechEagernessSchema = z.enum(["low", "medium", "high"]);
+export type RealtimeSpeechEagerness = z.infer<typeof realtimeSpeechEagernessSchema>;
+
 export const realtimeResponsesModelSchema = z.enum(["gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra", "gpt-6.2-sol"]);
 export type RealtimeResponsesModel = z.infer<typeof realtimeResponsesModelSchema>;
 export const defaultRealtimeResponsesModel: RealtimeResponsesModel = "gpt-6-luna";
@@ -34,6 +37,7 @@ const applicationPreferenceFieldsSchema = z.strictObject({
   realtimeHandoffAcknowledgment: z.boolean(),
   realtimeResponsesModel: realtimeResponsesModelSchema,
   realtimeResponsesReasoningEffort: realtimeResponsesReasoningEffortSchema.nullable(),
+  realtimeSpeechEagerness: realtimeSpeechEagernessSchema,
   realtimeInactivityMinutes: z.number().int().min(realtimeInactivityMinutes.minimum).max(realtimeInactivityMinutes.maximum),
   realtimeStandbyEnabled: z.boolean(),
   realtimeStandbySeconds: z.number().int().min(realtimeStandbySeconds.minimum).max(realtimeStandbySeconds.maximum),

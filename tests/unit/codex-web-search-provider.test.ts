@@ -34,7 +34,7 @@ describe("Codex research boundary", () => {
     expect(runProcess).not.toHaveBeenCalled();
   });
 
-  it.each(["0.177.1", "0.177.1+vendor.1", "0.178.0"])("uses the normal Codex runtime policy for %s with a curated environment and configured home", async (release) => {
+  it.each(["0.177.1", "0.178.0", "0.179.0", "0.179.0+vendor.1", "0.180.0"])("uses the normal Codex runtime policy for %s with a curated environment and configured home", async (release) => {
     const root = await mkdtemp(path.join(tmpdir(), "sedes-search-provider-"));
     const runProcess = vi.fn<typeof runCodexProcess>()
       .mockResolvedValueOnce(success(`codex-cli ${release}\n`));
@@ -54,7 +54,7 @@ describe("Codex research boundary", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it.each(["0.162.0", "0.167.0", "0.168.0", "0.177.1-beta.1", "not-a-version"])("rejects unqualified release %s", async (release) => {
+  it.each(["0.162.0", "0.167.0", "0.168.0", "0.177.0", "0.179.0-beta.1", "not-a-version"])("rejects unqualified release %s", async (release) => {
     const runProcess = vi.fn<typeof runCodexProcess>().mockResolvedValue(success(`codex-cli ${release}`));
     const root = await mkdtemp(path.join(tmpdir(), "sedes-search-version-"));
     try {
@@ -67,7 +67,7 @@ describe("Codex research boundary", () => {
   it("allows native login to repair authentication without reconfiguring the service", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "sedes-search-auth-"));
     const runProcess = vi.fn<typeof runCodexProcess>()
-      .mockResolvedValueOnce(success("codex-cli 0.177.1"))
+      .mockResolvedValueOnce(success("codex-cli 0.179.0"))
       .mockResolvedValueOnce({ ...success(), exitCode: 1, stderr: "Unauthorized private-token" })
       .mockResolvedValueOnce(success());
     try {

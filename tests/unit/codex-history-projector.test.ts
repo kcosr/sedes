@@ -815,7 +815,7 @@ function decodeThreadItem(item: unknown): CodexThreadItem {
   }).item;
 }
 
-describe("Codex 0.177.1 C1 protocol codecs", () => {
+describe("Codex 0.179.0 C1 protocol codecs", () => {
   it("retains a bounded native attachment identity without exposing it in the normalized transcript", () => {
     const native = thread([], { attachedToThreadId: "private-attached-thread" });
     expect(codexThreadReadMethod.decodeResult({ thread: native }).thread.attachedToThreadId)
@@ -1247,7 +1247,7 @@ describe("Codex 0.177.1 C1 protocol codecs", () => {
     const generated = readFileSync(
       path.join(
         repositoryRoot,
-        "protocol/codex-app-server/0.177.1/official/stable/typescript/v2/ThreadItem.ts",
+        "protocol/codex-app-server/0.179.0/official/stable/typescript/v2/ThreadItem.ts",
       ),
       "utf8",
     );
@@ -2188,7 +2188,7 @@ describe("Codex 0.177.1 C1 protocol codecs", () => {
   });
 });
 
-describe("Codex 0.177.1 C1 history projector", () => {
+describe("Codex 0.179.0 C1 history projector", () => {
   it.each([
     [{ startedAtMs: 2_000, completedAtMs: 2_500 }, { startedAtMs: 1_000, completedAtMs: 1_500 },
       { startedAt: "1970-01-01T00:00:02.000Z", completedAt: "1970-01-01T00:00:02.500Z" }],

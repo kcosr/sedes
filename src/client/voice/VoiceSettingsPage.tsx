@@ -2,8 +2,10 @@ import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
 import {
-  realtimeInactivityMinutes, realtimeResponsesModelSchema, realtimeResponsesReasoningEfforts, realtimeStandbySeconds,
+  realtimeInactivityMinutes, realtimeResponsesModelSchema, realtimeResponsesReasoningEfforts,
+  realtimeSpeechEagernessSchema, realtimeStandbySeconds,
   type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesModel, type RealtimeResponsesReasoningEffort,
+  type RealtimeSpeechEagerness,
 } from "../../shared/protocol/application-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useApplicationStore } from "../stores/ApplicationClientStore.js";
@@ -75,6 +77,11 @@ const realtimeResponsesReasoningEffortLabels = {
   high: "High",
   xhigh: "Extra high",
 } satisfies Record<RealtimeResponsesReasoningEffort, string>;
+const realtimeSpeechEagernessLabels = {
+  low: "Low",
+  medium: "Medium (default)",
+  high: "High",
+} satisfies Record<RealtimeSpeechEagerness, string>;
 
 export function VoiceSettingsPage({ store, applicationStore, applicationPreferences }: {
   store: NativeVoiceStore;
@@ -257,6 +264,16 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
   const selectedEffort = account.preferences?.realtimeResponsesReasoningEffort ?? null;
   const availableEfforts = selectedModel ? realtimeResponsesReasoningEfforts(selectedModel) : [];
   return <>
+    <SettingsField label="Speech eagerness"
+      description="Low gives you more time to finish. High lets GPT-Live reply sooner. Applies to new calls on all your devices connected to this server.">
+      <NativeSelect value={account.preferences?.realtimeSpeechEagerness ?? ""} disabled={!account.preferences || account.saving}
+        onChange={event => void account.update({ realtimeSpeechEagerness: realtimeSpeechEagernessSchema.parse(event.currentTarget.value) })}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        {realtimeSpeechEagernessSchema.options.map(value => (
+          <option key={value} value={value}>{realtimeSpeechEagernessLabels[value]}</option>
+        ))}
+      </NativeSelect>
+    </SettingsField>
     <SettingsField label="GPT call model" description="Applies to new GPT calls on all your devices connected to this server.">
       <NativeSelect value={selectedModel ?? ""} disabled={!account.preferences || account.saving}
         onChange={event => {
@@ -282,7 +299,8 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         ))}
       </NativeSelect>
     </SettingsField>
-    <SettingsField label="Speech sent to thread" description="Applies to new default thread calls on this server.">
+    <SettingsField label="Speech sent to thread"
+      description="In new default thread calls, Latest utterance starts over after pauses longer than one second, even on Low. Choose All speech since last delegation to include earlier words.">
       <NativeSelect className="max-[359px]:[&_select]:text-sm"
         value={account.preferences?.realtimeDelegationSpeech ?? ""} disabled={!account.preferences || account.saving}
         onChange={event => void account.update({ realtimeDelegationSpeech: event.currentTarget.value as RealtimeDelegationSpeech })}>

@@ -16,7 +16,7 @@ Model setup and server operation are documented in that repository.
 ## GPT-Live calls on Android and Electron
 
 Set `SEDES_OPENAI_LIVE_API_KEY_FILE` on the Sedes server to the absolute path
-of a private file containing an OpenAI project key with GPT-Live access. Make
+of a private file containing an OpenAI project key with GPT-Live-1.2 access. Make
 the file readable by the account running Sedes and restart the server. The
 server uses the key to create and control calls. The Android and Electron apps
 send microphone audio and receive spoken replies directly over WebRTC with
@@ -27,6 +27,12 @@ bar** starts a **GPT call**. The handset starts a call with this device's
 **Default thread**, which must be available and able to accept user turns.
 While connected, the bar identifies the destination and offers a microphone
 button and a red hangup handset. End the call to choose another destination.
+
+In **Settings → Voice → Voice session**, choose **Speech eagerness** to
+control when GPT-Live starts replying during a pause. **Low** gives you more
+time to finish, **Medium** is the default, and **High** encourages earlier
+replies. This account setting applies to new GPT and default-thread calls
+on Android and Electron. It leaves playback speed unchanged.
 
 A GPT call uses OpenAI's Responses backend and can search the web for current
 information. You can start it with no default thread. Under **Settings → Voice
@@ -83,12 +89,15 @@ follow-ups to delegated work go to the default thread. The setting defaults
 off, works with both **Spoken replies** modes, and applies to new default-thread
 calls on Android and Electron for your account on this server.
 
-Under **Settings → Voice → Voice session**, choose **Speech sent to thread**
-next to **Default thread**. **Latest utterance** uses the most recent group of
-words and is the default. **All speech since last delegation** includes new
-user speech from the start of the call or after the last handoff, including
-words before pauses and asides. It can include casual questions GPT-Live
-already answered. The setting belongs to your signed-in account on this Sedes
+Under **Settings → Voice → Voice session**, choose **Speech sent to thread**.
+**Latest utterance** is the default. A pause longer than one second starts a
+new group of words, even with **Speech eagerness** set to **Low**. Only the
+last group goes to the thread. If the handoff comes more than 1.5 seconds
+after that group ends, Sedes may ask you to repeat the request.
+To keep words across longer pauses, choose **All speech since last delegation**.
+This sends your words since the start of the call or the last handoff,
+including asides and casual questions GPT-Live already answered.
+The setting belongs to your signed-in account on this Sedes
 server and applies to new Android and Electron calls.
 
 Set **Disconnect after inactivity** in the same section to 1–60 minutes. The

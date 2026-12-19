@@ -1020,7 +1020,7 @@ Injection is per thread and never changes operator configuration:
   [cached Codex catalog](backends/codex.md#agent-tool-integration).
   A resume carrying config rebuilds an idle, unsubscribed loaded thread with
   the current entry. Tool-policy retirement unsubscribes Sedes and invalidates the
-  persistent runtime's cached attach metadata (Codex runtime protocol 4).
+  persistent runtime's cached attach metadata.
   Codex can keep the native thread and its MCP process loaded until that
   resume. A retained `systemError` thread ignores new config, so Sedes refuses
   edits requiring a rebuild until a successful turn or a native unload.

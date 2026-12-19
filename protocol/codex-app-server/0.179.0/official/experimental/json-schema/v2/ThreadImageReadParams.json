@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "properties": {
+    "index": {
+      "description": "Image position within user content. Generated images use zero.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "itemId": {
+      "type": "string"
+    },
+    "sourceKey": {
+      "description": "Identifies the expected image in this saved item.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "turnId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "index",
+    "itemId",
+    "threadId",
+    "turnId"
+  ],
+  "title": "ThreadImageReadParams",
+  "type": "object"
+}
