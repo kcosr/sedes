@@ -951,11 +951,12 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await expect(hangUp).toBeEnabled();
   await expect(hangUp.locator(".lucide-phone")).toBeVisible();
   await expect.poll(rightmostSlot).toEqual(slot);
-  const requestedTargets = () => page.evaluate(() => window.__voiceFixture.calls
-    .filter(call => call.method === "startRealtimeCall").map(call => call.args.target));
-  expect(await requestedTargets()).toEqual(["responses"]);
-  expect(await page.evaluate(() => window.__voiceFixture.calls.find(call => call.method === "startRealtimeCall")!.args))
-    .not.toHaveProperty("video");
+  const callStarts = () => page.evaluate(() => window.__voiceFixture.calls
+    .filter(call => call.method === "startRealtimeCall").map(call => call.args));
+  const audioStarts = await callStarts();
+  expect(audioStarts.map(args => args.target)).toEqual(["responses"]);
+  expect(audioStarts[0]).not.toHaveProperty("video");
+  expect(audioStarts[0]).not.toHaveProperty("keepSharingWithScreenOff");
   const connecting = await page.evaluate(() => window.__voiceFixture.state.realtime);
   expect(connecting.target).toEqual({ kind: "responses" });
   const cost = toolbar.getByRole("button", { name: /^Estimated voice cost/ });
@@ -1009,19 +1010,28 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-ready-narrow.png");
   await toolbar.getByRole("button", { name: "Open voice controls" }).click();
-  const quickVideo = page.getByRole("dialog", { name: "Voice", exact: true }).getByRole("switch", { name: "Video support" });
+  const quickSheet = page.getByRole("dialog", { name: "Voice", exact: true });
+  const quickVideo = quickSheet.getByRole("switch", { name: "Video support" });
+  const quickScreenOff = quickSheet.getByRole("switch", { name: "Keep sharing with screen off" });
   await expect(quickVideo).not.toBeChecked();
+  await expect(quickScreenOff).toHaveCount(0);
   await quickVideo.click();
   await expect(quickVideo).toBeChecked();
+  await expect(quickScreenOff).not.toBeChecked();
+  await quickScreenOff.click();
+  await expect(quickScreenOff).toBeChecked();
+  await quickSheet.getByRole("button", { name: "All voice settings" }).scrollIntoViewIfNeeded();
+  expect(await quickSheet.evaluate(sheet => sheet.scrollWidth <= sheet.clientWidth)).toBe(true);
+  await capture(page, testInfo, "voice-quick-screen-off-320.png");
   await page.keyboard.press("Escape");
   await expect(quickVideo).toBeHidden();
   await startThreadCall.click();
   await expect(cardStatus).toHaveText("Connecting call…");
   await expect(camera).toHaveCount(0);
   const secondCall = await page.evaluate(() => window.__voiceFixture.state.realtime);
-  expect(await requestedTargets()).toEqual(["responses", "thread"]);
-  expect(await page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "startRealtimeCall").at(-1)!.args.video))
-    .toBe(true);
+  const videoStarts = await callStarts();
+  expect(videoStarts.map(args => args.target)).toEqual(["responses", "thread"]);
+  expect(videoStarts[1]).toMatchObject({ video: true, keepSharingWithScreenOff: true });
   expect(secondCall.target).toEqual({ kind: "thread", threadId, threadTitle: "Voice replay" });
   await publishVoiceState(page, { realtime: { ...secondCall, phase: "active", videoAvailable: true,
     timing: { activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0 } } });
@@ -1075,6 +1085,10 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
 
   const voiceSettings = await openSettingsPage(page, "voice");
   await expect(voiceSettings.getByRole("switch", { name: "Video support" })).toBeChecked();
+  const screenOff = voiceSettings.getByRole("switch", { name: "Keep sharing with screen off" });
+  await expect(screenOff).toBeChecked();
+  await screenOff.click();
+  await expect(screenOff).not.toBeChecked();
   const waitForPreferencesSave = () => page.waitForResponse(response =>
     response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
   const gptCallModel = voiceSettings.getByRole("combobox", { name: "GPT call model", exact: true });

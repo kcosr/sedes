@@ -1,5 +1,6 @@
 package dev.sedes.local;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -9,6 +10,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -26,10 +28,11 @@ import java.util.Objects;
 import org.json.JSONObject;
 
 /** Non-exported foreground owner, started only while the app is visible. */
-public final class NativeVoiceRuntimeService extends Service {
+public final class NativeVoiceRuntimeService extends Service implements NativeRealtimeCameraSession.ScreenOff {
     static final String ACTION_START = "dev.sedes.local.voice.START";
     static final String ACTION_OPEN = "dev.sedes.local.voice.OPEN";
     static final String REALTIME_HEADSET_END = "realtime_headset_end";
+    static final String REALTIME_STOP_CAMERA = "realtime_stop_camera";
     private static final String CHANNEL = "sedes.voice";
     private static final int NOTIFICATION = 3107;
     private NativeVoiceRuntime runtime;
@@ -39,7 +42,7 @@ public final class NativeVoiceRuntimeService extends Service {
     private MediaSession mediaSession;
     private PowerManager.WakeLock wakeLock;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private boolean foreground, working;
+    private boolean foreground, working, cameraPromoted;
     private long connectionGeneration;
     private String sessionStartId;
     private int lastStartId = -1;
@@ -116,11 +119,52 @@ public final class NativeVoiceRuntimeService extends Service {
     }
     private void enterForeground() {
         Notification notification = build(runtime.snapshot());
-        if (Build.VERSION.SDK_INT >= 30) startForeground(NOTIFICATION, notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-        else if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, notification, foregroundTypes(Build.VERSION.SDK_INT, false));
         else startForeground(NOTIFICATION, notification);
         foreground = true;
+    }
+    static int foregroundTypes(int sdk, boolean camera) {
+        int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+        if (sdk >= 30) {
+            types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            if (camera) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+        }
+        return types;
+    }
+    /** Only the visible, opted-in native panel calls this, immediately before asking to share. */
+    @Override public boolean enable() {
+        if (!foreground || sessionStartId == null || !runtime.canPromoteCamera(this)) return false;
+        JSONObject state = runtime.snapshot(), call = realtimeCall(state);
+        if (state.optLong("connectionGeneration", -1) != connectionGeneration || call == null ||
+            !call.optString("phase").equals("active") || !call.optBoolean("videoAvailable") || call.optBoolean("standby")) return false;
+        try {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ||
+                Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                return false;
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager == null || !manager.areNotificationsEnabled()) return false;
+            NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
+            if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+            // Android 10 has no distinct microphone or camera foreground service type.
+            if (Build.VERSION.SDK_INT < 30) return true;
+            startForeground(NOTIFICATION, build(state), foregroundTypes(Build.VERSION.SDK_INT, true));
+            cameraPromoted = true;
+            if ((getForegroundServiceType() & ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) != 0) return true;
+        } catch (RuntimeException denied) {
+            // Android can revoke permission or reject the promotion during a visibility transition.
+        }
+        disable();
+        return false;
+    }
+    /** Local frame revocation always precedes this best-effort return to the original service types. */
+    @Override public void disable() {
+        if (!cameraPromoted) return;
+        cameraPromoted = false;
+        if (!foreground || Build.VERSION.SDK_INT < 30) return;
+        try { startForeground(NOTIFICATION, build(runtime.snapshot()), foregroundTypes(Build.VERSION.SDK_INT, false)); }
+        catch (RuntimeException denied) {
+            // A background type change can be denied. Keep audio alive until normal service teardown.
+        }
     }
     void render(JSONObject state) {
         if (!foreground) return;
@@ -229,6 +273,14 @@ public final class NativeVoiceRuntimeService extends Service {
             String callPhase = realtime.optString("phase");
             boolean muted = realtime.optBoolean("muted");
             builder.setContentText(realtimeLabel(realtime));
+            if (sharingCamera(realtime)) {
+                NotificationCompat.Action stopCamera = action("Stop camera", REALTIME_STOP_CAMERA, android.R.drawable.ic_menu_camera, state);
+                builder.addAction(stopCamera);
+                // Keep the thread title private when Android shows a redacted lock-screen notification.
+                builder.setPublicVersion(new NotificationCompat.Builder(this, CHANNEL)
+                    .setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle("Sedes voice").setContentText("Sharing camera")
+                    .setOngoing(true).setOnlyAlertOnce(true).addAction(stopCamera).build());
+            }
             if (callPhase.equals("active")) builder.addAction(action(muted ? "Unmute" : "Mute",
                 muted ? "realtime_unmute" : "realtime_mute", android.R.drawable.ic_lock_silent_mode, state));
             if (!callPhase.equals("ending")) builder.addAction(action("End call", "realtime_end", android.R.drawable.ic_menu_close_clear_cancel, state));
@@ -305,9 +357,13 @@ public final class NativeVoiceRuntimeService extends Service {
         JSONObject realtime = state.optJSONObject("realtime");
         return realtime != null && !realtime.optString("phase", "idle").equals("idle") ? realtime : null;
     }
+    private static boolean sharingCamera(JSONObject call) {
+        return call.optString("phase").equals("active") && !call.optBoolean("standby") && call.optBoolean("videoSharing");
+    }
     static String realtimeLabel(JSONObject call) {
         return switch (call.optString("phase")) {
             case "active" -> (call.optBoolean("standby") ? "Call standby" : "Call active") +
+                (sharingCamera(call) ? " · Sharing camera" : "") +
                 (call.optBoolean("muted") ? " · Muted" : "");
             case "ending" -> "Ending Realtime call";
             default -> "Connecting Realtime call";
@@ -335,6 +391,7 @@ public final class NativeVoiceRuntimeService extends Service {
     }
     /** Stops only if no newer start was issued; a pending foreground start must still reach onStartCommand. */
     void finish() {
+        cameraPromoted = false;
         if (foreground) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; }
         releaseWakeLock(); stopSelf(lastStartId);
     }
@@ -347,7 +404,7 @@ public final class NativeVoiceRuntimeService extends Service {
     }
     @Override public void onDestroy() {
         // A render already queued on the main thread must not re-post the notification or reacquire the wake lock.
-        foreground = false; unregisterReceiver(screenOn);
+        foreground = false; cameraPromoted = false; unregisterReceiver(screenOn);
         if (mediaSession != null) { mediaSession.setActive(false); mediaSession.release(); }
         releaseWakeLock();
         runtime.detached(this); super.onDestroy();

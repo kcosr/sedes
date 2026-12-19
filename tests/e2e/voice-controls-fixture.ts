@@ -25,7 +25,7 @@ export const realtimePreferencesTest = test.extend({
 const profileId = "c61b5d8b-4a77-43c6-bd72-12e23fe42e38";
 export function voiceFixtureState(): NativeVoiceState {
   return {
-    version: 32, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
+    version: 33, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
     originClientId: "34612c41-0bbb-455f-a5af-725bfc7ae768", clientConnectionToken: null, settingsRevision: 0,
     settings: { audioMode: "speak", autoListen: true, waitForFirstUpdate: false, interruptByVoice: false, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, announceEvents: true, readAloud: "messages", cleanSpeechText: true,
       speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts",
@@ -321,6 +321,8 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             fixture.publish({ settingsRevision: current.settingsRevision + 1, settings: { ...current.settings, ...patch },
               ...(changedProvider ? { speech: { ...current.speech, catalog: null, catalogStatus: "idle" as const, credentialConfigured: false } } : {}) });
           } else if (method === "startRealtimeCall") {
+            if (args.keepSharingWithScreenOff !== undefined && (args.video !== true || args.keepSharingWithScreenOff !== true))
+              throw new Error("Screen-off sharing requires video.");
             if (args.expectedConnectionGeneration !== current.connectionGeneration || args.expectedSettingsRevision !== current.settingsRevision ||
                 current.settings.audioMode !== "realtime" || !current.clientConnectionToken || current.realtime.otherCall ||
                 current.realtime.availability !== "available" || current.realtime.phase !== "idle") throw new Error("Realtime is unavailable.");

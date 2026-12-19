@@ -692,7 +692,7 @@ Client protocol 216 adds [Call voice](clients/voice.md#gpt-live-calls-on-android
 to account preferences. Upgrade the server and clients together. Migration
 204 keeps existing accounts on Marin and preserves other settings and revisions.
 
-Client protocol 217 and native voice bridge 32 add optional Android
+Client protocol 217 and native voice bridge 33 add optional Android
 [camera sharing](clients/voice.md#gpt-live-calls-on-android-and-electron).
 Update the server and packaged clients together. Video support starts off
 on each device. It requires no account migration or new server credential.

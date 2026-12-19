@@ -264,7 +264,7 @@ function assertRequestedPermissions(manifest, merged) {
     permission.startsWith("android.permission."),
   );
   const approved = ["INTERNET", "ACCESS_NETWORK_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-    "FOREGROUND_SERVICE_MICROPHONE", "POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS",
+    "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_CAMERA", "POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS",
     "MODIFY_AUDIO_SETTINGS", "RECORD_AUDIO", "CAMERA", "WAKE_LOCK"].map(name => `android.permission.${name}`);
   assert(
     platformPermissions.length === approved.length && approved.every(permission => platformPermissions.includes(permission)),
@@ -297,7 +297,7 @@ function assertVoiceNativeContract(manifest) {
   assert(/android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceRuntimeService["']/u.test(service), "native_voice_service_missing");
   assert(/android:exported=["']false["']/u.test(service), "native_voice_service_exported");
   const types = service.match(/android:foregroundServiceType=["']([^"']+)["']/u)?.[1]?.split("|").sort();
-  assert(JSON.stringify(types) === JSON.stringify(["mediaPlayback", "microphone"]), "native_voice_service_types_changed");
+  assert(JSON.stringify(types) === JSON.stringify(["camera", "mediaPlayback", "microphone"]), "native_voice_service_types_changed");
 }
 
 async function filesBelow(directory) {

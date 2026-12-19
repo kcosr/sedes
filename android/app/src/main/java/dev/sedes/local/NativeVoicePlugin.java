@@ -167,8 +167,9 @@ public final class NativeVoicePlugin extends Plugin {
     @PluginMethod public void startRealtimeCall(PluginCall call) {
         final long generation;
         try {
-            NativeVoiceJson.keys(call.getData(), "expectedConnectionGeneration", "expectedSettingsRevision", "target", "video");
-            NativeRealtimeVoice.videoRequested(call.getData());
+            NativeVoiceJson.keys(call.getData(), "expectedConnectionGeneration", "expectedSettingsRevision", "target", "video",
+                "keepSharingWithScreenOff");
+            NativeRealtimeVoice.CameraMode.fromStart(call.getData());
             generation = expectedGeneration(call.getData());
             JSONObject current = runtime.snapshot();
             if (generation != current.optLong("connectionGeneration")) {
@@ -212,10 +213,10 @@ public final class NativeVoicePlugin extends Plugin {
             return;
         }
         long page = activity.realtimeCameraGeneration();
-        runtime.openRealtimeCamera(NativeVoiceJson.copy(call.getData()), session -> {
+        runtime.openRealtimeCamera(NativeVoiceJson.copy(call.getData()), (session, screenOff) -> {
             if (activity != getActivity() || page != activity.realtimeCameraGeneration() || !activity.cameraVisible())
                 throw new IllegalStateException("realtime_camera_unavailable");
-            activity.openRealtimeCamera(session);
+            activity.openRealtimeCamera(session, screenOff);
         }, reply(call));
     }
     @PluginMethod public void speakReply(PluginCall call) { run("speakReply", call, true); }

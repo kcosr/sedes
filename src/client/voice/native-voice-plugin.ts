@@ -106,7 +106,7 @@ export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
 }
 const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
 export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
-export const NATIVE_VOICE_BRIDGE_VERSION = 32;
+export const NATIVE_VOICE_BRIDGE_VERSION = 33;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
@@ -178,7 +178,10 @@ export interface NativeVoicePlugin {
   /** A null mode releases the hold without authorizing another recording. */
   settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string; admittedMode: DirectInputReceipt["admittedMode"] | null }): Promise<NativeVoiceState>;
   startManualListen(input: NativeVoiceCommandContext & { threadId?: string; threadTitle?: string; continuous?: boolean }): Promise<NativeVoiceState>;
-  startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number; target: NativeRealtimeVoiceTarget["kind"]; video?: true }): Promise<NativeVoiceState>;
+  startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number; target: NativeRealtimeVoiceTarget["kind"] } & (
+    | { video?: never; keepSharingWithScreenOff?: never }
+    | { video: true; keepSharingWithScreenOff?: true }
+  )): Promise<NativeVoiceState>;
   /** Android opens a private preview. Permission and sharing stay in the native panel. */
   openRealtimeCamera(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;
   setRealtimeMuted(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number; muted: boolean }): Promise<NativeVoiceState>;

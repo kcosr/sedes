@@ -25,6 +25,22 @@ final class NativeRealtimeVoice {
 
     enum EndReason { INACTIVITY, RESPONSES_UNAVAILABLE }
 
+    /** Fixed at reservation. Neither a settings edit nor a later panel open can expand this choice. */
+    enum CameraMode {
+        OFF, VISIBLE_ONLY, KEEP_WITH_SCREEN_OFF;
+
+        static CameraMode fromStart(JSONObject args) {
+            boolean video = args.has("video");
+            if (video && !NativeVoiceJson.bool(args, "video")) throw new NativeVoiceJson.InvalidFieldException("video");
+            if (args.has("keepSharingWithScreenOff")) {
+                if (!video || !NativeVoiceJson.bool(args, "keepSharingWithScreenOff"))
+                    throw new NativeVoiceJson.InvalidFieldException("keepSharingWithScreenOff");
+                return KEEP_WITH_SCREEN_OFF;
+            }
+            return video ? VISIBLE_ONLY : OFF;
+        }
+    }
+
     interface Owner {
         boolean registered(long connectionGeneration, String clientId);
         Call request(String method, String path, JSONObject body, NativeVoiceHttp.Result result);
@@ -91,6 +107,7 @@ final class NativeRealtimeVoice {
         final String clientId;
         final Target target;
         final int cueGain;
+        final CameraMode cameraMode;
         final NativeRealtimeCameraControl camera;
         final String id = UUID.randomUUID().toString();
         final Runnable setupTimeout = () -> fail(this, "realtime_start_timeout");
@@ -104,13 +121,14 @@ final class NativeRealtimeVoice {
         Runnable cameraTimeout;
         NativeRealtimeMedia media;
 
-        Session(long connectionGeneration, String clientId, Target target, int cueGain, boolean video) {
+        Session(long connectionGeneration, String clientId, Target target, int cueGain, CameraMode cameraMode) {
             this.connectionGeneration = connectionGeneration;
             this.clientId = clientId;
             this.target = target;
             this.cueGain = cueGain;
-            camera = video ? new NativeRealtimeCameraControl(this, target.thread(), handler::post, main::post,
-                SystemClock::elapsedRealtime) : null;
+            this.cameraMode = cameraMode;
+            camera = cameraMode == CameraMode.OFF ? null : new NativeRealtimeCameraControl(this, target.thread(),
+                handler::post, main::post, SystemClock::elapsedRealtime);
         }
         String path(String suffix) { return ROOT + "/calls/" + id + suffix; }
 
@@ -165,17 +183,11 @@ final class NativeRealtimeVoice {
     boolean starting() { return connecting() && session.media == null; }
     boolean active() { return session != null && session.phase.equals("active"); }
 
-    static boolean videoRequested(JSONObject args) {
-        if (!args.has("video")) return false;
-        if (!NativeVoiceJson.bool(args, "video")) throw new NativeVoiceJson.InvalidFieldException("video");
-        return true;
-    }
-
-    void prepare(long connectionGeneration, String clientId, Target target, int cueGain, boolean video) {
+    void prepare(long connectionGeneration, String clientId, Target target, int cueGain, CameraMode cameraMode) {
         if (session != null || otherCall != null) throw new IllegalStateException("realtime_call_in_progress");
         if (!owner.registered(connectionGeneration, clientId)) throw new IllegalStateException("realtime_registration_required");
         if (availability.equals("unavailable")) throw new IllegalStateException("realtime_call_unavailable");
-        session = new Session(connectionGeneration, clientId, target, cueGain, video);
+        session = new Session(connectionGeneration, clientId, target, cueGain, cameraMode);
         generation++;
         error = null;
         endedForInactivity = false;
@@ -314,6 +326,10 @@ final class NativeRealtimeVoice {
         checkLease(candidate);
     }
 
+    boolean keepSharingWithScreenOff(long expectedGeneration) {
+        return requireGeneration(expectedGeneration).cameraMode == CameraMode.KEEP_WITH_SCREEN_OFF;
+    }
+
     NativeRealtimeCameraSession openCamera(long expectedGeneration) {
         Session current = requireGeneration(expectedGeneration);
         checkLease(current);
@@ -327,6 +343,11 @@ final class NativeRealtimeVoice {
 
     void closeCameraPanel() {
         if (session != null && session.camera != null) session.camera.closePanel();
+    }
+
+    void stopCamera(long expectedGeneration) {
+        Session current = requireGeneration(expectedGeneration);
+        if (active() && current.videoSharing) closeCameraPanel();
     }
 
     private void cancelCameraSignal(Session candidate) {

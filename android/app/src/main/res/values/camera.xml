@@ -23,6 +23,9 @@
     <string name="camera_wake">Speak to wake the call before sharing.</string>
     <string name="camera_muted_wake">Unmute and speak to wake the call before sharing.</string>
     <string name="camera_cost">Video adds 2¢/min. Image charges may apply.</string>
+    <string name="camera_screen_off_preview">Wait for “Sharing camera” before locking. Video will continue with the screen off.</string>
+    <string name="camera_screen_off_live">Video stays on when you lock the screen. Use Stop camera in the call notification to stop.</string>
+    <string name="camera_screen_off_unavailable">Keep the screen on for this share. Check that call notifications are enabled.</string>
     <string name="camera_gpt">GPT-Live will see your camera. GPT may use recent frames for answers and web searches, even just after you stop.</string>
     <string name="camera_thread">GPT-Live can answer visual questions directly, even with casual answers off. Your thread receives only spoken text. A scene change just after you speak could send those words. All speech may include earlier remarks.</string>
     <string name="camera_live">Hold still and ask about the view. Mute turns off only your microphone. Stop sharing before switching cameras.</string>

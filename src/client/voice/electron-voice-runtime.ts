@@ -710,7 +710,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   }
   async startRealtimeCall(input: Parameters<NativeVoicePlugin["startRealtimeCall"]>[0]): Promise<NativeVoiceState> {
     this.#assertGeneration(input);
-    if (input.video !== undefined) throw new Error("Camera sharing is only available on Android.");
+    if (input.video !== undefined || input.keepSharingWithScreenOff !== undefined)
+      throw new Error("Camera sharing is only available on Android.");
     if (input.expectedSettingsRevision !== this.#state.settingsRevision) throw new Error("Voice settings changed. Try the action again.");
     const { audioMode, voiceThreadId, voiceThreadTitle, inputDevice } = this.#state.settings;
     if (audioMode !== "realtime" || this.#active) throw new Error("Select Realtime before starting a call.");

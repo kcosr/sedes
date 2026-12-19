@@ -44,3 +44,4 @@ export const useShowVoiceBarWhenOff = deviceToggle("sedes-device-voice-bar-when-
 export const useLargeVoiceControls = deviceToggle("sedes-device-large-voice-controls");
 export const useShowCallCost = deviceToggle("sedes-device-show-call-cost", true);
 export const useRealtimeVideo = deviceToggle("sedes-device-realtime-video");
+export const useKeepSharingWithScreenOff = deviceToggle("sedes-device-keep-sharing-with-screen-off");

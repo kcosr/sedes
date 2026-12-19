@@ -33,10 +33,18 @@ public class MainActivity extends BridgeActivity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final NativeCameraPermission cameraPermission = new NativeCameraPermission();
     private final Runnable cameraTimeout = this::closeRealtimeCamera;
+    private final Runnable cameraWakeTimeout = () -> {
+        if (camera != null && camera.suspended() && getSystemService(PowerManager.class).isInteractive()
+                && !getSystemService(KeyguardManager.class).isKeyguardLocked() && !cameraVisible()) closeRealtimeCamera();
+    };
     private ActivityResultLauncher<String> requestCamera;
-    private boolean screenOffRegistered;
-    private final BroadcastReceiver screenOff = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { closeRealtimeCamera(); }
+    private boolean displayReceiverRegistered;
+    private final BroadcastReceiver displayReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                if (!retainScreenOffCamera()) closeRealtimeCamera();
+            } else checkCameraVisibility();
+        }
     };
 
     @Override
@@ -133,9 +141,13 @@ public class MainActivity extends BridgeActivity {
     }
     // A permission result can mark the activity visible while STARTED; stopping always ends that visibility.
     @Override public void onStop() {
-        closeRealtimeCamera();
+        if (!retainScreenOffCamera()) closeRealtimeCamera();
         NativeVoiceRuntime.get(this).nativeVisibility(false);
         super.onStop();
+    }
+    @Override protected void onUserLeaveHint() {
+        if (camera != null && camera.canShareAsleep()) closeRealtimeCamera();
+        super.onUserLeaveHint();
     }
     @Override public void onDestroy() { closeRealtimeCamera(); super.onDestroy(); }
     @Override public void onDetachedFromWindow() { closeRealtimeCamera(); super.onDetachedFromWindow(); }
@@ -163,12 +175,15 @@ public class MainActivity extends BridgeActivity {
     boolean cameraVisible() { return resumed && topResumed && focused && unlocked(); }
     boolean cameraGranted() { return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
 
-    void openRealtimeCamera(NativeRealtimeCameraSession session) {
+    void openRealtimeCamera(NativeRealtimeCameraSession session, NativeRealtimeCameraSession.ScreenOff screenOff) {
         if (camera != null || !cameraVisible() || !session.valid()) { session.close(); return; }
-        camera = new NativeRealtimeCameraPanel(this, session);
+        camera = new NativeRealtimeCameraPanel(this, session, screenOff);
         try {
-            ContextCompat.registerReceiver(this, screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED);
-            screenOffRegistered = true;
+            IntentFilter display = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            display.addAction(Intent.ACTION_SCREEN_ON);
+            display.addAction(Intent.ACTION_USER_PRESENT);
+            ContextCompat.registerReceiver(this, displayReceiver, display, ContextCompat.RECEIVER_NOT_EXPORTED);
+            displayReceiverRegistered = true;
             camera.show();
             if (camera != null) requestCameraPreview();
         } catch (RuntimeException failure) {
@@ -201,11 +216,34 @@ public class MainActivity extends BridgeActivity {
         requestCamera = null;
     }
 
+    // Focus, pause and SurfaceView teardown can all precede the screen-off
+    // broadcast. Only a confirmed, foreground-service-backed share can survive.
+    boolean retainScreenOffCamera() {
+        if (camera == null || !camera.canShareAsleep() || !cameraGranted() || isFinishing() || isDestroyed()) return false;
+        if (!getSystemService(PowerManager.class).isInteractive()) {
+            main.removeCallbacks(cameraWakeTimeout);
+            camera.suspendPreview(true);
+            return true;
+        }
+        if (!camera.suspended()) return false;
+        if (getSystemService(KeyguardManager.class).isKeyguardLocked()) return true;
+        if (!cameraVisible()) {
+            // Unlock can arrive before Activity resume and window focus. Never
+            // leave a camera running if Android returns to another app instead.
+            if (!main.hasCallbacks(cameraWakeTimeout)) main.postDelayed(cameraWakeTimeout, 2_000);
+            return true;
+        }
+        main.removeCallbacks(cameraWakeTimeout);
+        camera.suspendPreview(false);
+        return false;
+    }
+
     private void checkCameraVisibility() {
         if (camera == null) {
             if (!resumed || !topResumed || !focused) cameraGeneration++;
             return;
         }
+        if (retainScreenOffCamera()) return;
         NativeCameraPermission.Decision decision = cameraPermission.check(
             SystemClock.elapsedRealtime(), unlocked(), resumed, topResumed, focused);
         switch (decision) {
@@ -227,9 +265,10 @@ public class MainActivity extends BridgeActivity {
         cameraPermission.cancel();
         releaseCameraLauncher();
         main.removeCallbacks(cameraTimeout);
-        if (screenOffRegistered) {
-            screenOffRegistered = false;
-            unregisterReceiver(screenOff);
+        main.removeCallbacks(cameraWakeTimeout);
+        if (displayReceiverRegistered) {
+            displayReceiverRegistered = false;
+            unregisterReceiver(displayReceiver);
         }
         current.dismiss();
     }

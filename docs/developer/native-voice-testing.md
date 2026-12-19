@@ -431,6 +431,12 @@ uses WebRTC's built-in codec list to exercise capture and repeated sharing
 on emulators. The production offer test requires an H.264-capable device
 for the full capture check.
 
+On a disposable emulator without a screen PIN, run
+`NativeRealtimeCameraPanelTest` with `-e sedesScreenOff true` to exercise
+sleep and wake with fake media. Check that locking closes a private preview,
+a pending Share and a default share. With **Keep sharing with screen off**
+enabled, verify that a confirmed share survives without reopening the lens.
+
 On a physical device, check the permission prompt on opening Camera, denial
 and a grant returned after hangup. Verify private preview of both lenses
 before Share. Check H.264 negotiation, repeated toggles on one peer, headset
@@ -440,6 +446,12 @@ Inspect outbound video counters relative to each Share. Allow for frames
 already in flight at Stop. Confirm audio can continue and the camera never
 restarts on its own. Compare readability, uplink, battery, heat and audio
 quality with an audio-only call.
+
+Repeat with **Keep sharing with screen off** enabled before the call.
+Wait for **Sharing camera**, lock the screen and verify outgoing frames and
+video cost continue. Unlock to the same preview. Check **Stop camera** in
+the call notification, switching apps, standby and hangup while locked.
+Block call notifications and verify the screen-on warning and stop on lock.
 
 Only with explicit live-provider approval, use a non-sensitive test scene
 and a test thread. Check first speech wake, silent camera-state updates,

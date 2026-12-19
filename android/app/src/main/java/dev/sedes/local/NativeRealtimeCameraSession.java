@@ -5,6 +5,12 @@ import org.webrtc.SurfaceViewRenderer;
 
 /** One native panel for one locally owned call. The WebView can only ask to open it. */
 interface NativeRealtimeCameraSession {
+    /** Main-thread camera foreground service promotion for one explicit Share. */
+    interface ScreenOff {
+        boolean enable();
+        void disable();
+    }
+
     interface Listener {
         void changed();
         void ready();
@@ -23,7 +29,7 @@ interface NativeRealtimeCameraSession {
     void end();
     void close();
 
-    /** Main thread. The media worker also checks visibility at frame delivery. */
+    /** Main thread. The media worker also checks the panel grant at frame delivery. */
     void preview(SurfaceViewRenderer renderer, boolean front, BooleanSupplier visible);
     void share();
     /** Revoke the current preview and share synchronously, including while authorization is pending. */

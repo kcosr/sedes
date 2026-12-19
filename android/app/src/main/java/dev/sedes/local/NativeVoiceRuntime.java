@@ -27,7 +27,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import okhttp3.Call;
 import org.json.JSONArray;
@@ -133,7 +132,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private SessionStarter testSessionStarter;
     private long connectionGeneration, stateRevision, policyGeneration = -1, streamGeneration;
     private JSONObject policy;
-    private NativeVoiceRuntimeService service;
+    private volatile NativeVoiceRuntimeService service;
     private Call stream;
     private Active active;
     /** Audio callbacks submit to the bounded coordinator directly, never an unbounded actor PCM queue. */
@@ -954,8 +953,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         return NativeVoiceJson.integer(args, "expectedRealtimeGeneration", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
     }
     private void startRealtimeCall(JSONObject args, boolean userInitiated) {
-        NativeVoiceJson.keys(args, "expectedSettingsRevision", "target", "video");
-        boolean video = NativeRealtimeVoice.videoRequested(args);
+        NativeVoiceJson.keys(args, "expectedSettingsRevision", "target", "video", "keepSharingWithScreenOff");
+        NativeRealtimeVoice.CameraMode cameraMode = NativeRealtimeVoice.CameraMode.fromStart(args);
         long revision = NativeVoiceJson.integer(args, "expectedSettingsRevision", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
         if (!settings.realtime()) throw new IllegalStateException("realtime_mode_required");
         if (revision != settings.revision) throw new IllegalStateException("settings_revision_conflict");
@@ -963,18 +962,27 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (!audio.hasPermission()) throw new IllegalStateException("realtime_microphone_permission_required");
         NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(args, settings.value);
         int cueGain = settings.flag("recognitionCues") ? settings.number("cueGain") : 0;
-        realtime.prepare(connectionGeneration, originId, target, cueGain, video);
+        realtime.prepare(connectionGeneration, originId, target, cueGain, cameraMode);
         scheduleSessionStart();
     }
-    void openRealtimeCamera(JSONObject args, Consumer<NativeRealtimeCameraSession> show, Reply reply) {
+    boolean canPromoteCamera(NativeVoiceRuntimeService candidate) {
+        return nativeVisible && service == candidate;
+    }
+    void openRealtimeCamera(JSONObject args,
+            BiConsumer<NativeRealtimeCameraSession, NativeRealtimeCameraSession.ScreenOff> show, Reply reply) {
         handler.post(() -> {
             final NativeRealtimeCameraSession camera;
+            final NativeVoiceRuntimeService screenOff;
             try {
                 NativeVoiceJson.keys(args, "expectedConnectionGeneration", "expectedRealtimeGeneration");
                 if (NativeVoiceJson.integer(args, "expectedConnectionGeneration", 0, NativeVoiceJson.MAX_SAFE_INTEGER) != connectionGeneration)
                     throw new IllegalStateException("connection_changed");
                 if (!nativeVisible || !settings.realtime()) throw new IllegalStateException("realtime_camera_unavailable");
-                camera = realtime.openCamera(realtimeGeneration(args));
+                long generation = realtimeGeneration(args);
+                boolean keepSharing = realtime.keepSharingWithScreenOff(generation);
+                screenOff = keepSharing ? service : null;
+                if (keepSharing && screenOff == null) throw new IllegalStateException("realtime_camera_unavailable");
+                camera = realtime.openCamera(generation);
             } catch (RuntimeException failure) {
                 String code = code(failure);
                 reply.failed(code, message(code));
@@ -983,7 +991,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             main.post(() -> {
                 try {
                     if (!nativeVisible || !camera.valid()) throw new IllegalStateException();
-                    show.accept(camera);
+                    show.accept(camera, screenOff);
                     if (!camera.valid()) throw new IllegalStateException();
                 } catch (RuntimeException failure) {
                     camera.close();
@@ -1000,6 +1008,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             try {
                 if (action.equals("realtime_mute") || action.equals("realtime_unmute"))
                     realtime.mute(generation, action.equals("realtime_mute"));
+                else if (action.equals(NativeVoiceRuntimeService.REALTIME_STOP_CAMERA)) realtime.stopCamera(generation);
                 else if (action.equals("realtime_end") ||
                     (action.equals(NativeVoiceRuntimeService.REALTIME_HEADSET_END) &&
                         settings.flag("headsetControls") && realtime.active())) realtime.end(generation);
@@ -4654,7 +4663,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 32, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 33, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready, "realtime", realtime.state(),
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,

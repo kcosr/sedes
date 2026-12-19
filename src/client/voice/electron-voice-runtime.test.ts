@@ -139,6 +139,10 @@ describe("Electron app-session voice", () => {
       .rejects.toThrow("Choose a default thread");
     await expect(h.runtime.startRealtimeCall({ ...await h.command(), expectedSettingsRevision: state.settingsRevision,
       target: "responses", video: true })).rejects.toThrow("only available on Android");
+    // A direct bridge invocation can omit the video flag despite the typed command contract.
+    const invalid = { ...await h.command(), expectedSettingsRevision: state.settingsRevision, target: "responses", keepSharingWithScreenOff: true } as const;
+    // @ts-expect-error Screen-off sharing requires an explicit video opt-in.
+    await expect(h.runtime.startRealtimeCall(invalid)).rejects.toThrow("only available on Android");
     await expect(h.runtime.openRealtimeCamera({ ...await h.command(), expectedRealtimeGeneration: state.realtime.generation }))
       .rejects.toThrow("only available on Android");
     await expect(h.runtime.startManualListen({ ...await h.command(), threadId: THREAD })).rejects.toThrow("not ready");

@@ -301,6 +301,8 @@ describe("voice settings page", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Realtime is unavailable on this server."));
     expect(screen.getByRole("combobox", { name: label })).toHaveAccessibleDescription(help);
     const video = screen.queryByRole("switch", { name: "Video support" });
+    const screenOff = () => screen.queryByRole("switch", { name: "Keep sharing with screen off" });
+    expect(screenOff()).toBeNull();
     if (electron) expect(video).toBeNull();
     else {
       expect(video).not.toBeChecked();
@@ -308,6 +310,15 @@ describe("voice settings page", () => {
       fireEvent.click(video!);
       expect(video).toBeChecked();
       expect(localStorage.getItem("sedes-device-realtime-video")).toBe("true");
+      expect(screenOff()).not.toBeChecked();
+      expect(screenOff()).toHaveAccessibleDescription(/new calls.*camera sharing continues.*screen turns off or locks.*Switching apps still stops sharing/u);
+      fireEvent.click(screenOff()!);
+      expect(screenOff()).toBeChecked();
+      expect(localStorage.getItem("sedes-device-keep-sharing-with-screen-off")).toBe("true");
+      fireEvent.click(video!);
+      expect(screenOff()).toBeNull();
+      fireEvent.click(video!);
+      expect(screenOff()).toBeChecked();
       expect(fake.plugin.updateSettings).toHaveBeenCalledOnce();
       expect(fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
     }

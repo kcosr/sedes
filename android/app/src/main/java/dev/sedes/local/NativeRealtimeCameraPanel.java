@@ -24,6 +24,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import org.webrtc.RendererCommon;
 import org.webrtc.SurfaceViewRenderer;
+import org.webrtc.VideoFrame;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
@@ -34,6 +35,8 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     private static final long PREVIEW_LIMIT_MS = 90_000;
     private final MainActivity activity;
     private final NativeRealtimeCameraSession session;
+    private final NativeRealtimeCameraSession.ScreenOff screenOff;
+    private boolean promoted;
     private final WebView web;
     private final int accessibility, focusable;
     private final boolean touchFocusable;
@@ -53,9 +56,11 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         @Override public void handleOnBackPressed() { closed(); }
     };
 
-    NativeRealtimeCameraPanel(MainActivity activity, NativeRealtimeCameraSession session) {
+    NativeRealtimeCameraPanel(MainActivity activity, NativeRealtimeCameraSession session,
+            NativeRealtimeCameraSession.ScreenOff screenOff) {
         this.activity = activity;
         this.session = session;
+        this.screenOff = screenOff;
         web = activity.getBridge().getWebView();
         accessibility = web.getImportantForAccessibility();
         focusable = web.getFocusable();
@@ -166,6 +171,9 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
             case PRIVATE -> {
                 if (!current() || !session.awake() || preview == null || !preview.active) return;
                 panel.removeCallbacks(timeout);
+                // Promote while Android still grants foreground camera access. An
+                // unavailable service leaves this share restricted to the visible panel.
+                promoted = screenOff != null && screenOff.enable();
                 state = State.STARTING;
                 render(); // Make Stop available before asking for server authorization.
                 session.share();
@@ -178,12 +186,20 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
 
     private boolean current() {
         if (dismissed) return false;
-        if (!session.valid() || !activity.cameraVisible() || !activity.cameraGranted()) {
+        if (!session.valid() || !activity.cameraGranted() || (!activity.cameraVisible() && !suspended())) {
             closed();
             return false;
         }
         return true;
     }
+
+    boolean canShareAsleep() {
+        return promoted && state == State.SHARING && session.valid() && preview != null && preview.active;
+    }
+
+    boolean suspended() { return canShareAsleep() && preview.suspended; }
+
+    void suspendPreview(boolean suspend) { preview.suspended = suspend; }
 
     private void revoke() {
         panel.removeCallbacks(timeout);
@@ -193,6 +209,10 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         old.active = false;
         preview = null;
         session.stop();
+        if (promoted) {
+            promoted = false;
+            screenOff.disable();
+        }
         stage.removeView(old);
     }
 
@@ -217,7 +237,10 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     }
 
     @Override public void sharing() {
-        if (state == State.STARTING && current()) { state = State.SHARING; render(); }
+        if (state != State.STARTING || !current()) return;
+        state = State.SHARING;
+        if (promoted) panel.setKeepScreenOn(false);
+        render();
     }
 
     @Override public void failed(String code) {
@@ -267,6 +290,11 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         hint.setVisibility(wake ? View.VISIBLE : View.GONE);
         if (wake) hint.setText(muted ? R.string.camera_muted_wake : R.string.camera_wake);
         String body = activity.getString(live ? (muted ? R.string.camera_live_muted : R.string.camera_live) : message);
+        if (screenOff != null && (local || live)) {
+            int note = local || (promoted && state == State.STARTING) ? R.string.camera_screen_off_preview :
+                promoted ? R.string.camera_screen_off_live : R.string.camera_screen_off_unavailable;
+            body = activity.getString(note) + "\n\n" + body;
+        }
         if (!body.contentEquals(info.getText())) {
             info.setText(body);
             details.scrollTo(0, 0);
@@ -289,8 +317,9 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
 
     private final class Preview extends SurfaceViewRenderer {
         final boolean front;
-        // Read on media workers. A destroyed surface is never reused, even on recreation.
-        volatile boolean active;
+        // Screen sleep may destroy just the display surface. Keep the existing
+        // sender and skip preview rendering until this same panel regains focus.
+        volatile boolean active, suspended;
         private boolean started, destroyed;
 
         Preview(boolean front) {
@@ -299,6 +328,10 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
             setSecure(true);
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override public void onFrame(VideoFrame frame) {
+            if (active && !suspended) super.onFrame(frame);
         }
 
         @Override public void surfaceCreated(SurfaceHolder holder) {
@@ -314,6 +347,10 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         }
 
         @Override public void surfaceDestroyed(SurfaceHolder holder) {
+            if (preview == this && activity.retainScreenOffCamera()) {
+                super.surfaceDestroyed(holder);
+                return;
+            }
             destroyed = true;
             if (preview == this) {
                 active = false;

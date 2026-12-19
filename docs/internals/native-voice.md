@@ -12,7 +12,7 @@ transcript clears it. The server reads these events on its sideband and returns
 the latest standby state with each heartbeat.
 The connected phase continues to authorize microphone, mute and hangup.
 
-Native voice bridge v32 carries `realtime.timing` as elapsed active, standby
+Native voice bridge v33 carries `realtime.timing` as elapsed active, standby
 and video milliseconds for a connected local call. In every other phase it is
 `null`. Android and Electron start a monotonic clock on media authorization,
 record transitions on existing heartbeats, and sample the current phase for
@@ -58,6 +58,15 @@ restore it. Each provider pause increments a counter so a wake between
 heartbeats cannot preserve a previous Share. Camera changes also carry a
 per-call revision. A higher Stop supersedes an outstanding Share. Camera
 requests cannot renew a lease.
+
+Bridge v33 accepts `keepSharingWithScreenOff: true` only alongside
+`video: true` on a new Android call. The call keeps that choice until hangup.
+On Share the visible panel requests camera foreground service access.
+Only a confirmed share with that access can survive screen sleep. The
+renderer skips preview frames until the same activity is visible again.
+The sender retains its normal permission, lease, standby and Stop checks.
+The call notification offers a generation-bound Stop camera action.
+Stopping video releases the camera service type and waking never opens a lens.
 
 Share waits for the server to enable the speech guard and acknowledge the
 silent camera instruction on the provider timeline. That receipt does not

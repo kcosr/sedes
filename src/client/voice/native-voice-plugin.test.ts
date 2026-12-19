@@ -35,10 +35,10 @@ describe("native voice bridge helpers", () => {
       { type: 11, address: null, name: "USB microphone", platform: "electron" },
     ]) expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, inputDevice } }).success).toBe(false);
   });
-  it("requires call durations only on the connected owner in native voice bridge 32", () => {
+  it("requires call durations only on the connected owner in native voice bridge 33", () => {
     const state = voiceSnapshot({ realtime: { phase: "active", target: { kind: "responses" } } });
-    expect(state.version).toBe(32);
-    expect(nativeVoiceStateSchema.safeParse({ ...state, version: 31 }).success).toBe(false);
+    expect(state.version).toBe(33);
+    expect(nativeVoiceStateSchema.safeParse({ ...state, version: 32 }).success).toBe(false);
     for (const timing of [null, undefined, { ...state.realtime.timing, activeMilliseconds: -1 },
       { ...state.realtime.timing, standbyMilliseconds: 0.5 }, { activeMilliseconds: 0, standbyMilliseconds: 0 },
       ...[-1, 0.5, 1].map(videoMilliseconds => ({ ...state.realtime.timing, videoMilliseconds }))]) {

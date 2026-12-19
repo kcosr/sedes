@@ -43,12 +43,31 @@ public final class NativeRealtimeVoiceTest {
         assertEquals(stopped, stopped.at(19_000, false, true));
     }
 
-    @Test public void onlyExplicitCameraOptInCanRequestAVideoOffer() {
-        assertFalse(NativeRealtimeVoice.videoRequested(new JSONObject()));
-        assertTrue(NativeRealtimeVoice.videoRequested(NativeVoiceJson.object("video", true)));
+    @Test public void screenOffSharingRequiresBothExplicitCameraOptIns() {
+        assertEquals(NativeRealtimeVoice.CameraMode.OFF, NativeRealtimeVoice.CameraMode.fromStart(new JSONObject()));
+        assertEquals(NativeRealtimeVoice.CameraMode.VISIBLE_ONLY,
+            NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("video", true)));
+        assertEquals(NativeRealtimeVoice.CameraMode.KEEP_WITH_SCREEN_OFF,
+            NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("video", true, "keepSharingWithScreenOff", true)));
+        assertThrows(IllegalArgumentException.class,
+            () -> NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("keepSharingWithScreenOff", true)));
         for (Object invalid : new Object[] { false, "true", 1, null }) {
             assertThrows(IllegalArgumentException.class,
-                () -> NativeRealtimeVoice.videoRequested(NativeVoiceJson.object("video", invalid)));
+                () -> NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("video", invalid)));
+            assertThrows(IllegalArgumentException.class,
+                () -> NativeRealtimeVoice.CameraMode.fromStart(NativeVoiceJson.object("video", true, "keepSharingWithScreenOff", invalid)));
+        }
+    }
+
+    @Test public void foregroundServiceAddsCameraOnlyWhenRequestedAndSupported() {
+        int playback = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+        int audio = playback | android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        int camera = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+        assertEquals(playback, NativeVoiceRuntimeService.foregroundTypes(29, false));
+        assertEquals(playback, NativeVoiceRuntimeService.foregroundTypes(29, true));
+        for (int sdk : new int[] { 30, 34, 36 }) {
+            assertEquals(audio, NativeVoiceRuntimeService.foregroundTypes(sdk, false));
+            assertEquals(audio | camera, NativeVoiceRuntimeService.foregroundTypes(sdk, true));
         }
     }
 
@@ -277,6 +296,10 @@ public final class NativeRealtimeVoiceTest {
         assertEquals("Call standby · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
         NativeVoiceJson.put(call, "standby", false);
         assertEquals("Call active · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
+        NativeVoiceJson.put(call, "videoSharing", true);
+        assertEquals("Call active · Sharing camera · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
+        NativeVoiceJson.put(call, "standby", true);
+        assertEquals("Call standby · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
         NativeVoiceJson.put(call, "phase", "connecting");
         assertEquals("Connecting Realtime call", NativeVoiceRuntimeService.realtimeLabel(call));
         NativeVoiceJson.put(call, "phase", "ending");

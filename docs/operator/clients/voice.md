@@ -85,11 +85,18 @@ the next call. Electron continues to use audio only.
    the front or rear camera. Speak to wake the call if needed.
 2. Tap **Share camera** to send video to GPT-Live. Keep the subject in view
    as you speak. Muting the microphone leaves the video running.
-3. Stop sharing or leave the camera panel to return to voice. A private
-   preview times out after 90 seconds. You can preview again. Locking the
-   display, leaving the app or reaching standby also stops sharing. Standby
-   is detected on the next call heartbeat. Returning to the app or waking
-   the call never resumes video automatically.
+3. Tap **Stop sharing** or use **Stop camera** in the call notification to
+   return to voice. A private preview times out after 90 seconds. Leaving the
+   app or reaching standby stops sharing. Standby is detected on the next call
+   heartbeat. Returning to the app or waking the call never restarts video.
+
+Locking the screen normally stops video. To keep an existing share running,
+enable **Keep sharing with screen off** below **Video support** before the
+call. It starts off on each Android device. Allow call notifications, share
+the camera and wait for **Sharing camera** before locking. The panel tells
+you to keep the screen on if Android cannot enable this option. Preview and
+startup always require the screen to stay on. Time with the screen off
+counts toward the same video estimate.
 
 On GPT calls, hosted Responses may use
 [up to eight sampled frames per delegation](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context),

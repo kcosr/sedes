@@ -553,9 +553,57 @@ describe("voice controls card", () => {
     expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
     expect(bar.getByRole("button", { name: "Mute microphone" })).toBeEnabled();
   });
-  it("keeps Electron starts audio-only even with a saved video preference", async () => {
+  it.each(["responses", "thread"] as const)("applies screen-off sharing to new Android %s video calls only", async kind => {
+    const idle = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }),
+      realtime: { availability: "available" } });
+    const target = kind === "responses" ? { kind } : { kind, threadId: "named", threadTitle: "Release review" };
+    const active = voiceSnapshot({ ...idle, stateRevision: 2, realtime: { phase: "active", target, generation: 2, videoAvailable: true } });
+    voice.fake.plugin.setConnection.mockResolvedValue(idle);
+    voice.fake.plugin.startRealtimeCall.mockResolvedValueOnce(active).mockResolvedValueOnce({ ...idle, stateRevision: 3 });
+    voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...idle, stateRevision: 3 });
+    renderControls();
+    const bar = within(await findCard());
+    const open = async () => {
+      fireEvent.click(bar.getByRole("button", { name: "Open voice controls" }));
+      return within(await screen.findByRole("dialog", { name: "Voice" }));
+    };
+    const close = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Voice" })).toBeNull());
+    };
+    const video = { name: "Video support" };
+    const keepSharing = { name: "Keep sharing with screen off" };
+    const first = await open();
+    expect(first.queryByRole("switch", keepSharing)).toBeNull();
+    fireEvent.click(first.getByRole("switch", video));
+    const toggle = first.getByRole("switch", keepSharing);
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    await close();
+    const start = { name: kind === "responses" ? "Start GPT call" : "Start default thread call" };
+    const command = { expectedConnectionGeneration: 1, expectedSettingsRevision: 0, target: kind };
+    fireEvent.click(bar.getByRole("button", start));
+    await bar.findByRole("button", { name: "Camera" });
+    expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({ ...command, video: true, keepSharingWithScreenOff: true });
+    const duringCall = await open();
+    expect(duringCall.getByRole("switch", keepSharing)).toBeChecked();
+    fireEvent.click(duringCall.getByRole("switch", video));
+    expect(duringCall.queryByRole("switch", keepSharing)).toBeNull();
+    await close();
+    expect(bar.getByRole("button", { name: "Camera" })).toBeEnabled();
+    expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
+    expect(voice.fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
+    expect(voice.fake.plugin.endRealtimeCall).not.toHaveBeenCalled();
+    fireEvent.click(bar.getByRole("button", { name: "Hang up" }));
+    const next = await bar.findByRole("button", start);
+    await act(async () => { fireEvent.click(next); });
+    expect(voice.fake.plugin.startRealtimeCall).toHaveBeenLastCalledWith(command);
+  });
+  it("keeps Electron starts audio-only even with saved video preferences", async () => {
     voice.android = false;
     localStorage.setItem("sedes-device-realtime-video", "true");
+    localStorage.setItem("sedes-device-keep-sharing-with-screen-off", "true");
     const idle = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime" }), realtime: { availability: "available" } });
     voice.fake.plugin.setConnection.mockResolvedValue(idle);
     voice.fake.plugin.startRealtimeCall.mockResolvedValue(idle);
@@ -567,6 +615,7 @@ describe("voice controls card", () => {
     });
     fireEvent.click(bar.getByRole("button", { name: "Open voice controls" }));
     expect(screen.queryByRole("switch", { name: "Video support" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Keep sharing with screen off" })).toBeNull();
   });
   it("hides cost while switched off on Electron and restores the full current estimate on demand", async () => {
     voice.android = false;
