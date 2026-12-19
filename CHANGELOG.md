@@ -20,7 +20,7 @@ User-facing changes are collected here before release. See the
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
 - Upgrade server and clients together for client protocol **215**, native voice bridge **30** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231))
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231), [#255](https://github.com/kcosr/sedes/pull/255))
 
 - Update the server, sidecars, and Sedes tool executables together for
   `agent_tools_cli@8`, the 64 KiB discovery budget, and the Execution catalog
@@ -52,7 +52,7 @@ User-facing changes are collected here before release. See the
   [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility),
   [Persistent Speed](docs/operator/backends/codex.md#persistent-speed) and
   [Codex archival](docs/operator/backends/codex.md#archiving-conversations).
-  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112), [#136](https://github.com/kcosr/sedes/pull/136), [#164](https://github.com/kcosr/sedes/pull/164), [#235](https://github.com/kcosr/sedes/pull/235))
+  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112), [#136](https://github.com/kcosr/sedes/pull/136), [#164](https://github.com/kcosr/sedes/pull/164), [#235](https://github.com/kcosr/sedes/pull/235), [#255](https://github.com/kcosr/sedes/pull/255))
 
 - Android now requires Android 10 (API 29) or newer for native Opus encoding.
   ([#128](https://github.com/kcosr/sedes/pull/128))
@@ -242,7 +242,7 @@ User-facing changes are collected here before release. See the
   minutes by default. The Voice bar identifies an inactivity disconnect, and
   Android plays the hangup cue when cues are enabled. Configure the
   [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
-  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212), [#214](https://github.com/kcosr/sedes/pull/214))
+  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212), [#214](https://github.com/kcosr/sedes/pull/214), [#255](https://github.com/kcosr/sedes/pull/255))
 
 - **Agent tool replies** lets GPT-Live accept several requests quietly. Enable
   the voice tools on the default thread to have the agent answer one or more
@@ -816,7 +816,7 @@ User-facing changes are collected here before release. See the
   Opening the managed TUI during a reply preserves text already streamed to
   chat. Account notifications accept the new Enterprise plans. See
   [Codex version compatibility](docs/operator/backends/codex.md#version-compatibility).
-  ([#213](https://github.com/kcosr/sedes/pull/213), [#235](https://github.com/kcosr/sedes/pull/235))
+  ([#213](https://github.com/kcosr/sedes/pull/213), [#235](https://github.com/kcosr/sedes/pull/235), [#255](https://github.com/kcosr/sedes/pull/255))
 
 - Antigravity threads return to idle after Stop withdraws a Steer and a later message finishes.
   ([#208](https://github.com/kcosr/sedes/pull/208))
