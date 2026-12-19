@@ -44,8 +44,8 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     private final FrameLayout stage;
     private final RadioGroup lenses;
     private final RadioButton rear, front;
-    private final TextView status, hint, info, cost;
-    private final ScrollView details;
+    private final TextView status, info;
+    private final ScrollView controls;
     private final Button action, mute;
     private State state = State.PERMISSION;
     private boolean dismissed;
@@ -72,10 +72,8 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         rear = panel.findViewById(R.id.camera_rear);
         front = panel.findViewById(R.id.camera_front);
         status = panel.findViewById(R.id.camera_status);
-        hint = panel.findViewById(R.id.camera_hint);
         info = panel.findViewById(R.id.camera_info);
-        cost = panel.findViewById(R.id.camera_cost);
-        details = panel.findViewById(R.id.camera_details);
+        controls = panel.findViewById(R.id.camera_controls);
         action = panel.findViewById(R.id.camera_action);
         mute = panel.findViewById(R.id.camera_mute);
         panel.findViewById(R.id.camera_close).setOnClickListener(view -> closed());
@@ -109,13 +107,15 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     }
 
     private void resize(int width, int height) {
-        boolean wide = width > height && width >= 520 * activity.getResources().getDisplayMetrics().density;
+        float density = activity.getResources().getDisplayMetrics().density;
+        boolean wide = width > height;
         int direction = wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
-        if (content.getOrientation() == direction) return;
+        int rail = Math.min(Math.round(212 * density), (width - panel.getPaddingLeft() - panel.getPaddingRight()) / 2);
+        if (content.getOrientation() == direction && (!wide || controls.getLayoutParams().width == rail)) return;
         content.setOrientation(direction);
-        for (int i = 0; i < content.getChildCount(); i++)
-            content.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(
-                wide ? 0 : MATCH_PARENT, wide ? MATCH_PARENT : 0, 1));
+        stage.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : MATCH_PARENT, wide ? MATCH_PARENT : 0, 1));
+        controls.setLayoutParams(new LinearLayout.LayoutParams(
+            wide ? rail : MATCH_PARENT, wide ? MATCH_PARENT : WRAP_CONTENT));
     }
 
     void denied(boolean canRetry) {
@@ -141,7 +141,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         if (!current()) return;
         revoke();
         state = State.OPENING;
-        message = session.thread() ? R.string.camera_thread : R.string.camera_gpt;
+        message = 0;
         lenses.check(useFront ? R.id.camera_front : R.id.camera_rear);
         preview = new Preview(useFront);
         panel.setKeepScreenOn(true);
@@ -178,7 +178,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
                 render(); // Make Stop available before asking for server authorization.
                 session.share();
             }
-            case STARTING, SHARING -> stop(R.string.camera_stopped);
+            case STARTING, SHARING -> stop(0);
             case UNAVAILABLE -> closed();
             default -> { }
         }
@@ -255,7 +255,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
             case "realtime_camera_start_failed" -> R.string.camera_busy;
             case "realtime_camera_share_failed" -> R.string.camera_failed;
             case "realtime_camera_unavailable" -> R.string.camera_unavailable;
-            default -> R.string.camera_stopped;
+            default -> 0;
         });
     }
 
@@ -293,19 +293,15 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         lenses.setVisibility(local ? View.VISIBLE : View.GONE);
         front.setEnabled(state == State.PRIVATE);
         rear.setEnabled(state == State.PRIVATE);
-        hint.setVisibility(wake ? View.VISIBLE : View.GONE);
-        if (wake) hint.setText(muted ? R.string.camera_muted_wake : R.string.camera_wake);
-        String body = activity.getString(live ? (muted ? R.string.camera_live_muted : R.string.camera_live) : message);
-        if (screenOff != null && (local || live)) {
-            int note = local || (promoted && state == State.STARTING) ? R.string.camera_screen_off_preview :
-                promoted ? R.string.camera_screen_off_live : R.string.camera_screen_off_unavailable;
-            body = activity.getString(note) + "\n\n" + body;
-        }
+        int notice = message;
+        if (wake) notice = muted ? R.string.camera_muted_wake : R.string.camera_wake;
+        if (live && screenOff != null && !promoted) notice = R.string.camera_screen_off_unavailable;
+        info.setVisibility(notice == 0 ? View.GONE : View.VISIBLE);
+        String body = notice == 0 ? "" : activity.getString(notice);
         if (!body.contentEquals(info.getText())) {
             info.setText(body);
-            details.scrollTo(0, 0);
+            controls.scrollTo(0, 0);
         }
-        cost.setVisibility(local || live ? View.VISIBLE : View.GONE);
         action.setText(switch (state) {
             case DENIED -> R.string.camera_allow;
             case SETTINGS -> R.string.camera_settings;
@@ -348,7 +344,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
             started = true;
             post(() -> {
                 if (destroyed || preview != this || !current()) return;
-                if (!holder.getSurface().isValid() || !isShown()) { stop(R.string.camera_stopped); return; }
+                if (!holder.getSurface().isValid() || !isShown()) { stop(0); return; }
                 active = true;
                 session.preview(this, front, () -> active);
             });
@@ -365,7 +361,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
                 active = false;
                 session.stop();
                 // Let SurfaceView finish its own teardown before removing it from the stage.
-                panel.post(() -> { if (preview == this) stop(R.string.camera_stopped); });
+                panel.post(() -> { if (preview == this) stop(0); });
             }
             super.surfaceDestroyed(holder);
         }

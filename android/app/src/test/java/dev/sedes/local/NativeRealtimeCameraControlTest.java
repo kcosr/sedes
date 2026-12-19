@@ -44,8 +44,8 @@ public final class NativeRealtimeCameraControlTest {
         NativeRealtimeCameraSession panel;
         Preview preview;
 
-        Call(boolean thread) {
-            control = new NativeRealtimeCameraControl(this, thread, owner::add, main::add, () -> now);
+        Call() {
+            control = new NativeRealtimeCameraControl(this, owner::add, main::add, () -> now);
         }
 
         @Override public boolean current() { return registered && senderAvailable; }
@@ -94,49 +94,46 @@ public final class NativeRealtimeCameraControlTest {
         }
     }
 
-    @Test public void bothCallTargetsRequireNegotiationWakeExplicitShareAndServerConfirmation() {
-        for (boolean thread : new boolean[] { false, true }) {
-            Call call = new Call(thread);
-            assertThrows(IllegalStateException.class, call::open);
-            call.heartbeat(false, 0);
-            call.open();
-            assertEquals(thread, call.panel.thread());
-            assertFalse(call.panel.awake());
-            call.preview();
-            assertEquals(List.of("preview"), call.events);
-            call.heartbeat(true, 0);
-            call.drain();
-            assertTrue(call.panel.awake());
-            assertTrue(call.sent.isEmpty());
-            call.panel.share();
-            call.panel.share();
-            call.drain();
-            assertEquals(List.of(new NativeRealtimeCameraControl.Change(1, 0, true)), call.sent);
-            assertEquals(0, call.preview.starts);
-            call.replies.get(0).accept(true);
-            assertEquals(1, call.preview.starts);
-            assertEquals(List.of("preview", "changed"), call.events);
-            call.now = 2_000;
-            call.preview.listener.attached();
-            call.preview.listener.sharing();
-            call.now = 3_000;
-            call.drain();
-            assertEquals(List.of("preview", "changed", "start@2000", "attached", "sharing"), call.events);
-            call.panel.mute(true);
-            call.drain();
-            assertTrue(call.panel.muted());
-            assertTrue(call.preview.visible.getAsBoolean());
-            call.panel.stop();
-            assertTrue(call.preview.stopped);
-            call.now = 4_000;
-            call.drain();
-            assertTrue(call.events.contains("stop@3000"));
-            assertEquals(new NativeRealtimeCameraControl.Change(2, 0, false), call.sent.get(1));
-        }
+    @Test public void sharingRequiresNegotiationWakeExplicitShareAndServerConfirmation() {
+        Call call = new Call();
+        assertThrows(IllegalStateException.class, call::open);
+        call.heartbeat(false, 0);
+        call.open();
+        assertFalse(call.panel.awake());
+        call.preview();
+        assertEquals(List.of("preview"), call.events);
+        call.heartbeat(true, 0);
+        call.drain();
+        assertTrue(call.panel.awake());
+        assertTrue(call.sent.isEmpty());
+        call.panel.share();
+        call.panel.share();
+        call.drain();
+        assertEquals(List.of(new NativeRealtimeCameraControl.Change(1, 0, true)), call.sent);
+        assertEquals(0, call.preview.starts);
+        call.replies.get(0).accept(true);
+        assertEquals(1, call.preview.starts);
+        assertEquals(List.of("preview", "changed"), call.events);
+        call.now = 2_000;
+        call.preview.listener.attached();
+        call.preview.listener.sharing();
+        call.now = 3_000;
+        call.drain();
+        assertEquals(List.of("preview", "changed", "start@2000", "attached", "sharing"), call.events);
+        call.panel.mute(true);
+        call.drain();
+        assertTrue(call.panel.muted());
+        assertTrue(call.preview.visible.getAsBoolean());
+        call.panel.stop();
+        assertTrue(call.preview.stopped);
+        call.now = 4_000;
+        call.drain();
+        assertTrue(call.events.contains("stop@3000"));
+        assertEquals(new NativeRealtimeCameraControl.Change(2, 0, false), call.sent.get(1));
     }
 
     @Test public void stopDuringAuthorizationFencesALateGrantAndRetriesOnlyTheOutstandingStop() {
-        Call call = new Call(true);
+        Call call = new Call();
         call.request();
         Preview first = call.preview;
         call.panel.stop();
@@ -168,7 +165,7 @@ public final class NativeRealtimeCameraControlTest {
 
     @Test public void aQueuedShareCannotCrossAPauseOrBorrowAFirstWake() {
         for (boolean awakeWhenTapped : new boolean[] { false, true }) {
-            Call call = new Call(false);
+            Call call = new Call();
             call.heartbeat(awakeWhenTapped, 0);
             call.open();
             call.preview();
@@ -184,7 +181,7 @@ public final class NativeRealtimeCameraControlTest {
     }
 
     @Test public void leaseExpiryClosesTheFrameGateBeforeTheVoiceHandlerRuns() {
-        Call call = new Call(true);
+        Call call = new Call();
         call.request();
         call.replies.get(0).accept(true);
         call.preview.listener.attached();
@@ -200,7 +197,7 @@ public final class NativeRealtimeCameraControlTest {
     }
 
     @Test public void retiringTheLocalSenderStillReconcilesStopUntilAProviderPause() {
-        Call call = new Call(true);
+        Call call = new Call();
         call.request();
         call.replies.get(0).accept(true);
         call.panel.stop();
@@ -219,7 +216,7 @@ public final class NativeRealtimeCameraControlTest {
 
     @Test public void failedOrExpiredAuthorizationCannotStartMediaOrChangeAnotherCall() {
         for (String failure : List.of("denied", "registration", "visibility", "lease", "panel", "call")) {
-            Call old = new Call(true);
+            Call old = new Call();
             old.request();
             switch (failure) {
                 case "registration" -> old.registered = false;
@@ -228,7 +225,7 @@ public final class NativeRealtimeCameraControlTest {
                 case "panel" -> old.panel.close();
                 case "call" -> old.control.unavailable();
             }
-            Call next = new Call(false);
+            Call next = new Call();
             next.request();
             old.replies.get(0).accept(!failure.equals("denied"));
             old.drain();
@@ -243,7 +240,7 @@ public final class NativeRealtimeCameraControlTest {
 
     @Test public void everyPauseRevokesPendingAndAttachedSharesEvenAfterAMissedWake() {
         for (boolean attached : new boolean[] { false, true }) for (boolean woke : new boolean[] { false, true }) {
-            Call call = new Call(false);
+            Call call = new Call();
             call.request();
             if (attached) {
                 call.replies.get(0).accept(true);
@@ -268,7 +265,7 @@ public final class NativeRealtimeCameraControlTest {
     }
 
     @Test public void rendererReplacementAndCallEndRevokeBeforeQueuedCallbacksCanRun() {
-        Call call = new Call(true);
+        Call call = new Call();
         call.request();
         call.replies.get(0).accept(true);
         Preview previous = call.preview;
@@ -293,7 +290,7 @@ public final class NativeRealtimeCameraControlTest {
 
     @Test public void mediaFailureAndMissingReadinessEndSharingWithoutEndingVoice() {
         for (boolean mediaFailure : new boolean[] { true, false }) {
-            Call call = new Call(false);
+            Call call = new Call();
             call.request();
             call.replies.get(0).accept(true);
             call.preview.listener.attached();

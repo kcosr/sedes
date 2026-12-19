@@ -71,79 +71,55 @@
                 android:src="@drawable/camera_off" />
         </FrameLayout>
 
-        <LinearLayout
+        <ScrollView
+            android:id="@+id/camera_controls"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="8dp">
-
-            <ScrollView
-                android:id="@+id/camera_details"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:fillViewport="true"
-                android:scrollbarStyle="outsideOverlay">
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:gravity="center_vertical"
-                    android:paddingVertical="4dp">
-                    <TextView
-                        android:id="@+id/camera_hint"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:accessibilityLiveRegion="polite"
-                        android:paddingBottom="6dp"
-                        android:textColor="@color/camera_accent"
-                        android:textSize="15sp" />
-                    <TextView
-                        android:id="@+id/camera_info"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:accessibilityLiveRegion="polite"
-                        android:textColor="#E0E8F0"
-                        android:textSize="15sp" />
-                </LinearLayout>
-            </ScrollView>
-            <TextView
-                android:id="@+id/camera_cost"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingVertical="4dp"
-                android:text="@string/camera_cost"
-                android:textColor="#C1D0DC"
-                android:textSize="14sp" />
-
-            <Button
-                android:id="@+id/camera_action"
-                style="@style/CameraButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textColor="@color/camera_background" />
-
+            android:layout_height="wrap_content"
+            android:fillViewport="true">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
-                <Button
-                    android:id="@+id/camera_mute"
-                    style="@style/CameraButton"
-                    android:layout_width="0dp"
+                android:orientation="vertical"
+                android:gravity="center_vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp">
+                <TextView
+                    android:id="@+id/camera_info"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1" />
+                    android:visibility="gone"
+                    android:accessibilityLiveRegion="polite"
+                    android:gravity="center"
+                    android:paddingVertical="4dp"
+                    android:textColor="@color/camera_accent"
+                    android:textSize="15sp" />
                 <Button
-                    android:id="@+id/camera_hang_up"
+                    android:id="@+id/camera_action"
                     style="@style/CameraButton"
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:textColor="@color/camera_alert"
-                    android:text="@string/camera_hang_up" />
+                    android:textColor="@color/camera_background" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+                    <Button
+                        android:id="@+id/camera_mute"
+                        style="@style/CameraButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1" />
+                    <Button
+                        android:id="@+id/camera_hang_up"
+                        style="@style/CameraButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:textColor="@color/camera_alert"
+                        android:text="@string/camera_hang_up" />
+                </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 </LinearLayout>

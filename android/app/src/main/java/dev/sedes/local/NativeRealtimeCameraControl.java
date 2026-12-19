@@ -50,7 +50,6 @@ final class NativeRealtimeCameraControl {
     private final Owner owner;
     private final Executor handler, main;
     private final LongSupplier clock;
-    private final boolean thread;
     private volatile Readiness readiness;
     private volatile long deadline;
     private volatile boolean muted;
@@ -60,9 +59,8 @@ final class NativeRealtimeCameraControl {
     private Change pendingStop;
     private boolean sendingStop, sharing;
 
-    NativeRealtimeCameraControl(Owner owner, boolean thread, Executor handler, Executor main, LongSupplier clock) {
+    NativeRealtimeCameraControl(Owner owner, Executor handler, Executor main, LongSupplier clock) {
         this.owner = owner;
-        this.thread = thread;
         this.handler = handler;
         this.main = main;
         this.clock = clock;
@@ -192,7 +190,6 @@ final class NativeRealtimeCameraControl {
         Panel(PreviewFactory factory) { this.factory = factory; }
 
         @Override public boolean valid() { return !closed.get() && available(); }
-        @Override public boolean thread() { return thread; }
         @Override public boolean awake() { Readiness state = readiness; return state != null && state.ready(); }
         @Override public boolean muted() { return muted; }
         @Override public void listen(Listener listener) { this.listener = listener; }

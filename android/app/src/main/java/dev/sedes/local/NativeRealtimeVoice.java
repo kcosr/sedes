@@ -127,7 +127,7 @@ final class NativeRealtimeVoice {
             this.target = target;
             this.cueGain = cueGain;
             this.cameraMode = cameraMode;
-            camera = cameraMode == CameraMode.OFF ? null : new NativeRealtimeCameraControl(this, target.thread(),
+            camera = cameraMode == CameraMode.OFF ? null : new NativeRealtimeCameraControl(this,
                 handler::post, main::post, SystemClock::elapsedRealtime);
         }
         String path(String suffix) { return ROOT + "/calls/" + id + suffix; }

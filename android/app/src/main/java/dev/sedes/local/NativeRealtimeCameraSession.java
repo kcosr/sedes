@@ -22,7 +22,6 @@ interface NativeRealtimeCameraSession {
     }
 
     boolean valid();
-    boolean thread();
     boolean awake();
     boolean muted();
     void listen(Listener listener);
