@@ -368,9 +368,12 @@ test("foreground dictation sends the live full draft as one composer input witho
     await expect(page.getByTestId("selected-skill")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
     await expect(page.locator('[data-item-kind="user_message"]')).toHaveCount(2);
-    await expect(page.locator(".conversation-turn").last()).toContainText(speech);
-    await expect(page.locator(".conversation-turn").last()).toContainText("voice-supplement.txt");
-    const sentExcerpts = page.locator('[data-item-kind="user_message"]').last().getByLabel("Context excerpts");
+    // The optimistic message can still be attached to the previous turn until the live turn arrives.
+    const liveTurn = page.locator(".conversation-turn").last();
+    await expect(liveTurn).toHaveAttribute("data-turn-status", "in_progress");
+    await expect(liveTurn).toContainText(speech);
+    await expect(liveTurn).toContainText("voice-supplement.txt");
+    const sentExcerpts = liveTurn.locator('[data-item-kind="user_message"]').getByLabel("Context excerpts");
     const sentQuoteToggle = sentExcerpts.getByRole("button", { name: `Quote “${excerpt.excerpt}”`, exact: true });
     await expect(sentQuoteToggle).toHaveAttribute("aria-expanded", "false");
     await expect(sentQuoteToggle.locator(".context-excerpt-quote")).toHaveText(excerpt.excerpt);
