@@ -68,6 +68,7 @@ afterEach(() => {
 
 const callPreferences: ApplicationPreferences = {
   revision: 7, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeSpeechEagerness: "medium",
+  realtimeCallVoice: "marin",
   realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, realtimeInactivityMinutes: 9,
   realtimeResponsesModel: "gpt-6-luna", realtimeResponsesReasoningEffort: "none",
   realtimeDelegationSpeech: "latest_utterance", realtimeAnswerCasualQuestions: false,
@@ -185,6 +186,23 @@ describe("voice quick sheet", () => {
     store.dispose();
   });
 
+  it("locks the call voice while saving and restores the confirmed voice if the write fails", async () => {
+    const account = accountFixture();
+    account.update.mockRejectedValueOnce(new Error("Conflict"));
+    const { store, sheet } = await renderSheet(ready({ audioMode: "realtime" }), account.sheet);
+    const voice = await within(sheet).findByRole("combobox", { name: "Call voice" });
+    expect(voice).toHaveValue("marin");
+    fireEvent.change(voice, { target: { value: "compas" } });
+    expect(voice).toHaveAttribute("aria-disabled", "true");
+    expect(within(sheet).getByText("Compás", { selector: "span" })).toBeVisible();
+    fireEvent.change(voice, { target: { value: "halo" } });
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent("Could not save account preferences");
+    expect(account.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ realtimeCallVoice: "compas", expectedRevision: 7 }));
+    expect(voice).toHaveValue("marin");
+    expect(voice).not.toHaveAttribute("aria-disabled");
+    store.dispose();
+  });
+
   it("keeps Android cues and clearing the default local when account settings are unavailable", async () => {
     const account = accountFixture();
     account.read.mockRejectedValueOnce(new Error("Offline"));
@@ -214,6 +232,10 @@ describe("voice quick sheet", () => {
     const { store, sheet, fake } = await renderSheet(native, account.sheet);
     await act(async () => fireEvent.click(within(sheet).getByRole("radio", { name: "High" })));
     expect(account.update).toHaveBeenCalledWith(expect.objectContaining({ realtimeSpeechEagerness: "high" }));
+    const voice = within(sheet).getByRole("combobox", { name: "Call voice" });
+    await act(async () => fireEvent.change(voice, { target: { value: "meridian" } }));
+    expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({ realtimeSpeechEagerness: "high", realtimeCallVoice: "meridian" }));
+    expect(patches(fake)).toEqual([]);
     fireEvent.click(within(sheet).getByRole("button", { name: "Default thread" }));
     const picker = await screen.findByRole("dialog", { name: "Default thread" });
     expect(picker).toHaveAccessibleDescription(/Changes apply to your next default thread call/);

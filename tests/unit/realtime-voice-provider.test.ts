@@ -73,15 +73,15 @@ afterEach(() => { sockets.length = 0; vi.unstubAllGlobals(); vi.useRealTimers();
 
 describe("OpenAI Live server transport", () => {
   it.each([
-    { speechEagerness: "medium", standbySeconds: 60 },
-    { speechEagerness: "high", standbySeconds: 25 },
-    { speechEagerness: "low", standbySeconds: null },
-  ] as const)("exchanges SDP with $speechEagerness speech eagerness and standby $standbySeconds", async ({ speechEagerness, standbySeconds }) => {
+    { speechEagerness: "medium", callVoice: "marin", standbySeconds: 60 },
+    { speechEagerness: "high", callVoice: "cedar", standbySeconds: 25 },
+    { speechEagerness: "low", callVoice: "luciernaga", standbySeconds: null },
+  ] as const)("exchanges SDP with $callVoice, $speechEagerness speech eagerness and standby $standbySeconds", async ({ speechEagerness, callVoice, standbySeconds }) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
     vi.stubGlobal("fetch", fetch);
     const onEvent = vi.fn(), onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", delegation: automaticDelegation, speechEagerness, standbySeconds,
+      offerSdp: "offer", delegation: automaticDelegation, speechEagerness, callVoice, standbySeconds,
       signal: new AbortController().signal, onEvent, onDisconnect,
     });
     const client = await waitForSocket();
@@ -92,7 +92,7 @@ describe("OpenAI Live server transport", () => {
       session: {
         model: "gpt-live-1.2", speech_eagerness: speechEagerness,
         instructions: expect.stringContaining("Delegate every substantive question"),
-        audio: { output: { voice: "marin" } }, wake_policy: { type: "speech" },
+        audio: { output: { voice: callVoice } }, wake_policy: { type: "speech" },
         ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),
         delegation: { type: "client", acknowledgement_delay_ms: 800 },
         client: { data_channel: { allowed_client_events: [], allowed_server_events: [] } }, store: false,
@@ -141,7 +141,7 @@ describe("OpenAI Live server transport", () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
     vi.stubGlobal("fetch", fetch);
     const start = createOpenAiLiveProvider("server-key").start({
-      delegation: { type: "client", ...options }, offerSdp: "offer", speechEagerness: "medium", standbySeconds: 60, signal: new AbortController().signal,
+      delegation: { type: "client", ...options }, offerSdp: "offer", speechEagerness: "medium", callVoice: "marin", standbySeconds: 60, signal: new AbortController().signal,
       onEvent: vi.fn(), onDisconnect: vi.fn(),
     });
     const client = await waitForSocket();
@@ -184,7 +184,7 @@ describe("OpenAI Live server transport", () => {
     vi.stubGlobal("fetch", fetch);
     const onEvent = vi.fn(), onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", delegation: { type: "responses", model, reasoningEffort }, speechEagerness: "high", standbySeconds: 60,
+      offerSdp: "offer", delegation: { type: "responses", model, reasoningEffort }, speechEagerness: "high", callVoice: "halo", standbySeconds: 60,
       signal: new AbortController().signal, onEvent, onDisconnect,
     });
     const client = await waitForSocket();
@@ -193,7 +193,7 @@ describe("OpenAI Live server transport", () => {
       session: {
         model: "gpt-live-1.2", speech_eagerness: "high",
         instructions: expect.stringContaining("For current information such as weather, news, or schedules, delegate to the backend"),
-        audio: { output: { voice: "marin" } }, wake_policy: { type: "speech" }, idle_timeout_s: 60,
+        audio: { output: { voice: "halo" } }, wake_policy: { type: "speech" }, idle_timeout_s: 60,
         delegation: {
           type: "responses",
           responses: {
@@ -229,7 +229,7 @@ describe("OpenAI Live server transport", () => {
     vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(() => response));
     const lifecycle = new AbortController();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", delegation: automaticDelegation, speechEagerness: "medium", standbySeconds: 60,
+      offerSdp: "offer", delegation: automaticDelegation, speechEagerness: "medium", callVoice: "marin", standbySeconds: 60,
       signal: lifecycle.signal, onEvent: vi.fn(), onDisconnect: vi.fn(),
     });
     const cancelled = expect(start).rejects.toThrow();
@@ -251,7 +251,7 @@ describe("OpenAI Live server transport", () => {
     vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async () => providerResponse()));
     const onEvent = vi.fn(), onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", delegation, speechEagerness: "medium", standbySeconds: 60,
+      offerSdp: "offer", delegation, speechEagerness: "medium", callVoice: "marin", standbySeconds: 60,
       signal: new AbortController().signal, onEvent, onDisconnect,
     });
     const client = await waitForSocket();
@@ -274,7 +274,7 @@ describe("OpenAI Live proactive notice receipts", () => {
     vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async () => providerResponse()));
     const onEvent = vi.fn(), onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", delegation: automaticDelegation, speechEagerness: "medium", standbySeconds: 60,
+      offerSdp: "offer", delegation: automaticDelegation, speechEagerness: "medium", callVoice: "marin", standbySeconds: 60,
       signal: new AbortController().signal, onEvent, onDisconnect,
     });
     const socket = await waitForSocket();

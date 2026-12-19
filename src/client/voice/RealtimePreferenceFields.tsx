@@ -1,4 +1,5 @@
 import {
+  defaultRealtimeCallVoice, realtimeCallVoiceGroups, realtimeCallVoiceSchema, type RealtimeCallVoice,
   realtimeResponsesReasoningEfforts, type RealtimeResponsesModel, type RealtimeResponsesReasoningEffort,
   type RealtimeSpeechEagerness, type RealtimeDelegationSpeech, type RealtimeReplyMode,
 } from "../../shared/protocol/application-preferences.js";
@@ -27,6 +28,22 @@ export const realtimeSpeechEagernessLabels = {
   high: "High",
 } satisfies Record<RealtimeSpeechEagerness, string>;
 
+export function callVoiceLabel(voice: RealtimeCallVoice) {
+  if (voice === "compas") return "Compás";
+  if (voice === "luciernaga") return "Luciérnaga";
+  return voice.charAt(0).toUpperCase() + voice.slice(1);
+}
+
+export function CallVoiceOptions() {
+  return realtimeCallVoiceGroups.map(({ label, voices }) => (
+    <optgroup key={label} label={label}>
+      {voices.map(voice => <option key={voice} value={voice}>
+        {callVoiceLabel(voice)}{voice === defaultRealtimeCallVoice ? " (default)" : ""}
+      </option>)}
+    </optgroup>
+  ));
+}
+
 export const delegationSpeechLabels = {
   latest_utterance: "Latest utterance",
   all_since_last_delegation: "All speech since last delegation",
@@ -43,7 +60,10 @@ export function useRealtimePreferences(controls: ApplicationPreferenceControls) 
     const effort = selected !== null && realtimeResponsesReasoningEfforts(model).includes(selected) ? selected : null;
     void account.update({ realtimeResponsesModel: model, realtimeResponsesReasoningEffort: effort });
   };
-  return { ...account, selectModel };
+  const selectCallVoice = (value: string) => {
+    void account.update({ realtimeCallVoice: realtimeCallVoiceSchema.parse(value) });
+  };
+  return { ...account, selectModel, selectCallVoice };
 }
 
 type RealtimeAccount = ReturnType<typeof useRealtimePreferences>;

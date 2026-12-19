@@ -10,7 +10,7 @@ import { SettingsPage } from "../components/settings/SettingsPage.js";
 import { SettingsSection } from "../components/settings/SettingsSection.js";
 import { SettingsField, SwitchField } from "../components/settings/SettingsField.js";
 import {
-  delegationSpeechLabels, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
+  CallVoiceOptions, delegationSpeechLabels, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
   ReasoningEffortSelect, RealtimePreferenceError, useRealtimePreferences,
 } from "./RealtimePreferenceFields.js";
 import type { ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
@@ -27,6 +27,7 @@ import { useVoiceState } from "./VoiceProvider.js";
 import { recentVoiceErrors, type NativeVoiceStore } from "./NativeVoiceStore.js";
 import { nativeThreadTitle, type NativeEarlyReplyPlaybackMode, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
 import { hasRecordingWork, VoiceMicrophone } from "./VoiceMicrophone.js";
+import { pendingPickerProps } from "./VoiceSheetRows.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
 import { useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
@@ -213,6 +214,15 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         {realtimeSpeechEagernessSchema.options.map(value => (
           <option key={value} value={value}>{realtimeSpeechEagernessLabels[value]}{value === "medium" ? " (default)" : ""}</option>
         ))}
+      </NativeSelect>
+    </SettingsField>
+    <SettingsField label="Call voice" description="The voice you hear on new GPT and default thread calls across your devices on this server.">
+      <NativeSelect value={account.preferences?.realtimeCallVoice ?? ""} disabled={!account.preferences}
+        className={account.preferences && account.saving ? "pointer-events-none opacity-(--disabled-opacity)" : undefined}
+        {...pendingPickerProps(account.saving)}
+        onChange={event => { if (!account.saving) account.selectCallVoice(event.currentTarget.value); }}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <CallVoiceOptions />
       </NativeSelect>
     </SettingsField>
     <SettingsField label="GPT call model" description="Applies to new GPT calls on all your devices connected to this server.">

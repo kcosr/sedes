@@ -28,13 +28,19 @@ bar** starts a **GPT call**. The handset starts a call with this device's
 While connected, the bar identifies the destination and offers a microphone
 button and a red hangup handset. End the call to choose another destination.
 
-Open the caret on the Voice bar to change **Speech eagerness**, **Standby**,
+Open the caret on the Voice bar to change **Speech eagerness**, **Call voice**, **Standby**,
 GPT **Model & reasoning**, and default thread call settings, including
 **Spoken replies**. These choices apply to new calls on all of your devices
 connected to this server. The **This device** section includes the default
 thread and either Android call tones or the Electron microphone. **All voice
 settings** opens the [full Voice page](../../user/settings.md#voice), including
 the standby delay and inactivity timeout.
+
+Choose **Call voice** in either place to select a
+[built-in GPT-Live voice](https://developers.openai.com/api/docs/guides/live-conversations#voice-options).
+New and existing accounts start with Marin. The server uses your saved voice
+when starting a GPT or default thread call. Changing it during a call leaves
+that call and your device’s **Speak** voice unchanged.
 
 Choose **Speech eagerness** in either place to
 control when GPT-Live starts replying during a pause. **Low** gives you more

@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import { AudioLines, Check, ChevronLeft, Cloud, Info, MessagesSquare, Moon, Sparkles, Speech, TextQuote } from "lucide-react";
+import { AudioLines, Check, ChevronLeft, Cloud, Info, MessagesSquare, Moon, Sparkles, Speech, TextQuote, Volume2 } from "lucide-react";
 import {
   defaultRealtimeResponsesModel, realtimeDelegationSpeechSchema, realtimeReplyModeSchema,
   realtimeResponsesModelSchema, realtimeSpeechEagernessSchema,
@@ -11,6 +11,7 @@ import { eyebrowClass } from "../components/ui/floating.js";
 import { SegmentedControl, SegmentedControlItem } from "../components/ui/segmented-control.js";
 import { cn } from "../lib/utils.js";
 import {
+  callVoiceLabel, CallVoiceOptions,
   delegationSpeechLabels, realtimeResponsesModelLabels, realtimeResponsesReasoningEffortLabels, realtimeSpeechEagernessLabels,
   ReasoningEffortSelect, RealtimePreferenceError, replyModeLabels, useRealtimePreferences,
 } from "./RealtimePreferenceFields.js";
@@ -94,6 +95,10 @@ export function RealtimeQuickSettings({ controls, layer }: { controls: Applicati
       <p className="voice-sheet-help" id={paceId}>{pace === "low" ? "More time to finish speaking."
         : pace === "high" ? "GPT-Live replies sooner during pauses." : "Low waits longer. High replies sooner."}</p>
     </div>
+    <VoiceSheetSelect icon={<Volume2 aria-hidden="true" />} label="Call voice" value={preferences.realtimeCallVoice}
+      choice={callVoiceLabel(preferences.realtimeCallVoice)} pending={saving} onChange={account.selectCallVoice}>
+      <CallVoiceOptions />
+    </VoiceSheetSelect>
     <SwitchRow icon={<Moon aria-hidden="true" />} label="Standby" checked={standby} locked={saving} wrap
       description={standby ? `Pause after ${preferences.realtimeStandbySeconds} seconds of quiet` : "Stay active during pauses"}
       onCheckedChange={realtimeStandbyEnabled => void update({ realtimeStandbyEnabled })} />

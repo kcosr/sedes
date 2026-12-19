@@ -12,6 +12,34 @@ export type RealtimeReplyMode = z.infer<typeof realtimeReplyModeSchema>;
 export const realtimeSpeechEagernessSchema = z.enum(["low", "medium", "high"]);
 export type RealtimeSpeechEagerness = z.infer<typeof realtimeSpeechEagernessSchema>;
 
+// Built-in Live voices. The language and regional labels describe the voice,
+// not a restriction on which languages the caller can speak.
+export const realtimeCallVoiceGroups = [
+  { label: "Standard", voices: ["marin", "alloy", "ash", "ballad", "cedar", "coral", "echo", "sage", "shimmer", "verse"] },
+  { label: "English · North American", voices: ["gleam", "meridian"] },
+  { label: "English · Australian", voices: ["pearl", "quartz", "ripple"] },
+  { label: "English · British", voices: ["halo", "vesper"] },
+  { label: "English · Filipino", voices: ["beacon"] },
+  { label: "English · Indian", voices: ["aabha"] },
+  { label: "English · Irish", voices: ["willow", "stone"] },
+  { label: "English · Southern U.S.", voices: ["delta", "cinder"] },
+  { label: "Arabic · Egyptian", voices: ["yomna", "nader"] },
+  { label: "French", voices: ["brise", "sillage"] },
+  { label: "German", voices: ["nuri", "juni", "flitz"] },
+  { label: "Hindi", voices: ["nira"] },
+  { label: "Japanese", voices: ["harema", "shida"] },
+  { label: "Korean", voices: ["noeul", "sandeul"] },
+  { label: "Mandarin Chinese", voices: ["bailin", "tanyang"] },
+  { label: "Portuguese · Brazilian", voices: ["bossa", "tempo"] },
+  { label: "Spanish · Argentine", voices: ["calandria", "compas", "hornero"] },
+  { label: "Spanish · Mexican", voices: ["luciernaga", "destello"] },
+  { label: "Spanish · Spain", voices: ["senda", "lino"] },
+  { label: "Turkish", voices: ["yaz", "orkun"] },
+] as const;
+export const realtimeCallVoiceSchema = z.enum(realtimeCallVoiceGroups.flatMap(group => [...group.voices]));
+export type RealtimeCallVoice = z.infer<typeof realtimeCallVoiceSchema>;
+export const defaultRealtimeCallVoice: RealtimeCallVoice = "marin";
+
 export const realtimeResponsesModelSchema = z.enum(["gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra", "gpt-6.2-sol"]);
 export type RealtimeResponsesModel = z.infer<typeof realtimeResponsesModelSchema>;
 export const defaultRealtimeResponsesModel: RealtimeResponsesModel = "gpt-6-luna";
@@ -38,6 +66,7 @@ const applicationPreferenceFieldsSchema = z.strictObject({
   realtimeResponsesModel: realtimeResponsesModelSchema,
   realtimeResponsesReasoningEffort: realtimeResponsesReasoningEffortSchema.nullable(),
   realtimeSpeechEagerness: realtimeSpeechEagernessSchema,
+  realtimeCallVoice: realtimeCallVoiceSchema,
   realtimeInactivityMinutes: z.number().int().min(realtimeInactivityMinutes.minimum).max(realtimeInactivityMinutes.maximum),
   realtimeStandbyEnabled: z.boolean(),
   realtimeStandbySeconds: z.number().int().min(realtimeStandbySeconds.minimum).max(realtimeStandbySeconds.maximum),

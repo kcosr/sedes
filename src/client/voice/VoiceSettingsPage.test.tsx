@@ -341,6 +341,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 7,
     }));
     const update = vi.fn(async ({ expectedRevision, ...preferences }: UpdateApplicationPreferencesRequest) => ({
@@ -371,6 +372,12 @@ describe("voice settings page", () => {
     const eagerness = screen.getByRole("combobox", { name: "Speech eagerness" });
     expect(eagerness).toHaveValue("medium");
     expect(within(eagerness).getAllByRole("option").map(option => option.textContent)).toEqual(["Low", "Medium (default)", "High"]);
+    const voice = screen.getByRole("combobox", { name: "Call voice" });
+    expect(voice).toHaveValue("marin");
+    expect(within(voice).getByRole("option", { name: "Marin (default)" })).toHaveValue("marin");
+    expect(within(voice).getAllByRole("option")).toHaveLength(48);
+    const mexican = within(voice).getByRole("group", { name: "Spanish · Mexican" });
+    expect(within(mexican).getByRole("option", { name: "Luciérnaga" })).toHaveValue("luciernaga");
 
     fireEvent.change(select, { target: { value: next } });
     await waitFor(() => expect(select).toBeEnabled());
@@ -384,6 +391,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 7,
     });
     const timeout = screen.getByRole("spinbutton", { name: "Disconnect after inactivity (minutes)" });
@@ -401,6 +409,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 8,
     });
 
@@ -420,6 +429,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, expectedRevision: 9,
     });
     fireEvent.click(standby);
@@ -437,6 +447,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 10,
     });
     fireEvent.change(replies, { target: { value: nextReply } });
@@ -456,6 +467,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 11,
     });
     fireEvent.click(casualQuestions);
@@ -488,6 +500,7 @@ describe("voice settings page", () => {
       realtimeAnswerCasualQuestions: true, realtimeReplyMode: nextReply, realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: nextModel, realtimeResponsesReasoningEffort: nextEffort, realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 14,
     });
     fireEvent.change(reasoningEffort, { target: { value: "default" } });
@@ -503,12 +516,19 @@ describe("voice settings page", () => {
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
       realtimeSpeechEagerness: timing, realtimeResponsesReasoningEffort: null, realtimeDelegationSpeech: next, expectedRevision: 16,
     }));
+    fireEvent.change(voice, { target: { value: "luciernaga" } });
+    await waitFor(() => expect(voice).not.toHaveAttribute("aria-disabled"));
+    expect(voice).toHaveValue("luciernaga");
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+      realtimeCallVoice: "luciernaga", realtimeSpeechEagerness: timing, realtimeResponsesModel: nextModel, expectedRevision: 17,
+    }));
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));
     expect(screen.queryByRole("combobox", { name: "Speech sent to thread" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Spoken replies" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "GPT call model" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Speech eagerness" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Call voice" })).toBeNull();
     store.dispose();
   });
   it("keeps a save from the previous server from replacing the current speech preference", async () => {
@@ -522,6 +542,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 8,
     };
     let finishOldSave!: (preferences: ApplicationPreferences) => void;
@@ -544,6 +565,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 4,
     };
     let finishCurrentRead!: (preferences: ApplicationPreferences) => void;
@@ -573,6 +595,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 4,
     });
     store.dispose();

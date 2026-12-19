@@ -912,6 +912,7 @@ describe("SettingsView", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "low",
+      realtimeCallVoice: "cedar",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 0,
     }));
@@ -926,6 +927,7 @@ describe("SettingsView", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "low",
+      realtimeCallVoice: "cedar",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 1,
     }));
@@ -955,6 +957,7 @@ describe("SettingsView", () => {
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 12,
         realtimeSpeechEagerness: "low",
+        realtimeCallVoice: "cedar",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
         expectedRevision: 0,
       }),
@@ -976,6 +979,7 @@ describe("SettingsView", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "low",
+      realtimeCallVoice: "cedar",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 4,
     }));
@@ -991,6 +995,7 @@ describe("SettingsView", () => {
       realtimeInactivityMinutes: request.realtimeInactivityMinutes,
       realtimeStandbyEnabled: request.realtimeStandbyEnabled,
       realtimeSpeechEagerness: request.realtimeSpeechEagerness,
+      realtimeCallVoice: request.realtimeCallVoice,
       realtimeStandbySeconds: request.realtimeStandbySeconds,
       revision: request.expectedRevision + 1,
     }));
@@ -1018,6 +1023,7 @@ describe("SettingsView", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "low",
+      realtimeCallVoice: "cedar",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 4,
     });
@@ -1036,6 +1042,7 @@ describe("SettingsView", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "low",
+      realtimeCallVoice: "cedar",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 5,
     });
@@ -1065,6 +1072,7 @@ describe("SettingsView", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "low",
+      realtimeCallVoice: "cedar",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 2,
     }));
 
@@ -1087,6 +1095,7 @@ describe("SettingsView", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "low",
+      realtimeCallVoice: "cedar",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
     }));
     expect(retryToggle).toHaveAttribute("data-state", "unchecked");

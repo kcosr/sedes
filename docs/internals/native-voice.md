@@ -42,6 +42,13 @@ delegation events on an authenticated sideband. It retains only the transcript
 fragments needed to identify the current thread request. Inputs delegated to
 the default thread and its replies appear in the ordinary thread transcript.
 
+Client protocol 216 adds **Call voice** to the principal's application
+preferences. Migration 204 preserves Marin for existing accounts. Both
+destinations snapshot the built-in voice at reservation and send it as
+`session.audio.output.voice` only at
+[Live session creation](https://developers.openai.com/api/reference/resources/live/methods/create).
+The native bridge and device speech synthesis settings are unchanged.
+
 Client protocol 215 adds **Speech eagerness** to the principal's application
 preferences. The server snapshots it at call reservation for both destinations
 and sends `session.speech_eagerness` (`low`, `medium` by default, or `high`)

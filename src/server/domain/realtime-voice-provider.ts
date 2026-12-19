@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import type {
-  RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort, RealtimeSpeechEagerness,
+  RealtimeCallVoice, RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort, RealtimeSpeechEagerness,
 } from "../../shared/protocol/application-preferences.js";
 
 type RealtimeVoiceNoticeReceipt = "accepted" | "rejected" | "unavailable" | "uncertain";
@@ -40,6 +40,7 @@ export interface RealtimeVoiceProvider {
     offerSdp: string;
     delegation: RealtimeVoiceProviderDelegation;
     speechEagerness: RealtimeSpeechEagerness;
+    callVoice: RealtimeCallVoice;
     standbySeconds: number | null;
     signal: AbortSignal;
     onEvent: (event: Record<string, unknown>) => void;
@@ -336,7 +337,7 @@ async function finishSession(apiKey: string, sessionId: string, existing?: OpenA
 
 export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider {
   return {
-    async start({ offerSdp, delegation, speechEagerness, standbySeconds, signal, onEvent, onDisconnect }) {
+    async start({ offerSdp, delegation, speechEagerness, callVoice, standbySeconds, signal, onEvent, onDisconnect }) {
       signal.throwIfAborted();
       // Once the POST is sent, collect a bounded late response even if End races setup.
       // A known provider session can then be closed without giving the device its answer.
@@ -351,7 +352,7 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
             instructions: delegation.type === "client"
               ? liveInstructions(delegation.replyMode, delegation.answerCasualQuestions)
               : RESPONSES_CALL_INSTRUCTIONS,
-            audio: { output: { voice: "marin" } },
+            audio: { output: { voice: callVoice } },
             wake_policy: { type: "speech" },
             ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),
             delegation: delegation.type === "client"

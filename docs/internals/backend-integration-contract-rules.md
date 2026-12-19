@@ -939,6 +939,10 @@ same revisioned preferences. Both call targets use the value saved at call
 reservation. Reply timing belongs to the Live session. Thread delivery and
 transcript selection are unchanged across all compiled backends.
 
+Client protocol 216 adds the principal's Realtime call voice. Both call
+targets snapshot it at reservation and set it when creating the Live session.
+Voice selection leaves thread delivery unchanged across all compiled backends.
+
 Client protocol 211 adds an optional Antigravity connection default for
 skipping tool permission prompts on newly created threads. Resolve this
 policy from the principal's destination connection when creating the thread,
