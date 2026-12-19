@@ -934,6 +934,11 @@ call work. The server snapshots it alongside the Responses model at call
 reservation. The preference API rejects unsupported model and effort pairs.
 Default-thread calls use the existing per-thread agent settings.
 
+Client protocol 215 adds the principal's Realtime speech eagerness to the
+same revisioned preferences. Both call targets use the value saved at call
+reservation. Reply timing belongs to the Live session. Thread delivery and
+transcript selection are unchanged across all compiled backends.
+
 Client protocol 211 adds an optional Antigravity connection default for
 skipping tool permission prompts on newly created threads. Resolve this
 policy from the principal's destination connection when creating the thread,

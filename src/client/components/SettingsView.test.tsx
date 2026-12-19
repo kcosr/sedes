@@ -910,6 +910,7 @@ describe("SettingsView", () => {
       realtimeResponsesModel: "gpt-6-sol",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "low",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 0,
     }));
@@ -923,6 +924,7 @@ describe("SettingsView", () => {
       realtimeResponsesModel: "gpt-6-sol",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "low",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 1,
     }));
@@ -951,6 +953,7 @@ describe("SettingsView", () => {
         realtimeResponsesModel: "gpt-6-sol",
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 12,
+        realtimeSpeechEagerness: "low",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
         expectedRevision: 0,
       }),
@@ -971,6 +974,7 @@ describe("SettingsView", () => {
       realtimeResponsesModel: "gpt-6-sol",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "low",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 4,
     }));
@@ -985,6 +989,7 @@ describe("SettingsView", () => {
       realtimeResponsesReasoningEffort: request.realtimeResponsesReasoningEffort,
       realtimeInactivityMinutes: request.realtimeInactivityMinutes,
       realtimeStandbyEnabled: request.realtimeStandbyEnabled,
+      realtimeSpeechEagerness: request.realtimeSpeechEagerness,
       realtimeStandbySeconds: request.realtimeStandbySeconds,
       revision: request.expectedRevision + 1,
     }));
@@ -1011,6 +1016,7 @@ describe("SettingsView", () => {
       realtimeResponsesModel: "gpt-6-sol",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "low",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 4,
     });
@@ -1028,6 +1034,7 @@ describe("SettingsView", () => {
       realtimeResponsesModel: "gpt-6-sol",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "low",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 5,
     });
@@ -1056,6 +1063,7 @@ describe("SettingsView", () => {
       realtimeResponsesModel: "gpt-6-sol",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
+      realtimeSpeechEagerness: "low",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 2,
     }));
 
@@ -1077,6 +1085,7 @@ describe("SettingsView", () => {
       realtimeResponsesModel: "gpt-6-sol",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
+      realtimeSpeechEagerness: "low",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
     }));
     expect(retryToggle).toHaveAttribute("data-state", "unchecked");

@@ -1019,6 +1019,13 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   expect(applicationPreferencesSchema.parse(await (await effortSaved).json())).toMatchObject({
     realtimeResponsesModel: "gpt-6.2-sol", realtimeResponsesReasoningEffort: "high",
   });
+  const eagerness = voiceSettings.getByRole("combobox", { name: "Speech eagerness", exact: true });
+  await expect(eagerness).toHaveValue("medium");
+  const eagernessSaved = waitForPreferencesSave();
+  await eagerness.selectOption("low");
+  expect(applicationPreferencesSchema.parse(await (await eagernessSaved).json())).toMatchObject({
+    realtimeSpeechEagerness: "low", realtimeResponsesReasoningEffort: "high", realtimeDelegationSpeech: "latest_utterance",
+  });
   const speechScope = voiceSettings.getByRole("combobox", { name: "Speech sent to thread", exact: true });
   await expect(speechScope).toBeEnabled();
   await expect(speechScope).toHaveValue("latest_utterance");
@@ -1070,6 +1077,7 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await openSettingsPage(page, "voice");
   await expect(gptCallModel).toHaveValue("gpt-6.2-sol");
   await expect(gptCallEffort).toHaveValue("high");
+  await expect(eagerness).toHaveValue("low");
   await expect(speechScope).toHaveValue("all_since_last_delegation");
   await expect(casualQuestions).toBeChecked();
   await expect(replies).toHaveValue("agent_tool");

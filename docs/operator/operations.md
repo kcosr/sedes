@@ -683,6 +683,11 @@ Refresh tool discovery for `thread.set_state@3`, `thread.status@11` and
 `thread.list@15`. A running target returns Active with a pending action.
 The provider wire protocol is unchanged.
 
+Client protocol 215 adds [Speech eagerness](clients/voice.md#gpt-live-calls-on-android-and-electron)
+to account preferences. Upgrade the server and clients together. Migration
+203 sets existing accounts to Medium and preserves their other settings.
+For Realtime calls, verify the server's OpenAI project can use GPT-Live-1.2.
+
 Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,

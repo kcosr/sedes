@@ -669,9 +669,14 @@ app does not wait for voice.
   **Voice session**. Use the handset to call your default thread. While
   connected, use the microphone button to mute or unmute and the red handset
   to hang up.
+  **Speech eagerness** controls how soon GPT-Live starts replying during a
+  pause. Choose **Low** for more time to finish or **High** for earlier
+  replies. **Medium** is the default. New calls to either destination use
+  this setting across your Android and Electron devices on this server.
   A default-thread call follows the thread's saved Steer or Queue preference
   when it is busy. **Spoken replies** controls how it delivers its answers.
-  **Speech sent to thread** defaults to **Latest utterance**. Select **All speech
+  **Speech sent to thread** defaults to **Latest utterance**. A pause longer
+  than a second starts a new utterance even on **Low**. Select **All speech
   since last delegation** to include words before pauses and other new speech
   in the handoff. This choice applies to new calls across your Android and
   Electron devices connected to this server.

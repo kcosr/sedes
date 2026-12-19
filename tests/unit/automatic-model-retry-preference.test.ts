@@ -58,6 +58,7 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
+        realtimeSpeechEagerness: "medium",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
         revision: 7,
       });
@@ -88,6 +89,7 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
+        realtimeSpeechEagerness: "medium",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_inactivity_minutes = 61")
@@ -120,6 +122,7 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
+        realtimeSpeechEagerness: "medium",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       } as const;
       const selected = {
@@ -132,6 +135,7 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-sol",
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 12,
+        realtimeSpeechEagerness: "low",
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
       } as const;
       expect(service.read(current.scope)).toEqual({ ...defaults, revision: 0 });
@@ -155,6 +159,7 @@ describe("principal application preferences", () => {
       const updated = {
         ...selected,
         autoRetryModelFailures: true,
+        realtimeSpeechEagerness: "high",
         realtimeStandbyEnabled: true,
         realtimeReplyMode: "automatic",
         realtimeResponsesModel: "gpt-6-luna",
@@ -186,6 +191,7 @@ describe("principal application preferences", () => {
         realtimeHandoffAcknowledgment: false,
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
+        realtimeSpeechEagerness: "medium",
         realtimeInactivityMinutes: 12, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_standby_seconds = 61")
@@ -214,6 +220,7 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeReplyMode: "automatic", realtimeHandoffAcknowledgment: false, realtimeInactivityMinutes: 12,
+        realtimeSpeechEagerness: "medium",
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_reply_mode = 'unsupported'")
@@ -285,6 +292,27 @@ describe("principal application preferences", () => {
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_responses_model = ?")
         .run("unsupported")).toThrow(/CHECK constraint failed/);
+    } finally {
+      current.database.close();
+    }
+  });
+
+  it("defaults existing calls to medium speech eagerness without changing saved settings or revisions", () => {
+    const current = savedAgentDatabase(202);
+    try {
+      current.database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills, realtime_responses_reasoning_effort,
+          realtime_delegation_speech, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, 'high', 'all_since_last_delegation', 6, 100, 110)
+      `).run(current.scope.tenantId, current.scope.principalId);
+      applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+      expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toMatchObject({
+        realtimeSpeechEagerness: "medium", realtimeResponsesReasoningEffort: "high",
+        realtimeDelegationSpeech: "all_since_last_delegation", revision: 6,
+      });
+      expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_speech_eagerness = ?")
+        .run("invalid")).toThrow(/CHECK constraint failed/);
     } finally {
       current.database.close();
     }

@@ -1,3 +1,4 @@
+import { realtimeSpeechEagernessMigration } from "./migrations/203-realtime-speech-eagerness.js";
 import { turnInventoryActionsMigration } from "./migrations/202-turn-inventory-actions.js";
 import { threadGroupMainMigration } from "./migrations/201-thread-group-main.js";
 import { settledThreadInventoryMigration } from "./migrations/200-settled-thread-inventory.js";
@@ -419,6 +420,7 @@ export const backendNormalizedMigrations = [
   settledThreadInventoryMigration,
   threadGroupMainMigration,
   turnInventoryActionsMigration,
+  realtimeSpeechEagernessMigration,
 ] as const;
 
 export type DatabaseMigration = {
