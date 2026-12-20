@@ -558,7 +558,9 @@ to you as not sent, as described under [Stop a turn](#stop-a-turn).
 ### What happens to the composer
 
 Send, Steer, and Queue transfer the captured content out of the composer
-immediately. New typing after the clear is a new draft.
+immediately. You can switch threads while Sedes saves and sends the message.
+Typed and dictated messages keep their original destination. New typing after
+the clear is a new draft.
 
 - Idle Send appears immediately as a normal user message while provider
   history catches up, and the activity bar above the composer starts at once
@@ -573,9 +575,10 @@ The immediate Send bubble is only a responsive local presentation until the
 matching provider history arrives. During that interval it is not searchable,
 bookmarkable, forkable, or eligible for context capture.
 
-An idle voice submission also appears as a normal chat message once Sedes
-admits it. It leaves any typed draft intact and honors **Seek on send** on the
-device where you spoke. Routine sending labels stay hidden for both typed and
+A voice submission to an idle thread also appears as a normal chat message
+once Sedes admits it. Voice honors **Seek on send** on the device where you
+spoke. [Native submissions outside the composer](#speak-to-a-thread-on-android)
+leave any typed draft intact. Routine sending labels stay hidden for both typed and
 spoken messages. Local voice supplies the complete recognized text for the first
 submitted bubble, without truncation or a preview label. On another device, an
 ordinary send first occupies a loading placeholder in the conversation, then

@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import type { NativeVoiceComposerHandoff } from "../../src/client/voice/native-voice-plugin.js";
 import { normalizedThreadSnapshotSchema } from "../../src/shared/index.js";
 import { expect, test } from "./fixtures.js";
-import { capture, createDraftThread, fillAndPersistDraft, openWorkspaceDirectory, selectCustomNewThreadTarget } from "./helpers.js";
+import { capture, createDraftThread, fillAndPersistDraft, openWorkspaceDirectory, selectCustomNewThreadTarget, sendCurrentDraft } from "./helpers.js";
 import { loadE2ERunContext } from "./run-context.js";
 import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
 
@@ -27,16 +27,86 @@ async function createCodexThread(page: Page, title: string): Promise<string> {
   return new URL(page.url()).pathname.split("/").at(-1)!;
 }
 
-async function offerSpeech(page: Page, threadId: string, recordingId: string, text: string): Promise<NativeVoiceComposerHandoff> {
-  return page.evaluate(({ threadId, recordingId, text, handoffId }) => {
+async function offerSpeech(page: Page, threadId: string, recordingId: string, text: string,
+  mode: NativeVoiceComposerHandoff["mode"] = "queue"): Promise<NativeVoiceComposerHandoff> {
+  return page.evaluate(({ threadId, recordingId, text, handoffId, mode }) => {
     const state = window.__voiceFixture.state;
     if (!state.profileId || !state.serverOrigin || !state.identity) throw new Error("Voice connection is not ready.");
     const event: NativeVoiceComposerHandoff = { profileId: state.profileId, serverOrigin: state.serverOrigin, identity: state.identity,
-      connectionGeneration: state.connectionGeneration, handoffId, recordingId, threadId, text, mode: "queue" };
+      connectionGeneration: state.connectionGeneration, handoffId, recordingId, threadId, text, mode };
     window.__voiceFixture.emitComposerHandoff(event);
     return event;
-  }, { threadId, recordingId, text, handoffId: randomUUID() });
+  }, { threadId, recordingId, text, handoffId: randomUUID(), mode });
 }
+
+test("mobile voice steers once when switching threads during the live composer save", async ({ page }) => {
+  const workspace = path.join(loadE2ERunContext().workspacesDirectory, "voice-navigation-live-save");
+  await mkdir(workspace, { recursive: true });
+  await installVoiceFixture(page);
+  await openWorkspaceDirectory(page, workspace);
+  const otherPath = await createDraftThread(page, "Switch here during save");
+  const otherId = otherPath.split("/").at(-1)!;
+  const otherText = "Keep this draft separate.";
+  await fillAndPersistDraft(page, otherText);
+  const originalId = await createCodexThread(page, "Original voice Steer destination");
+  const composer = page.getByRole("textbox", { name: /^Message Codex/u });
+  const speech = "Please include these details.";
+  const draft = "Check the second example.";
+  const saving = gate(), resume = gate();
+  const draftPattern = `**/api/threads/${originalId}/draft`;
+  const deliveries: { threadId: string; mode: string }[] = [];
+  const switchTo = async (id: string) => {
+    await page.getByRole("button", { name: "Open thread navigation", exact: true }).click();
+    await page.getByRole("dialog", { name: "Thread navigation" })
+      .locator(`[data-thread-id="${id}"]`).getByTestId("thread-row-link").click();
+  };
+  expect((await page.request.post("/__e2e/codex/turn-completion/arm")).status()).toBe(204);
+  try {
+    await composer.fill("Review these examples.");
+    await sendCurrentDraft(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fillAndPersistDraft(page, draft, "Message Codex TCP");
+    await expect(page.getByRole("button", { name: "Send as Steer" })).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => window.__voiceFixture.state.foreground)).toMatchObject({
+      visible: true, threadId: originalId, composerAvailable: true,
+    });
+    page.on("request", request => {
+      const match = /^\/api\/threads\/([^/]+)\/operations$/u.exec(new URL(request.url()).pathname);
+      if (match && request.method() === "POST" && request.postDataJSON().kind === "deliver")
+        deliveries.push({ threadId: match[1]!, mode: request.postDataJSON().mode });
+    });
+    await page.route(draftPattern, async route => {
+      if (route.request().method() === "PUT" && route.request().postDataJSON().text === `${speech}\n\n${draft}`) {
+        saving.release();
+        await resume.promise;
+      }
+      await route.continue();
+    });
+    // Switch after the live composer owns the speech, before its save can finish.
+    const handoff = await offerSpeech(page, originalId, randomUUID(), speech, "steer");
+    await saving.promise;
+    await switchTo(otherId);
+    await expect(page).toHaveURL(otherPath);
+    const otherComposer = page.getByRole("textbox", { name: "Message Scripted agent" });
+    await expect(otherComposer).toHaveText(otherText);
+    expect(deliveries).toEqual([]);
+    resume.release();
+    await expect.poll(() => page.evaluate(id => window.__voiceFixture.calls
+      .filter(call => call.method === "settleComposerSubmission" && call.args.handoffId === id)
+      .map(call => call.args.admittedMode), handoff.handoffId)).toEqual(["steer"]);
+    await expect(otherComposer).toHaveText(otherText);
+    await switchTo(originalId);
+    await expect(composer).toHaveText("");
+    const sent = page.locator('[data-item-kind="user_message"]:not([data-client-provisional])').filter({ hasText: speech });
+    await expect(sent).toHaveCount(1);
+    await expect(sent).toContainText(draft);
+    expect(deliveries).toEqual([{ threadId: originalId, mode: "steer" }]);
+  } finally {
+    resume.release();
+    await page.unroute(draftPattern);
+    expect((await page.request.post("/__e2e/codex/turn-completion/release")).status()).toBe(204);
+  }
+});
 
 for (const timing of ["before handoff", "during claim", "back during claim", "back before ready"] as const) {
   test(`voice sends the original saved composer with its attachment when navigating ${timing}`, async ({ page }, testInfo) => {

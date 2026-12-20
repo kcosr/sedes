@@ -1305,8 +1305,11 @@ composer refuses adoption and keeps native speech recovery available.
 
 After local acceptance, native retires its recording instead of allocating a
 direct-input submission. The ordinary composer owns saving, sending, clearing,
-rollback, and UI recovery; voice exposes no separate Send or Resume for accepted
-speech. A pending attachment upload or known Send restriction may retain the
+rollback, and UI recovery. Each live composer send keeps the original thread's
+event stream open through draft save and delivery, even if navigation releases
+the selected thread. The send releases its reference on success or failure.
+Voice exposes no separate Send or Resume for accepted speech.
+A pending attachment upload or known Send restriction may retain the
 combined draft with a notice to send manually when ready. Foreground voice uses
 native's frozen Queue/Steer choice rather than changing the client's preference;
 idle input uses Submit. If the frozen Steer is unavailable while Queue remains

@@ -754,6 +754,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Switching threads while a typed or [dictated message](docs/operator/clients/voice.md)
+  is saving no longer leaves it unsent in the original thread’s composer.
+
 - [Archive](docs/operator/backends/codex.md#archiving-conversations) can now
   succeed after Force reset abandoned a message originally sent as Steer
   on an earlier remote Codex runtime. Retry Archive once the replacement

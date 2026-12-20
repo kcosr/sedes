@@ -776,6 +776,10 @@ export const ThreadView = memo(function ThreadView({
                 active={visible}
                 key={threadId}
                 store={store}
+                retainThreadForSend={() => {
+                  registry.retain(threadId);
+                  return () => registry.release(threadId);
+                }}
                 applicationStore={applicationStore}
                 disabled={composerDisabled}
                 hidePendingInputs={showInteractionTakeover}
