@@ -154,7 +154,7 @@ User-facing changes are collected here before release. See the
   A dot shows when the mic detects possible speech. **Target this thread**
   redirects your reply to the open chat without stopping playback.
   See [voice controls](docs/operator/clients/voice.md#interrupt-by-voice).
-  ([#248](https://github.com/kcosr/sedes/pull/248), [#249](https://github.com/kcosr/sedes/pull/249))
+  ([#248](https://github.com/kcosr/sedes/pull/248), [#249](https://github.com/kcosr/sedes/pull/249), [#258](https://github.com/kcosr/sedes/pull/258))
 
 - Android [voice interruptions](docs/operator/clients/voice.md#interrupt-by-voice)
   can use the phone mic with a Bluetooth speaker while keeping media playback.
@@ -177,7 +177,7 @@ User-facing changes are collected here before release. See the
   Choose whether to hear the first spoken update before listening again, and toggle
   recognition cues in the Voice sheet. The queue count shows only pending audio.
   In Input mode, only the thread on screen can trigger Auto-listen when it finishes.
-  ([#247](https://github.com/kcosr/sedes/pull/247))
+  ([#247](https://github.com/kcosr/sedes/pull/247), [#258](https://github.com/kcosr/sedes/pull/258))
 
 - Android can record the last 20 launches and resumes to help diagnose slow
   returns. Enable [Startup and resume diagnostics](docs/user/settings.md#diagnostics)
@@ -756,6 +756,7 @@ User-facing changes are collected here before release. See the
 
 - Switching threads while a typed or [dictated message](docs/operator/clients/voice.md)
   is saving no longer leaves it unsent in the original thread’s composer.
+  ([#258](https://github.com/kcosr/sedes/pull/258))
 
 - [Archive](docs/operator/backends/codex.md#archiving-conversations) can now
   succeed after Force reset abandoned a message originally sent as Steer
