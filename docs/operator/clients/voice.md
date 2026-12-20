@@ -790,10 +790,14 @@ another; it never silently records into a different thread. Retention lasts only
 for the current voice session and connection. Off, a connection change, or an
 ended service session clears it.
 
-By default, recognized input queues behind a running turn. **Follow composer's
-selected mode** instead captures the client-wide Queue/Steer preference when
-capture ends. In Hands-free, if you have moved to another thread,
-the original thread uses Queue. Steer applies to the current target. If that
+By default, recognized input queues behind a running turn. With **Follow
+composer's selected mode** on, Sedes uses the composer's Queue or Steer
+selection when capture ends. In Android Hands-free, locking the screen or
+putting Sedes in the background keeps the same destination. Sedes reads
+that thread's saved preference and sends only your spoken words. If the
+lookup fails or takes longer than two seconds, Sedes uses Queue. If you
+switch threads after starting to speak, the original thread still uses
+Queue. Steer applies to the current target. If that
 target is no longer available or other queued input must deliver first, the
 input queues. Backend support remains explicit: Codex and Pi use a turn target,
 Claude and OpenCode a conversation target, and Grok has no steering. Spoken

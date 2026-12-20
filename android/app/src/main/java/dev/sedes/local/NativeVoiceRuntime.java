@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import okhttp3.Call;
 import org.json.JSONArray;
@@ -231,6 +232,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         RecordingStart recordingStart;
         Call preflight;
         Call inputContextRequest;
+        Call deliveryPreferenceRequest;
         /** The initiating automatic turn owns its final microphone gate even after default-held adoption. */
         boolean automaticStart, readyValidationStarted, heldAuthorityResetPending;
         volatile NativeVoiceCapturePolicy capturePolicy;
@@ -2363,6 +2365,11 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 public void completed(String recordingId, String text, boolean maySubmit) { handler.post(() -> {
                     if (!ownsRecording(item, recordingId)) return;
                     item.completedText = text; item.completedMaySubmit = maySubmit; item.completionReceived = true;
+                    // A blank never needs a delivery policy. Don't hold the next listen for the network.
+                    if (item.deliveryPreferenceRequest != null && blank(text)) {
+                        item.deliveryPreferenceRequest.cancel();
+                        resolveBackgroundPreference(item, recordingId, false);
+                    }
                     maybeCompleteRecording(item);
                 }); }
                 public void failed(String recordingId, String reason, boolean retained) { handler.post(() -> {
@@ -2478,6 +2485,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         endNavigation(item);
         if (item.inputContextRequest != null) item.inputContextRequest.cancel();
         item.inputContextRequest = null;
+        if (item.deliveryPreferenceRequest != null) item.deliveryPreferenceRequest.cancel();
+        item.deliveryPreferenceRequest = null;
     }
     private static boolean requiresReadyValidation(Active item) {
         return item.automaticStart || item.clientListenStart || item.continuous || item.interrupted() || item.blankRetryOf != null;
@@ -2923,12 +2932,19 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
      * blocking capture. A missing/late lookup safely leaves a busy destination on Queue. */
     private void readInterruptionPreference(Active item) {
         String thread = item.targetId;
-        http.request(origin, credential, null, "GET", "/api/threads/" + Uri.encode(thread) + "/summary", null,
+        readDeliveryPreference(thread, steer -> {
+            if (active == item && !item.stopped && thread.equals(item.targetId)) item.interruptedSteer = steer;
+        });
+    }
+    private Call readDeliveryPreference(String thread, Consumer<Boolean> result) {
+        return http.request(origin, credential, null, "GET", "/api/threads/" + Uri.encode(thread) + "/summary", null,
             (status, value, failure) -> handler.post(() -> {
-                if (active != item || item.stopped || !thread.equals(item.targetId) || status != 200 ||
-                    value == null || !thread.equals(value.optString("id"))) return;
+                if (status != 200 || value == null || !thread.equals(value.optString("id"))) {
+                    result.accept(false); return;
+                }
+                // The thread summary omits the default Steer preference.
                 JSONObject preference = value.optJSONObject("deliveryPreference");
-                item.interruptedSteer = !value.has("deliveryPreference") || preference != null && "steer".equals(preference.optString("mode"));
+                result.accept(!value.has("deliveryPreference") || preference != null && "steer".equals(preference.optString("mode")));
             }));
     }
     private void cancelActive(boolean cancelAdmission, String reason) {
@@ -3484,14 +3500,28 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             item.recording.beginFinish(reason);
         }
         // Navigation can leave captured speech on a different thread from the visible composer.
-        boolean sameComposer = nativeVisible && foregroundVisible && foregroundModeKnown && !item.retargetPending &&
+        boolean visible = freezeComposerRoute(item);
+        boolean sameComposer = visible && foregroundModeKnown && !item.retargetPending &&
             item.targetId.equals(foregroundThread);
         boolean preferSteer = item.interrupted() && !sameComposer
             ? item.targetId.equals(item.noticeThread) && item.interruptedSteer
             : composerMode.equals("steer") && (!item.continuous || sameComposer);
-        item.frozenSteer = item.recordingSettings.flag("followComposerMode") && preferSteer;
-        freezeComposerRoute(item);
+        boolean followComposer = item.recordingSettings.flag("followComposerMode");
+        item.frozenSteer = followComposer && preferSteer;
         item.frozenOrigin = originId; item.mutationId = UUID.randomUUID().toString();
+        // Hiding the app removes the live composer. Navigation after speech still queues
+        // the original message and reserves the newly viewed thread for the next one.
+        if (followComposer && item.continuous && !visible && !item.interrupted() &&
+            !item.retargetPending && item.nextThreadId == null && reason != NativeVoiceRecording.FinishReason.TIMEOUT) {
+            String id = item.recordingId;
+            Call request = readDeliveryPreference(item.targetId, steer -> resolveBackgroundPreference(item, id, steer));
+            item.deliveryPreferenceRequest = request;
+            handler.postDelayed(() -> {
+                if (item.deliveryPreferenceRequest != request) return;
+                request.cancel();
+                resolveBackgroundPreference(item, id, false);
+            }, 2000);
+        }
         phase = "recognizing"; publish();
         String captureId = item.captureId, recordingId = item.recordingId;
         if (captureId != null) audio.finishRecord(captureId);
@@ -3504,6 +3534,17 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (item.recording == null || item.finishReason == null || item.finishQueued) return;
         item.finishQueued = true;
         item.recording.finish(item.finishReason);
+        if (item.deliveryPreferenceRequest == null) saveFinishIntent(item);
+    }
+    /** Flush audio and look up the preference concurrently. Only the second completion journals the choice. */
+    private void resolveBackgroundPreference(Active item, String id, boolean steer) {
+        if (!ownsRecording(item, id) || item.frozenComposerGeneration != connectionGeneration ||
+            item.deliveryPreferenceRequest == null) return;
+        item.deliveryPreferenceRequest = null;
+        item.frozenSteer = steer && item.targetId.equals(item.frozenComposerThread);
+        if (item.finishQueued) saveFinishIntent(item);
+    }
+    private void saveFinishIntent(Active item) {
         final String id = item.recordingId;
         JSONObject preference = NativeVoiceJson.object("mode", item.frozenSteer ? "steer" : "queue", "originClientId", item.frozenOrigin);
         dictationWork(() -> dictations.finishIntent(item.recordingBinding, id, item.mutationId, preference), (record, error) -> {
@@ -3621,13 +3662,17 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             policy = NativeVoiceJson.object("mode", "steer", "target", targetSteer.optJSONObject("target"), "onUnavailable", "queue");
         prepareAdmission(item, item.targetId, text, item.frozenOrigin, policy);
     }
-    private void freezeComposerRoute(Active item) {
+    /** Use one visibility snapshot for both the draft handoff and the delivery preference. */
+    private boolean freezeComposerRoute(Active item) {
         item.frozenComposerGeneration = connectionGeneration;
         item.frozenComposerThread = item.targetId;
+        Object context = composerVisibilityContext;
+        boolean appVisible = nativeVisible;
         // A detected sound must never send a draft or attachments from the visible composer.
-        item.frozenComposerContext = !item.interrupted() && NativeVoiceComposerHandoff.eligible(nativeVisible, foregroundVisible,
-            foregroundComposerAvailable, foregroundThread, item.targetId) ? composerVisibilityContext : null;
+        item.frozenComposerContext = !item.interrupted() && NativeVoiceComposerHandoff.eligible(appVisible, foregroundVisible,
+            foregroundComposerAvailable, foregroundThread, item.targetId) ? context : null;
         traceComposer(NativeVoiceDiagnostics.ComposerEvent.RECORDING_ROUTE_SELECTED, item);
+        return appVisible && foregroundVisible;
     }
     /** The route was frozen before recognition completed; a declined offer never submits speech alone. */
     private void offerComposerHandoff(Active item, String text, boolean steer) {

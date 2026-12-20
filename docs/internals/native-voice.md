@@ -1635,6 +1635,15 @@ speech-detected blank retry. Send freezes the target and waits for every accepte
 sample to resolve before either transferring speech to the eligible foreground
 composer or preparing one immutable ordinary direct input.
 
+When Android Hands-free finishes a recording in the background with
+**Follow composer mode** enabled, it reads the destination thread's summary
+while the audio drains. The saved mode, or Queue on lookup failure or
+timeout after two seconds, is recorded with the finish intent. A blank
+result cancels the lookup. The direct send still checks the current Steer
+target before submission. Switching threads after speech begins keeps
+Queue for the original destination. Voice interruptions use their own
+lookup at the start of the interruption.
+
 `NativeDictationStore` owns encrypted, backup-excluded recording files under the
 profile and authenticated Sedes binding. Independent one-second PCM blocks,
 checkpoint watermarks, bounded metadata, and recognized-prefix records use

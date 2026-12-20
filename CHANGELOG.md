@@ -168,6 +168,8 @@ User-facing changes are collected here before release. See the
   stay purple in the target chat and turn red together when it's out of view.
   If a sound triggers recognition but the transcript is empty, Hands-free
   silently listens again every time. The usual silence timeout still applies.
+  Android Hands-free now honors **Follow composer mode** when the phone
+  is locked or Sedes is in the background.
   On Android, when the last reply finishes with **Speaking · Listening**,
   Hands-free can keep the same mic open for the next message to that thread.
   The microphone follows thread switches between messages

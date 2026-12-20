@@ -367,6 +367,13 @@ or a message. Then say a request and verify one delivery. Repeat with
 “stop listening” and with silence through the speech-start timeout.
 Both should end the session without submitting anything.
 
+On Android, enable **Follow composer mode** in Hands-free during a running
+turn with Steer available. Leave a draft in the composer. Compare speaking
+with the drawer open, with Sedes in the background and with the phone
+locked. In the background only the spoken text should steer the current
+turn and the draft should stay put. Repeat with Queue selected and with
+**Follow composer mode** off. Both should queue behind the turn.
+
 Watch the repeat icon through recording, sending, waiting and
 playback. The card and icon should stay purple in the target chat and turn red when
 the drawer covers it or another chat is visible. Check a narrow bar and

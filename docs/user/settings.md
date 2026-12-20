@@ -750,6 +750,8 @@ app does not wait for voice.
   **Hands-free** switch in the sheet to turn it on or off without sending.
   If background noise triggers an empty transcript, Hands-free listens
   again every time. The usual timeout for silence still applies.
+  On Android, turn on **Follow composer mode** to keep using the thread's
+  Steer or Queue selection even with the screen off.
 - The repeat icon marks the session, even during playback. The icon and bar
   are purple when the target chat is visible and red elsewhere. Wait for
   **Listening** to speak. On Android, **Speaking · Listening** means you can interrupt.

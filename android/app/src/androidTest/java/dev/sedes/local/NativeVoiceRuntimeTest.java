@@ -239,6 +239,87 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void backgroundHandsFreeUsesSavedModeAndFreshSteerTargetWithoutSendingTheDraft() throws Exception {
+        for (String mode : new String[]{"steer", "default", "queue", "unavailable", "disabled", "wrong-thread", "timeout"}) {
+            try (Fixture f = new Fixture(false, false)) {
+                boolean follow = !mode.equals("disabled");
+                f.beginBackgroundHandsFree(follow);
+                f.completeBriefSpeech(f.nextRecognition(), "My follow-up");
+                NativeVoiceHttp.Result lookup = f.deliveryPreferences.poll();
+                assertEquals(mode, follow, lookup != null);
+                if (follow) {
+                    assertEquals(0, f.inputAttempts.get());
+                    // Unlocking on another composer cannot change the mode or add a draft.
+                    f.foregroundComposer(UUID.randomUUID().toString(), true, "steer");
+                    JSONObject summary = NativeVoiceJson.object("id", mode.equals("wrong-thread") ? UUID.randomUUID().toString() : f.target);
+                    if (!mode.equals("default")) NativeVoiceJson.put(summary, "deliveryPreference",
+                        NativeVoiceJson.object("mode", mode.equals("queue") ? "queue" : "steer", "revision", 1));
+                    if (!mode.equals("timeout")) lookup.done(200, summary, null);
+                }
+                boolean steer = mode.equals("steer") || mode.equals("default");
+                if (steer || mode.equals("unavailable")) {
+                    JSONObject current = Fixture.inputContext(f.target);
+                    NativeVoiceJson.put(current, "runState", "running");
+                    if (steer) NativeVoiceJson.put(current, "steer", NativeVoiceJson.object("availability", "available", "target",
+                        NativeVoiceJson.object("kind", "turn", "turnId", "current-turn")));
+                    f.takeClientTarget(f.target).done(200, current, null);
+                }
+                assertNotNull(mode, f.inputs.poll(10, TimeUnit.SECONDS));
+                if (mode.equals("timeout")) lookup.done(200, NativeVoiceJson.object("id", f.target), null);
+                f.flushEvents();
+                assertEquals(1, f.inputAttempts.get());
+                assertTrue(f.handoffs.isEmpty());
+                assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
+                assertEquals("My follow-up", f.lastRequest.get().getString("text"));
+                JSONObject policy = f.lastRequest.get().getJSONObject("runningPolicy");
+                assertEquals(mode, steer ? "steer" : "queue", policy.getString("mode"));
+                if (steer) {
+                    assertEquals("current-turn", policy.getJSONObject("target").getString("turnId"));
+                    assertEquals("queue", policy.getString("onUnavailable"));
+                }
+            }
+        }
+    }
+
+    @Test public void backgroundHandsFreeIgnoresLatePreferencesAfterBlankRetryAndStop() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.beginBackgroundHandsFree(true);
+            f.completeBriefSpeech(f.nextRecognition(), "");
+            NativeVoiceHttp.Result old = f.deliveryPreferences.remove();
+            f.completeBriefSpeech(f.nextRecognition(), "Cancel this");
+            NativeVoiceHttp.Result pending = f.deliveryPreferences.remove();
+            old.done(200, NativeVoiceJson.object("id", f.target), null); f.flush();
+            assertTrue(f.contexts.isEmpty()); assertEquals(0, f.inputAttempts.get());
+            assertNull(f.command("stopCurrentInteraction", new JSONObject()));
+            pending.done(200, NativeVoiceJson.object("id", f.target), null); f.flush();
+            assertTrue(f.contexts.isEmpty()); assertEquals(0, f.inputAttempts.get());
+            assertTrue(f.runtime.snapshot().isNull("active"));
+        }
+    }
+
+    @Test public void backgroundHandsFreeQueuesTheOriginalSpeechAfterNavigation() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.holdDeliveryPreference = true;
+            f.foregroundComposer(f.target, true, "steer");
+            String capture = f.recognizing(false, false, true);
+            Object active = field(f.runtime, "active");
+            f.onOwner(() -> {
+                set(active, "continuous", true); set(f.runtime, "phase", "listening");
+                ((NativeVoiceCapturePolicy) field(active, "capturePolicy")).accept(captureFrame(4000));
+            });
+            String next = UUID.randomUUID().toString();
+            f.foregroundComposer(next, true, "steer");
+            f.runtime.nativeVisibility(false); f.flush();
+            f.result(capture, true, "For the original thread");
+            assertNotNull(f.inputs.poll(10, TimeUnit.SECONDS));
+            assertEquals(next, field(active, "nextThreadId"));
+            assertTrue(f.deliveryPreferences.isEmpty());
+            assertTrue(f.handoffs.isEmpty());
+            assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
+            assertEquals("queue", f.lastRequest.get().getJSONObject("runningPolicy").getString("mode"));
+        }
+    }
+
     @Test public void voiceInterruptionOfContinuousUpdateLocksSpokenThreadBeforeNavigation() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             f.settleContinuous(f.prepareContinuousWait(), "submit");
@@ -9448,6 +9529,8 @@ public class NativeVoiceRuntimeTest {
         final AtomicReference<String> realtimeEndReason = new AtomicReference<>();
         final BlockingQueue<CameraRequest> cameraRequests = new LinkedBlockingQueue<>();
         final BlockingQueue<NativeVoiceHttp.Result> inputs = new LinkedBlockingQueue<>(), sessions = new LinkedBlockingQueue<>(), contexts = new LinkedBlockingQueue<>();
+        final BlockingQueue<NativeVoiceHttp.Result> deliveryPreferences = new LinkedBlockingQueue<>();
+        boolean holdDeliveryPreference;
         final BlockingQueue<NativeVoiceHttp.Result> authentications = new LinkedBlockingQueue<>();
         final BlockingQueue<String> contextTargets = new LinkedBlockingQueue<>();
         final BlockingQueue<Cue> cues = new LinkedBlockingQueue<>();
@@ -9507,8 +9590,11 @@ public class NativeVoiceRuntimeTest {
                     else if (method.equals("PUT") && path.endsWith("/early-reply")) {
                         interests.add(NativeVoiceJson.copy(body)); if (holdInterest) interestResults.add(result); else result.done(204, null, null);
                     }
-                    else if (path.equals("/api/threads/" + target + "/summary")) result.done(200,
-                        NativeVoiceJson.object("id", target, "deliveryPreference", NativeVoiceJson.object("mode", "steer", "revision", 1)), null);
+                    else if (path.equals("/api/threads/" + target + "/summary")) {
+                        if (holdDeliveryPreference) deliveryPreferences.add(result);
+                        else result.done(200, NativeVoiceJson.object("id", target, "deliveryPreference",
+                            NativeVoiceJson.object("mode", "steer", "revision", 1)), null);
+                    }
                     else if (path.endsWith("/input-context")) {
                         String contextThread = path.substring("/api/threads/".length(), path.length() - "/input-context".length());
                         Object current = fixtureField(runtime, "active");
@@ -9621,6 +9707,15 @@ public class NativeVoiceRuntimeTest {
                 invoke("publish", new Class<?>[0]);
             });
             assertTrue(runtime.snapshot().getJSONObject("actions").getBoolean("canStart"));
+        }
+        void beginBackgroundHandsFree(boolean follow) throws Exception {
+            holdDeliveryPreference = true;
+            readyClientVoice("speak");
+            settings(NativeVoiceJson.object("followComposerMode", follow, "recognitionEndSilenceMs", 100));
+            foregroundComposer(target, true, "steer");
+            assertNull(command("startManualListen", NativeVoiceJson.object("continuous", true)));
+            validateClientTarget(target); validateClientTarget(target);
+            runtime.nativeVisibility(false); flush();
         }
         void readyEarlyVoice() throws Exception {
             readyClientVoice("speak");
