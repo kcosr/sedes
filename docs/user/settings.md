@@ -748,6 +748,8 @@ app does not wait for voice.
   the Voice sheet, check the destination and tap **Start hands-free**.
   Choose a thread if prompted. While recording, hold **Send** or use the
   **Hands-free** switch in the sheet to turn it on or off without sending.
+  If background noise triggers an empty transcript, Hands-free listens
+  again every time. The usual timeout for silence still applies.
 - The repeat icon marks the session, even during playback. The icon and bar
   are purple when the target chat is visible and red elsewhere. Wait for
   **Listening** to speak. On Android, **Speaking · Listening** means you can interrupt.

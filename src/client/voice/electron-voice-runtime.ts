@@ -792,20 +792,24 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       await new Promise(resolve => setTimeout(resolve, navigation && attempt > 0 ? 500 : 250));
     }
   }
-  async #listen(active: ActiveInteraction, mode: "once" | "rearm" | "navigation" = "once", expectedRevision?: number): Promise<void> {
+  async #listen(active: ActiveInteraction, restart?: { navigation: boolean; expectedRevision: number | undefined; blankRetry: boolean }): Promise<void> {
     if (!active.target) throw new Error("This reply has no recording destination.");
     this.#state.phase = "validating"; this.#publish();
-    const navigation = mode === "navigation" ? this.#watchNavigation(active, active.abort.signal) : undefined;
-    const initial = await this.#listenContext(active.target, active.abort.signal, { navigation, rearm: mode === "rearm", expectedRevision });
+    const navigation = restart?.navigation ? this.#watchNavigation(active, active.abort.signal) : undefined;
+    const initial = await this.#listenContext(active.target, active.abort.signal, {
+      navigation, rearm: !!restart && !restart.navigation, expectedRevision: restart?.expectedRevision,
+    });
     this.#assertCurrent(active);
     if (!initial) { this.#finish(active); return; }
     if (!this.#captureAllowed(active, initial)) { if (active.automatic || active.item?.replay) this.#finish(active); else throw new Error("The selected thread cannot accept voice input."); return; }
     active.title = nativeThreadTitle(initial.threadTitle); active.inputContext = initial;
     active.recordingId = this.#uuid(); active.recordingSettings = structuredClone(this.#state.settings);
+    // An empty result continues the same unheld message, even if the saved default changed.
+    if (restart?.blankRetry) active.recordingSettings.keepListeningByDefault = false;
     active.held = active.recordingSettings.keepListeningByDefault;
     this.#retain(active.target, active.title);
     this.#state.phase = "arming"; this.#publish();
-    if (active.recordingSettings.recognitionCues) { await this.#audio.playCue("start", active.recordingSettings.cueGain / 100, active.abort.signal); this.#assertCurrent(active); }
+    if (active.recordingSettings.recognitionCues && !restart?.blankRetry) { await this.#audio.playCue("start", active.recordingSettings.cueGain / 100, active.abort.signal); this.#assertCurrent(active); }
     const recheck = () => navigation
       ? this.#listenContext(initial.threadId, active.abort.signal, { navigation, expectedRevision: initial.userInputRevision })
       : this.#context(initial.threadId, active.abort.signal);
@@ -958,7 +962,12 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       await active.captureEnding; this.#assertCurrent(active); active.captureEnding = undefined;
       const text = await active.recording.finish(); this.#assertCurrent(active);
       active.finalized = true;
-      if (!text.trim() || !explicitSend && active.recordingSettings!.recognizeStopCommand && stopCommand(text)) { this.#finish(active); return; }
+      if (!text.trim()) {
+        if (active.continuous && !explicitSend && !active.held && active.recording.policy.sawSpeech) this.#resumeContinuous(active, "blank");
+        else this.#finish(active);
+        return;
+      }
+      if (!explicitSend && active.recordingSettings!.recognizeStopCommand && stopCommand(text)) { this.#finish(active); return; }
       if (this.#state.settings.recognitionCues) {
         try { await this.#audio.playCue("success", this.#state.settings.cueGain / 100, active.abort.signal); } catch { /* Captured text still proceeds after feedback failure. */ }
         this.#assertCurrent(active);
@@ -1085,7 +1094,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       (!source.origin || source.origin.clientId === this.#state.originClientId) && this.#eligible(item) &&
       (!item.notification || !!voiceItemText(item, this.#state.settings));
   }
-  #resumeContinuous(active: ActiveInteraction, unheard: "consume" | "defer" = "consume"): void {
+  #resumeContinuous(active: ActiveInteraction, reason: "consume" | "defer" | "blank" = "consume"): void {
     if (!this.#current(active)) return;
     if (!this.#sessionReady() || !active.target) { this.#finish(active); return; }
     const destination = active.nextDestination ?? { threadId: active.target, threadTitle: active.title };
@@ -1096,7 +1105,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       if (item.notification) this.#continuedReplies.add(item.notification);
     }
     const predecessors = firstUpdate?.predecessors;
-    if (unheard === "defer" && predecessors && !firstUpdate?.started && item?.notification &&
+    if (reason === "defer" && predecessors && !firstUpdate?.started && item?.notification &&
         this.#eligible(item) && voiceItemText(item, this.#state.settings)) {
       // Keep the original FIFO position, including when earlier progress was evicted during synthesis.
       active.item = undefined;
@@ -1110,8 +1119,10 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#cancelActive();
     const next = this.#activate(destination.threadId, destination.threadTitle);
     next.continuous = true;
-    const expectedRevision = active.nextDestination ? undefined : active.firstUpdate?.revision;
-    void this.#listen(next, active.nextDestination ? "navigation" : "rearm", expectedRevision).catch(error => this.#fail(next, error));
+    const blankRetry = reason === "blank";
+    const expectedRevision = blankRetry ? active.inputContext?.userInputRevision : firstUpdate?.revision;
+    void this.#listen(next, { navigation: !!active.nextDestination, blankRetry,
+      expectedRevision: active.nextDestination ? undefined : expectedRevision }).catch(error => this.#fail(next, error));
   }
 
   #audible(active: ActiveInteraction): void {

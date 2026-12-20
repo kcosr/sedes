@@ -361,6 +361,12 @@ sheet and hold **Send**. Verify each changes the session without sending
 or losing speech. Check that **Keep listening**, **Auto-listen** and Android's
 **Interrupt by voice** retain their settings.
 
+Trigger several automatic recordings in a row with detected speech and
+empty final transcripts. Each should return to **Listening** without a cue
+or a message. Then say a request and verify one delivery. Repeat with
+“stop listening” and with silence through the speech-start timeout.
+Both should end the session without submitting anything.
+
 Watch the repeat icon through recording, sending, waiting and
 playback. The card and icon should stay purple in the target chat and turn red when
 the drawer covers it or another chat is visible. Check a narrow bar and

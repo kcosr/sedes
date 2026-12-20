@@ -5699,6 +5699,44 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void handsFreeKeepsRetryingBlankSpeechUntilRealWordsOrAStopCommand() throws Exception {
+        for (boolean stop : new boolean[]{false, true}) try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.settings(NativeVoiceJson.object("recognitionCues", false, "recognitionEndSilenceMs", 100));
+            assertNull(f.command("startManualListen", NativeVoiceJson.object("continuous", true)));
+            f.validateClientTarget(f.target); f.validateClientTarget(f.target);
+            String interaction = f.runtime.snapshot().getJSONObject("active").getString("id");
+            RecognitionJob current = f.nextRecognition();
+            int discarded = ((java.util.Set<?>) field(f.runtime, "discardedDictations")).size();
+            for (String result : new String[]{"", " ", "\u3000", ""}) {
+                RecognitionJob previous = current;
+                if (result.equals(" ")) f.settings(NativeVoiceJson.object("keepListeningByDefault", true));
+                f.completeBriefSpeech(previous, result);
+                current = f.nextRecognition();
+                assertTrue(previous.cancelled);
+                assertNotEquals(previous.captureId, current.captureId);
+                previous.complete("Stale result"); f.flush();
+                JSONObject active = f.runtime.snapshot().getJSONObject("active");
+                assertEquals(interaction, active.getString("id"));
+                assertTrue(active.getBoolean("continuous"));
+                assertFalse(active.getJSONObject("recording").getBoolean("keepListening"));
+                assertEquals(discarded, ((java.util.Set<?>) field(f.runtime, "discardedDictations")).size());
+                assertEquals(0, f.inputAttempts.get());
+                assertTrue(f.cues.isEmpty());
+            }
+            f.completeBriefSpeech(current, stop ? "Stop listening." : "Please check the build");
+            if (stop) {
+                assertTrue(f.runtime.snapshot().isNull("active"));
+                assertTrue(f.speech.transcriptions.isEmpty());
+                assertEquals(0, f.inputAttempts.get());
+            } else {
+                assertNotNull(f.inputs.poll(10, TimeUnit.SECONDS));
+                assertEquals(1, f.inputAttempts.get());
+                assertEquals("Please check the build", f.lastRequest.get().getString("text"));
+            }
+        }
+    }
+
     @Test public void continuousBlankRetryWaitsForTheNewlySelectedColdThread() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             f.readyClientVoice("input"); f.foreground(f.target);

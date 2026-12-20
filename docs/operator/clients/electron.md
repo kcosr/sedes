@@ -463,7 +463,9 @@ During Hands-free, the repeat icon stays visible. The icon and bar are purple
 when the target chat is visible and red elsewhere. Switching threads before
 speech starts changes the current destination. Once
 speech begins, the switch applies to the next recording. Wait for **Listening**
-before speaking again. Tap **Send** to finish the current message.
+before speaking again. If a sound triggers recognition and the automatic
+transcript is blank, Hands-free silently listens again with no retry limit.
+The normal wait for speech still times out. Tap **Send** to finish the current message.
 
 In **Realtime**, the Voice sheet offers [call settings](voice.md#gpt-live-calls-on-android-and-electron)
 and a device-local **Microphone input** picker. Finish the call before changing

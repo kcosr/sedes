@@ -185,7 +185,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         String lastAudioId;
         String completionCueId;
         Runnable afterCompletionCue;
-        /** Microphone request that owns the only silent retry for this interaction. */
+        /** Previous microphone request whose audio focus authorizes the next silent retry. */
         String blankRetryOf;
         long listenInputRevision = -1;
         // This intent belongs only to this live recording. It is never persisted in a recovery journal.
@@ -3327,7 +3327,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             discardStoredRecording(item.recordingBinding, item.recordingId); finishItem(item); return;
         }
         if (item.finishReason == NativeVoiceRecording.FinishReason.AUTOMATIC && detectedSpeech &&
-            !item.keepListening && item.blankRetryOf == null && empty) {
+            !item.keepListening && empty && (item.continuous || item.blankRetryOf == null)) {
             item.blankRetryOf = item.lastAudioId;
             if (!audio.prepareCaptureRetry(item.blankRetryOf)) { cancelActive(false, "audio_focus_lost"); drain(); return; }
             // A running agent may have finished while we listened. Only new input supersedes manual dictation.
@@ -3339,7 +3339,10 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 item.navigation = new Navigation();
                 startNavigationDeadline(item);
             }
-            discardStoredRecording(item.recordingBinding, item.recordingId);
+            // A completed, unadopted blank has no admission or draft. Dropping its ID below
+            // invalidates late callbacks without keeping a discarded ID for every retry.
+            if (item.adopted) discardStoredRecording(item.recordingBinding, item.recordingId);
+            else discardRecordingFiles(item.recordingBinding, item.recordingId, connectionGeneration);
             item.recordingId = null;
             arm(item);
             return;
@@ -3859,6 +3862,9 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (owner == null || id == null) return;
         discardedDictations.add(owner + "\n" + id);
         if (retainedDictation != null && retainedDictation.binding.equals(owner) && retainedDictation.id.equals(id)) retainedDictation = null;
+        discardRecordingFiles(owner, id, generation);
+    }
+    private void discardRecordingFiles(String owner, String id, long generation) {
         dictationWork(() -> {
             dictations.discard(owner, id);
             for (NativeDictationStore.Retirement retirement : dictations.pendingRetirements(owner))

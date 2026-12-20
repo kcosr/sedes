@@ -166,6 +166,8 @@ User-facing changes are collected here before release. See the
   sheet or hold **Record** on Android and Electron. During recording, toggle
   it in the sheet or hold **Send** without sending. The repeat icon and bar
   stay purple in the target chat and turn red together when it's out of view.
+  If a sound triggers recognition but the transcript is empty, Hands-free
+  silently listens again every time. The usual silence timeout still applies.
   On Android, when the last reply finishes with **Speaking · Listening**,
   Hands-free can keep the same mic open for the next message to that thread.
   The microphone follows thread switches between messages

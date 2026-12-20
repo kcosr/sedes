@@ -500,8 +500,10 @@ If the success cue fails, the recognized input still proceeds once.
 No cue audio or metadata is submitted to the agent.
 
 When ordinary capture ends automatically after locally detected speech, a
-blank whole-recording result discards the recording and silently retries once
-on the same active item. Only the original microphone request can continue
+blank whole-recording result discards the recording and silently retries
+on the same active item. Android retries once outside Hands-free. In Hands-free
+each blank result can retry, with the last capture ID fencing audio focus.
+Only the original microphone request can continue
 an already handled source turn. A separate notification cannot reuse it, and
 a later client control can revoke it. The retry opens a fresh recognition
 session and checks input authority before reopening the microphone. Automatic
@@ -511,8 +513,13 @@ its turn alone does not cancel dictation.
 
 Android releases the previous recorder before finalization, so speech during
 this interval is unavailable. Only the capture-start callback sets the
-listening state. A second blank ends with failure feedback. A no-speech
+listening state. Outside Hands-free a second blank ends with failure feedback. A no-speech
 timeout cancels ordinary capture without commit or retry.
+
+Electron restarts Hands-free after every successful empty result from an
+automatic speech endpoint. Each retry checks the input revision again or
+validates the newly selected destination. It skips the start cue. An explicit
+Send, a stop command, a timeout or a provider error never triggers this retry.
 
 See [Android voice](../operator/clients/voice.md) for setup, defaults, controls,
 and the isolated `test:voice` lane. Backend authors must also follow the

@@ -970,10 +970,14 @@ on the focused button.
 opens the mic for a follow-up after eligible notifications. Hands-free leaves
 both preferences and **Interrupt by voice** unchanged.
 
-A failed or uncertain send, a draft kept for review, a speech-wait
-timeout or switching voice off ends the session. An empty
-transcript never sends a message. Android's ordinary single retry for detected
-speech with a blank transcript still applies.
+If a click or other sound triggers recognition and the recording ends
+automatically with an empty transcript, Hands-free listens again without a
+tone or a retry limit. It sends nothing. Wait for **Listening** to return
+before speaking.
+
+The session ends if no speech is detected before the timeout, recognition
+fails, you tap **Send** on an empty recording, or you turn voice off.
+A failed or uncertain send or a draft kept for review also ends the session.
 
 **Pin default thread** sets the initial destination unless you choose one.
 Once you start Hands-free, opening another thread changes where your next
@@ -1255,12 +1259,13 @@ without another tone.
 
 With **Keep listening** off, a brief noise can register as speech. If the
 recording ends automatically and the entire transcript is blank, Android
-discards it and listens again **once**, without a failure or start tone. This
-applies both when you start the microphone and when it starts after a reply.
+discards it and listens again without a failure or start tone. **Hands-free**
+does this after every blank result. Outside Hands-free, Android retries once
+for both manual recordings and automatic follow-ups.
 Speech during finalization and restart can be missed. Wait for **Listening**
 before speaking again. Stop, Off, a changed target, or loss of audio focus can
-prevent the retry. A second blank transcript or a no-speech timeout on either
-attempt ends listening with the descending tone if enabled. No blank input is sent.
+prevent the retry. A no-speech timeout ends listening in either mode.
+Outside Hands-free, a second blank also ends listening. No blank input is sent.
 
 One logical notice completes before another begins, including all speech
 chunks, audio drain, recognition, and admission. Long speech is split at safe

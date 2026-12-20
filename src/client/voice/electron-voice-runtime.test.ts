@@ -703,6 +703,78 @@ describe("Electron app-session voice", () => {
     expect(h.audio.playCue.mock.calls).toHaveLength(1);
   });
 
+  it("silently rearms Hands-free after consecutive blank results and sends the next real words once", async () => {
+    const h = harness(); await h.enable({ recognitionEndSilenceMs: 100, recognitionCues: true });
+    await h.begin(THREAD, true);
+    const ids = new Set<string>();
+    for (const transcript of ["", " ", "\u3000", ""]) {
+      const previous = (await h.runtime.getState()).active!.recording!.id;
+      ids.add(previous);
+      h.speech.commitRecognition.mockResolvedValueOnce({ transcript });
+      h.pcm(); h.pcm(new Uint8Array(4800)); h.pcm(new Uint8Array(4800));
+      await vi.waitFor(async () => {
+        const state = await h.runtime.getState();
+        expect(state).toMatchObject({ phase: "listening", active: { continuous: true, recognitionThreadId: THREAD } });
+        expect(ids.has(state.active!.recording!.id)).toBe(false);
+      });
+      expect(h.audio.playCue).toHaveBeenCalledOnce();
+      expect(h.requests.filter(r => r.path.endsWith("/inputs"))).toHaveLength(0);
+    }
+    h.pcm(); h.pcm(new Uint8Array(4800)); h.pcm(new Uint8Array(4800));
+    await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(6));
+    const inputs = h.requests.filter(r => r.path.endsWith("/inputs"));
+    expect(inputs).toHaveLength(1);
+    expect(JSON.parse(String(inputs[0]!.init.body))).toMatchObject({ text: "Recognized speech." });
+  });
+
+  it("revalidates a newly selected thread after a blank and honors a subsequent stop command", async () => {
+    const h = harness(); await h.enable({ recognitionEndSilenceMs: 100, recognizeStopCommand: true });
+    await h.foreground(true, THREAD, false);
+    await h.begin(THREAD, true);
+    const pending = deferred<{ transcript: string }>();
+    h.speech.commitRecognition.mockImplementationOnce(() => pending.promise).mockResolvedValueOnce({ transcript: "Stop listening." });
+    h.pcm(); h.pcm(new Uint8Array(4800)); h.pcm(new Uint8Array(4800));
+    await vi.waitFor(() => expect(h.speech.commitRecognition).toHaveBeenCalledOnce());
+    await h.foreground(true, OTHER, false);
+    h.request(async () => Response.json({ ...context(OTHER), userInputRevision: 7 }));
+    pending.resolve({ transcript: "" });
+    await vi.waitFor(async () => expect(await h.runtime.getState()).toMatchObject({
+      phase: "listening", active: { continuous: true, recognitionThreadId: OTHER },
+    }));
+    h.pcm(); h.pcm(new Uint8Array(4800)); h.pcm(new Uint8Array(4800));
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.audio.startCapture).toHaveBeenCalledTimes(2);
+    expect(h.requests.filter(r => r.path.endsWith("/inputs"))).toHaveLength(0);
+  });
+
+  it("rearms Hands-free after a blank at the recording duration limit", async () => {
+    const h = harness(); await h.enable({ recognitionCompletionTimeoutMs: 1000 }); await h.begin(THREAD, true);
+    h.speech.commitRecognition.mockResolvedValueOnce({ transcript: "" });
+    for (let i = 0; i < 11; i++) h.pcm();
+    await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(2));
+    expect(h.speech.commitRecognition).toHaveBeenCalledOnce();
+    expect(h.requests.filter(r => r.path.endsWith("/inputs"))).toHaveLength(0);
+  });
+
+  it.each(["ordinary", "send", "held", "silence", "error", "superseded"])("keeps the microphone closed after %s", async reason => {
+    const h = harness(); await h.enable({ recognitionStartTimeoutMs: 1000, recognitionEndSilenceMs: 100, keepListeningByDefault: reason === "held" });
+    await h.begin(THREAD, reason !== "ordinary");
+    if (reason === "error") h.speech.commitRecognition.mockRejectedValueOnce(new Error("Recognition failed."));
+    else h.speech.commitRecognition.mockResolvedValueOnce({ transcript: "" });
+    if (reason === "superseded") h.request(async () => Response.json({ ...context(), userInputRevision: 2 }));
+    if (reason === "silence") {
+      for (let i = 0; i < 10; i++) h.pcm(new Uint8Array(4800));
+    } else {
+      h.pcm();
+      if (reason === "send" || reason === "held") await h.send();
+      else { h.pcm(new Uint8Array(4800)); h.pcm(new Uint8Array(4800)); }
+    }
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.speech.commitRecognition).toHaveBeenCalledTimes(reason === "silence" ? 0 : 1);
+    expect(h.audio.startCapture).toHaveBeenCalledOnce();
+    expect(h.requests.filter(r => r.path.endsWith("/inputs"))).toHaveLength(0);
+  });
+
   it("ends continuous dictation on a spoken stop command without submitting it", async () => {
     const h = harness(); await h.enable({ recognitionEndSilenceMs: 100, recognizeStopCommand: true });
     h.speech.commitRecognition.mockResolvedValue({ transcript: "stop listening" });
