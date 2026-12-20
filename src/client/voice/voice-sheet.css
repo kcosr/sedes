@@ -38,6 +38,10 @@
   background: var(--info);
 }
 
+.voice-sheet-status[data-tone="hands-free"]::before {
+  background: var(--purple);
+}
+
 .voice-sheet-status[data-tone="muted"]::before {
   background: var(--muted-foreground-2);
 }

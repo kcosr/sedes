@@ -406,6 +406,7 @@ let nextVoiceComposerInstance = 0;
 export function Composer({
   active = true,
   store,
+  retainThreadForSend,
   applicationStore,
   disabled: threadControlsDisabled = false,
   hidePendingInputs = false,
@@ -415,6 +416,8 @@ export function Composer({
 }: {
   active?: boolean;
   store: ThreadClientStore;
+  /** Keep the original thread live if navigation unmounts this composer mid-send. */
+  retainThreadForSend?: () => () => void;
   applicationStore?: ApplicationClientStore;
   disabled?: boolean;
   hidePendingInputs?: boolean;
@@ -2426,7 +2429,7 @@ export function Composer({
     // flush prevents useSyncExternalStore from exposing an intermediate frame
     // with the pending row/bubble and its source still in the composer.
     compositionGuardUntil.current = performance.now() + 250;
-    flushSync(() => {
+    const releaseThread = flushSync(() => {
       store.stageComposerTransfer(operationId, mode, capturedDraft, {
         ...(selectedSkill
           ? {
@@ -2452,6 +2455,9 @@ export function Composer({
       setTaskReferences([]);
       setDirty(false);
       if (mode === "submit") onImmediateSend?.(operationId);
+      // Delivery needs a live snapshot after the draft save. Acquire the
+      // reference before React can release the selection during this flush.
+      return retainThreadForSend?.();
     });
     traceComposerInput("send_cleared");
     if (options?.refocus !== false && (!mobileTerminalLayout || getMobileComposerRefocusAfterSend())) {
@@ -2627,7 +2633,8 @@ export function Composer({
         draftMutationRunning.current = false;
         setDraftMutationPending(false);
         synchronizeRetainedComposerState();
-      });
+      })
+      .finally(releaseThread);
     return { submission };
   };
   excerptSendRef.current = (candidate) => send(candidate) !== false;

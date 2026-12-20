@@ -5,6 +5,24 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public class NativeVoiceNotificationTargetTest {
+    @Test public void listeningMeansTheMicrophoneIsReadyDuringAndAfterPlayback() {
+        JSONObject active = NativeVoiceJson.object("continuous", true);
+        for (String phase : new String[] { "validating", "announcing", "arming", "listening", "recognizing",
+            "submitting", "recovering", "synthesizing", "speaking", "waiting_for_update", "waiting_for_reply_text", "cancelling" }) {
+            assertEquals(phase, NativeVoiceRuntimeService.voiceLabel(phase, null),
+                NativeVoiceRuntimeService.voiceLabel(phase, active));
+        }
+        NativeVoiceJson.put(active, "interruption", NativeVoiceJson.object("armed", false));
+        assertEquals("Speaking", NativeVoiceRuntimeService.voiceLabel("speaking", active));
+        NativeVoiceJson.put(active.optJSONObject("interruption"), "armed", true);
+        assertEquals("Speaking · Listening", NativeVoiceRuntimeService.voiceLabel("speaking", active));
+        assertEquals("Listening", NativeVoiceRuntimeService.voiceLabel("validating", active));
+        assertEquals("Listening", NativeVoiceRuntimeService.voiceLabel("arming", active));
+        active.remove("continuous");
+        assertEquals("Speaking · Listening", NativeVoiceRuntimeService.voiceLabel("speaking", active));
+        assertEquals("Ready", NativeVoiceRuntimeService.voiceLabel("idle", null));
+    }
+
     @Test public void retainedIdleControlsStayHiddenWhileASavedRecordingOwnsTheNotification() {
         JSONObject state = idle(false, false);
         NativeVoiceJson.put(state.optJSONObject("foreground"), "visible", false);

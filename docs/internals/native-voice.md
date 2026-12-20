@@ -256,7 +256,7 @@ foreground thread on that device. Android requires a resumed activity and
 Electron requires a visible, focused window. Both runtimes check the notification target
 against the displayed thread independently of the default target and composer
 availability. Leaving the thread retires queued requests and cancels preparation
-before capture starts. Active recordings, continuous rearming, and explicit
+before capture starts. Active recordings, Hands-free sessions and explicit
 replays keep their own lifecycles.
 
 Native voice bridge v20 removes the device-local recipient reply exception.
@@ -312,7 +312,7 @@ connection changes clear it. The setter rejects an active interaction or Off.
 Automatic notification replies preserve it and retain their own targets.
 The in-app card and all manual starts keep the last voice destination after
 playback completes or recording ends, including Cancel, even when another thread
-is visible. Explicit playback Stop releases that destination. The idle target
+is visible. Ordinary playback Stop releases that destination. The idle target
 shortcut releases that destination so the visible thread can supply the next
 target. An actual idle route change selects the newly viewed thread; repeated foreground updates, title
 changes, and resuming on the same route preserve continuity. Native remembers the
@@ -323,7 +323,7 @@ destination.
 The WebView follows a new route immediately while native still reports a different
 visible foreground thread; same-route and hidden foreground snapshots preserve
 voice continuity. Explicit pending choices and pinning still take
-priority for the initial destination. Only continuous dictation follows
+priority for the initial destination. Only Hands-free follows
 foreground thread changes during an active recording. When retention matches the visible thread, the card treats it as the
 ordinary visible destination and hides the redundant target shortcut. An
 unavailable visible destination opens the chooser; a distinct retained
@@ -341,8 +341,9 @@ destination, and successful retargets update it after durable acknowledgement.
 Current input-context titles refresh this metadata independently of announcements. Pure
 threadless notices preserve the previous ID/title while advancing the revision.
 Completion, recording cancellation, headset Stop, and a drained queue preserve
-retention in both foreground and background. Explicit app or playback-notification
-Stop releases it. Idle navigation to a different thread replaces it. Off,
+retention in both foreground and background. During ordinary playback,
+Stop in the app or notification releases it. Idle navigation to a different
+thread replaces it. Off,
 disconnect or connection-identity changes, session teardown, service detach, and
 pinning clear it. Pinning suppresses retention; unpinning during an interaction
 seeds its spoken thread or accepted recording destination. Nothing is persisted to settings,
@@ -367,7 +368,7 @@ comes from retention use fresh manual-input eligibility and activity-token valid
 before and after the cue, even with announcements off. They fail on that exact
 unavailable target without selecting a fallback, and preserve ordinary capture
 and deferred-admission behavior while client controls reconnect.
-During speech, Record cancels the current playback and reserves a new manual
+During ordinary playback, Record cancels the current speech and reserves a new manual
 recording for the spoken source thread or the explicit Android interruption
 target before queued work can drain. It clears deferred client switch actions
 and consumes the pending in-app choice. It requires
@@ -380,8 +381,8 @@ It signals normal reply drain, including when the skipped item was a mid-turn
 progress notice. A Next captured during speech still discards that interaction's
 unsent follow-up if validation, cues, recording preparation, or capture begins
 before the command arrives, including a held default. It cannot cancel a new
-manual Record interaction or undo an admitted input. The card offers playback
-Next during speech and enables the idle target shortcut only when retention
+manual Record interaction or undo an admitted input. The card offers Next
+during ordinary playback and enables the idle target shortcut only when retention
 determines the displayed target. Notification and headset playback Next, and
 notification `stop_playback`, require the null recording ID captured before recording starts.
 This lets a delayed playback action cancel its own unsent follow-up without
@@ -389,14 +390,16 @@ affecting a new manual recording or admitted input. A fresh headset Next
 carrying the current recording ID leaves capture unchanged; recording commands
 retain exact recording-ID equality.
 These bridge commands reject stale
-connection generations or interaction IDs. The expanded notification exposes
-Record, Next, and Stop. Headset Play/Pause during speech invokes Record only
-while Auto-listen is on and recording is available; otherwise it invokes Next.
-Dedicated headset Next skips during speech or releases an idle retained target;
-active recording retains its
-existing Cancel/Stop behavior.
-Explicit app and notification playback Stop uses `stopPlayback`: it cancels the
-current playback and its unsent follow-up, clears queued automatic speech and
+connection generations or interaction IDs. During ordinary playback the
+expanded notification offers Record, Next and Stop. Headset Play/Pause
+invokes Record if Auto-listen is on and recording is available. Otherwise
+it invokes Next. During [Hands-free](#hands-free) playback, the notification
+offers Listen now and Stop. Headset Play/Pause or Next invokes Listen now.
+Dedicated headset Next also releases an idle retained target and leaves an
+active recording unchanged.
+
+During ordinary playback, Stop in the app or notification uses `stopPlayback`.
+It cancels current playback and its unsent follow-up, clears queued automatic speech and
 manual replays, clears pending client voice actions, and releases the retained
 voice destination before returning to idle. This applies with an empty or
 populated queue. It preserves the explicit pending app selection, pinning, and
@@ -497,8 +500,10 @@ If the success cue fails, the recognized input still proceeds once.
 No cue audio or metadata is submitted to the agent.
 
 When ordinary capture ends automatically after locally detected speech, a
-blank whole-recording result discards the recording and silently retries once
-on the same active item. Only the original microphone request can continue
+blank whole-recording result discards the recording and silently retries
+on the same active item. Android retries once outside Hands-free. In Hands-free
+each blank result can retry, with the last capture ID fencing audio focus.
+Only the original microphone request can continue
 an already handled source turn. A separate notification cannot reuse it, and
 a later client control can revoke it. The retry opens a fresh recognition
 session and checks input authority before reopening the microphone. Automatic
@@ -508,8 +513,13 @@ its turn alone does not cancel dictation.
 
 Android releases the previous recorder before finalization, so speech during
 this interval is unavailable. Only the capture-start callback sets the
-listening state. A second blank ends with failure feedback. A no-speech
+listening state. Outside Hands-free a second blank ends with failure feedback. A no-speech
 timeout cancels ordinary capture without commit or retry.
+
+Electron restarts Hands-free after every successful empty result from an
+automatic speech endpoint. Each retry checks the input revision again or
+validates the newly selected destination. It skips the start cue. An explicit
+Send, a stop command, a timeout or a provider error never triggers this retry.
 
 See [Android voice](../operator/clients/voice.md) for setup, defaults, controls,
 and the isolated `test:voice` lane. Backend authors must also follow the
@@ -984,7 +994,7 @@ that can accept a new attempt, including a dormant thread. It is `initializing`
 during execution startup or an authoritative turn transition when cached
 policy and durable state permit input. A runtime transition during the cached
 policy read can also return `initializing` to require a fresh check.
-Other targets return `unavailable`. Only continuous navigation waits for a cold
+Other targets return `unavailable`. Only Hands-free navigation waits for a cold
 destination. A manual start or replay still requires immediate readiness.
 
 Activity tokens are independent of inventory revisions. Admission and manual
@@ -1039,7 +1049,8 @@ transcript response-phase classification alone does not authorize them.
 ## Interrupt by voice
 
 Native voice bridge v30 exposes Android's device-only `interruptByVoice`
-preference and `active.interruption`. Its `armed` flag drives **Mic on**.
+preference and `active.interruption`. When armed, the bar shows
+**Speaking · Listening** during playback and **Listening** during handoff.
 The `speechDetected` flag tracks the local detector's volume reduction,
 clears on a false alarm and stays set during a confirmed handoff.
 The agent settings allowlist
@@ -1089,32 +1100,42 @@ A failed handoff releases the mic and advances the playback queue. No extra
 server event or remote microphone control is involved.
 
 Once monitoring starts, `actions.canRetarget` keeps the playback shortcut
-available between chunks without showing **Mic on** during gaps.
+available between chunks without showing **Listening** during gaps.
 `retargetInterruption` requires the current connection, interaction ID
 and visible thread. The voice owner orders this command with
 confirmation. It changes the reply destination shown in the bar and notification
 without altering the source notification, its follow-up or the queue. The
 destination follows the same streamed reply through gaps and its final
-notification. If monitoring stops, continuous playback displays the spoken
+notification. If monitoring stops, Hands-free playback displays the spoken
 thread again. Ordinary **Record reply** still uses the chosen destination.
 Confirmation freezes that choice for both input
 checks and the thread's Queue or Steer preference. A refused target never
 falls back to the spoken thread.
 
-## Continuous dictation
+## Hands-free
 
-The bridge accepts the optional `continuous` flag on
-`startManualListen` and a separate `setContinuousDictation` command with the
-current recording ID and desired boolean `enabled`. Holding Send toggles the
-mode without ending the recording, changing Keep listening or submitting.
+Holding **Record** and choosing **Start hands-free** in the Voice sheet both
+pass the optional `continuous` flag to `startManualListen`. The sheet offers
+this action in Input and Speak when manual recording is available and no
+saved dictation needs recovery. It uses the voice bar's destination policy
+and prompts for a thread if needed. Holding **Send** and toggling **Hands-free**
+in the sheet both call `setContinuousDictation` with the current recording ID
+and desired boolean `enabled`. Neither ends the recording, changes Keep
+listening or submits the message.
 Before speech, a toggle restarts the speech-start interval. After speech, the
 normal silence deadline still applies. A tap, silence endpoint or Android
 background Send uses the current mode. If silence ends capture during a hold,
 the hold can still toggle the next mic start while the same recording finishes
 recognition or submission. A new recording ID, disconnect or uncertain
-admission closes that window. The active snapshot carries `continuous: true`
-throughout the session. This intent lives on the device in the active
+admission closes that window. The snapshot carries `active.continuous` set
+to true throughout the session. This intent lives on the device in the active
 interaction and never enters saved settings or admission recovery.
+
+The Android notification uses the same **Speaking · Listening** and
+**Listening** labels as the bar. It hides
+the Auto-listen **Rearm** action for the duration of the session.
+During Hands-free playback, the app's `stopCurrentInteraction` and the
+notification's `stop` action end the session and preserve queued replies.
 
 A current, matching direct receipt in `queued`, `submitting` or `accepted`, or a
 confirmed composer admission, can reserve the next manual interaction before
@@ -1125,7 +1146,7 @@ eligibility checks at 250 ms intervals. The turn can change activity token
 without changing the user input revision. A changed input revision during
 validation prevents capture. The loop preserves thread admission and delivery policy.
 
-A foreground change to another thread moves a continuous recording only before
+A foreground change to another thread moves a Hands-free recording only before
 speech detection. An open microphone keeps capturing during the switch. The
 pre-speech timeout restarts when the target is ready if speech has yet to begin.
 Speech detection and silence endpoints still apply during validation. The
@@ -1162,7 +1183,7 @@ deferred action from that turn still requires an input freshness check.
 The usual two-second urgent and sixty-second ordinary wait limits still apply
 while the microphone owns the slot.
 
-During playback the active item reserves the continuous destination separately
+During playback the active item reserves the Hands-free destination separately
 from the spoken thread. It consumes the ordinary follow-up and carries the
 reservation through subsequent audible items without opening a mic between
 them. The normal interruption eligibility rules still apply. A confirmed
@@ -1170,6 +1191,21 @@ interruption records for the spoken thread unless explicitly retargeted. After a
 blank automatic interruption, the session returns to its reserved destination
 or a newer navigation. Natural playback completion revalidates the destination
 and suppresses the start cue. Stop or a disconnected client ends the reservation.
+
+On Android, an armed mic can continue into the next recording when the last
+reply drains and the reserved destination matches the reply target. The audio
+worker retains the recorder and focus while the runtime checks the destination,
+opens recognition and verifies readiness. It buffers up to five seconds locally
+and discards the buffer on cancellation or failed validation. A confirmed
+interruption takes priority. Otherwise only frames read after drain enter the
+buffer, with a residual echo check for the first 300 ms. The ordinary capture
+policy sees the buffered samples before the queue can preempt a silent mic.
+Only the last chunk of a reply is eligible. Another destination or an already
+queued reply releases the monitor. Consecutive chunks and replies can reuse
+the communication route. If the local buffer expires, the speaker changes
+or the user disables interruptions before attachment, Sedes drops the buffer
+and continues ordinary capture after validation. Loss of microphone permission
+or audio focus stops the handoff.
 
 The device preference `waitForFirstUpdate` defaults to false. A recording can
 span other input on the same thread, so the client refreshes the input revision
@@ -1242,7 +1278,7 @@ Settlement also retires the original claimed recording if the ownership command
 itself never arrived; it is sent only after the composer has adopted the text.
 Draft-only acceptance and refusal release the hold immediately.
 
-Continuous dictation keeps the active slot cancellable through settlement.
+Hands-free keeps the active slot cancellable through settlement.
 A live, accepted handoff with confirmed admission can reserve a new recording.
 Otherwise settlement releases playback through its existing input-revision check.
 Server admission is sufficient; provider execution and transcript materialization
@@ -1269,8 +1305,11 @@ composer refuses adoption and keeps native speech recovery available.
 
 After local acceptance, native retires its recording instead of allocating a
 direct-input submission. The ordinary composer owns saving, sending, clearing,
-rollback, and UI recovery; voice exposes no separate Send or Resume for accepted
-speech. A pending attachment upload or known Send restriction may retain the
+rollback, and UI recovery. Each live composer send keeps the original thread's
+event stream open through draft save and delivery, even if navigation releases
+the selected thread. The send releases its reference on success or failure.
+Voice exposes no separate Send or Resume for accepted speech.
+A pending attachment upload or known Send restriction may retain the
 combined draft with a notice to send manually when ready. Foreground voice uses
 native's frozen Queue/Steer choice rather than changing the client's preference;
 idle input uses Submit. If the frozen Steer is unavailable while Queue remains
@@ -1506,8 +1545,8 @@ suspend; no toggle resets it. Expiration drains recognition into a retained read
 draft without admission. Recording settings edits apply to future recordings.
 
 The voice toolbar is one 60 px row at every width, with a two-line text block
-beside 40 px action buttons. Continuous dictation keeps Stop and Listen now
-visible during the wait and the first spoken update. Ordinary playback uses
+beside 40 px action buttons. Hands-free keeps Stop and Listen now
+visible during the wait and spoken replies. Ordinary playback uses
 Next, Stop, Record from left to right. Next hides during synthesis and playback when
 the queue count is zero and Auto-listen is off. Queue and settings updates restore it without moving Stop
 or Record.
@@ -1529,14 +1568,21 @@ tap cannot activate text or the picker at the disappearing button's position.
 Idle omits unavailable target and Stop controls, reclaiming their width for status
 text. Record/Send remains at the
 right edge. Active preparation keeps its action slots and shows progress in the
-primary slot. On Android, **Speaking** takes its thread from the current
-item’s `active.threadId` and **Listening** uses `active.recognitionThreadId`.
-When that thread’s Chat is visible with the sidebar closed, the card edge,
-tile and phase label are purple for continuous recording and blue for ordinary
-recording and playback. They are red elsewhere. Each native state update supplies
-the current item, including when the queue advances or Auto-listen begins.
-On Electron the outline is blue during playback and red during recording on
-every view.
+primary slot.
+
+The voice bar uses `active.recognitionThreadId` for recording and
+`active.interruption.threadId` when present during playback, otherwise
+`active.threadId`. The reserved destination for **Listen now** can differ.
+Each native update supplies the current item as the queue advances or
+Auto-listen begins.
+
+On Android and Electron, `active.continuous` keeps a repeat icon
+visible through every Hands-free phase. The icon, card edge, tile and phase
+label are purple while the target Chat is visible and red elsewhere,
+including when the thread drawer covers Chat. Outside Hands-free, Android
+uses blue for recording and playback in the visible target Chat and red
+elsewhere. Electron uses blue during playback and red during recording
+on every view.
 
 While listening, native voice bridge v30 includes `active.recording.speechDetected`
 only after the current capture policy has detected speech. Android and Electron
@@ -1562,7 +1608,7 @@ The idle target shortcut releases retention when the card displays a different
 retained thread from the one being viewed, or when no thread is visible. An
 explicit choice or a matching visible thread hides the redundant target
 shortcut. Idle navigation changes the next target; same-route foreground
-updates preserve it. During continuous dictation the runtime also tracks
+updates preserve it. During Hands-free the runtime also tracks
 the destination for the next message. Keep listening changes automatic stopping;
 Send can explicitly finish either ordinary or held capture through the same
 recording identity, endpoint fences, recognition drain, and admission path.
@@ -1591,6 +1637,15 @@ automatic completion applies the existing whole-utterance stop-command rule and
 speech-detected blank retry. Send freezes the target and waits for every accepted
 sample to resolve before either transferring speech to the eligible foreground
 composer or preparing one immutable ordinary direct input.
+
+When Android Hands-free finishes a recording in the background with
+**Follow composer mode** enabled, it reads the destination thread's summary
+while the audio drains. The saved mode, or Queue on lookup failure or
+timeout after two seconds, is recorded with the finish intent. A blank
+result cancels the lookup. The direct send still checks the current Steer
+target before submission. Switching threads after speech begins keeps
+Queue for the original destination. Voice interruptions use their own
+lookup at the start of the interruption.
 
 `NativeDictationStore` owns encrypted, backup-excluded recording files under the
 profile and authenticated Sedes binding. Independent one-second PCM blocks,

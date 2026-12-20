@@ -28,10 +28,31 @@ export function isSpeechMode(mode: NativeVoiceSettings["audioMode"]): boolean {
   return mode === "input" || mode === "speak";
 }
 
+export function voicePhaseLabel(phase: string, micArmed = false): string {
+  if (micArmed) return phase === "speaking" ? "Speaking · Listening" : "Listening";
+  return ({ starting: "Starting…", synthesizing: "Preparing speech…", speaking: "Speaking", waiting_for_reply_text: "Waiting for reply text…", waiting_for_update: "Waiting for update…", validating: "Checking thread…", announcing: "Announcing thread…", arming: "Preparing microphone…", listening: "Listening", recognizing: "Recognizing…", submitting: "Sending…", cancelling: "Stopping…", recovering: "Checking submission…", recordingRecovery: "Needs attention", error: "Needs attention" } as Record<string, string>)[phase] ?? phase;
+}
+
+function playsBetweenMessages(settings: NativeVoiceSettings): boolean {
+  return settings.audioMode === "speak" && settings.interruptByVoice === true && settings.ttsGain > 0 && !settings.keepListeningByDefault;
+}
+
+export function handsFreeHint(settings: NativeVoiceSettings): string {
+  if (!isSpeechMode(settings.audioMode)) return "Choose Input or Speak to use Hands-free.";
+  const reopens = "The mic reopens after each successful send";
+  const pauses = settings.keepListeningByDefault ? " A pause won’t send your next recording." : "";
+  if (settings.audioMode === "input") return `${reopens}. Replies stay silent.${pauses}`;
+  if (playsBetweenMessages(settings)) return `${reopens}. Replies can play between messages. You can interrupt when the bar says “Speaking · Listening”.`;
+  if (settings.readAloud === "messages" && settings.waitForFirstUpdate) {
+    return `${reopens}, sometimes waiting for the first spoken update.${pauses}`;
+  }
+  return `${reopens}. Queued replies wait until Hands-free ends.${pauses}`;
+}
+
 /** Keep the saved wait preference visible when Android is listening between replies instead. */
 export function firstUpdateOverride(settings: NativeVoiceSettings): string | null {
-  return settings.audioMode === "speak" && settings.interruptByVoice && settings.ttsGain > 0 && !settings.keepListeningByDefault
-    ? "Interrupt by voice takes priority. Continuous dictation listens immediately and plays queued replies until you speak."
+  return playsBetweenMessages(settings)
+    ? "Interrupt by voice takes priority. In Hands-free, replies can play between messages."
     : null;
 }
 

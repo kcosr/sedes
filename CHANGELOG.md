@@ -147,14 +147,14 @@ User-facing changes are collected here before release. See the
   at work in Card and Compact views. See [thread groups](docs/user/organize-work.md#stack-related-rows).
   ([#252](https://github.com/kcosr/sedes/pull/252))
 
-- Android Speak can now listen for interruptions during spoken replies. Turn on
-  **Interrupt by voice** to reply hands-free to the thread you hear while
-  keeping other replies queued. In continuous dictation, queued replies play
+- In Android Speak mode, turn on **Interrupt by voice** to talk over a
+  reply when the bar says **Speaking · Listening**. Your message goes to the thread you
+  hear. In Hands-free, queued replies can play
   between messages until you start speaking. Listening resumes after playback.
   A dot shows when the mic detects possible speech. **Target this thread**
   redirects your reply to the open chat without stopping playback.
   See [voice controls](docs/operator/clients/voice.md#interrupt-by-voice).
-  ([#248](https://github.com/kcosr/sedes/pull/248), [#249](https://github.com/kcosr/sedes/pull/249))
+  ([#248](https://github.com/kcosr/sedes/pull/248), [#249](https://github.com/kcosr/sedes/pull/249), [#258](https://github.com/kcosr/sedes/pull/258))
 
 - Android [voice interruptions](docs/operator/clients/voice.md#interrupt-by-voice)
   can use the phone mic with a Bluetooth speaker while keeping media playback.
@@ -162,15 +162,22 @@ User-facing changes are collected here before release. See the
   Bluetooth media audio with headphones.
   ([#250](https://github.com/kcosr/sedes/pull/250))
 
-- Hold **Record** to start [continuous dictation](docs/operator/clients/voice.md#continuous-dictation)
-  on Android and Electron. Hold **Send** to turn it on or off without sending.
-  On Android, purple marks continuous recording in the visible chat.
+- Start [Hands-free](docs/operator/clients/voice.md#hands-free) from the Voice
+  sheet or hold **Record** on Android and Electron. During recording, toggle
+  it in the sheet or hold **Send** without sending. The repeat icon and bar
+  stay purple in the target chat and turn red together when it's out of view.
+  If a sound triggers recognition but the transcript is empty, Hands-free
+  silently listens again every time. The usual silence timeout still applies.
+  Android Hands-free now honors **Follow composer mode** when the phone
+  is locked or Sedes is in the background.
+  On Android, when the last reply finishes with **Speaking · Listening**,
+  Hands-free can keep the same mic open for the next message to that thread.
   The microphone follows thread switches between messages
   and waits up to ten seconds for a newly opened thread to become ready.
   Choose whether to hear the first spoken update before listening again, and toggle
   recognition cues in the Voice sheet. The queue count shows only pending audio.
   In Input mode, only the thread on screen can trigger Auto-listen when it finishes.
-  ([#247](https://github.com/kcosr/sedes/pull/247))
+  ([#247](https://github.com/kcosr/sedes/pull/247), [#258](https://github.com/kcosr/sedes/pull/258))
 
 - Android can record the last 20 launches and resumes to help diagnose slow
   returns. Enable [Startup and resume diagnostics](docs/user/settings.md#diagnostics)
@@ -746,6 +753,10 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81))
 
 ### Fixed
+
+- Switching threads while a typed or [dictated message](docs/operator/clients/voice.md)
+  is saving no longer leaves it unsent in the original thread’s composer.
+  ([#258](https://github.com/kcosr/sedes/pull/258))
 
 - [Archive](docs/operator/backends/codex.md#archiving-conversations) can now
   succeed after Force reset abandoned a message originally sent as Steer

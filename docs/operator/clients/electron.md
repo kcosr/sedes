@@ -454,11 +454,19 @@ still requires validation on the target application; the automated TLS tests
 control system-root enumeration on Linux.
 
 The voice bar supplies recording, Send, Cancel, playback, target selection, and
-Keep listening controls. Hold **Record** to start [continuous dictation](voice.md#continuous-dictation).
-During a recording, hold **Send** to turn it on or off without sending.
-Switching threads before speech starts changes the current destination. Once
+Keep listening controls. In **Input** or **Speak**, hold **Record** or choose
+**Start hands-free** in the Voice sheet. [Hands-free](voice.md#hands-free)
+listens again after each successful send. While recording, hold **Send**
+or use the switch in the sheet to turn Hands-free on or off without sending.
+
+During Hands-free, the repeat icon stays visible. The icon and bar are purple
+when the target chat is visible and red elsewhere. Switching threads before
+speech starts changes the current destination. Once
 speech begins, the switch applies to the next recording. Wait for **Listening**
-before speaking again. Tap **Send** to finish the current message.
+before speaking again. If a sound triggers recognition and the automatic
+transcript is blank, Hands-free silently listens again with no retry limit.
+The normal wait for speech still times out. Tap **Send** to finish the current message.
+
 In **Realtime**, the Voice sheet offers [call settings](voice.md#gpt-live-calls-on-android-and-electron)
 and a device-local **Microphone input** picker. Finish the call before changing
 microphones. In the other modes the sheet includes **Recognition cues**.
@@ -477,8 +485,8 @@ Cancel discards unsent speech.
 
 Spoken notifications and explicit reply playback share a bounded queue. During
 ordinary playback **Next** skips the current item and **Stop** clears waiting
-playback. During a continuous session's first update, **Listen now** returns
-to the microphone and **Stop** ends the session, preserving other replies. Recorded input follows
+playback. During Hands-free, **Listen now** skips the wait or first spoken
+update and **Stop** ends the session, preserving other replies. Recorded input follows
 the normal thread Queue/Steer rules, including the selected composer mode when
 configured. Eligible deferred thread switches and listening actions wait for
 the source turn and its queued reply playback to finish.

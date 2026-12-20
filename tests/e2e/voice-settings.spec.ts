@@ -44,7 +44,7 @@ async function expectDesktopThreadMenus(page: Page, title: string, voiceEnabled:
   }
 }
 
-async function expectVoiceColor(card: Locator, phase: "Speaking" | "Listening", tone: "info" | "destructive" | "purple") {
+async function expectVoiceColor(card: Locator, phase: string, tone: "info" | "destructive" | "purple") {
   // Resolve the active theme's color mix to the same CSS representation as the painted border.
   const colors = await card.evaluate((element, tone) => {
     const probe = document.createElement("span");
@@ -62,12 +62,18 @@ async function expectVoiceColor(card: Locator, phase: "Speaking" | "Listening", 
   const phaseLabel = card.locator(".voice-card-phase");
   await expect(phaseLabel).toHaveText(phase);
   await expect(phaseLabel).toHaveCSS("color", colors.label);
+  if (await card.getAttribute("data-hands-free") !== null)
+    await expect(card.getByRole("img", { name: "Hands-free" })).toHaveCSS("color", colors.label);
   await expect(card.locator(".voice-card-tile")).toHaveCSS("color", colors.foreground);
   if (phase === "Listening") {
     await expect(card.locator(".voice-card-tile .lucide-mic")).toHaveCSS("color", colors.foreground);
     await expect(card.locator(".voice-card-rec")).toHaveCSS("background-color", colors.foreground);
-  } else {
+  } else if (phase === "Speaking" || phase === "Speaking · Listening") {
     await expect(card.locator(".voice-card-wave i").first()).toHaveCSS("background-color", colors.foreground);
+    if (phase === "Speaking · Listening")
+      await expect(card.locator(".voice-card-tile .lucide-mic")).toHaveCSS("color", colors.foreground);
+  } else {
+    await expect(card.locator(".voice-card-tile .lucide-mic")).toHaveCount(0);
   }
 }
 
@@ -386,46 +392,97 @@ test("Android voice color follows the notice being spoken and then the recording
   const title = card.locator(".voice-card-title");
   const viewedNotice = { id: "first-notice", eventKind: "turn.completed", automatic: true,
     threadId: viewedId, threadTitle: viewedTitle, recognitionThreadId: null, recognitionThreadTitle: null, recording: null };
+  await card.getByRole("button", { name: "Open voice controls" }).tap();
+  const sheet = page.getByRole("dialog", { name: "Voice", exact: true });
+  const start = sheet.getByRole("button", { name: "Start hands-free" });
+  await expect(start).toHaveAccessibleDescription(/Viewed playback thread.*Queued replies wait/);
+  await sheet.getByRole("switch", { name: "Interrupt by voice" }).tap();
+  await expect(start).toHaveAccessibleDescription(/between messages.*Speaking · Listening/);
+  await overlaySettled(sheet);
+  await start.scrollIntoViewIfNeeded();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "android-hands-free-start.png");
+  await start.tap();
+  await expect(sheet).toBeHidden();
+  expect(await page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "startManualListen")))
+    .toEqual([{ method: "startManualListen", args: { expectedConnectionGeneration: 1, threadId: viewedId, threadTitle: viewedTitle, continuous: true } }]);
+  const input = { ...viewedNotice, eventKind: "manual", automatic: false, continuous: true as const,
+    recognitionThreadId: viewedId, recognitionThreadTitle: viewedTitle };
+  const loop = card.locator(".voice-card-loop");
+  const activeActions = { ...base.actions, canStart: false, canStop: true };
+  await publishVoiceState(page, { phase: "validating", active: input, actions: activeActions });
+  await expectVoiceColor(card, "Checking thread…", "purple");
+  await expect(loop).toBeVisible();
+  const recording = { ...input, recording: { id: "hands-free-message", keepListening: false, reconnecting: false, speechDetected: true as const } };
+  await publishVoiceState(page, { phase: "listening", active: recording, actions: { ...activeActions, canSend: true,
+    canRetarget: true, canSetKeepListening: true, keepListeningBlockedReason: null } });
+  await expectVoiceColor(card, "Listening", "purple");
+  await card.getByRole("button", { name: "Send voice recording" }).tap();
+  await expectVoiceColor(card, "Recognizing…", "purple");
+  await publishVoiceState(page, { phase: "submitting", actions: activeActions });
+  await expectVoiceColor(card, "Sending…", "purple");
+  await capture(page, testInfo, "android-hands-free-sending.png");
+  await publishVoiceState(page, { phase: "synthesizing", active: { ...viewedNotice, continuous: true },
+    actions: { ...activeActions, canSkip: true } });
+  await expectVoiceColor(card, "Preparing speech…", "purple");
   await publishVoiceState(page, { phase: "speaking", active: { ...viewedNotice, continuous: true },
     actions: { ...base.actions, canStart: false, canStop: true, canSkip: true, canRecordDuringPlayback: true } });
   await expect(title).toHaveText(viewedTitle);
-  await expectVoiceColor(card, "Speaking", "info");
+  await expectVoiceColor(card, "Speaking", "purple");
+  await expect(card.locator(".voice-card-tile .lucide-mic")).toHaveCount(0);
+  await expect(card.getByRole("status")).not.toContainText("Listening");
   await capture(page, testInfo, "android-voice-playback-in-visible-chat.png");
   const armed = { threadId: viewedId, threadTitle: viewedTitle, armed: true, speechDetected: false };
   await publishVoiceState(page, { settings: { ...base.settings, interruptByVoice: true },
     actions: { ...base.actions, canStart: false, canStop: true, canSkip: true, canRecordDuringPlayback: true, canRetarget: true },
     active: { ...viewedNotice, continuous: true, interruption: armed }, queue: { ...base.queue, count: 2, audibleCount: 2, bytes: 160 } });
   await expect(card.locator(".voice-card-sub")).toContainText("2 queued");
-  await expectVoiceColor(card, "Speaking", "info");
+  await expectVoiceColor(card, "Speaking · Listening", "purple");
   await expect(card.locator(".voice-card-tile .lucide-mic")).toBeVisible();
-  await expect(card.locator(".voice-card-sub")).toContainText("Mic on");
+  await expect(card.locator(".voice-card-sub")).toContainText("Listening");
   expect(await card.locator(".voice-card-sub").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await capture(page, testInfo, "android-voice-interruption-armed.png");
   const dot = card.locator(".voice-card-rec");
   await expect(dot).toHaveCount(0);
   const otherNotice = { ...viewedNotice, id: "other", threadId: otherId, threadTitle: otherTitle };
   const candidate = { threadId: otherId, threadTitle: otherTitle, armed: true, speechDetected: true };
-  await publishVoiceState(page, { active: { ...otherNotice, interruption: candidate } });
+  await publishVoiceState(page, { active: { ...otherNotice, interruption: candidate, continuous: true } });
+  await expect(loop).toBeVisible();
   await expect(dot).toBeVisible();
-  await expectVoiceColor(card, "Speaking", "destructive");
+  await expectVoiceColor(card, "Speaking · Listening", "destructive");
   const target = card.getByRole("button", { name: `Target this thread: ${viewedTitle}` });
   await expect(target).toBeVisible();
   await capture(page, testInfo, "android-voice-interruption-target.png");
+  await page.setViewportSize({ width: 320, height: 680 });
+  await expect(loop).toBeVisible();
+  await expectVoiceColor(card, "Speaking · Listening", "destructive");
+  expect(await card.locator(".voice-card-sub").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "android-hands-free-interrupt-320.png");
+  await page.setViewportSize({ width: 390, height: 844 });
   await target.tap();
   await expect(target).toHaveCount(0);
   await expect(title).toHaveText(viewedTitle);
-  await expectVoiceColor(card, "Speaking", "info");
+  await expectVoiceColor(card, "Speaking · Listening", "purple");
+  await expect(dot).toBeVisible();
+  // Outside a Hands-free session the same armed indicator retains ordinary playback colors.
+  await publishVoiceState(page, { active: { ...otherNotice, interruption: candidate } });
+  await expectVoiceColor(card, "Speaking · Listening", "destructive");
+  await target.tap();
+  await expect(target).toHaveCount(0);
+  await expect(title).toHaveText(viewedTitle);
+  await expectVoiceColor(card, "Speaking · Listening", "info");
   await expect(dot).toBeVisible();
   await publishVoiceState(page, { active: { ...otherNotice, interruption: armed } });
   await expect(dot).toHaveCount(0);
-  await expect(card.locator(".voice-card-sub")).toContainText("Mic on");
+  await expect(card.locator(".voice-card-sub")).toContainText("Listening");
   await capture(page, testInfo, "android-voice-interruption-retargeted.png");
 
   await publishVoiceState(page, { active: { ...viewedNotice, id: "second-notice", threadId: otherId, threadTitle: otherTitle },
     queue: { ...base.queue, count: 1, audibleCount: 1, bytes: 80 } });
   await expect(title).toHaveText(otherTitle);
   await expectVoiceColor(card, "Speaking", "destructive");
-  await expect(card.locator(".voice-card-sub")).not.toContainText("Mic on");
+  await expect(card.locator(".voice-card-sub")).not.toContainText("Listening");
   await capture(page, testInfo, "android-voice-playback-from-another-chat.png");
   const finalNotice = { ...viewedNotice, id: "third-notice", recognitionThreadId: otherId };
   await publishVoiceState(page, { active: finalNotice, queue: base.queue });

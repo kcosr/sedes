@@ -352,10 +352,40 @@ request coalescing, invalidation, and retention
 after temporary failures. Settings tests cover automatic freshness checks,
 explicit Refresh, mode activation, and custom model/voice selection.
 
+## Hands-free controls
+
+On Android and Electron, try **Start hands-free** in the Voice sheet with
+an existing target and with the thread picker. Compare holding **Record**
+in **Input** and **Speak**. While recording, toggle **Hands-free** in the
+sheet and hold **Send**. Verify each changes the session without sending
+or losing speech. Check that **Keep listening**, **Auto-listen** and Android's
+**Interrupt by voice** retain their settings.
+
+Trigger several automatic recordings in a row with detected speech and
+empty final transcripts. Each should return to **Listening** without a cue
+or a message. Then say a request and verify one delivery. Repeat with
+“stop listening” and with silence through the speech-start timeout.
+Both should end the session without submitting anything.
+
+On Android, enable **Follow composer mode** in Hands-free during a running
+turn with Steer available. Leave a draft in the composer. Compare speaking
+with the drawer open, with Sedes in the background and with the phone
+locked. In the background only the spoken text should steer the current
+turn and the draft should stay put. Repeat with Queue selected and with
+**Follow composer mode** off. Both should queue behind the turn.
+
+Watch the repeat icon through recording, sending, waiting and
+playback. The card and icon should stay purple in the target chat and turn red when
+the drawer covers it or another chat is visible. Check a narrow bar and
+Android's large controls. During playback, test **Listen now** and **Stop**
+separately. Confirm the next queued reply survives both actions.
+
 ## Android voice interruption checks
 
 The speaker test in `NativeVoiceAudioTest` opens Android's communication
-route and records during silent PCM playback. The split test uses the
+route and records during silent PCM playback.
+`handsFreeKeepsTheSameRecorderAfterNaturalDrain` checks recorder identity and
+continued capture after playback ends. The split test uses the
 emulator's media output as a stand-in and checks the live track, built-in
 mic and normal audio mode. `NativeVoiceDuplexTest` checks the Bluetooth
 profile choices separately. The interruption cases in
@@ -400,16 +430,25 @@ on so you can review the destination and cancel before sending. Compare
    next chunk uses the headset mic once its call profile is available.
    Repeat with **Built-in** selected and check that the phone mic stays in use.
 5. With **Interrupt by voice** on and **Keep listening by default** off,
-   enable **Wait for first update** and hold **Record** on A. Check the
+   enable **Wait for first update** and start Hands-free on A. Check the
    first recording stays open through a reply from B. Send to A. Check
    queued speech plays in order, then listening resumes without a start tone.
-   During silent listening let B reply again. Interrupt B when **Mic on**
+   Let A reply and speak immediately after its last syllable. Check that
+   **Speaking · Listening** changes to **Listening**, the first word arrives
+   intact and the end of the reply doesn't become part of the recording.
+   Repeat without speaking and check there is no send. Include a long reply
+   with several chunks and check that the Bluetooth route stays connected.
+   Delay the thread check for more than five seconds, then verify a fresh mic
+   opens and no expired speech reaches recognition.
+   During silent listening let B reply again. Interrupt B when **Speaking · Listening**
    appears. Check the message reaches B and listening returns to A.
 6. Repeat while speaking before B replies. Check the dot stays lit through
    a brief pause and playback waits. Try **Listen now** and **Stop** with
    two replies queued and check the second survives. Repeat while locked
-   and check the delay between recording, playback and **Mic on**.
-7. While B is speaking with **Mic on**, view A and tap **Target this thread**.
+   and check the delay between recording and playback. Verify
+   the notification shows **Speaking · Listening** during playback only
+   when armed and hides **Rearm** until the session ends.
+7. While B shows **Speaking · Listening**, view A and tap **Target this thread**.
    Check the title and notification change to A while B keeps speaking. Check
    a brief sound shows the dot only while playback is quieter. Interrupt with
    a phrase and verify the dot stays on and only A receives the words. Repeat

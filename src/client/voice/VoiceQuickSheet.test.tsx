@@ -317,6 +317,84 @@ describe("voice quick sheet", () => {
     store.dispose();
   });
 
+  it.each([false, true])("starts Hands-free on the displayed destination without saving a preference (desktop=%s)", async desktop => {
+    platform.electron = desktop;
+    navigate(threadPath("long"));
+    const native = ready({ audioMode: "input", pinDefaultVoiceThread: true, voiceThreadId: "standup", autoListen: false });
+    const { fake, sheet, store, onOpenChange } = await renderSheet(native);
+    const start = within(sheet).getByRole("button", { name: "Start hands-free" });
+    expect(start).toHaveAccessibleDescription(/Daily standup notes.*mic reopens.*Replies stay silent/u);
+    fake.plugin.startManualListen.mockResolvedValue({ ...native, stateRevision: 2 });
+    fireEvent.click(start);
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(fake.plugin.startManualListen).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
+      threadId: "standup", threadTitle: "Daily standup notes", continuous: true });
+    expect(patches(fake)).toEqual([]);
+    store.dispose();
+  });
+
+  it("starts Hands-free only after a destination is chosen and forgets the choice on a connection change", async () => {
+    const native = ready();
+    const { fake, sheet, store } = await renderSheet(native);
+    const start = within(sheet).getByRole("button", { name: "Start hands-free" });
+    fireEvent.click(start);
+    const picker = await screen.findByRole("dialog", { name: "Choose target thread" });
+    expect(picker).toHaveAccessibleDescription("Choose a thread and start Hands-free.");
+    expect(fake.plugin.startManualListen).not.toHaveBeenCalled();
+    const reconnected = { ...native, connectionGeneration: 2, stateRevision: 2 };
+    act(() => fake.emit("stateChanged", reconnected));
+    await waitFor(() => expect(picker).not.toBeInTheDocument());
+    fake.plugin.startManualListen.mockResolvedValue({ ...reconnected, stateRevision: 3 });
+    fireEvent.click(start);
+    const fresh = await screen.findByRole("dialog", { name: "Choose target thread" });
+    fireEvent.click(within(fresh).getByRole("button", { name: "Daily standup notes" }));
+    await waitFor(() => expect(fake.plugin.startManualListen).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 2,
+      threadId: "standup", threadTitle: "Daily standup notes", continuous: true }));
+    expect(patches(fake)).toEqual([]);
+    store.dispose();
+  });
+
+  it("toggles Hands-free for the current recording without sending or changing how pauses work", async () => {
+    const active = { id: "interaction", threadId: "standup", threadTitle: "Daily standup notes",
+      eventKind: "manual", automatic: false, recognitionThreadId: "standup", recognitionThreadTitle: "Daily standup notes",
+      recording: { id: "recording", keepListening: true, reconnecting: false } };
+    const native = { ...ready({ autoListen: false }), active, phase: "listening" as const, actions: voiceActions({ canSend: true }) };
+    const { fake, sheet, store } = await renderSheet(native);
+    const toggle = within(sheet).getByRole("switch", { name: "Hands-free" });
+    fake.plugin.setContinuousDictation.mockResolvedValueOnce({ ...native, active: { ...active, continuous: true }, stateRevision: 2 })
+      .mockResolvedValueOnce({ ...native, stateRevision: 3 });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(within(sheet).getByRole("status")).toHaveTextContent("Listening");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(within(sheet).getByRole("status")).toHaveTextContent(/^Listening$/u);
+    expect(fake.plugin.setContinuousDictation.mock.calls).toEqual([true, false].map(enabled =>
+      [{ expectedConnectionGeneration: 1, recordingId: "recording", enabled }]));
+    expect(fake.plugin.sendRecording).not.toHaveBeenCalled();
+    expect(fake.plugin.setKeepListening).not.toHaveBeenCalled();
+    expect(patches(fake)).toEqual([]);
+    store.dispose();
+  });
+
+  it("keeps the session switch in place but locked when the mic yields to playback", async () => {
+    const active = { id: "reply", threadId: "standup", threadTitle: "Daily standup notes", recording: null,
+      eventKind: "turn.completed", automatic: true, recognitionThreadId: null, recognitionThreadTitle: null, continuous: true as const };
+    const native = { ...ready({ interruptByVoice: true }), phase: "speaking" as const, active, actions: voiceActions({ canSkip: true, canStop: true }) };
+    const { sheet, fake, store } = await renderSheet(native);
+    const toggle = within(sheet).getByRole("switch", { name: "Hands-free" });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
+    expect(toggle).toHaveAccessibleDescription(/Change this while recording.*tap Stop/u);
+    expect(within(sheet).getByRole("status")).toHaveTextContent(/^Speaking$/u);
+    act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, active: { ...active,
+      interruption: { threadId: "standup", threadTitle: "Daily standup notes", armed: true, speechDetected: false } } }));
+    expect(within(sheet).getByRole("status")).toHaveTextContent("Speaking · Listening");
+    fireEvent.click(toggle);
+    expect(fake.plugin.setContinuousDictation).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
   it("opts in to interrupting spoken replies without changing Auto-listen", async () => {
     const { fake, sheet, store } = await renderSheet(ready({ interruptByVoice: false, autoListen: false, waitForFirstUpdate: true }));
     const toggle = within(sheet).getByRole("switch", { name: "Interrupt by voice" });
@@ -325,11 +403,12 @@ describe("voice quick sheet", () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked());
     expect(wait).toBeChecked();
-    expect(wait).toHaveAccessibleDescription(/listens immediately and plays queued replies/);
+    expect(wait).toHaveAccessibleDescription(/Interrupt by voice takes priority/);
+    expect(within(sheet).getByRole("button", { name: "Start hands-free" })).toHaveAccessibleDescription(/between messages.*Speaking · Listening/);
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked());
     expect(wait).toBeChecked();
-    expect(wait).toHaveAccessibleDescription(/Pause continuous dictation/);
+    expect(wait).toHaveAccessibleDescription(/Pause Hands-free/);
     expect(patches(fake)).toEqual([{ interruptByVoice: true }, { interruptByVoice: false }]);
     expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).not.toBeChecked();
     store.dispose();
@@ -368,9 +447,9 @@ describe("voice quick sheet", () => {
     expect(within(sheet).getByRole("radiogroup", { name: "Audio mode" })).toBeInTheDocument();
     expect(within(sheet).getByRole("radio", { name: "Speak" })).toHaveAttribute("aria-checked", "true");
     expect(sheet).toHaveTextContent("Speak reads selected notifications aloud.");
-    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toHaveAccessibleDescription("Eligible notifications reopen the mic");
+    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toHaveAccessibleDescription("Listen after eligible notifications outside Hands-free");
     expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toBeChecked();
-    expect(within(sheet).getByRole("switch", { name: "Keep listening by default" })).toHaveAccessibleDescription("New manual and auto-listen recordings");
+    expect(within(sheet).getByRole("switch", { name: "Keep listening by default" })).toHaveAccessibleDescription("Keep one message open through pauses");
     expect(within(sheet).getByRole("switch", { name: "Keep listening by default" })).not.toBeChecked();
     expect(within(sheet).getByRole("button", { name: "Default thread" })).toHaveAccessibleDescription("Daily standup notes");
     expect(within(sheet).getByRole("switch", { name: "Pin default thread" })).toHaveAccessibleDescription("Use this initial recording target");

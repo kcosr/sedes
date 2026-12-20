@@ -1,8 +1,8 @@
 /* Voice card (voice/VoiceControls.tsx): a now-playing card under the
    composer with a state icon, two text lines and compact actions. Tokens
    only; radii from the ramp (--radius-lg card, --radius-ctl tile, 999px
-   pills). Colour is reserved for the tile, the phase word and the card edge
-   while speaking or recording. */
+   pills). The tile, phase and edge track active audio or a Hands-free
+   session. The repeat icon identifies that session even on another chat. */
 
 /* The dock sits at the composer's own inline inset, so the card lines up
    with the composer card. Without a composer above it (Settings, Home,
@@ -57,14 +57,14 @@
   border-color: var(--voice-active-border);
 }
 
-/* On Android the visible Chat uses purple while recording continuously
-   and blue for other active audio. Other panels park Chat off stage. */
+/* Hands-free keeps its color across phases on both clients. A different or
+   covered Chat keeps the red destination warning, even during a reply. */
 .application-view:not([data-drawer-open]):has(> .application-workspace[data-active="true"] .workspace-panel-chat .chat-thread-panel:not([hidden])) + .voice-dock .voice-card[data-voice-thread-matches-route] {
   --voice-active-color: var(--info);
   --voice-active-soft: var(--info-soft);
   --voice-active-border: var(--info-border);
 
-  &[data-continuous-recording] {
+  &[data-hands-free] {
     --voice-active-color: var(--purple);
     --voice-active-soft: var(--purple-soft);
     --voice-active-border: var(--purple-border);
@@ -467,7 +467,7 @@
 }
 
 @container voice-card-text (width < 205px) {
-  .voice-card[data-interrupt-armed] .voice-card-sub:has(.voice-card-queued) {
+  .voice-card[data-interrupt-armed] .voice-card-sub {
     font-size: var(--text-label);
     letter-spacing: -0.025em;
   }
@@ -476,7 +476,7 @@
   }
 }
 
-@container voice-card-text (width < 152px) {
+@container voice-card-text (width < 171px) {
   .voice-card[data-interrupt-armed] .voice-card-queued {
     display: none;
   }
@@ -529,6 +529,15 @@
   min-width: 0;
   align-items: center;
   gap: 2px;
+}
+
+/* The shape identifies the session. The color follows the current destination. */
+.voice-card-loop {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  margin-right: var(--space-1);
+  flex: none;
+  color: var(--voice-active-label, var(--voice-active-color));
 }
 
 .voice-card-heading > .voice-card-title {
@@ -595,7 +604,7 @@
 .voice-card-phase[data-tone="active"] { color: var(--voice-active-label, var(--voice-active-color)); }
 .voice-card-phase[data-tone="warning"] { color: var(--warning); }
 
-/* Keep session and reconnecting icons visible beside truncated thread names. */
+/* Keep the reconnecting icon visible beside truncated thread names. */
 .voice-card-title[data-thread] {
   display: flex;
   align-items: center;

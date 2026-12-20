@@ -1,6 +1,6 @@
 import "./voice-sheet.css";
-import { useRef, useState } from "react";
-import { Bell, ChevronRight, CircleDollarSign, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Lock, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Repeat2, Settings2, Video, Volume2 } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { Bell, ChevronRight, CircleDollarSign, Clock3, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Lock, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Repeat2, Settings2, Video, Volume2 } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { isAndroidClient, isElectronClient } from "../app/client-platform.js";
 import { MOBILE_DRAWER_CONTENT_ID } from "../app/navigation-controls.js";
@@ -14,7 +14,7 @@ import { Separator } from "../components/ui/separator.js";
 import { cn } from "../lib/utils.js";
 import { useVoiceState } from "./VoiceProvider.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
-import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
+import { canEnableVoice, firstUpdateOverride, handsFreeHint, isSpeechMode, resumeVoice, voicePhaseLabel, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { nativeThreadTitle, type NativeDictationEnvironment, type NativeVoiceSettings } from "./native-voice-plugin.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
@@ -48,7 +48,9 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
   const state = useVoiceState(store);
   const [showCallCost, setShowCallCost] = useShowCallCost();
   const video = useRealtimeVideoSettings();
-  const [picker, setPicker] = useState<"default" | "start" | null>(null);
+  const [picker, setPicker] = useState<"default" | "start" | "handsFree" | null>(null);
+  const pickingTarget = picker === "start" || picker === "handsFree";
+  const handsFreeId = useId();
   const pickerGeneration = useRef<number | null>(null);
   const route = useRoute();
   const native = state.native;
@@ -56,7 +58,8 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
   const realtime = useRealtimeVoiceView(native, threads);
   const saved = native ? savedRecording(native) : null;
   // A dismissed sheet or lost connection must not reopen its picker on the next visit.
-  if (picker && (!open || !native || native.connectionGeneration !== pickerGeneration.current || (picker === "start" && (realtime || native.active !== null)))) setPicker(null);
+  const canStart = native && isSpeechMode(native.settings.audioMode) && native.actions.canStart && native.active === null;
+  if (picker && (!open || native?.connectionGeneration !== pickerGeneration.current || (pickingTarget && !canStart) || (picker === "handsFree" && saved))) setPicker(null);
   // A pending write locks controls with aria-disabled, not disabled: a disabled control drops focus to the page.
   const locked = state.pending || undefined;
   const update = (patch: Partial<NativeVoiceSettings>) => { if (!state.pending) void store.update(patch).catch(() => undefined); };
@@ -64,21 +67,25 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
   const message = state.uncertainInputWarning ?? state.error;
   const realtimeStatus = realtime && native?.realtime.phase !== "idle" && realtime.title
     ? `${realtime.status} · ${realtime.title}` : realtime?.status;
+  const handsFree = native?.active?.continuous === true;
+  const recording = native?.phase === "listening" ? native.active?.recording : null;
+  const activity = native?.active && voicePhaseLabel(native.phase, native.active.interruption?.armed);
   const [status, tone] = message ? [message, "warning"] : !native ? [state.loading ? "Connecting voice to this server…" : "Voice could not connect to this server.", "warning"]
     : realtime ? [realtimeStatus, realtime.tone] : native.readiness === "storageUnavailable" ? [voiceReadiness(native.readiness), "warning"]
-      : native.settings.audioMode === "off" ? ["Voice off", "muted"] : native.ready
-        ? filterWarning ? [filterWarning, "warning"] : ["Ready", "success"] : [voiceReadiness(native.readiness), "warning"];
+      : native.settings.audioMode === "off" ? ["Voice off", "muted"] : !native.ready ? [voiceReadiness(native.readiness), "warning"]
+        : filterWarning ? [filterWarning, "warning"] : [activity ?? "Ready", handsFree ? "hands-free" : "success"];
   const mode = settings ? modes.find(([value]) => value === settings.audioMode)! : undefined;
   const speechBlocked = native && !isSpeechMode(native.settings.audioMode) && !canEnableVoice(native.settings, native.speech.credentialConfigured);
   const defaultThread = settings?.voiceThreadTitle ?? (settings?.voiceThreadId
     ? threads.find(thread => thread.id === settings.voiceThreadId)?.title.text.trim() || "Untitled thread" : "Choose thread");
   const visibleThreadId = route.name === "thread" ? route.threadId : null;
-  const start = () => {
-    if (realtime || state.pending || !native?.actions.canStart) return;
-    const target = voiceRecordingTarget(threads, native, visibleThreadId);
-    if (!target) { pickerGeneration.current = native.connectionGeneration; setPicker("start"); return; }
-    const context = { expectedConnectionGeneration: native.connectionGeneration };
-    void store.run(() => store.plugin.startManualListen({ ...context, threadId: target.threadId, threadTitle: nativeThreadTitle(target.threadTitle ?? "") ?? undefined }))
+  const startTarget = open && canStart ? voiceRecordingTarget(threads, native, visibleThreadId) : undefined;
+  const start = (kind: "start" | "handsFree", target = startTarget) => {
+    if (!canStart || state.pending || (kind === "handsFree" && saved)) return;
+    const expectedConnectionGeneration = native.connectionGeneration;
+    if (!target) { pickerGeneration.current = expectedConnectionGeneration; setPicker(kind); return; }
+    void store.run(() => store.plugin.startManualListen({ expectedConnectionGeneration, ...(kind === "handsFree" && { continuous: true }),
+      threadId: target.threadId, threadTitle: nativeThreadTitle(target.threadTitle ?? "") ?? undefined }))
       .then(() => onOpenChange(false)).catch(() => undefined);
   };
   const setDefault = (thread: NormalizedApplicationThreadSummary | null) => {
@@ -124,7 +131,28 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
         <VoiceRecordingRecovery store={store} threads={threads} onAddedToComposer={() => { onOpenChange(false); closeDrawer?.(); }} confirmLayer={nestedLayer} />
         {!realtime && (native.actions.keepListeningBlockedReason === "saved_recording_pending" ? <p className="voice-sheet-help">Resolve saved dictation first to enable Keep listening for the current recording.</p>
           : settings.keepListeningByDefault && saved && !native.actions.canStart ? <p className="voice-sheet-help">Resolve saved dictation first to start with Keep listening.</p> : null)}
-        {!realtime && saved?.admission && native.actions.canStart ? <Button variant="outline" disabled={state.pending} onClick={start}>Start new recording</Button> : null}
+        {saved?.admission && canStart ? <Button variant="outline" disabled={state.pending} onClick={() => start("start")}>Start new recording</Button> : null}
+        {canStart && !saved && <div className="grid min-w-0 gap-1.5">
+          <Button variant="outline" className={cn("h-(--control-touch) min-w-0 justify-start", lockedClass)}
+            aria-label="Start hands-free" aria-describedby={`${handsFreeId}-target ${handsFreeId}-hint`}
+            aria-haspopup={!startTarget ? "dialog" : undefined} aria-disabled={locked} onClick={() => start("handsFree")}>
+            <Repeat2 className="text-(--purple-text)" aria-hidden="true" />Start hands-free
+            <span id={`${handsFreeId}-target`} className="ms-auto truncate text-muted-foreground">
+              {startTarget ? startTarget.threadTitle?.trim() || "Untitled thread" : "Choose thread"}
+            </span>
+          </Button>
+          <p id={`${handsFreeId}-hint`} className="voice-sheet-help">{handsFreeHint(settings)}</p>
+        </div>}
+        {/* Keep the session control in place while the microphone yields to playback. */}
+        {(recording || handsFree) && isSpeechMode(settings.audioMode) && <div className="-mx-3">
+          <SwitchRow icon={<Repeat2 aria-hidden="true" />} label="Hands-free" wrap
+            description={recording ? handsFreeHint(settings) : "Change this while recording. During a reply, tap Stop on the Voice bar to end Hands-free."}
+            checked={handsFree} locked={locked || !recording || !native.actions.canSend} onCheckedChange={enabled => {
+              if (!recording) return;
+              void store.run(() => store.plugin.setContinuousDictation({ expectedConnectionGeneration: native.connectionGeneration,
+                recordingId: recording.id, enabled })).catch(() => undefined);
+            }} />
+        </div>}
         {!realtime && isAndroidClient() && native.speech.dictationEnvironment && <div className="grid gap-2">
           <p className={cn(eyebrowClass, "text-muted-foreground")} aria-hidden="true">Dictation environment</p>
           <SegmentedControl aria-label="Dictation environment" className="voice-sheet-modes h-12 w-full" value={native.speech.dictationEnvironment.preset}
@@ -143,12 +171,12 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
           {isAndroidClient() && settings.audioMode === "speak" && <SwitchRow icon={<Mic aria-hidden="true" />} label="Interrupt by voice"
             wrap description="Listen during replies, even when locked. A pause sends unless Keep listening is on. Bluetooth speakers can use the phone mic."
             checked={settings.interruptByVoice === true} locked={locked} onCheckedChange={interruptByVoice => update({ interruptByVoice })} />}
-          <SwitchRow icon={<Ear aria-hidden="true" />} label="Auto-listen" description="Eligible notifications reopen the mic"
+          <SwitchRow icon={<Ear aria-hidden="true" />} label="Auto-listen" wrap description="Listen after eligible notifications outside Hands-free"
             checked={settings.autoListen} locked={locked} onCheckedChange={autoListen => update({ autoListen })} />
-          {settings.audioMode === "speak" && settings.readAloud === "messages" && <SwitchRow icon={<Repeat2 aria-hidden="true" />} label="Wait for first update"
-            wrap description={firstUpdateOverride(settings) ?? "Pause continuous dictation for spoken turn progress"}
+          {settings.audioMode === "speak" && settings.readAloud === "messages" && <SwitchRow icon={<Clock3 aria-hidden="true" />} label="Wait for first update"
+            wrap description={firstUpdateOverride(settings) ?? "Pause Hands-free for the first spoken update"}
             checked={settings.waitForFirstUpdate} locked={locked} onCheckedChange={waitForFirstUpdate => update({ waitForFirstUpdate })} />}
-          <SwitchRow icon={<InfinityIcon aria-hidden="true" />} label="Keep listening by default" description="New manual and auto-listen recordings"
+          <SwitchRow icon={<InfinityIcon aria-hidden="true" />} label="Keep listening by default" wrap description="Keep one message open through pauses"
             checked={settings.keepListeningByDefault} locked={locked} onCheckedChange={keepListeningByDefault => update({ keepListeningByDefault })} />
           {isAndroidClient() && <SwitchRow icon={<Headphones aria-hidden="true" />} label="Announce recording thread" description="On headset or notification starts"
             checked={settings.announceRecordingThread} locked={locked} onCheckedChange={announceRecordingThread => update({ announceRecordingThread })} />}
@@ -180,18 +208,16 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
         </div>
       </> : <div className="-mx-3 -mt-2 flex flex-col">{settingsRow}</div>}
       <ThreadPicker threads={threads} open={picker !== null} onOpenChange={open => { if (!open) setPicker(null); }}
-        title={picker === "start" ? "Choose target thread" : "Default thread"}
-        description={picker === "start" ? "Choose a thread and start recording." : realtime ? "Saved on this device. Changes apply to your next default thread call." : "Used when pinned or when no thread is visible."} layer={nestedLayer}
-        selectedThreadId={picker === "start" ? native?.nextRecordingTarget?.threadId : settings?.voiceThreadId}
-        pinned={picker === "start" ? { threadId: visibleThreadId, label: "This thread" } : { threadId: settings?.voiceThreadId ?? null, label: "Current default thread" }}
+        title={pickingTarget ? "Choose target thread" : "Default thread"}
+        description={picker === "handsFree" ? "Choose a thread and start Hands-free." : picker === "start" ? "Choose a thread and start recording."
+          : realtime ? "Saved on this device. Changes apply to your next default thread call." : "Used when pinned or when no thread is visible."} layer={nestedLayer}
+        selectedThreadId={pickingTarget ? native?.nextRecordingTarget?.threadId : settings?.voiceThreadId}
+        pinned={pickingTarget ? { threadId: visibleThreadId, label: "This thread" } : { threadId: settings?.voiceThreadId ?? null, label: "Current default thread" }}
         onClear={picker === "default" && realtime && settings?.voiceThreadId ? () => setDefault(null) : undefined}
         onSelect={thread => {
           if (picker === "default") return setDefault(thread);
-          const expectedConnectionGeneration = pickerGeneration.current;
-          if (expectedConnectionGeneration !== null && picker === "start" && !realtime) {
-            const target = { threadId: thread.id, threadTitle: nativeThreadTitle(thread.title.text) ?? undefined };
-            void store.run(() => store.plugin.startManualListen({ expectedConnectionGeneration, ...target })).then(() => onOpenChange(false)).catch(() => undefined);
-          }
+          if (pickingTarget && pickerGeneration.current === native?.connectionGeneration)
+            start(picker, { threadId: thread.id, threadTitle: thread.title.text, source: "explicit" });
         }} />
     </DialogContent>
   </Dialog>;

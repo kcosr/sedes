@@ -2816,10 +2816,13 @@ describe("Composer delivery guards", () => {
             });
         }),
     );
+    const releaseThread = vi.fn();
+    const retainThreadForSend = vi.fn(() => releaseThread);
     const onImmediateSend = vi.fn();
     render(
       <Composer
         store={store as unknown as ThreadClientStore}
+        retainThreadForSend={retainThreadForSend}
         onImmediateSend={onImmediateSend}
       />,
     );
@@ -2835,6 +2838,8 @@ describe("Composer delivery guards", () => {
     );
     const operationId = store.state.pendingComposerTransfers[0]!.operationId;
     expect(onImmediateSend).toHaveBeenCalledWith(operationId);
+    expect(retainThreadForSend).toHaveBeenCalledOnce();
+    expect(releaseThread).not.toHaveBeenCalled();
     expect(store.deliver).not.toHaveBeenCalled();
 
     await waitFor(() => expect(store.saveDraft).toHaveBeenCalledOnce());
@@ -2846,6 +2851,7 @@ describe("Composer delivery guards", () => {
         operationId,
       ),
     );
+    expect(releaseThread).toHaveBeenCalledOnce();
   });
 
   it("discards late dictation without copying content or changing focus", async () => {
@@ -6561,19 +6567,29 @@ describe("foreground voice composer ownership", () => {
   it("settles the captured send after its composer unmounts during saving", async () => {
     const { fake, voice } = await native();
     const store = new FakeComposerStore(snapshot(), "snippet");
+    const releaseThread = vi.fn();
+    const retainThreadForSend = vi.fn(() => releaseThread);
+    const completeDelivery = holdNextDelivery(store);
     let save!: () => void;
     const saving = new Promise<void>(resolve => { save = resolve; });
     const saveDraft = store.saveDraft.getMockImplementation()!;
     store.saveDraft.mockImplementationOnce(async (...args) => { await saving; return saveDraft(...args); });
-    const view = render(<Composer store={store as unknown as ThreadClientStore} />);
+    const view = render(<Composer store={store as unknown as ThreadClientStore} retainThreadForSend={retainThreadForSend} />);
     offer(fake);
     await accepted(fake);
+    expect(retainThreadForSend).toHaveBeenCalledOnce();
     expect(fake.plugin.settleComposerSubmission).not.toHaveBeenCalled();
     view.unmount();
     expect(voice.hasSubmissionComposer("thread-1")).toBe(false);
+    expect(releaseThread).not.toHaveBeenCalled();
     await act(async () => save());
-    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledOnce());
     expect(store.deliver).toHaveBeenCalledWith("submit", expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String));
+    expect(releaseThread).not.toHaveBeenCalled();
+    await act(async () => completeDelivery());
+    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, handoffId: expect.any(String), admittedMode: "submit",
+    }));
+    expect(releaseThread).toHaveBeenCalledOnce();
     expect(fake.plugin.completeComposerHandoff).toHaveBeenCalledOnce();
   });
 
@@ -6753,7 +6769,8 @@ describe("foreground voice composer ownership", () => {
     const store = new FakeComposerStore(snapshot(), "snippet");
     let reject!: (error: Error) => void;
     store.deliver.mockImplementationOnce(() => new Promise((_resolve, failure) => { reject = failure; }));
-    render(<Composer store={store as unknown as ThreadClientStore} />);
+    const releaseThread = vi.fn();
+    render(<Composer store={store as unknown as ThreadClientStore} retainThreadForSend={() => releaseThread} />);
     offer(fake);
     await accepted(fake);
     await waitFor(() => expect(store.deliver).toHaveBeenCalledOnce());
@@ -6767,13 +6784,15 @@ describe("foreground voice composer ownership", () => {
     }));
     expect(fake.plugin.sendRecoveredRecording).not.toHaveBeenCalled();
     expect(store.deliver).toHaveBeenCalledOnce();
+    expect(releaseThread).toHaveBeenCalledOnce();
   });
 
   it("retains speech in the composer when saving fails before delivery", async () => {
     const { fake } = await native();
     const store = new FakeComposerStore(snapshot(), "snippet");
     store.saveDraft.mockRejectedValueOnce(new Error("Disconnected"));
-    render(<Composer store={store as unknown as ThreadClientStore} />);
+    const releaseThread = vi.fn();
+    render(<Composer store={store as unknown as ThreadClientStore} retainThreadForSend={() => releaseThread} />);
     offer(fake);
     await accepted(fake);
     await waitFor(() => expect(composerText(screen.getByRole("textbox", { name: "Message Pi" }))).toBe("Explain this\n\nsnippet"));
@@ -6782,6 +6801,7 @@ describe("foreground voice composer ownership", () => {
       expectedConnectionGeneration: 1, handoffId: expect.any(String), admittedMode: null,
     }));
     expect(fake.plugin.completeComposerHandoff).toHaveBeenCalledWith(expect.objectContaining({ outcome: "accepted", submissionPending: true }));
+    expect(releaseThread).toHaveBeenCalledOnce();
   });
 
   it("adopts speech with pending attachments and waits for an explicit Send with the uploaded context", async () => {
