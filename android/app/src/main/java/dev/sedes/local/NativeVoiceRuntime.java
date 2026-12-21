@@ -10,6 +10,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import androidx.core.content.ContextCompat;
+import dev.sedes.local.NativeVoiceDiagnostics.Headset;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -88,7 +89,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private Reply credentialTestReply;
     private long speechGeneration, catalogGeneration;
     private final NativeVoiceAudio audio;
-    private final NativeVoiceDiagnostics diagnostics = new NativeVoiceDiagnostics(System::currentTimeMillis, SystemClock::elapsedRealtime);
+    final NativeVoiceDiagnostics diagnostics = new NativeVoiceDiagnostics(System::currentTimeMillis, SystemClock::elapsedRealtime);
     final VoiceInputCapture inputCaptures = new VoiceInputCapture(SystemClock::elapsedRealtime);
     private final NativeVoiceQueue queue = new NativeVoiceQueue(this::queueEvent);
     private final CopyOnWriteArrayList<Observer> observers = new CopyOnWriteArrayList<>();
@@ -304,7 +305,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         this.context = context; store = new NativeVoiceStore(context); dictations = new NativeDictationStore(context);
         HandlerThread thread = new HandlerThread("sedes-native-voice"); thread.start(); handler = new Handler(thread.getLooper());
         composerSubmissionScheduler = (callback, delayMs) -> handler.postDelayed(callback, delayMs);
-        audio = new NativeVoiceAudio(context, this);
+        audio = new NativeVoiceAudio(context, this, diagnostics);
         clientControls = new NativeClientControls(http, handler, this);
         realtime = new NativeRealtimeVoice(context, handler, main, new NativeRealtimeVoice.Owner() {
             @Override public boolean registered(long generation, String clientId) {
@@ -1016,15 +1017,23 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     void realtimeNotificationAction(String action, long connection, long generation) {
         handler.post(() -> {
-            if (!settings.realtime() || connection != connectionGeneration) return;
+            boolean headset = NativeVoiceRuntimeService.REALTIME_HEADSET_END.equals(action);
+            if (!settings.realtime() || connection != connectionGeneration) {
+                if (headset) diagnostics.headset(Headset.STALE_SESSION);
+                return;
+            }
             try {
                 if (action.equals("realtime_mute") || action.equals("realtime_unmute"))
                     realtime.mute(generation, action.equals("realtime_mute"));
                 else if (action.equals(NativeVoiceRuntimeService.REALTIME_STOP_CAMERA)) realtime.stopCamera(generation);
-                else if (action.equals("realtime_end") ||
-                    (action.equals(NativeVoiceRuntimeService.REALTIME_HEADSET_END) &&
-                        settings.flag("headsetControls") && realtime.active())) realtime.end(generation);
+                else if (action.equals("realtime_end")) realtime.end(generation);
+                else if (headset) {
+                    if (!settings.flag("headsetControls")) diagnostics.headset(Headset.DISABLED);
+                    else if (!realtime.active()) diagnostics.headset(Headset.INACTIVE);
+                    else { realtime.end(generation); diagnostics.headset(Headset.END_CALL); }
+                }
             } catch (IllegalStateException ignored) {
+                if (headset) diagnostics.headset(Headset.FAILED);
                 // A stale control cannot act on a replacement call.
             }
         });
@@ -2557,8 +2566,10 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         return active == null && retainedVoiceTarget != null && binding != null && sessionStarted && settings.active() &&
             !settings.flag("pinDefaultVoiceThread");
     }
-    private void releaseRetainedVoiceTarget(long expectedRevision) {
-        if (canReleaseRetainedTarget() && retainedVoiceTarget.optLong("revision") == expectedRevision) clearRetainedVoiceTarget();
+    private boolean releaseRetainedVoiceTarget(long expectedRevision) {
+        if (!canReleaseRetainedTarget() || retainedVoiceTarget.optLong("revision") != expectedRevision) return false;
+        clearRetainedVoiceTarget();
+        return true;
     }
     private void manual(JSONObject args) {
         NativeVoiceJson.keys(args, "threadId", "threadTitle", "continuous");
@@ -3391,8 +3402,11 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             lastOutputOwner = item.id;
     }); }
     public void playbackStarted(String requestId) { handler.post(() -> {
-        if (active != null && !active.stopped && requestId.equals(active.ttsId))
+        if (active != null && !active.stopped && requestId.equals(active.ttsId)) {
+            diagnostics.playbackControls(settings.flag("headsetControls"), settings.flag("autoListen"),
+                settings.flag("interruptByVoice"), active.resume != null);
             traceActive(NativeVoiceDiagnostics.Event.PLAYBACK_STARTED, active, null);
+        }
     }); }
     public void drained(String requestId) { handler.post(() -> {
         if (active == null) return;
@@ -4556,12 +4570,23 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     void notificationAction(String action, long expectedGeneration, String interactionId, String recordingId,
         long expectedIdleTargetRevision, long expectedRetainedRevision) {
         handler.post(() -> {
+            boolean headset = "headset".equals(action) || "headset_skip".equals(action) || "headset_stop".equals(action);
             try {
-                if (!sessionStarted || expectedGeneration != connectionGeneration ||
-                    !Objects.equals(interactionId, active == null ? null : active.id) ||
-                    (interactionId == null && expectedIdleTargetRevision != idleTargetRevision) ||
-                    ((action.equals("skip") || action.equals("headset_skip") || action.equals("stop_playback")) ? recordingId != null :
-                        !Objects.equals(recordingId, active == null ? null : active.recordingId))) return;
+                if (!sessionStarted || expectedGeneration != connectionGeneration) {
+                    if (headset) diagnostics.headset(Headset.STALE_SESSION);
+                    return;
+                }
+                if (!Objects.equals(interactionId, active == null ? null : active.id) ||
+                    (interactionId == null && expectedIdleTargetRevision != idleTargetRevision)) {
+                    if (headset) diagnostics.headset(Headset.STALE_INTERACTION);
+                    return;
+                }
+                if ((action.equals("skip") || action.equals("headset_skip") || action.equals("stop_playback")) ? recordingId != null :
+                    !Objects.equals(recordingId, active == null ? null : active.recordingId)) {
+                    if (headset) diagnostics.headset(Headset.STALE_RECORDING);
+                    return;
+                }
+                if (headset && !settings.flag("headsetControls")) { diagnostics.headset(Headset.DISABLED); return; }
                 switch (action) {
                     case "start": startBackgroundRecording(); break;
                     case "release": releaseRetainedVoiceTarget(expectedRetainedRevision); break;
@@ -4575,36 +4600,49 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                     case "rearm": updateSettings(NativeVoiceJson.object("expectedRevision", settings.revision,
                         "patch", NativeVoiceJson.object("autoListen", !settings.flag("autoListen"))), false); break;
                     case "headset":
-                        if (!settings.flag("headsetControls")) return;
-                        headsetPlayPause();
+                        Headset decision = headsetPlayPause();
+                        diagnostics.headset(decision);
                         break;
-                    case "headset_stop":
-                        if (!settings.flag("headsetControls")) return;
-                        stopInteraction(); break;
+                    case "headset_stop": stopInteraction(); diagnostics.headset(Headset.STOP); break;
                     case "headset_skip":
-                        if (!settings.flag("headsetControls")) return;
-                        if (active == null) { releaseRetainedVoiceTarget(expectedRetainedRevision); break; }
+                        if (active == null) {
+                            boolean released = releaseRetainedVoiceTarget(expectedRetainedRevision);
+                            diagnostics.headset(released ? Headset.RELEASE_TARGET : Headset.NO_MATCHING_TARGET);
+                            break;
+                        }
                         // A key captured during the announcement still owns this unsent start after
                         // drain, cue, or capture begins. Fresh recording keys carry an ID and return above.
-                        if (active != null && active.announcementStarted && !active.playbackOrigin && active.admission == null) stopInteraction();
-                        else skipByUser();
+                        if (active.announcementStarted && !active.playbackOrigin && active.admission == null) {
+                            stopInteraction(); diagnostics.headset(Headset.STOP);
+                        } else {
+                            boolean handsFree = active.resume != null;
+                            skipByUser(); diagnostics.headset(handsFree ? Headset.LISTEN_NOW : Headset.SKIP);
+                        }
                         break;
                 }
                 publish();
-            } catch (Exception error) { report(code(error)); }
+            } catch (Exception error) {
+                if (headset) diagnostics.headset(Headset.FAILED);
+                report(code(error));
+            }
         });
     }
-    private void headsetPlayPause() {
-        if (active == null) { startBackgroundRecording(); return; }
+    private Headset headsetPlayPause() {
+        if (active == null) { startBackgroundRecording(); return Headset.START; }
         // Send owns capture drain, transcription, feedback and admission until the interaction finishes.
         // A pending keep/target edit also makes Send unavailable; this key must not discard its audio.
-        if (active.finishReason == NativeVoiceRecording.FinishReason.SEND || active.recordingMutationPending || active.navigation != null) return;
-        if (active.resume != null) { skipByUser(); return; }
+        if (active.finishReason == NativeVoiceRecording.FinishReason.SEND || active.recordingMutationPending || active.navigation != null) return Headset.BUSY;
+        if (active.resume != null) { skipByUser(); return Headset.LISTEN_NOW; }
         if (playingSpeech()) {
-            if (settings.flag("autoListen") && canRecordDuringPlayback()) recordDuringPlayback(); else skip();
-        } else if (active.keepListening && active.recordingId != null && !phase.equals("arming")) {
-            if (sendRecordingBlockedReason() == null) sendRecording(NativeVoiceJson.object("recordingId", active.recordingId));
-        } else stopInteraction();
+            if (settings.flag("autoListen") && canRecordDuringPlayback()) { recordDuringPlayback(); return Headset.RECORD_REPLY; }
+            skip(); return Headset.SKIP;
+        }
+        if (active.keepListening && active.recordingId != null && !phase.equals("arming")) {
+            if (sendRecordingBlockedReason() != null) return Headset.SEND_BLOCKED;
+            sendRecording(NativeVoiceJson.object("recordingId", active.recordingId));
+            return Headset.SEND;
+        }
+        stopInteraction(); return Headset.STOP;
     }
     void openThread(String threadId, String profileId, String serverOrigin, String expectedIdentity) {
         handler.post(() -> { pendingOpenThread = threadId; pendingOpenProfile = profileId; pendingOpenOrigin = serverOrigin; pendingOpenIdentity = expectedIdentity; deliverPendingOpen(); });

@@ -50,6 +50,31 @@ describe("native voice diagnostics", () => {
     expect(readDiagnostics()).toEqual([]);
     expect(bridge.clearDiagnostics).toHaveBeenCalledOnce();
   });
+  it("copies Android headset and audio transitions without device identities or arbitrary callback data", async () => {
+    const signals = [
+      { event: "playback_controls", headsetControls: true, autoListen: false, interruptByVoice: true, handsFree: false },
+      { event: "audio_route", output: "bluetooth_sco", mode: "communication", usage: "communication", split: false },
+      { event: "voice_monitor", state: "armed" },
+      { event: "audio_focus", state: "ducked", recording: false },
+      { event: "audio_focus", state: "normal", recording: false },
+      { event: "media_button", key: "hook", action: "down", repeat: false, dispatch: "headset" },
+      { event: "media_transport", control: "pause" },
+      { event: "headset_action", decision: "stale_interaction" },
+      { event: "media_session", active: true, playing: false },
+      { event: "voice_monitor", state: "disarmed", reason: "route_unavailable" },
+    ].map((signal, i) => ({ ...signal, sequence: i + 2, wallTimeMilliseconds: 123457 + i, elapsedMilliseconds: 301 + i }));
+    bridge.readDiagnostics.mockResolvedValue({ ...snapshot(), entries: [entry, ...signals.map(signal => ({
+      ...signal, deviceName: "private headset", address: "private address", intent: "private intent", audio: "private sample",
+    }))] });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await copyDiagnostics();
+    expect(JSON.parse(writeText.mock.calls[0]![0]).nativeVoice.entries).toEqual([entry, ...signals]);
+    for (const [index, field] of ["autoListen", "output", "state", "state", "state", "key", "control", "decision", "active", "reason"].entries()) {
+      const invalid = { ...signals[index], [field]: "private data" };
+      expect(nativeVoiceDiagnosticsSchema.safeParse({ ...snapshot(), entries: [invalid] }).success).toBe(false);
+    }
+  });
   it("strips unknown fields and rejects arbitrary identifiers, reason text, and oversized native results", async () => {
     bridge.readDiagnostics.mockResolvedValue({ ...snapshot(), credential: "private credential", entries: [{ ...entry,
       threadId: "private thread", text: "private speech", title: "private title", error: "private error" }] });

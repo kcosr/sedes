@@ -91,6 +91,7 @@ public class NativeVoiceRuntimeTest {
 
     @Test public void voiceInterruptionDotClearsOnFalseAlarmAndStaysThroughConfirmation() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
+            f.runtime.setDiagnosticsEnabled(true);
             InterruptMic mic = new InterruptMic();
             SpeechJob spoken = mic.start(f, false);
             mic.awaitSpeech(f, false);
@@ -103,6 +104,13 @@ public class NativeVoiceRuntimeTest {
             assertNotNull(f.takeClientTarget(f.target));
             assertTrue(spoken.cancelled);
             mic.awaitSpeech(f, true);
+            JSONArray entries = f.runtime.readDiagnostics().getJSONArray("entries");
+            java.util.List<String> transitions = new java.util.ArrayList<>();
+            for (int i = 0; i < entries.length(); i++) {
+                JSONObject entry = entries.getJSONObject(i);
+                if ("voice_monitor".equals(entry.getString("event"))) transitions.add(entry.getString("state"));
+            }
+            assertEquals(java.util.Arrays.asList("preparing", "armed", "lower", "restore", "lower", "confirm"), transitions);
         }
     }
 
@@ -356,6 +364,7 @@ public class NativeVoiceRuntimeTest {
 
     @Test public void voiceInterruptionDisarmAndLostRouteCannotOpenRecognition() throws Exception {
         for (String action : new String[]{"disable", "lost", "focus", "pause", "disconnect", "stop"}) try (Fixture f = new Fixture(false, false)) {
+            f.runtime.setDiagnosticsEnabled(true);
             InterruptMic mic = new InterruptMic();
             SpeechJob spoken = mic.start(f, false);
             NativeVoiceAudio audio = (NativeVoiceAudio)field(f.runtime, "audio");
@@ -371,6 +380,11 @@ public class NativeVoiceRuntimeTest {
             }
             mic.awaitArmed(f, false);
             f.runtime.interruptionConfirmed(spoken.id); f.flush();
+            if (action.equals("lost") || action.equals("focus") || action.equals("pause")) {
+                JSONObject monitor = lastDiagnostic(f, "voice_monitor");
+                assertEquals("disarmed", monitor.getString("state"));
+                assertEquals(action.equals("lost") ? "route_unavailable" : "focus", monitor.getString("reason"));
+            }
             assertFalse(audio.armed(spoken.id));
             assertTrue(f.contexts.isEmpty()); assertTrue(f.speech.transcriptions.isEmpty()); assertTrue(f.inputs.isEmpty());
             if (action.equals("focus") || action.equals("pause")) {
@@ -6771,7 +6785,9 @@ public class NativeVoiceRuntimeTest {
                 f.flush();
                 assertEquals(NativeVoiceRecording.FinishReason.SEND, field(active, "finishReason"));
                 assertTrue((boolean) field(active, "captureStopping")); assertEquals(0, f.inputAttempts.get());
+                f.runtime.setDiagnosticsEnabled(true);
                 f.capturedAction("headset", controls); f.flush();
+                assertEquals("busy", lastDiagnostic(f, "headset_action").getString("decision"));
                 f.runtime.captureEnded(capture); f.synthetic.ready(); awaitCommit(f, f.synthetic);
                 assertEquals(0, f.inputAttempts.get()); assertTrue(f.cues.isEmpty());
                 f.capturedAction("headset", controls); f.flush();
@@ -8493,6 +8509,27 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    private static JSONObject lastDiagnostic(Fixture f, String event) throws Exception {
+        JSONArray entries = f.runtime.readDiagnostics().getJSONArray("entries");
+        for (int i = entries.length() - 1; i >= 0; i--) {
+            JSONObject entry = entries.getJSONObject(i);
+            if (event.equals(entry.getString("event"))) return entry;
+        }
+        return null;
+    }
+    @Test public void disabledAndIdleHeadsetActionsExplainWhyRecordingDidNotStart() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.setDiagnosticsEnabled(true);
+            f.runtime.notificationAction("headset_skip"); f.flush();
+            assertEquals("no_matching_target", lastDiagnostic(f, "headset_action").getString("decision"));
+            f.settings(NativeVoiceJson.object("headsetControls", false));
+            f.runtime.notificationAction("headset"); f.flush();
+            assertEquals("disabled", lastDiagnostic(f, "headset_action").getString("decision"));
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertTrue(f.contexts.isEmpty());
+        }
+    }
     @Test public void headsetPlayDuringSpeechRecordsOnlyWithAutoListenWhileNotificationRecordIsExplicit() throws Exception {
         for (String action : new String[] { "headset", "record" }) for (boolean autoListen : new boolean[] { false, true }) {
             try (Fixture f = new Fixture(false, false)) {
@@ -8501,7 +8538,17 @@ public class NativeVoiceRuntimeTest {
                 f.replay(false, spokenThread, "historical-turn", "Answer");
                 SpeechJob first = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(first);
                 f.replay(false, f.target, "next-turn", "Next answer");
+                f.flush();
+                f.runtime.setDiagnosticsEnabled(true);
+                if (action.equals("headset")) {
+                    f.runtime.notificationAction(action, -1); f.flush();
+                    assertFalse(first.cancelled);
+                    assertEquals("stale_session", lastDiagnostic(f, "headset_action").getString("decision"));
+                }
                 f.runtime.notificationAction(action); f.flush(); assertTrue(first.cancelled);
+                JSONObject decision = lastDiagnostic(f, "headset_action");
+                if (action.equals("headset")) assertEquals(autoListen ? "record_reply" : "skip", decision.getString("decision"));
+                else assertNull(decision);
                 if (action.equals("headset") && !autoListen) {
                     SpeechJob next = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(next); assertEquals("Next answer", next.text);
                     assertTrue(f.contexts.isEmpty()); assertTrue(f.speech.transcriptions.isEmpty());

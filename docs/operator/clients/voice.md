@@ -1179,6 +1179,10 @@ Neither the normal headset Play/Pause tap nor dedicated Next clears queued
 playback. During ordinary playback, **Stop** in the app or notification
 clears the queue and releases the retained voice destination. Dedicated headset Stop
 keeps its existing cancellation behavior and preserves retention.
+If a tap briefly cuts the sound and playback continues, use
+[Voice diagnostics](../../developer/diagnostics.md#android-headset-taps)
+to compare headset controls and audio changes with **Interrupt by voice** off and on.
+
 Headset controls apply only during an active voice session. Android controls
 lock-screen visibility and any promoted presentation; these are not guaranteed.
 Opening the app restores the saved Input or Speak mode after its Sedes

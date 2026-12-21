@@ -492,7 +492,9 @@ public class NativeVoiceAudioTest {
         MainActivity activity = (MainActivity) InstrumentationRegistry.getInstrumentation().startActivitySync(
             new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         PlaybackProbe probe = new PlaybackProbe();
-        NativeVoiceAudio audio = new NativeVoiceAudio(context, probe);
+        NativeVoiceDiagnostics diagnostics = new NativeVoiceDiagnostics(System::currentTimeMillis, SystemClock::elapsedRealtime);
+        diagnostics.enabled(true);
+        NativeVoiceAudio audio = new NativeVoiceAudio(context, probe, diagnostics);
         try {
             audio.configure(NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("startupPreRollMs", 0)));
             audio.begin("reply");
@@ -509,6 +511,16 @@ public class NativeVoiceAudioTest {
             held.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);
             probe.await("reply");
             assertPlaybackDrained(audio, "reply", 48000);
+            org.json.JSONArray entries = diagnostics.read().getJSONArray("entries");
+            java.util.List<String> focus = new java.util.ArrayList<>();
+            boolean media = false;
+            for (int i = 0; i < entries.length(); i++) {
+                org.json.JSONObject entry = entries.getJSONObject(i);
+                if ("audio_focus".equals(entry.getString("event"))) focus.add(entry.getString("state"));
+                if ("audio_route".equals(entry.getString("event"))) media |= "media".equals(entry.getString("usage"));
+            }
+            assertTrue(media);
+            assertEquals(java.util.Arrays.asList("paused", "normal"), focus);
         } finally { audio.stop(); InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
     }
 

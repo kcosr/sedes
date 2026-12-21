@@ -556,6 +556,44 @@ to speech or audio interruption. Capture on both ends before reproducing:
 bounded logs cannot establish an exact history of offline notifications and do
 not add acknowledgments, retries, or catch-up delivery.
 
+### Android headset taps
+
+Use an updated Android client. Before starting playback, turn on **Settings →
+Diagnostics → Voice diagnostics** and choose **Clear copy buffer**. Keep
+**Headset controls** on and **Auto-listen** off. In ordinary Speak mode, queue
+two replies and tap once during the first. Note the tap time and which reply
+plays afterward. Repeat with the same headset and mic, changing only
+**Interrupt by voice**. Choose **Copy log** promptly, then disable diagnostics.
+Leave **Voice input capture** off. No server flag or microphone recording export
+is needed.
+
+Compare `nativeVoice.entries` in sequence order using `elapsedMilliseconds`.
+
+- `media_session` shows whether Sedes advertised an active session and playing
+  or paused state. `playback_controls` captures the settings at speech start.
+  Check `voice_monitor` for `armed` to confirm the mic was actually monitoring.
+  An `unavailable` reason of `cooldown` means a recent routing failure delayed
+  another attempt. Wait 30 seconds and try again.
+- `media_button` shows the key category, action, repeat flag and dispatch path.
+  A first down for hook, play/pause, play or pause goes directly to Sedes.
+  Other keys, repeats and releases pass to Android's default handler.
+  `media_transport` records Play, Pause, Next or Stop callbacks, which can
+  also arrive independently. A key and a callback can represent one tap.
+- `headset_action` gives the result, including `skip`, `record_reply`, or a
+  reason such as `stale_interaction`. Synchronous effects such as a
+  `playback_stopped` entry with reason `skipped` can precede the result.
+  Check which reply plays next. If neither callback appears while the session
+  is active, the log cannot establish where Android or the headset handled the tap.
+- `audio_route` samples the routed output category, Android mode and track
+  usage at playback start and on routing changes. A split route keeps media
+  playback with a separate mic. Device names and addresses are excluded.
+  Look for `audio_focus` moving from `paused` or `ducked` to `normal`, or
+  `voice_monitor` moving from `lower` to `restore` without `confirm`. Either
+  can briefly interrupt the sound while the same item continues.
+- If the monitor becomes `disarmed` mid-reply, check its reason. A change
+  from `communication` to `media` usage on the same reply indicates Sedes
+  rebuilt the playback track after losing the monitored route.
+
 ### Android voice input capture
 
 In an Android debug build, enable **Settings → Diagnostics → Voice input capture**.
