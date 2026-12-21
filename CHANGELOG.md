@@ -274,7 +274,7 @@ User-facing changes are collected here before release. See the
   minutes by default. The Voice bar identifies an inactivity disconnect, and
   Android plays the hangup cue when cues are enabled. Configure the
   [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
-  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212), [#214](https://github.com/kcosr/sedes/pull/214), [#255](https://github.com/kcosr/sedes/pull/255))
+  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212), [#214](https://github.com/kcosr/sedes/pull/214), [#255](https://github.com/kcosr/sedes/pull/255), [#260](https://github.com/kcosr/sedes/pull/260))
 
 - **Agent tool replies** lets GPT-Live accept several requests quietly. Enable
   the voice tools on the default thread to have the agent answer one or more
