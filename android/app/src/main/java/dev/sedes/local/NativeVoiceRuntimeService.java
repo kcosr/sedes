@@ -24,6 +24,8 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.widget.RemoteViews;
 import androidx.core.app.NotificationCompat;
+import dev.sedes.local.NativeVoiceDiagnostics.Headset;
+import dev.sedes.local.NativeVoiceDiagnostics.Transport;
 import java.util.Objects;
 import org.json.JSONObject;
 
@@ -67,17 +69,16 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override public boolean onMediaButtonEvent(Intent intent) {
                 KeyEvent event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
-                if (event != null && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 &&
-                    (event.getKeyCode() == KeyEvent.KEYCODE_HEADSETHOOK || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
-                        event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PAUSE)) {
+                if (directHeadsetPress(runtime.diagnostics, event == null ? -1 : event.getKeyCode(),
+                    event == null ? -1 : event.getAction(), event != null && event.getRepeatCount() != 0)) {
                     mediaAction("headset"); return true;
                 }
                 return super.onMediaButtonEvent(intent);
             }
-            @Override public void onPlay() { mediaAction("headset"); }
-            @Override public void onPause() { mediaAction("headset"); }
-            @Override public void onStop() { mediaAction("headset_stop"); }
-            @Override public void onSkipToNext() { mediaAction("headset_skip"); }
+            @Override public void onPlay() { runtime.diagnostics.transport(Transport.PLAY); mediaAction("headset"); }
+            @Override public void onPause() { runtime.diagnostics.transport(Transport.PAUSE); mediaAction("headset"); }
+            @Override public void onStop() { runtime.diagnostics.transport(Transport.STOP); mediaAction("headset_stop"); }
+            @Override public void onSkipToNext() { runtime.diagnostics.transport(Transport.NEXT); mediaAction("headset_skip"); }
         });
         PowerManager power = getSystemService(PowerManager.class);
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sedes:voice"); wakeLock.setReferenceCounted(false);
@@ -179,10 +180,12 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
         boolean realtimeHeadset = REALTIME_HEADSET_END.equals(headsetAction);
         mediaSession.setActive(headsetAction != null);
         String phase = state.optString("phase");
+        boolean playing = realtimeHeadset || phase.equals("speaking");
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE;
         if (!realtimeHeadset) actions |= PlaybackState.ACTION_STOP | PlaybackState.ACTION_SKIP_TO_NEXT;
         mediaSession.setPlaybackState(new PlaybackState.Builder().setActions(actions)
-            .setState(realtimeHeadset || phase.equals("speaking") ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, 0, 1f).build());
+            .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, 0, 1f).build());
+        runtime.diagnostics.mediaSession(headsetAction != null, playing);
         boolean nextWorking = wakeLockNeeded(state);
         if (nextWorking != working) {
             working = nextWorking; main.removeCallbacks(renewWakeLock);
@@ -196,6 +199,13 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
         return state.optJSONObject("active") != null && !phase.equals("recordingRecovery") &&
             !phase.equals("idle") && !phase.equals("off") && !phase.equals("error");
     }
+    static boolean directHeadsetPress(NativeVoiceDiagnostics diagnostics, int code, int action, boolean repeat) {
+        boolean direct = action == KeyEvent.ACTION_DOWN && !repeat &&
+            (code == KeyEvent.KEYCODE_HEADSETHOOK || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+                code == KeyEvent.KEYCODE_MEDIA_PLAY || code == KeyEvent.KEYCODE_MEDIA_PAUSE);
+        diagnostics.mediaButton(code, action, repeat, direct);
+        return direct;
+    }
     static String mediaActionForState(JSONObject state, String action) {
         JSONObject settings = state.optJSONObject("settings");
         if (settings == null || !settings.optBoolean("headsetControls")) return null;
@@ -206,10 +216,14 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
             ? REALTIME_HEADSET_END : null;
     }
     private void mediaAction(String action) {
-        if (!foreground) return;
+        if (!foreground) { runtime.diagnostics.headset(Headset.INACTIVE); return; }
         JSONObject state = runtime.snapshot();
         String command = mediaActionForState(state, action);
-        if (command == null) return;
+        if (command == null) {
+            JSONObject settings = state.optJSONObject("settings");
+            runtime.diagnostics.headset(settings != null && settings.optBoolean("headsetControls") ? Headset.INACTIVE : Headset.DISABLED);
+            return;
+        }
         if (command.equals(REALTIME_HEADSET_END)) {
             runtime.realtimeNotificationAction(command, state.optLong("connectionGeneration", -1),
                 state.optJSONObject("realtime").optLong("generation", -1));
@@ -421,7 +435,10 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
     @Override public void onDestroy() {
         // A render already queued on the main thread must not re-post the notification or reacquire the wake lock.
         foreground = false; cameraPromoted = false; unregisterReceiver(screenOn);
-        if (mediaSession != null) { mediaSession.setActive(false); mediaSession.release(); }
+        if (mediaSession != null) {
+            mediaSession.setActive(false); mediaSession.release();
+            runtime.diagnostics.mediaSession(false, false);
+        }
         releaseWakeLock();
         runtime.detached(this); super.onDestroy();
     }

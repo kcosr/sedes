@@ -36,7 +36,7 @@ const CATEGORIES: ReadonlyArray<{
     category: "voice",
     id: "voice-diagnostics",
     label: "Voice diagnostics",
-    description: "Trace voice sends, composer availability, task and attachment counts, draft saves, and playback without message content. Copy log includes browser events and up to 512 native entries, including after disconnect.",
+    description: "Trace voice sends, composer activity and playback without message content. Android also traces headset controls, routing, audio focus and voice interruptions. Copy log includes browser events and up to 512 native entries, even after disconnect.",
   },
   {
     category: "composer_input",

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import type {
-  RealtimeCallVoice, RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort, RealtimeSpeechEagerness,
+  RealtimeCallVoice, RealtimeConversationalTone, RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort, RealtimeSpeechEagerness,
 } from "../../shared/protocol/application-preferences.js";
 import { MAX_VOICE_REQUEST_TEXT_LENGTH } from "./realtime-voice-reply-tools-port.js";
 
@@ -48,6 +48,7 @@ export interface RealtimeVoiceProvider {
     delegation: RealtimeVoiceProviderDelegation;
     speechEagerness: RealtimeSpeechEagerness;
     callVoice: RealtimeCallVoice;
+    conversationalTone: RealtimeConversationalTone;
     standbySeconds: number | null;
     signal: AbortSignal;
     onEvent: (event: Record<string, unknown>) => void;
@@ -155,7 +156,23 @@ const SEARCH_CAMERA_INSTRUCTIONS = "Keep unrelated or sensitive details from the
 const CAMERA_ON = "Camera sharing is now on. Wait for fresh frames for current observations. Apply silently without speaking, interrupting, or delegating.";
 const CAMERA_OFF = "Camera sharing is now off. Treat previous views as history and resume normal delegation. Apply silently without speaking, interrupting, or delegating.";
 
-function liveInstructions(delegation: RealtimeVoiceProviderDelegation, video: boolean): string {
+const SPEAKING_STYLES = {
+  warm: "Sound warm and relaxed. Use everyday phrasing and natural contractions. Avoid excessive praise and filler.",
+  upbeat: "Sound bright and engaged. Use lively phrasing and occasional light humor when it fits the caller's mood. Stay calm and straightforward when discussing errors, serious issues or sensitive topics.",
+} as const;
+
+function liveInstructions(delegation: RealtimeVoiceProviderDelegation, video: boolean, tone: RealtimeConversationalTone): string {
+  const instructions = callInstructions(delegation, video);
+  if (tone === "direct") return instructions;
+  return [
+    instructions,
+    SPEAKING_STYLES[tone],
+    "Apply this style only to spoken delivery. Follow the existing rules for when to speak, stay silent, acknowledge handoffs and delegate.",
+    "Keep replies brief. When relaying a result or update, preserve facts, names, numbers, uncertainty and any delivery status meant to be spoken.",
+  ].join(" ");
+}
+
+function callInstructions(delegation: RealtimeVoiceProviderDelegation, video: boolean): string {
   if (delegation.type === "responses") {
     return video ? `${RESPONSES_CALL_INSTRUCTIONS} ${LIVE_CAMERA_INSTRUCTIONS} ${SEARCH_CAMERA_INSTRUCTIONS}` : RESPONSES_CALL_INSTRUCTIONS;
   }
@@ -466,7 +483,7 @@ async function finishSession(apiKey: string, sessionId: string, existing?: OpenA
 
 export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider {
   return {
-    async start({ offerSdp, video = false, delegation, speechEagerness, callVoice, standbySeconds, signal, onEvent, onDisconnect }) {
+    async start({ offerSdp, video = false, delegation, speechEagerness, callVoice, conversationalTone, standbySeconds, signal, onEvent, onDisconnect }) {
       signal.throwIfAborted();
       // Once the POST is sent, collect a bounded late response even if End races setup.
       // A known provider session can then be closed without giving the device its answer.
@@ -478,7 +495,7 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
           session: {
             model: "gpt-live-1.2",
             speech_eagerness: speechEagerness,
-            instructions: liveInstructions(delegation, video),
+            instructions: liveInstructions(delegation, video, conversationalTone),
             audio: { output: { voice: callVoice } },
             wake_policy: { type: "speech" },
             ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),

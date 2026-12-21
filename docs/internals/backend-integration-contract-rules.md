@@ -958,6 +958,12 @@ use the same normalized text delivery, capability, identity and reply
 contracts. The intermediate OpenAI model cannot choose a target, grant
 tools, submit media or bypass thread permissions.
 
+Client protocol 219 adds the principal's **Conversational tone** for new
+Realtime calls. Only GPT-Live's speaking instructions use the selection.
+Pi SDK, native Pi, Codex, Claude, Grok, OpenCode v2 and Antigravity all use
+the same existing thread input, tools and result paths. The tone stays out
+of thread prompts, Responses backend instructions and relay messages.
+
 Client protocol 211 adds an optional Antigravity connection default for
 skipping tool permission prompts on newly created threads. Resolve this
 policy from the principal's destination connection when creating the thread,

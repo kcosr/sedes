@@ -41,6 +41,10 @@ export const realtimeCallVoiceSchema = z.enum(realtimeCallVoiceGroups.flatMap(gr
 export type RealtimeCallVoice = z.infer<typeof realtimeCallVoiceSchema>;
 export const defaultRealtimeCallVoice: RealtimeCallVoice = "marin";
 
+export const realtimeConversationalToneSchema = z.enum(["direct", "warm", "upbeat"]);
+export type RealtimeConversationalTone = z.infer<typeof realtimeConversationalToneSchema>;
+export const defaultRealtimeConversationalTone: RealtimeConversationalTone = "direct";
+
 export const realtimeResponsesModelSchema = z.enum(["gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra", "gpt-6.2-sol"]);
 export type RealtimeResponsesModel = z.infer<typeof realtimeResponsesModelSchema>;
 export const defaultRealtimeResponsesModel: RealtimeResponsesModel = "gpt-6-luna";
@@ -68,6 +72,7 @@ const applicationPreferenceFieldsSchema = z.strictObject({
   realtimeResponsesReasoningEffort: realtimeResponsesReasoningEffortSchema.nullable(),
   realtimeSpeechEagerness: realtimeSpeechEagernessSchema,
   realtimeCallVoice: realtimeCallVoiceSchema,
+  realtimeConversationalTone: realtimeConversationalToneSchema,
   realtimeInactivityMinutes: z.number().int().min(realtimeInactivityMinutes.minimum).max(realtimeInactivityMinutes.maximum),
   realtimeStandbyEnabled: z.boolean(),
   realtimeStandbySeconds: z.number().int().min(realtimeStandbySeconds.minimum).max(realtimeStandbySeconds.maximum),

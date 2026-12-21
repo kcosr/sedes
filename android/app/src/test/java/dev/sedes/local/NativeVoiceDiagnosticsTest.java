@@ -1,6 +1,9 @@
 package dev.sedes.local;
 
 import static org.junit.Assert.*;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.view.KeyEvent;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -51,11 +54,79 @@ public class NativeVoiceDiagnosticsTest {
         record(log, "a".repeat(65), "turn.completed", null);
         assertFalse(log.read().getJSONArray("entries").getJSONObject(2).has("sourceEventId"));
     }
+    @Test public void controlAndAudioSignalsUseOnlyBoundedMetadataAndTheSharedTimeline() throws Exception {
+        AtomicLong elapsed = new AtomicLong(1);
+        NativeVoiceDiagnostics log = new NativeVoiceDiagnostics(() -> 50, elapsed::getAndIncrement);
+        assertTrue(NativeVoiceRuntimeService.directHeadsetPress(log, KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.ACTION_DOWN, false));
+        assertEquals(1, elapsed.get());
+        log.enabled(true);
+        log.playbackControls(true, false, true, false);
+        log.route(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioManager.MODE_IN_COMMUNICATION, true, false);
+        log.monitor(NativeVoiceDiagnostics.Monitor.ARMED);
+        assertTrue(NativeVoiceRuntimeService.directHeadsetPress(log, KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.ACTION_DOWN, false));
+        assertFalse(NativeVoiceRuntimeService.directHeadsetPress(log, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.ACTION_UP, true));
+        log.transport(NativeVoiceDiagnostics.Transport.PAUSE);
+        log.headset(NativeVoiceDiagnostics.Headset.STALE_RECORDING);
+        log.focus(NativeVoiceFocus.DUCKED, false);
+        assertFalse(NativeVoiceRuntimeService.directHeadsetPress(log, 999999, 999999, false));
+        log.route(999999, 999999, false, true);
+        record(log, SOURCE, "turn.completed", "skipped");
+        log.enabled(false);
+        log.headset(NativeVoiceDiagnostics.Headset.SKIP);
+        JSONArray events = log.read().getJSONArray("entries");
+        assertEquals(11, events.length());
+        assertTrue(events.getJSONObject(0).getBoolean("interruptByVoice"));
+        assertEquals("bluetooth_sco", events.getJSONObject(1).getString("output"));
+        assertEquals("communication", events.getJSONObject(1).getString("mode"));
+        assertEquals("armed", events.getJSONObject(2).getString("state"));
+        assertEquals("hook", events.getJSONObject(3).getString("key"));
+        assertEquals("down", events.getJSONObject(3).getString("action"));
+        assertEquals("headset", events.getJSONObject(3).getString("dispatch"));
+        assertEquals("framework", events.getJSONObject(4).getString("dispatch"));
+        assertTrue(events.getJSONObject(4).getBoolean("repeat"));
+        assertEquals("up", events.getJSONObject(4).getString("action"));
+        assertEquals("pause", events.getJSONObject(5).getString("control"));
+        assertEquals("stale_recording", events.getJSONObject(6).getString("decision"));
+        assertEquals("ducked", events.getJSONObject(7).getString("state"));
+        assertEquals("other", events.getJSONObject(8).getString("key"));
+        assertEquals("other", events.getJSONObject(9).getString("output"));
+        assertFalse(events.toString().contains("999999"));
+        for (int i = 0; i < events.length(); i++) {
+            assertEquals(i + 1, events.getJSONObject(i).getLong("sequence"));
+            assertEquals(i + 1, events.getJSONObject(i).getLong("elapsedMilliseconds"));
+        }
+        log.clear();
+        log.enabled(true);
+        for (int i = 0; i <= NativeVoiceDiagnostics.MAX_ENTRIES; i++) log.focus(NativeVoiceFocus.NORMAL, false);
+        assertEquals(2, log.read().getJSONArray("entries").getJSONObject(0).getLong("sequence"));
+    }
+    @Test public void sessionChangesAreDeduplicatedUntilClearOrReenable() throws Exception {
+        NativeVoiceDiagnostics log = new NativeVoiceDiagnostics(() -> 50, () -> 10);
+        log.mediaSession(true, false);
+        log.enabled(true);
+        log.mediaSession(true, false);
+        log.mediaSession(true, false);
+        log.mediaSession(true, true);
+        log.mediaSession(false, false);
+        JSONArray entries = log.read().getJSONArray("entries");
+        assertEquals(3, entries.length());
+        assertEquals("media_session", entries.getJSONObject(0).getString("event"));
+        assertTrue(entries.getJSONObject(1).getBoolean("playing"));
+        assertFalse(entries.getJSONObject(2).getBoolean("active"));
+        log.clear();
+        log.mediaSession(false, false);
+        log.enabled(false);
+        log.enabled(true);
+        log.mediaSession(false, false);
+        log.monitor(NativeVoiceDiagnostics.Monitor.DISARMED, NativeVoiceDiagnostics.MonitorReason.ROUTE_UNAVAILABLE);
+        assertEquals("route_unavailable", log.read().getJSONArray("entries").getJSONObject(2).getString("reason"));
+    }
     @Test public void diagnosticFailureDoesNotEscape() throws Exception {
         NativeVoiceDiagnostics log = new NativeVoiceDiagnostics(() -> { throw new IllegalStateException("private failure"); }, () -> 10);
         log.enabled(true);
         record(log, SOURCE, "turn.completed", null);
         log.recordComposer(NativeVoiceDiagnostics.ComposerEvent.RECORDING_ROUTE_SELECTED, null, 1, true, true, true, true, true);
+        log.headset(NativeVoiceDiagnostics.Headset.SKIP);
         assertEquals(0, log.read().getJSONArray("entries").length());
     }
     @Test public void composerRoutesUseTheSameGateAndBufferWithoutExportingArbitraryIdentifiers() throws Exception {

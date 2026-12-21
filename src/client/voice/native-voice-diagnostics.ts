@@ -3,12 +3,12 @@ import { getDiagnosticCategoryEnabled, subscribeDiagnosticCategoryEnabled } from
 import { hasNativeVoice, nativeVoice } from "./native-voice-plugin.js";
 
 const counter = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const entryBase = z.object({
+const timestamp = z.object({
   sequence: counter,
   wallTimeMilliseconds: counter,
   elapsedMilliseconds: counter,
-  connectionGeneration: counter,
 });
+const entryBase = timestamp.extend({ connectionGeneration: counter });
 const notificationEntrySchema = entryBase.extend({
   event: z.enum(["received", "queued", "dropped", "dequeued", "synthesis_started", "playback_started", "playback_drained",
     "playback_stopped", "interaction_finished", "early_begin", "early_append", "early_yield", "early_cancel", "early_sealed",
@@ -39,10 +39,49 @@ const composerEntrySchema = entryBase.extend({
   targetMatchesForeground: z.boolean(),
   composerSelected: z.boolean(),
 });
+// MediaSession and audio callbacks share the device timeline, even outside a connected session.
+const mediaSession = timestamp.extend({
+  event: z.literal("media_session"), active: z.boolean(), playing: z.boolean(),
+});
+const mediaButton = timestamp.extend({
+  event: z.literal("media_button"),
+  key: z.enum(["hook", "play_pause", "play", "pause", "next", "stop", "previous", "other"]),
+  action: z.enum(["down", "up", "other"]),
+  dispatch: z.enum(["headset", "framework"]),
+  repeat: z.boolean(),
+});
+const mediaTransport = timestamp.extend({
+  event: z.literal("media_transport"), control: z.enum(["play", "pause", "next", "stop"]),
+});
+const headsetAction = timestamp.extend({
+  event: z.literal("headset_action"),
+  decision: z.enum(["inactive", "disabled", "stale_session", "stale_interaction", "stale_recording", "busy", "send_blocked",
+    "skip", "record_reply", "listen_now", "start", "send", "stop", "release_target", "no_matching_target", "end_call", "failed"]),
+});
+const playbackControls = timestamp.extend({
+  event: z.literal("playback_controls"),
+  headsetControls: z.boolean(), autoListen: z.boolean(), interruptByVoice: z.boolean(), handsFree: z.boolean(),
+});
+const audioRoute = timestamp.extend({
+  event: z.literal("audio_route"),
+  output: z.enum(["bluetooth_media", "bluetooth_sco", "ble_headset", "ble_speaker", "speaker", "earpiece", "wired", "usb", "unknown", "other"]),
+  mode: z.enum(["normal", "communication", "other"]), usage: z.enum(["media", "communication"]), split: z.boolean(),
+});
+const audioFocus = timestamp.extend({
+  event: z.literal("audio_focus"), state: z.enum(["normal", "ducked", "paused", "lost"]), recording: z.boolean(),
+});
+const voiceMonitor = timestamp.extend({
+  event: z.literal("voice_monitor"), state: z.enum(["preparing", "unavailable", "armed", "lower", "restore", "confirm", "disarmed"]),
+  reason: z.enum(["api", "focus", "cooldown", "permission", "route_timeout", "route_unavailable", "playback_stalled",
+    "mic_silenced", "mic_failed", "timeout", "drained", "stopped", "disabled"]).optional(),
+});
 // Strip unrecognized bridge fields; never copy arbitrary native snapshots or error text into diagnostics.
 export const nativeVoiceDiagnosticsSchema = z.object({
   enabled: z.boolean(), maximumEntries: z.literal(512),
-  entries: z.array(z.discriminatedUnion("event", [notificationEntrySchema, composerEntrySchema])).max(512),
+  entries: z.array(z.discriminatedUnion("event", [
+    notificationEntrySchema, composerEntrySchema, mediaSession, mediaButton, mediaTransport, headsetAction,
+    playbackControls, audioRoute, audioFocus, voiceMonitor,
+  ])).max(512),
 });
 export type NativeVoiceDiagnosticsExport = z.infer<typeof nativeVoiceDiagnosticsSchema> | { status: "unavailable" };
 

@@ -10,7 +10,7 @@ import { SettingsPage } from "../components/settings/SettingsPage.js";
 import { SettingsSection } from "../components/settings/SettingsSection.js";
 import { SettingsField, SwitchField } from "../components/settings/SettingsField.js";
 import {
-  CallVoiceOptions, delegationSpeechLabels, intelligentDelegationHelp, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
+  CallVoiceOptions, ConversationalToneOptions, delegationSpeechLabels, intelligentDelegationHelp, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
   ReasoningEffortSelect, RealtimePreferenceError, useRealtimePreferences,
 } from "./RealtimePreferenceFields.js";
 import type { ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
@@ -228,6 +228,15 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         onChange={event => { if (!account.saving) account.selectCallVoice(event.currentTarget.value); }}>
         {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
         <CallVoiceOptions />
+      </NativeSelect>
+    </SettingsField>
+    <SettingsField label="Conversational tone" description="Choose how GPT-Live sounds on new calls across your devices. Replies stay brief in every tone.">
+      <NativeSelect value={account.preferences?.realtimeConversationalTone ?? ""} disabled={!account.preferences}
+        className={account.preferences && account.saving ? "pointer-events-none opacity-(--disabled-opacity)" : undefined}
+        {...pendingPickerProps(account.saving)}
+        onChange={event => { if (!account.saving) account.selectConversationalTone(event.currentTarget.value); }}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <ConversationalToneOptions />
       </NativeSelect>
     </SettingsField>
     <SettingsField label="GPT call model" description="Used for new GPT calls and Intelligent delegation across your devices on this server.">

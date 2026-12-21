@@ -1,5 +1,6 @@
 import {
   defaultRealtimeCallVoice, realtimeCallVoiceGroups, realtimeCallVoiceSchema, type RealtimeCallVoice,
+  defaultRealtimeConversationalTone, realtimeConversationalToneSchema, type RealtimeConversationalTone,
   realtimeResponsesReasoningEfforts, type RealtimeResponsesModel, type RealtimeResponsesReasoningEffort,
   type RealtimeSpeechEagerness, type RealtimeDelegationSpeech, type RealtimeReplyMode,
 } from "../../shared/protocol/application-preferences.js";
@@ -44,6 +45,20 @@ export function CallVoiceOptions() {
   ));
 }
 
+export const conversationalToneLabels = {
+  direct: "Direct",
+  warm: "Warm",
+  upbeat: "Upbeat",
+} satisfies Record<RealtimeConversationalTone, string>;
+
+export function ConversationalToneOptions() {
+  return realtimeConversationalToneSchema.options.map(tone => (
+    <option key={tone} value={tone}>
+      {conversationalToneLabels[tone]}{tone === defaultRealtimeConversationalTone ? " (default)" : ""}
+    </option>
+  ));
+}
+
 export const delegationSpeechLabels = {
   latest_utterance: "Latest utterance",
   all_since_last_delegation: "All speech since last delegation",
@@ -69,7 +84,10 @@ export function useRealtimePreferences(controls: ApplicationPreferenceControls) 
   const selectCallVoice = (value: string) => {
     void account.update({ realtimeCallVoice: realtimeCallVoiceSchema.parse(value) });
   };
-  return { ...account, selectModel, selectCallVoice };
+  const selectConversationalTone = (value: string) => {
+    void account.update({ realtimeConversationalTone: realtimeConversationalToneSchema.parse(value) });
+  };
+  return { ...account, selectModel, selectCallVoice, selectConversationalTone };
 }
 
 type RealtimeAccount = ReturnType<typeof useRealtimePreferences>;

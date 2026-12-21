@@ -3876,6 +3876,7 @@ describe("normalized HTTP application contract", () => {
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
       realtimeCallVoice: "marin",
+      realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
     };
     const selected = {
@@ -3890,12 +3891,14 @@ describe("normalized HTTP application contract", () => {
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "low",
       realtimeCallVoice: "cedar",
+      realtimeConversationalTone: "warm",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
     };
     const otherSelected = {
       ...selected, realtimeResponsesModel: "gpt-6.1-terra", realtimeResponsesReasoningEffort: "none", realtimeSpeechEagerness: "high",
       realtimeDelegationSpeech: "intelligent",
       realtimeCallVoice: "halo",
+      realtimeConversationalTone: "upbeat",
     };
     try {
       await current
@@ -3958,6 +3961,12 @@ describe("normalized HTTP application contract", () => {
         await current
           .mutate(request(current.app).put("/api/application/preferences"))
           .send({ ...selected, realtimeCallVoice, expectedRevision: 0 })
+          .expect(400);
+      }
+      for (const realtimeConversationalTone of [undefined, null, "Warm", "other", { instructions: "custom" }]) {
+        await current
+          .mutate(request(current.app).put("/api/application/preferences"))
+          .send({ ...selected, realtimeConversationalTone, expectedRevision: 0 })
           .expect(400);
       }
       for (const realtimeStandbySeconds of [0, 4, 5.5, 61]) {

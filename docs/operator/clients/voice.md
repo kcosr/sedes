@@ -28,8 +28,8 @@ bar** starts a **GPT call**. The handset starts a call with this device's
 While connected, the bar identifies the destination and offers a microphone
 button and a red hangup handset. End the call to choose another destination.
 
-Open the caret on the Voice bar to change **Speech eagerness**, **Call voice**, **Standby**,
-GPT **Model & reasoning**, and default thread call settings, including
+Open the caret on the Voice bar to change **Speech eagerness**, **Call voice**,
+**Conversational tone**, **Standby**, GPT **Model & reasoning**, and default thread call settings, including
 **Spoken replies**. These choices apply to new calls on all of your devices
 connected to this server. The **This device** section includes the default
 thread and either Android call tones or the Electron microphone. **All voice
@@ -41,6 +41,13 @@ Choose **Call voice** in either place to select a
 New and existing accounts start with Marin. The server uses your saved voice
 when starting a GPT or default thread call. Changing it during a call leaves
 that call and your device’s **Speak** voice unchanged.
+
+Choose **Conversational tone** for new GPT and default thread calls.
+**Direct** (default) keeps the original style. **Warm** uses relaxed,
+friendly phrasing. **Upbeat** adds energy and allows occasional light
+humor when appropriate. Each tone asks GPT-Live to keep replies brief,
+including when relaying answers and updates. Changing tone leaves active
+calls, written thread replies and **Speak** playback unchanged.
 
 Choose **Speech eagerness** in either place to
 control when GPT-Live starts replying during a pause. **Low** gives you more
@@ -1172,6 +1179,10 @@ Neither the normal headset Play/Pause tap nor dedicated Next clears queued
 playback. During ordinary playback, **Stop** in the app or notification
 clears the queue and releases the retained voice destination. Dedicated headset Stop
 keeps its existing cancellation behavior and preserves retention.
+If a tap briefly cuts the sound and playback continues, use
+[Voice diagnostics](../../developer/diagnostics.md#android-headset-taps)
+to compare headset controls and audio changes with **Interrupt by voice** off and on.
+
 Headset controls apply only during an active voice session. Android controls
 lock-screen visibility and any promoted presentation; these are not guaranteed.
 Opening the app restores the saved Input or Speak mode after its Sedes

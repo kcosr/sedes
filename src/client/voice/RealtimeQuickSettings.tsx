@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import { AudioLines, Check, ChevronLeft, Cloud, Info, MessagesSquare, Moon, Sparkles, Speech, TextQuote, Volume2 } from "lucide-react";
+import { AudioLines, Check, ChevronLeft, Cloud, Info, MessagesSquare, Moon, Smile, Sparkles, Speech, TextQuote, Volume2 } from "lucide-react";
 import {
   defaultRealtimeResponsesModel, realtimeDelegationSpeechSchema, realtimeReplyModeSchema,
   realtimeResponsesModelSchema, realtimeSpeechEagernessSchema,
@@ -11,7 +11,7 @@ import { eyebrowClass } from "../components/ui/floating.js";
 import { SegmentedControl, SegmentedControlItem } from "../components/ui/segmented-control.js";
 import { cn } from "../lib/utils.js";
 import {
-  callVoiceLabel, CallVoiceOptions, intelligentDelegationHelp,
+  callVoiceLabel, CallVoiceOptions, conversationalToneLabels, ConversationalToneOptions, intelligentDelegationHelp,
   delegationSpeechLabels, realtimeResponsesModelLabels, realtimeResponsesReasoningEffortLabels, realtimeSpeechEagernessLabels,
   ReasoningEffortSelect, RealtimePreferenceError, replyModeLabels, useRealtimePreferences,
 } from "./RealtimePreferenceFields.js";
@@ -102,6 +102,10 @@ export function RealtimeQuickSettings({ controls, layer }: { controls: Applicati
     <VoiceSheetSelect icon={<Volume2 aria-hidden="true" />} label="Call voice" value={preferences.realtimeCallVoice}
       choice={callVoiceLabel(preferences.realtimeCallVoice)} pending={saving} onChange={account.selectCallVoice}>
       <CallVoiceOptions />
+    </VoiceSheetSelect>
+    <VoiceSheetSelect icon={<Smile aria-hidden="true" />} label="Conversational tone" value={preferences.realtimeConversationalTone}
+      choice={conversationalToneLabels[preferences.realtimeConversationalTone]} pending={saving} onChange={account.selectConversationalTone}>
+      <ConversationalToneOptions />
     </VoiceSheetSelect>
     <SwitchRow icon={<Moon aria-hidden="true" />} label="Standby" checked={standby} locked={saving} wrap
       description={standby ? `Pause after ${preferences.realtimeStandbySeconds} seconds of quiet` : "Stay active during pauses"}
