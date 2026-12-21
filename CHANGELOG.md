@@ -757,6 +757,7 @@ User-facing changes are collected here before release. See the
 - Brief audio interruptions on Android no longer end [Realtime calls or
   recordings](docs/operator/clients/voice.md). Spoken replies can resume after
   a pause of up to ten seconds.
+  ([#259](https://github.com/kcosr/sedes/pull/259))
 
 - Switching threads while a typed or [dictated message](docs/operator/clients/voice.md)
   is saving no longer leaves it unsent in the original thread’s composer.
