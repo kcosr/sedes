@@ -702,6 +702,11 @@ for default thread calls. Update the server and clients together. Migration
 205 preserves existing speech selections and revisions. The relay uses the
 server's OpenAI key and the account's GPT call model. Separate charges apply.
 
+Client protocol 219 adds [Conversational tone](clients/voice.md#gpt-live-calls-on-android-and-electron)
+for new GPT and default thread calls. Upgrade server and clients together.
+Migration 206 selects Direct for existing accounts and preserves saved
+settings and revisions.
+
 Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,

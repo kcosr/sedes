@@ -671,6 +671,12 @@ realtimePreferencesTest("Realtime quick settings share new-call preferences with
   await expect(quickVoice).toBeEnabled();
   await expect(quickVoice).toBeFocused();
   await expect(sheet.getByText("Luciérnaga", { exact: true }).and(sheet.locator("span"))).toBeVisible();
+  const quickTone = sheet.getByRole("combobox", { name: "Conversational tone" });
+  await expect(quickTone).toHaveValue("direct");
+  await quickTone.focus();
+  await save(() => quickTone.selectOption("warm"));
+  await expect(quickTone).toBeFocused();
+  await expect(sheet.getByText("Warm", { exact: true }).and(sheet.locator("span"))).toBeVisible();
   await capture(page, testInfo, "voice-quick-call-voice-320.png");
   await save(() => pace.getByRole("radio", { name: "Low" }).tap());
   await expect(sheet).toContainText("Pauses over a second");
@@ -737,6 +743,11 @@ realtimePreferencesTest("Realtime quick settings share new-call preferences with
   await save(() => fullVoice.selectOption("halo"));
   await expect(fullVoice).toBeEnabled();
   await expect(fullVoice).toBeFocused();
+  const fullTone = page.getByRole("combobox", { name: "Conversational tone" });
+  await expect(fullTone).toHaveValue("warm");
+  await fullTone.focus();
+  await save(() => fullTone.selectOption("upbeat"));
+  await expect(fullTone).toBeFocused();
   await capture(page, testInfo, "voice-full-call-voice-320.png");
   await expect(page.getByRole("switch", { name: "Show call cost" })).not.toBeChecked();
   await expect(page.getByRole("combobox", { name: "GPT call reasoning effort" })).toHaveValue("high");
@@ -751,6 +762,7 @@ realtimePreferencesTest("Realtime quick settings share new-call preferences with
   await overlaySettled(desktopSheet);
   await expect(desktopSheet.getByRole("radio", { name: "High", exact: true })).toBeChecked();
   await expect(desktopSheet.getByRole("combobox", { name: "Call voice" })).toHaveValue("halo");
+  await expect(desktopSheet.getByRole("combobox", { name: "Conversational tone" })).toHaveValue("upbeat");
   await expect(desktopSheet.getByRole("button", { name: "Spoken replies" })).toHaveAccessibleDescription("Agent tool replies");
   const desktopSpeech = desktopSheet.getByRole("combobox", { name: "Speech sent to thread" });
   await expect(desktopSpeech).toHaveValue("intelligent");

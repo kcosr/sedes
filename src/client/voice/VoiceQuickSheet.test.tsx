@@ -69,6 +69,7 @@ afterEach(() => {
 const callPreferences: ApplicationPreferences = {
   revision: 7, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeSpeechEagerness: "medium",
   realtimeCallVoice: "marin",
+  realtimeConversationalTone: "direct",
   realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, realtimeInactivityMinutes: 9,
   realtimeResponsesModel: "gpt-6-luna", realtimeResponsesReasoningEffort: "none",
   realtimeDelegationSpeech: "latest_utterance", realtimeAnswerCasualQuestions: false,
@@ -183,6 +184,23 @@ describe("voice quick sheet", () => {
     expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({
       expectedRevision: 11, realtimeStandbySeconds: 45, realtimeSpeechEagerness: "high",
     }));
+    store.dispose();
+  });
+
+  it("locks the tone while saving and restores the confirmed choice on conflict", async () => {
+    const account = accountFixture();
+    account.update.mockRejectedValueOnce(new Error("Conflict"));
+    const { store, sheet } = await renderSheet(ready({ audioMode: "realtime" }), account.sheet);
+    const tone = await within(sheet).findByRole("combobox", { name: "Conversational tone" });
+    expect(tone).toHaveValue("direct");
+    fireEvent.change(tone, { target: { value: "warm" } });
+    expect(tone).toHaveAttribute("aria-disabled", "true");
+    expect(within(sheet).getByText("Warm", { selector: "span" })).toBeVisible();
+    fireEvent.change(tone, { target: { value: "upbeat" } });
+    await within(sheet).findByRole("alert");
+    expect(account.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ realtimeConversationalTone: "warm", expectedRevision: 7 }));
+    expect(tone).toHaveValue("direct");
+    expect(tone).not.toHaveAttribute("aria-disabled");
     store.dispose();
   });
 

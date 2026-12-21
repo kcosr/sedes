@@ -61,6 +61,7 @@ describe("principal application preferences", () => {
         realtimeInactivityMinutes: 5,
         realtimeSpeechEagerness: "medium",
         realtimeCallVoice: "marin",
+        realtimeConversationalTone: "direct",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
         revision: 7,
       });
@@ -93,6 +94,7 @@ describe("principal application preferences", () => {
         realtimeInactivityMinutes: 5,
         realtimeSpeechEagerness: "medium",
         realtimeCallVoice: "marin",
+        realtimeConversationalTone: "direct",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_inactivity_minutes = 61")
@@ -127,6 +129,7 @@ describe("principal application preferences", () => {
         realtimeInactivityMinutes: 5,
         realtimeSpeechEagerness: "medium",
         realtimeCallVoice: "marin",
+        realtimeConversationalTone: "direct",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       } as const;
       const selected = {
@@ -141,6 +144,7 @@ describe("principal application preferences", () => {
         realtimeInactivityMinutes: 12,
         realtimeSpeechEagerness: "low",
         realtimeCallVoice: "cedar",
+        realtimeConversationalTone: "warm",
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
       } as const;
       expect(service.read(current.scope)).toEqual({ ...defaults, revision: 0 });
@@ -166,6 +170,7 @@ describe("principal application preferences", () => {
         autoRetryModelFailures: true,
         realtimeSpeechEagerness: "high",
         realtimeCallVoice: "halo",
+        realtimeConversationalTone: "upbeat",
         realtimeStandbyEnabled: true,
         realtimeReplyMode: "automatic",
         realtimeResponsesModel: "gpt-6-luna",
@@ -199,6 +204,7 @@ describe("principal application preferences", () => {
         realtimeResponsesReasoningEffort: null,
         realtimeSpeechEagerness: "medium",
         realtimeCallVoice: "marin",
+        realtimeConversationalTone: "direct",
         realtimeInactivityMinutes: 12, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_standby_seconds = 61")
@@ -229,6 +235,7 @@ describe("principal application preferences", () => {
         realtimeReplyMode: "automatic", realtimeHandoffAcknowledgment: false, realtimeInactivityMinutes: 12,
         realtimeSpeechEagerness: "medium",
         realtimeCallVoice: "marin",
+        realtimeConversationalTone: "direct",
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_reply_mode = 'unsupported'")
@@ -367,12 +374,14 @@ describe("principal application preferences", () => {
       `);
       insert.run(scope.tenantId, scope.principalId, "all_since_last_delegation", "halo", 8);
       insert.run(other.tenantId, other.principalId, "latest_utterance", "cedar", 3);
-      const rows = () => database.prepare(`
+      const rows = () => database.prepare<[], Record<string, unknown>>(`
         SELECT * FROM principal_application_preferences ORDER BY tenant_id, owner_principal_id
       `).all();
       const before = rows();
-      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      applyDatabaseMigrations(database, backendNormalizedMigrations.filter(migration => migration.version <= 205));
       expect(rows()).toEqual(before);
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      expect(rows()).toEqual(before.map(row => ({ ...row, realtime_conversational_tone: "direct" })));
 
       const repository = new PrincipalApplicationPreferenceRepository(database);
       const { revision, ...preferences } = repository.read(scope);
@@ -384,6 +393,27 @@ describe("principal application preferences", () => {
       expect(() => setMode.run("invalid")).toThrow(/CHECK constraint failed/);
       expect(() => setMode.run(null)).toThrow(/NOT NULL constraint failed/);
       expect(database.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("adds Direct to existing accounts without changing saved voice settings or revisions", () => {
+    const { database, scope } = savedAgentDatabase(205);
+    try {
+      database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills, realtime_delegation_speech,
+          realtime_call_voice, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, 'intelligent', 'halo', 8, 100, 120)
+      `).run(scope.tenantId, scope.principalId);
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      expect(new PrincipalApplicationPreferenceRepository(database).read(scope)).toMatchObject({
+        realtimeConversationalTone: "direct", realtimeCallVoice: "halo", realtimeDelegationSpeech: "intelligent", revision: 8,
+      });
+      const setTone = database.prepare("UPDATE principal_application_preferences SET realtime_conversational_tone = ?");
+      expect(() => setTone.run("invalid")).toThrow(/CHECK constraint failed/);
+      expect(() => setTone.run(null)).toThrow(/NOT NULL constraint failed/);
     } finally {
       database.close();
     }

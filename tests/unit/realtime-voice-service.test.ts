@@ -6,7 +6,7 @@ import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../
 import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
 import type { RealtimeVoiceThread, RealtimeVoiceToolThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
 import {
-  defaultRealtimeCallVoice, defaultRealtimeResponsesModel, realtimeInactivityMinutes, realtimeStandbySeconds,
+  defaultRealtimeCallVoice, defaultRealtimeConversationalTone, defaultRealtimeResponsesModel, realtimeInactivityMinutes, realtimeStandbySeconds,
   type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesReasoningEffort, type RealtimeSpeechEagerness,
 } from "../../src/shared/protocol/application-preferences.js";
 
@@ -28,6 +28,7 @@ const preferences = (minutes: number = realtimeInactivityMinutes.default, speech
   realtimeResponsesReasoningEffort: null as RealtimeResponsesReasoningEffort | null,
   realtimeSpeechEagerness: "medium" as RealtimeSpeechEagerness,
   realtimeCallVoice: defaultRealtimeCallVoice,
+  realtimeConversationalTone: defaultRealtimeConversationalTone,
   realtimeStandbyEnabled: true, realtimeStandbySeconds: realtimeStandbySeconds.default,
 });
 function deferred<Value>() {
@@ -348,11 +349,11 @@ describe("Realtime voice call authority", () => {
     });
     const starting = f.service.start(scope, responsesRequest);
     saved = { ...saved, realtimeResponsesModel: "gpt-6-sol", realtimeResponsesReasoningEffort: "high",
-      realtimeSpeechEagerness: "low", realtimeCallVoice: "willow" };
+      realtimeSpeechEagerness: "low", realtimeCallVoice: "willow", realtimeConversationalTone: "upbeat" };
     await expect(starting).resolves.toEqual({ answerSdp: "answer", leaseMilliseconds: 15_000 });
     expect(f.readPreferences).toHaveBeenCalledWith(scope);
     expect(f.start.mock.calls[0]![0].delegation).toEqual({ type: "responses", model: "gpt-6-luna", reasoningEffort: null });
-    expect(f.start.mock.calls[0]![0]).toMatchObject({ speechEagerness: "medium", callVoice: "marin" });
+    expect(f.start.mock.calls[0]![0]).toMatchObject({ speechEagerness: "medium", callVoice: "marin", conversationalTone: "direct" });
     const otherScope = { ...scope, principalId: "other" };
     expect(f.service.status(otherScope, "phone").call).toBeNull();
     expect(() => f.service.heartbeat(otherScope, "phone", responsesRequest.callId, true)).toThrowError(DomainError);
@@ -379,7 +380,7 @@ describe("Realtime voice call authority", () => {
     const next = { ...responsesRequest, clientId: "tablet", callId: "next" };
     await f.service.start(scope, next);
     expect(f.start.mock.calls[1]![0].delegation).toEqual({ type: "responses", model: "gpt-6-sol", reasoningEffort: "high" });
-    expect(f.start.mock.calls[1]![0]).toMatchObject({ speechEagerness: "low", callVoice: "willow" });
+    expect(f.start.mock.calls[1]![0]).toMatchObject({ speechEagerness: "low", callVoice: "willow", conversationalTone: "upbeat" });
     await f.service.close();
   });
 
@@ -884,21 +885,21 @@ describe("Realtime voice inactivity", () => {
     expect(f.service.end(scope, "phone", responsesRequest.callId)).toEqual({ reason: "inactivity" });
   });
 
-  it("snapshots call voice, speech eagerness and standby at reservation and keeps the separate disconnect timeout", async () => {
+  it("snapshots call voice, tone, speech eagerness and standby at reservation and keeps the separate disconnect timeout", async () => {
     const target = deferred<void>();
     let saved = { ...preferences(1), realtimeStandbySeconds: 20 };
     const f = fixture({ readPreferences: () => saved, validate: () => target.promise });
     const starting = f.service.start(scope, request);
-    saved = { ...saved, realtimeStandbyEnabled: false, realtimeSpeechEagerness: "high", realtimeCallVoice: "aabha" };
+    saved = { ...saved, realtimeStandbyEnabled: false, realtimeSpeechEagerness: "high", realtimeCallVoice: "aabha", realtimeConversationalTone: "warm" };
     target.resolve();
     await starting;
-    expect(f.start.mock.calls[0]![0]).toMatchObject({ speechEagerness: "medium", callVoice: "marin", standbySeconds: 20 });
+    expect(f.start.mock.calls[0]![0]).toMatchObject({ speechEagerness: "medium", callVoice: "marin", conversationalTone: "direct", standbySeconds: 20 });
     expect(f.service.end(scope, request.clientId, request.callId)).toEqual({ reason: null });
     await settle();
 
     const next = { ...request, callId: "next" };
     await f.service.start(scope, next);
-    expect(f.start.mock.calls[1]![0]).toMatchObject({ speechEagerness: "high", callVoice: "aabha", standbySeconds: null });
+    expect(f.start.mock.calls[1]![0]).toMatchObject({ speechEagerness: "high", callVoice: "aabha", conversationalTone: "warm", standbySeconds: null });
     await f.elapseConnected(60_000, next);
     expect(f.service.end(scope, next.clientId, next.callId)).toEqual({ reason: "inactivity" });
     await f.service.close();
@@ -1313,7 +1314,7 @@ describe("Intelligent default thread delegation", () => {
   }
 
   it("freezes model and routing at reservation, uses just the message and speaks the actual thread result", async () => {
-    const saved = { ...prefs(), realtimeResponsesModel: "gpt-6-sol" as const,
+    const saved = { ...prefs(), realtimeResponsesModel: "gpt-6-sol" as const, realtimeConversationalTone: "upbeat" as const,
       realtimeResponsesReasoningEffort: "low" as RealtimeResponsesReasoningEffort, realtimeAnswerCasualQuestions: true };
     const f = fixture({
       readPreferences: () => saved,
@@ -1327,6 +1328,7 @@ describe("Intelligent default thread delegation", () => {
     await starting;
     f.service.heartbeat(scope, request.clientId, request.callId, true);
     expect(f.checkTarget).toHaveBeenCalledWith(scope, threadId);
+    expect(f.start.mock.calls[0]![0].conversationalTone).toBe("upbeat");
     expect(f.start.mock.calls[0]![0].delegation).toEqual({
       type: "relay", model: "gpt-6-sol", reasoningEffort: "low", replyMode: "automatic",
       answerCasualQuestions: true, acknowledgeHandoffs: false,

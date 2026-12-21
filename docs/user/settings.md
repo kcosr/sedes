@@ -651,7 +651,8 @@ It configures [voice](../operator/clients/voice.md) for the selected server
 connection. The caret on the voice card opens the **Voice** sheet. Choose
 **Realtime** to adjust settings for new calls on all your devices on this server.
 
-- **All calls** includes **Speech eagerness**, **Call voice** and a **Standby** switch that shows
+- **All calls** includes **Speech eagerness**, **Call voice**,
+  **Conversational tone** and a **Standby** switch that shows
   the saved delay when enabled. Open **All voice settings** to change that delay
   or the inactivity timeout.
 - **GPT calls & Intelligent delegation → Model & reasoning** lets you choose the model and reasoning
@@ -693,6 +694,10 @@ app does not wait for voice.
   **Call voice** chooses the voice you hear on GPT and default thread calls.
   Marin is the default. You can change it during a call. The new voice starts
   with your next call and leaves the voice in **Speak** mode unchanged.
+  **Conversational tone** sets the style of new calls to either destination.
+  Choose **Direct** (default) for the original style, **Warm** for relaxed,
+  friendly phrasing or **Upbeat** for a livelier delivery with occasional
+  light humor. All three ask GPT-Live to keep replies brief.
   **Speech eagerness** controls how soon GPT-Live starts replying during a
   pause. Choose **Low** for more time to finish or **High** for earlier
   replies. **Medium** is the default. New calls to either destination use

@@ -104,6 +104,14 @@ All mode. A delegation event supplies an offset without its trigger. An
 unrelated recent utterance can still qualify. The two transcript modes send caller
 speech only. No thread receives camera frames.
 
+Client protocol 219 and migration 206 add **Conversational tone** to the
+principal's application preferences. The server snapshots it at reservation
+for GPT and default thread calls. **Direct** preserves the original prompt.
+**Warm** and **Upbeat** add speaking guidance to `session.instructions` at
+creation. The same guidance applies to spoken results and updates. Tone
+leaves the brevity instruction, delegation rules, tool configuration and
+thread text unchanged.
+
 Client protocol 216 adds **Call voice** to the principal's application
 preferences. Migration 204 preserves Marin for existing accounts. Both
 destinations snapshot the built-in voice at reservation and send it as
