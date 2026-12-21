@@ -71,6 +71,7 @@ final class NativeVoiceAudio {
     static final long MAX_STREAM_DURATION_MS = NativeVoicePcmSpool.MAX_DURATION_MS;
     // Consecutive chunks, cues and capture keep focus and a warm output path across this gap, as the reference app does.
     private static final long FOCUS_HOLD_MS = 1400, ROUTE_TIMEOUT_MS = 5000;
+    private static final long MAX_PLAYBACK_PAUSE_MS = 10_000;
     private static final AtomicLong FOCUS_IDS = new AtomicLong();
     static final int SAMPLE_RATE = NativeVoiceCapturePolicy.SAMPLE_RATE;
     private static final int PUMP_BYTES = 64 * 1024;
@@ -122,30 +123,51 @@ final class NativeVoiceAudio {
         final String name = "sedes-voice-focus-" + FOCUS_IDS.incrementAndGet();
         AudioFocusRequest request;
         String ownerRequestId;
-        boolean ducked, retryPending;
+        boolean retryPending;
+        NativeVoiceFocus state = NativeVoiceFocus.NORMAL;
+        long pauseStart = -1, pausedMs;
+        final Runnable pauseTimeout = () -> focusChanged(this, AudioManager.AUDIOFOCUS_LOSS);
         Focus(boolean recording, String ownerRequestId) { this.recording = recording; this.ownerRequestId = ownerRequestId; }
+        void startPlaybackPause() {
+            pauseStart = SystemClock.elapsedRealtime();
+            main.postDelayed(pauseTimeout, MAX_PLAYBACK_PAUSE_MS);
+        }
         @Override public void onAudioFocusChange(int change) { focusChanged(this, change); }
         // AudioManager derives the focus client ID from toString(); each entry needs its own.
         @Override public String toString() { return name; }
     }
     private void focusChanged(Focus entry, int change) {
-        long current; String id;
+        String id;
         synchronized (lock) {
             if (entry != focus) return;
-            if (change == AudioManager.AUDIOFOCUS_GAIN ||
-                change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK && !entry.recording &&
-                    (interruption == null || !interruption.reserved)) {
-                entry.ducked = change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK;
-                if (entry.ducked && interruptible) {
+            NativeVoiceFocus next = entry.state.changed(change);
+            if (next == entry.state) return;
+            if (next != NativeVoiceFocus.LOST) {
+                boolean wasPaused = entry.state == NativeVoiceFocus.PAUSED && entry.pauseStart >= 0;
+                entry.state = next;
+                // A reserved mic has no playback to pause. Remember the focus owner
+                // in case Android silences capture or a new track reuses this entry.
+                if (entry.recording || interruption != null && interruption.reserved) {
+                    entry.pauseStart = -1;
+                    return;
+                }
+                if (next == NativeVoiceFocus.PAUSED) {
+                    entry.startPlaybackPause();
+                    if (track != null) track.pause();
+                }
+                if (next != NativeVoiceFocus.NORMAL && interruptible) {
                     disarm();
                     if (request != null) listener.interruptionChanged(request);
                 }
                 applyVolume();
+                if (wasPaused) {
+                    main.removeCallbacks(entry.pauseTimeout);
+                    entry.pausedMs += SystemClock.elapsedRealtime() - entry.pauseStart;
+                    if (track != null && playbackHoldForTest == null) track.play();
+                    lock.notifyAll();
+                }
                 return;
             }
-            if (change != AudioManager.AUDIOFOCUS_LOSS && change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT &&
-                change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) return;
-            current = generation;
             // Keep the draining transcript, but a silent retry must not reclaim focus after an interruption.
             if (entry.recording && (!capture || captureFinishing)) {
                 interruptedCaptureId = entry.ownerRequestId;
@@ -154,9 +176,10 @@ final class NativeVoiceAudio {
             }
             id = request == null ? entry.ownerRequestId : request;
             abandonFocus();
+            // Retire the pump under the same lock so it cannot drain after losing focus.
+            if (id != null) stop();
         }
-        // Fenced by generation: a loss can only end the request that held this entry when it was lost.
-        if (id != null) failCurrent(current, id, "audio_focus_lost");
+        if (id != null) listener.failed(id, "audio_focus_lost");
     }
     NativeVoiceAudio(Context context, Listener listener) {
         this.context = context.getApplicationContext(); manager = context.getSystemService(AudioManager.class); this.listener = listener;
@@ -225,7 +248,7 @@ final class NativeVoiceAudio {
             monitorInput = input;
             if (changed) retryDuplexAt = 0;
         }
-        interruptible = monitor != null && Build.VERSION.SDK_INT >= 31 && (focus == null || !focus.ducked) &&
+        interruptible = monitor != null && Build.VERSION.SDK_INT >= 31 && (focus == null || focus.state == NativeVoiceFocus.NORMAL) &&
             SystemClock.elapsedRealtime() >= retryDuplexAt;
         if (changed || (duplex != null) != interruptible) { releaseTrack(); releaseDuplex(); }
     }
@@ -263,7 +286,7 @@ final class NativeVoiceAudio {
     }
     private void applyVolume() {
         if (track != null) track.setVolume(interruption != null && interruption.lowered ? 0.03f :
-            focus != null && focus.ducked ? 0.35f : 1f);
+            focus != null ? focus.state.volume() : 1f);
     }
     private void disarm() {
         interruptible = false;
@@ -300,7 +323,7 @@ final class NativeVoiceAudio {
     /** Called by Record reply on the runtime owner. A drain, cancellation or route failure can win. */
     int reserveInterruption(String id) {
         synchronized (lock) {
-            if (!armed(id) || !interruption.confirmed || !hasPermission() || focus == null || focus.ducked) return 0;
+            if (!armed(id) || !interruption.confirmed || !hasPermission() || focus == null || focus.state != NativeVoiceFocus.NORMAL) return 0;
             if (interruption.route != null && !interruption.route.acceptsOutput(track, false)) return 0;
             interruption.reserved = true;
             generation++; // fence the pump before flushing any remaining audible frames
@@ -341,7 +364,7 @@ final class NativeVoiceAudio {
         // microphone can still be opened independently by ordinary Hands-free capture.
         boolean acceptsOutput(AudioTrack output) {
             if (route == null || route.acceptsOutput(output, capture)) return true;
-            if (afterPlayback && !capture && focus != null && !focus.ducked) retryableHandoff = id;
+            if (afterPlayback && !capture && focus != null && focus.state == NativeVoiceFocus.NORMAL) retryableHandoff = id;
             return false;
         }
 
@@ -388,6 +411,7 @@ final class NativeVoiceAudio {
                         disarm();
                         if (reserved) {
                             if (afterPlayback && !capture && failure.equals("interruption_timeout")) retryableHandoff = id;
+                            if (!finished) failure = captureFailure(owner, failure);
                             stop();
                             if (finished) listener.captureEnded(owner); else listener.failed(owner, failure);
                         } else listener.interruptionChanged(id);
@@ -411,10 +435,11 @@ final class NativeVoiceAudio {
                 if (fixture != null) Thread.sleep(20);
                 boolean validate = !armed || confirmed || resuming || check++ % 5 == 0;
                 if (validate && !hasPermission()) return "microphone_permission_required";
-                if (validate && mic != null && !mic.healthy()) {
+                String micFailure = validate && mic != null ? mic.failure() : null;
+                if (micFailure != null) {
                     // Discard all frames until pairing is verified. A change after that is terminal.
                     if (!armed && SystemClock.elapsedRealtime() < initialRouteDeadline) continue;
-                    return "microphone_device_unavailable";
+                    return micFailure;
                 }
                 boolean starting = attached == null;
                 synchronized (lock) {
@@ -620,7 +645,7 @@ final class NativeVoiceAudio {
                 if (!started) started = notifyPlaybackStarted(current, id);
                 if (SystemClock.elapsedRealtime() >= deadline) throw new IllegalStateException("speech_timeout");
             }
-            long drainDeadline = SystemClock.elapsedRealtime() + 15000;
+            long drainDeadline = playbackTime() + 15000;
             long drainFrames = primeDrain(current, drainDeadline);
             if (drainFrames < 0) return;
             while (true) {
@@ -630,7 +655,7 @@ final class NativeVoiceAudio {
                     if (track == null) throw new IllegalStateException("empty_pcm_stream");
                     if ((track.getPlaybackHeadPosition() & 0xffffffffL) >= drainFrames) break;
                 }
-                if (SystemClock.elapsedRealtime() >= drainDeadline) throw new IllegalStateException("playback_drain_timeout");
+                if (playbackTime() >= drainDeadline) throw new IllegalStateException("playback_drain_timeout");
                 Thread.sleep(10);
             }
             synchronized (lock) {
@@ -647,7 +672,7 @@ final class NativeVoiceAudio {
                 drainedRequest = id;
                 if (duplex != null && !interruptible) { releaseTrack(); releaseDuplex(); }
                 boolean hold = listenAfterDrain && stagedSpool == null && armed(id) &&
-                    focus != null && !focus.ducked && hasPermission() &&
+                    focus != null && focus.state == NativeVoiceFocus.NORMAL && hasPermission() &&
                     (duplex == null || duplex.acceptsOutput(track, false));
                 if (hold) {
                     // Only the mic worker survives. Unconfirmed playback history never
@@ -719,6 +744,13 @@ final class NativeVoiceAudio {
         return stagedSpool != null && stagedSpool.sampleRate() == rate && stagedSpool.available() > 0 &&
             trackBase + frames + rate * MAX_STREAM_DURATION_MS / 1000 < 0xffff_ffffL;
     }
+    /** Hardware drain and route-switch deadlines measure playing time, excluding focus pauses. */
+    private long playbackTime() {
+        synchronized (lock) {
+            if (focus == null) return SystemClock.elapsedRealtime();
+            return (focus.state == NativeVoiceFocus.PAUSED ? focus.pauseStart : SystemClock.elapsedRealtime()) - focus.pausedMs;
+        }
+    }
     private long primeDrain(long current, long deadline) throws InterruptedException {
         AudioTrack output; long target, head;
         boolean continuous;
@@ -752,7 +784,7 @@ final class NativeVoiceAudio {
                 if (current != generation || track != output) return -1;
                 if ((output.getPlaybackHeadPosition() & 0xffffffffL) >= target) return target;
             }
-            if (SystemClock.elapsedRealtime() >= deadline) throw new IllegalStateException("playback_drain_timeout");
+            if (playbackTime() >= deadline) throw new IllegalStateException("playback_drain_timeout");
             int count = output.write(silence, 0, (int) Math.min(silence.length, remaining), AudioTrack.WRITE_NON_BLOCKING);
             if (count < 0) throw new IllegalStateException("pcm_write_failed");
             if (count == 0) {
@@ -900,13 +932,27 @@ final class NativeVoiceAudio {
             synchronized (lock) {
                 if (recorder == local) recorder = null;
                 if (local != null) { try { local.stop(); } catch (Exception ignored) {} local.release(); }
-                if (current == generation) { capture = false; captureFinishing = false; request = null; releaseCommunication(); releaseFocusLater(); }
+                if (current == generation) {
+                    if (failure != null) failure = captureFailure(id, failure);
+                    capture = false; captureFinishing = false; request = null; releaseCommunication(); releaseFocusLater();
+                }
             }
             if (current(current)) {
                 if (failure != null) listener.failed(id, failure);
                 else if (ended) listener.captureEnded(id);
             }
         }
+    }
+
+    /** Under lock, for the current microphone only. A silenced recording must not retry silently. */
+    private String captureFailure(String id, String reason) {
+        if (focus == null) return reason;
+        String failure = focus.state.captureFailure(reason);
+        if (failure.equals("audio_focus_lost")) {
+            interruptedCaptureId = id;
+            abandonFocus();
+        }
+        return failure;
     }
 
     /** Routing exists on every supported API; explicit silencing is observable from API 29. */
@@ -971,11 +1017,11 @@ final class NativeVoiceAudio {
             synchronized (lock) {
                 if (!armed || !acceptingCapture(token) || recorder != input) return;
                 AudioDeviceInfo actual = input.getRoutedDevice();
-                if (actual == null || actual.getId() != routeId) reason = "microphone_device_unavailable";
+                if (silenced()) reason = captureFailure(id, "microphone_silenced");
+                else if (actual == null || actual.getId() != routeId) reason = "microphone_device_unavailable";
                 else if (Build.VERSION.SDK_INT >= 31 && bluetoothRoute != null && !bluetoothRoute.accepts(communicationDevices(),
                     routeDevice(fromCommunicationCallback ? communicationDevice : manager.getCommunicationDevice()), routeDevice(actual)))
                     reason = "microphone_device_unavailable";
-                else if (silenced()) reason = "microphone_silenced";
             }
             if (reason != null) failCurrent(token, id, reason);
         }
@@ -1042,11 +1088,11 @@ final class NativeVoiceAudio {
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setBufferSizeInBytes(Math.max(minimum, sampleRate / 5 * 2)).setTransferMode(AudioTrack.MODE_STREAM).build();
         if (track.getState() != AudioTrack.STATE_INITIALIZED) throw new IllegalStateException("playback_unavailable");
-        if (focus.ducked) track.setVolume(0.35f);
+        track.setVolume(focus.state.volume());
         rate = sampleRate; frames = 0; trackBase = 0;
         playbackHoldForTest = BuildConfig.DEBUG ? nextPlaybackHoldForTest : null;
         nextPlaybackHoldForTest = null;
-        if (playbackHoldForTest == null) track.play();
+        if (playbackHoldForTest == null && focus.state.allowsOutput()) track.play();
     }
     /** Only the pump replaces a live track. Let its short hardware buffer finish, then
      * continue the same spool on normal media routing if monitoring lost its device. */
@@ -1055,9 +1101,9 @@ final class NativeVoiceAudio {
         // A split route is already a media track. Android can reroute it without a cut.
         if (duplex.split) { releaseDuplex(); return; }
         int sampleRate = rate;
-        long deadline = SystemClock.elapsedRealtime() + 350;
+        long deadline = playbackTime() + 350;
         while (current == generation && (track.getPlaybackHeadPosition() & 0xffffffffL) < trackBase + frames &&
-            SystemClock.elapsedRealtime() < deadline) lock.wait(10);
+            playbackTime() < deadline) lock.wait(10);
         if (current != generation) return;
         releaseTrack(); releaseDuplex();
         openTrack(sampleRate);
@@ -1080,7 +1126,7 @@ final class NativeVoiceAudio {
             if (offset > 0) {
                 listener.playbackSubmitted(firstSubmission);
                 synchronized (lock) {
-                    if (current == generation && interruptible && focus != null && !focus.ducked && (duplex != null || interruptionSource != null)) {
+                    if (current == generation && interruptible && focus != null && focus.state == NativeVoiceFocus.NORMAL && (duplex != null || interruptionSource != null)) {
                         interruption = new Interruption(firstSubmission, duplex, interruptionSource);
                         new Thread(interruption, "sedes-voice-interruption").start();
                     }
@@ -1091,18 +1137,24 @@ final class NativeVoiceAudio {
         }
         while (offset < length) {
             AudioTrack output;
+            long pauseStart;
             int size = length - offset;
             synchronized (lock) {
+                while (current == generation && focus != null && focus.state == NativeVoiceFocus.PAUSED) lock.wait();
                 if (current != generation || track == null) return;
                 resumeMedia(current);
-                if (current != generation) return;
+                if (current != generation || focus == null) return;
+                if (focus.state == NativeVoiceFocus.PAUSED) continue;
+                pauseStart = focus.pauseStart;
                 output = track;
                 if (duplex != null || interruption != null) size = Math.min(size, rate / 50 * 2);
             }
             int count = output.write(bytes, offset, size, AudioTrack.WRITE_BLOCKING);
-            if (count <= 0) throw new IllegalStateException("pcm_write_failed");
             synchronized (lock) {
                 if (current != generation) return;
+                // pause() can interrupt a blocking write, even if focus returned before this lock.
+                if (count == 0 && focus != null && pauseStart != focus.pauseStart) continue;
+                if (count <= 0) throw new IllegalStateException("pcm_write_failed");
                 if (interruption != null) interruption.detector.played(bytes, offset, count, rate);
                 frames += count / 2;
             }
@@ -1113,6 +1165,7 @@ final class NativeVoiceAudio {
     private boolean requestFocus(boolean recording) {
         focusRelease++;
         if (focus != null && focus.recording == recording) {
+            if (!recording && focus.state == NativeVoiceFocus.PAUSED && focus.pauseStart < 0) focus.startPlaybackPause();
             focus.ownerRequestId = request; focus.retryPending = false; return true;
         }
         if (manager == null) return false;
@@ -1132,6 +1185,7 @@ final class NativeVoiceAudio {
         return granted;
     }
     private void abandon(Focus entry) {
+        main.removeCallbacks(entry.pauseTimeout);
         if (Build.VERSION.SDK_INT >= 26) manager.abandonAudioFocusRequest(entry.request); else manager.abandonAudioFocus(entry);
     }
     private void abandonFocus() { focusRelease++; if (focus != null) { abandon(focus); focus = null; } }

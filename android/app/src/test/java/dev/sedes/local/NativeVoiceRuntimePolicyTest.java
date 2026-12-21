@@ -151,7 +151,7 @@ public class NativeVoiceRuntimePolicyTest {
     }
     @Test public void specificAudioAndRecoveryFailuresHaveUsefulMessages() {
         for (String code : new String[] { "speech_timeout", "recording_announcement_timeout", "audio_focus_unavailable", "empty_pcm_stream", "playback_drain_timeout",
-            "microphone_permission_required", "microphone_device_unavailable", "microphone_route_failed", "microphone_limit_reached",
+            "microphone_permission_required", "microphone_device_unavailable", "microphone_route_failed", "microphone_silenced", "microphone_limit_reached",
             "input_rejected", "input_outcome_uncertain", "input_recovery_not_found", "voice_journal_capacity",
             "notification_stream_rejected", "notification_policy_unavailable", "recognition_message_limit",
             "speech_configuration_required", "speech_authentication_failed", "recognition_authentication_failed",

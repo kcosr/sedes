@@ -8,6 +8,7 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.view.SurfaceHolder;
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -249,6 +251,7 @@ public final class NativeRealtimeVideoDeviceTest {
             connected.get(15, TimeUnit.SECONDS);
             boolean expectVideo = expectOffer && h264(receiver.factory.getRtpReceiverCapabilities(type));
             assertEquals(expectVideo, media.videoNegotiated());
+            if (!offerVideo) verifyAudioFocus(media);
             if (capture) {
                 assertTrue("This device cannot negotiate H.264 loopback", expectVideo);
                 media.updateLease(SystemClock.elapsedRealtime() + 60_000);
@@ -269,6 +272,43 @@ public final class NativeRealtimeVideoDeviceTest {
                 instrumentation.runOnMainSync(activity::finish);
             }
         }
+    }
+
+    /** Exercise the real media worker on the audio-only peer without opening the microphone. */
+    private static void verifyAudioFocus(NativeRealtimeMedia media) throws Exception {
+        ExecutorService worker = (ExecutorService) field(media, "worker");
+        Object peer = field(media, "peer");
+        Object device = field(media, "device");
+        Object speaker = field(device, "audioOutput");
+        Object mic = field(device, "audioInput");
+        media.updateLease(SystemClock.elapsedRealtime() + 60_000);
+        media.authorize(true);
+        worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
+        assertEquals(false, field(speaker, "speakerMute"));
+        media.focusChanged(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK);
+        worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
+        assertEquals(true, field(media, "remoteDucked"));
+        assertEquals(false, field(speaker, "speakerMute"));
+        media.focusChanged(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+        assertEquals(true, field(speaker, "speakerMute"));
+        media.mute(false);
+        worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
+        assertEquals(true, field(mic, "microphoneMute"));
+        assertEquals(true, field(speaker, "speakerMute"));
+        media.mute(true);
+        media.focusChanged(AudioManager.AUDIOFOCUS_GAIN);
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        while ((boolean) field(speaker, "speakerMute") && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(20);
+        assertEquals(false, field(speaker, "speakerMute"));
+        assertEquals(true, field(mic, "microphoneMute"));
+        assertEquals(false, field(media, "remoteDucked"));
+        assertSame(peer, field(media, "peer"));
+    }
+
+    private static Object field(Object owner, String name) throws ReflectiveOperationException {
+        var field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(owner);
     }
 
     private static boolean h264(RtpCapabilities capabilities) {

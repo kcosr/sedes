@@ -82,6 +82,10 @@ public class NativeVoiceAudioTest {
             assertFalse(audio.armed(id));
             if (handsFree) {
                 assertEquals(id, audio.finishPlayback(id, true));
+                var held = (AudioManager.OnAudioFocusChangeListener) audio.focusForTest();
+                held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK);
+                held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+                assertSame(held, audio.focusForTest());
                 assertSame(mic, audio.monitorMicForTest());
                 assertTrue(audio.attachMonitor(id, "capture"));
                 assertTrue("No post-playback audio", captured.await(5, TimeUnit.SECONDS));
@@ -135,8 +139,8 @@ public class NativeVoiceAudioTest {
                         mic.start();
                         deadline = SystemClock.elapsedRealtime() + 1500;
                         do { mic.read(NativeVoiceInterruptionDetector.FRAME_BYTES); }
-                        while (!mic.healthy() && SystemClock.elapsedRealtime() < deadline);
-                        assertTrue(mic.healthy());
+                        while (mic.failure() != null && SystemClock.elapsedRealtime() < deadline);
+                        assertNull(mic.failure());
                         assertTrue(route.acceptsOutput(track, false));
                         assertTrue(route.acceptsOutput(null, false));
                         // A different device ID models a removed media endpoint. The
@@ -146,7 +150,7 @@ public class NativeVoiceAudioTest {
                             assertFalse(lost.acceptsOutput(track, false));
                             assertFalse(lost.acceptsOutput(null, false));
                             assertTrue(lost.acceptsOutput(null, true));
-                            assertTrue(mic.healthy());
+                            assertNull(mic.failure());
                         }
                         assertEquals(AudioManager.MODE_NORMAL, manager.getMode());
                     }
@@ -200,8 +204,11 @@ public class NativeVoiceAudioTest {
                 assertNotNull(held);
                 audio.finishRecord(id);
                 assertEquals(id, ended.poll(10, TimeUnit.SECONDS));
-                if (id.equals("retrying")) assertTrue(audio.prepareCaptureRetry(id));
                 held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+                assertSame(held, audio.focusForTest());
+                if (id.equals("retrying")) assertTrue(audio.prepareCaptureRetry(id));
+                held.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);
+                held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
                 if (id.equals("retrying")) {
                     assertEquals(id, probe.completed.poll(5, TimeUnit.SECONDS));
                     assertEquals("audio_focus_lost", probe.failure.get());
@@ -212,6 +219,38 @@ public class NativeVoiceAudioTest {
                 assertFalse(audio.record("stale-retry", null, id));
                 assertNull(audio.focusForTest()); assertTrue(started.isEmpty());
             }
+        } finally { audio.stop(); InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
+    }
+
+    @Test public void transientFocusChangesKeepTheSameRecorderUntilPermanentLoss() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        grant(context, "android.permission.RECORD_AUDIO");
+        MainActivity activity = (MainActivity) InstrumentationRegistry.getInstrumentation().startActivitySync(
+            new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        BlockingQueue<String> frames = new LinkedBlockingQueue<>();
+        PlaybackProbe probe = new PlaybackProbe() {
+            @Override public void captured(String id, byte[] pcm) { if (pcm.length > 0) frames.add(id); }
+        };
+        NativeVoiceAudio audio = new NativeVoiceAudio(context, probe);
+        try {
+            assertTrue(audio.record("mic", null, null));
+            assertEquals("mic", frames.poll(15, TimeUnit.SECONDS));
+            var held = (AudioManager.OnAudioFocusChangeListener) audio.focusForTest();
+            var recorder = audio.recorderForTest();
+            assertNotNull(recorder);
+            for (int change : new int[]{ AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_GAIN }) {
+                held.onAudioFocusChange(change);
+                frames.clear();
+                assertEquals("mic", frames.poll(5, TimeUnit.SECONDS));
+                assertSame(held, audio.focusForTest());
+                assertSame(recorder, audio.recorderForTest());
+                assertNull(probe.failure.get());
+            }
+            held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
+            assertEquals("mic", probe.completed.poll(5, TimeUnit.SECONDS));
+            assertEquals("audio_focus_lost", probe.failure.get());
+            assertNull(audio.focusForTest());
         } finally { audio.stop(); InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
     }
 
@@ -448,6 +487,64 @@ public class NativeVoiceAudioTest {
             assertNull("Idle focus outlived its delayed release", audio.focusForTest());
         } finally { audio.stop(); InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
     }
+    @Test public void transientLossPausesTheTrackAndGainDrainsEveryFrame() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        MainActivity activity = (MainActivity) InstrumentationRegistry.getInstrumentation().startActivitySync(
+            new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        PlaybackProbe probe = new PlaybackProbe();
+        NativeVoiceAudio audio = new NativeVoiceAudio(context, probe);
+        try {
+            audio.configure(NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("startupPreRollMs", 0)));
+            audio.begin("reply");
+            audio.pcm("reply", 24000, new byte[96000]);
+            AudioTrack track = awaitTrack(audio);
+            awaitPlayedFrames(track, 1);
+            var held = (AudioManager.OnAudioFocusChangeListener) audio.focusForTest();
+            held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+            audio.end("reply");
+            assertEquals(AudioTrack.PLAYSTATE_PAUSED, track.getPlayState());
+            assertNull(probe.completed.poll(200, TimeUnit.MILLISECONDS));
+            assertSame(held, audio.focusForTest());
+            assertSame(track, audio.trackForTest());
+            held.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);
+            probe.await("reply");
+            assertPlaybackDrained(audio, "reply", 48000);
+        } finally { audio.stop(); InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
+    }
+
+    @Test public void reusedFocusKeepsNewPlaybackQuietAndStopOrTimeoutDefeatsGain() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        MainActivity activity = (MainActivity) InstrumentationRegistry.getInstrumentation().startActivitySync(
+            new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        PlaybackProbe probe = new PlaybackProbe();
+        NativeVoiceAudio audio = new NativeVoiceAudio(context, probe);
+        try {
+            for (boolean stop : new boolean[]{ true, false }) {
+                audio.begin("first");
+                audio.pcm("first", 24000, new byte[48000]);
+                awaitTrack(audio);
+                var held = (AudioManager.OnAudioFocusChangeListener) audio.focusForTest();
+                held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+                audio.begin("next");
+                audio.pcm("next", 24000, new byte[48000]);
+                audio.end("next");
+                AudioTrack next = awaitTrack(audio);
+                assertSame(held, audio.focusForTest());
+                assertNotEquals(AudioTrack.PLAYSTATE_PLAYING, next.getPlayState());
+                if (stop) audio.stop();
+                else {
+                    assertEquals("next", probe.completed.poll(15, TimeUnit.SECONDS));
+                    assertEquals("audio_focus_lost", probe.failure.get());
+                    assertNull(audio.focusForTest());
+                }
+                held.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);
+                assertNull(audio.trackForTest());
+                assertEquals(AudioTrack.STATE_UNINITIALIZED, next.getState());
+                assertTrue(probe.completed.isEmpty());
+            }
+        } finally { audio.stop(); InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
+    }
+
     @Test public void heldFocusLossReportsTheLastRequestAfterDrainOrStop() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         MainActivity activity = (MainActivity) InstrumentationRegistry.getInstrumentation().startActivitySync(
@@ -465,7 +562,7 @@ public class NativeVoiceAudioTest {
                 if (stopped) { awaitTrack(audio); audio.stop(); }
                 else { audio.end("last-owner"); probe.await("last-owner"); }
                 assertSame(held, audio.focusForTest());
-                held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+                held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
                 assertEquals("last-owner", probe.completed.poll(5, TimeUnit.SECONDS));
                 assertEquals("audio_focus_lost", probe.failure.getAndSet(null));
                 assertNull(audio.focusForTest());
