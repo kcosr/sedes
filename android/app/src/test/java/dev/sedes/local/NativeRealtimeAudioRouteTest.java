@@ -101,6 +101,29 @@ public final class NativeRealtimeAudioRouteTest {
         assertEquals(List.of(SCO, SPEAKER, SCO), requests);
     }
 
+    @Test public void focusReturnRetriesDisplacedBluetoothBeforeSpeaker() {
+        List<Device> available = List.of(SPEAKER, BLE);
+        assertEquals(0, refresh(available, BLE, 100));
+        route.resetAfterInterruption();
+        assertEquals(15_000, startCueDeadline(available, EARPIECE, 10_000));
+        assertEquals(List.of(BLE), requests);
+        assertEquals(0, startCueDeadline(available, BLE, 10_100));
+        route.resetAfterInterruption();
+        assertEquals(0, startCueDeadline(available, BLE, 10_200));
+        assertEquals(List.of(BLE), requests);
+    }
+
+    @Test public void focusReturnReassertsDisplacedSpeakerOnce() {
+        List<Device> available = List.of(SPEAKER);
+        refresh(available, SPEAKER, 100);
+        route.resetAfterInterruption();
+        assertEquals(10_500, startCueDeadline(available, EARPIECE, 10_000));
+        assertEquals(10_500, startCueDeadline(available, EARPIECE, 10_200));
+        assertEquals(0, startCueDeadline(available, SPEAKER, 10_300));
+        assertEquals(List.of(SPEAKER, SPEAKER), requests);
+        assertEquals(1, clears);
+    }
+
     @Test public void startCueCanUseTheAlreadyActiveSpeakerImmediately() {
         assertEquals(0, startCueDeadline(List.of(SPEAKER), SPEAKER, 100));
     }
@@ -200,6 +223,19 @@ public final class NativeRealtimeAudioRouteTest {
         assertTrue(audio.speakerphone);
         assertEquals(1, audio.starts);
         assertEquals(1, audio.stops);
+    }
+
+    @Test public void legacyFocusReturnRetriesDisplacedScoAndCloseDuringPauseLeavesSpeakerAlone() {
+        LegacyAudio audio = new LegacyAudio(true);
+        NativeRealtimeAudioRoute.LegacyRoute legacy = new NativeRealtimeAudioRoute.LegacyRoute(audio);
+        legacy.refresh(SCO.id(), false, true, true, false, 100);
+        legacy.resetAfterInterruption(false);
+        assertEquals(15_000, legacy.refresh(SCO.id(), false, true, false, false, 10_000));
+        assertTrue(legacy.connectingSco());
+        assertEquals(1, audio.starts);
+        legacy.close(false);
+        assertEquals(1, audio.stops);
+        assertFalse(audio.speakerphone);
     }
 
     @Test public void legacyCloseRestoresSpeakerDespiteScoStopError() {

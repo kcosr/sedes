@@ -321,7 +321,7 @@ final class NativeRealtimeVoice {
 
     private void startLease(Session candidate, long deadline) {
         candidate.leaseDeadline = deadline;
-        if (candidate.camera != null) candidate.media.updateLease(deadline);
+        candidate.media.updateLease(deadline);
         handler.removeCallbacks(candidate.leaseTimer);
         checkLease(candidate);
     }

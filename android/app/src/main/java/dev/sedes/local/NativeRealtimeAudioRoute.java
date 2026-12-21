@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
@@ -28,6 +29,7 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
     private final Context context;
     private final AudioManager manager;
     private final Executor worker;
+    private final BooleanSupplier mayRoute;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable verifyRoute = this::devicesChanged;
     private final CommunicationRoute<AudioDeviceInfo> communication =
@@ -40,10 +42,11 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
     private Runnable unregisterLinkObserver, onReady;
     private boolean observing;
 
-    NativeRealtimeAudioRoute(Context context, AudioManager manager, Executor worker) {
+    NativeRealtimeAudioRoute(Context context, AudioManager manager, Executor worker, BooleanSupplier mayRoute) {
         this.context = context;
         this.manager = manager;
         this.worker = worker;
+        this.mayRoute = mayRoute;
         legacy = Build.VERSION.SDK_INT >= 31 ? null : new LegacyRoute(new LegacyAudio() {
             @Override public boolean speakerphoneOn() { return manager.isSpeakerphoneOn(); }
             @Override public void setSpeakerphone(boolean on) { manager.setSpeakerphoneOn(on); }
@@ -86,8 +89,21 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
         return () -> context.unregisterReceiver(receiver);
     }
 
-    private void refresh(boolean scoEnded) {
+    boolean waitingForRoute() { return onReady != null; }
+
+    void resume(Runnable ready) {
         if (!observing) return;
+        // Another owner may have displaced a healthy Bluetooth route. Give it a
+        // fresh connection window before falling back to speaker or enabling audio.
+        if (legacy != null) legacy.resetAfterInterruption(manager.isBluetoothScoOn());
+        else communication.resetAfterInterruption();
+        if (onReady == null) onReady = ready;
+        refresh(false);
+    }
+
+    private void refresh(boolean scoEnded) {
+        // In particular, legacy speakerphone and SCO changes can affect a competing phone call.
+        if (!observing || !mayRoute.getAsBoolean()) return;
         AudioDeviceInfo[] outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
         long deadline = Build.VERSION.SDK_INT >= 31 ? refreshCommunicationRoute(outputs) : refreshLegacyRoute(outputs, scoEnded);
         main.removeCallbacks(verifyRoute);
@@ -140,7 +156,7 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
             } finally {
                 unregisterLinkObserver = null;
                 if (Build.VERSION.SDK_INT >= 31) communication.clear(manager::clearCommunicationDevice);
-                else legacy.close();
+                else legacy.close(mayRoute.getAsBoolean());
             }
         }
     }
@@ -160,10 +176,18 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
         private final Set<Integer> failedBluetooth = new HashSet<>();
         private int requestedDeviceId, watchedBluetoothId;
         private long bluetoothDeadline, localRouteDeadline;
+        private boolean resuming;
 
         CommunicationRoute(ToIntFunction<Device> id, ToIntFunction<Device> type) {
             this.id = id;
             this.type = type;
+        }
+
+        void resetAfterInterruption() {
+            resuming = true;
+            watchedBluetoothId = 0;
+            bluetoothDeadline = localRouteDeadline = 0;
+            failedBluetooth.clear();
         }
 
         long refresh(List<Device> available, List<Device> outputs, Device active, long now,
@@ -175,6 +199,10 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
 
             int activeId = active == null ? 0 : id.applyAsInt(active);
             int activeType = active == null ? AudioDeviceInfo.TYPE_UNKNOWN : type.applyAsInt(active);
+            if (resuming) {
+                resuming = false;
+                if (activeId != requestedDeviceId) clear(clearRequest);
+            }
             boolean activeBluetooth = bluetoothCommunicationDevice(activeType);
             boolean activeExternal = connected.contains(activeId) && (activeBluetooth || wiredHeadset(activeType));
             if (watchedBluetoothId != 0 && (!activeExternal || activeId != watchedBluetoothId)) {
@@ -268,6 +296,11 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
 
         boolean connectingSco() { return scoDeadline != 0; }
 
+        void resetAfterInterruption(boolean scoActive) {
+            if (!scoActive) releaseSco();
+            failedScoId = 0;
+        }
+
         long refresh(int scoId, boolean wiredOrHearingAid, boolean scoSupported, boolean scoActive, boolean scoEnded, long now) {
             if (failedScoId != scoId) failedScoId = 0;
             if (watchedScoId != 0 && watchedScoId != scoId) releaseSco();
@@ -312,10 +345,12 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
             scoDeadline = 0;
         }
 
-        @Override public void close() {
+        @Override public void close() { close(true); }
+
+        void close(boolean restoreSpeaker) {
             try { releaseSco(); }
             finally {
-                if (speakerphoneChanged) audio.setSpeakerphone(originalSpeakerphone);
+                if (restoreSpeaker && speakerphoneChanged) audio.setSpeakerphone(originalSpeakerphone);
                 speakerphoneChanged = false;
             }
         }

@@ -382,6 +382,20 @@ separately. Confirm the next queued reply survives both actions.
 
 ## Android voice interruption checks
 
+Try a notification, navigation prompt, alarm and incoming phone call during
+Realtime, spoken replies and recording. Check both Android 10–11 and Android
+12 or newer where available. The requesting app determines the type of loss.
+For ducking, check that replies get quieter and recording continues. For
+temporary loss, decline the call and check that the same Realtime call returns
+with the previous mute setting. Answer a call and verify silence in both
+directions and no speaker or Bluetooth route changes by Sedes, then check
+route recovery. Verify that a paused spoken reply resumes within ten seconds
+and stops after a longer interruption. Test Stop during the pause. Recording
+should continue unless Android silences the input or the route fails. Try
+Gboard voice typing and Assistant during capture. If Android silences Sedes
+after focus changes, verify that recording stops without a failure tone and
+the other app keeps focus.
+
 The speaker test in `NativeVoiceAudioTest` opens Android's communication
 route and records during silent PCM playback.
 `handsFreeKeepsTheSameRecorderAfterNaturalDrain` checks recorder identity and
@@ -418,7 +432,7 @@ on so you can review the destination and cancel before sending. Compare
    and an idle thread. Check an existing draft stays intact and two waiting
    replies resume in order. Repeat at the boundary between two replies.
 4. Turn monitoring off during playback, switch outputs, disconnect the
-   headset and interrupt audio focus. Check that the mic closes and that
+   headset and cause permanent audio focus loss. Check that the mic closes and that
    monitoring cannot resume from a stale playback callback.
    Repeat with the Bluetooth speaker. Check that losing the output during
    the handoff cancels it and that the phone does not silently use a

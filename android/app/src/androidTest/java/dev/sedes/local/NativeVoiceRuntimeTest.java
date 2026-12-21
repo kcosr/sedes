@@ -355,7 +355,7 @@ public class NativeVoiceRuntimeTest {
     }
 
     @Test public void voiceInterruptionDisarmAndLostRouteCannotOpenRecognition() throws Exception {
-        for (String action : new String[]{"disable", "lost", "focus", "disconnect", "stop"}) try (Fixture f = new Fixture(false, false)) {
+        for (String action : new String[]{"disable", "lost", "focus", "pause", "disconnect", "stop"}) try (Fixture f = new Fixture(false, false)) {
             InterruptMic mic = new InterruptMic();
             SpeechJob spoken = mic.start(f, false);
             NativeVoiceAudio audio = (NativeVoiceAudio)field(f.runtime, "audio");
@@ -364,6 +364,8 @@ public class NativeVoiceRuntimeTest {
                 case "lost": mic.lost = true; break;
                 case "focus": ((android.media.AudioManager.OnAudioFocusChangeListener)audio.focusForTest())
                     .onAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK); break;
+                case "pause": ((android.media.AudioManager.OnAudioFocusChangeListener)audio.focusForTest())
+                    .onAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT); break;
                 case "disconnect": f.onOwner(f.runtime::clientDisconnected); break;
                 case "stop": assertNull(f.command("stopPlayback", new JSONObject())); break;
             }
@@ -371,12 +373,12 @@ public class NativeVoiceRuntimeTest {
             f.runtime.interruptionConfirmed(spoken.id); f.flush();
             assertFalse(audio.armed(spoken.id));
             assertTrue(f.contexts.isEmpty()); assertTrue(f.speech.transcriptions.isEmpty()); assertTrue(f.inputs.isEmpty());
-            if (action.equals("focus")) {
+            if (action.equals("focus") || action.equals("pause")) {
                 ((android.media.AudioManager.OnAudioFocusChangeListener)audio.focusForTest())
                     .onAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN);
                 assertFalse(audio.armed(spoken.id));
             }
-            if (action.equals("disable") || action.equals("lost") || action.equals("focus"))
+            if (action.equals("disable") || action.equals("lost") || action.equals("focus") || action.equals("pause"))
                 assertEquals("speaking", f.runtime.snapshot().getString("phase"));
         }
     }
@@ -7129,6 +7131,8 @@ public class NativeVoiceRuntimeTest {
                 f.invoke("publish", new Class<?>[0]);
                 assertTrue(f.runtime.snapshot().getJSONObject("realtime").getBoolean("standby"));
                 // Feed the real owner-thread heartbeat handler with provider status changes.
+                NativeRealtimeMedia media = new NativeRealtimeMedia(f.context, 0, false, null);
+                set(call, "media", media);
                 long requestedAt = android.os.SystemClock.elapsedRealtime();
                 set(call, "leaseDeadline", requestedAt + 15000L);
                 Method heartbeat = NativeRealtimeVoice.class.getDeclaredMethod(
@@ -7136,8 +7140,10 @@ public class NativeVoiceRuntimeTest {
                 heartbeat.setAccessible(true);
                 for (boolean standby : new boolean[] { false, true }) {
                     long revision = f.runtime.snapshot().getLong("stateRevision");
+                    requestedAt++;
                     heartbeat.invoke(realtime, call, requestedAt, true, 200,
                         NativeVoiceJson.object("leaseMilliseconds", 15000, "standby", standby));
+                    assertEquals(requestedAt + 15000L, field(media, "leaseDeadline"));
                     // The mock supplies heartbeats itself.
                     f.owner.removeCallbacks((Runnable) field(call, "heartbeatTimer"));
                     JSONObject snapshot = f.runtime.snapshot();
@@ -7152,6 +7158,7 @@ public class NativeVoiceRuntimeTest {
                     assertTrue(state.getJSONObject("timing").getLong("standbyMilliseconds") >= 2000);
                     assertEquals(0, state.getJSONObject("timing").getLong("videoMilliseconds"));
                 }
+                set(call, "media", null);
                 // Simulate a minute in the background without waiting or generating a state change.
                 JSONObject published = f.runtime.snapshot();
                 JSONObject timing = published.getJSONObject("realtime").getJSONObject("timing");

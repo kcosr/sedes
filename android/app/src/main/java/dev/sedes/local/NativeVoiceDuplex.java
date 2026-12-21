@@ -219,10 +219,14 @@ final class NativeVoiceDuplex implements AutoCloseable {
             }
             if (!stopped) input.startRecording();
         }
-        boolean healthy() {
-            AudioDeviceInfo routed = singleRoute(input);
+        String failure() {
             AudioRecordingConfiguration config = input.getActiveRecordingConfiguration();
-            if (!split && !selected() || routed == null || config != null && config.isClientSilenced()) return false;
+            if (config != null && config.isClientSilenced()) return "microphone_silenced";
+            return healthyRoute() ? null : "microphone_device_unavailable";
+        }
+        private boolean healthyRoute() {
+            AudioDeviceInfo routed = singleRoute(input);
+            if (!split && !selected() || routed == null) return false;
             if (sourceId != -1) return routed.getId() == sourceId;
             if (split || sink.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                 if (routed.getType() != AudioDeviceInfo.TYPE_BUILTIN_MIC ||

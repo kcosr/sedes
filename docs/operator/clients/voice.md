@@ -65,6 +65,15 @@ the foreground voice service when the app moves to the background. Android
 prefers a wired, USB, or call-capable Bluetooth audio device and uses the
 loudspeaker when none can carry the call. It rechecks the route on device
 changes or Bluetooth link loss.
+
+When another app asks Android to lower the volume, the Realtime call stays
+connected and replies get quieter. The microphone stays live unless muted,
+so a loud prompt can reach the call. If the other app needs silence, Sedes
+temporarily mutes both the microphone and speaker. When audio focus returns,
+the call uses your current mute setting. Speech during that gap is not replayed.
+Video sharing and the inactivity timer continue. A permanent loss of audio
+focus ends the call.
+
 With **Headset controls** enabled, an Android headset-hook or Play/Pause press
 ends a connected Realtime call, including in standby.
 Android uses the **Recognition cues** and **Cue gain** settings at the start of
@@ -1226,10 +1235,16 @@ the text ready for another explicit Send instead of submitting automatically.
 
 Startup pre-roll warms the output only after audio has been idle. Voice holds
 audio focus across consecutive speech, cues, and recording, so other media
-resumes about 1.4 seconds after voice audio ends. Another app taking focus,
-including the keyboard's dictation microphone, quietly ends the current speech
-or ordinary recording without another listening attempt. An adopted recording
-with captured audio or text is retained as saved dictation. Text already recognized
+resumes about 1.4 seconds after voice audio ends. On Android, a brief interruption
+can lower the volume or pause a spoken reply for up to ten seconds. Recording
+continues through temporary focus changes while the microphone is available.
+Nearby sounds, including notifications, can enter the recording.
+
+Permanent focus loss stops the current speech or recording. If keyboard
+dictation or another app temporarily takes focus and Android silences the
+microphone, Sedes stops recording without playing a failure tone. An input
+route failure also stops recording. An adopted
+recording with captured audio or text is retained as saved dictation. Text already recognized
 still submits if only its success tone is interrupted. A Bluetooth
 headset microphone is used once Android connects its voice link; recording
 waits up to 5 seconds for that route and otherwise reports that the microphone
@@ -1267,7 +1282,7 @@ discards it and listens again without a failure or start tone. **Hands-free**
 does this after every blank result. Outside Hands-free, Android retries once
 for both manual recordings and automatic follow-ups.
 Speech during finalization and restart can be missed. Wait for **Listening**
-before speaking again. Stop, Off, a changed target, or loss of audio focus can
+before speaking again. Stop, Off, a changed target, or permanent loss of audio focus can
 prevent the retry. A no-speech timeout ends listening in either mode.
 Outside Hands-free, a second blank also ends listening. No blank input is sent.
 

@@ -5,6 +5,14 @@ This reference describes the Android service and shared voice contracts. The
 application session, with its own audio and speech transport and no durable
 recording recovery.
 
+Android Realtime calls retain the WebRTC peer, lease and user mute setting
+through transient audio focus changes. A duck request reduces the remote
+audio track to 35%. A transient loss immediately silences both directions,
+stops recording and playout on the media worker, defers route changes and
+skips local tones. When focus returns, the worker refreshes the route and
+applies the current mute setting. Video authorization and the server's
+inactivity policy remain independent. Permanent loss ends the call.
+
 The generation-fenced Realtime call snapshot includes provider standby.
 A connected call enters standby
 status on a provider pause event. A resume event or a nonempty input or output
@@ -443,8 +451,9 @@ and controls and are limited to 160 Unicode code points with an ellipsis.
 
 The announcement has its own request ID, shares the normal TTS transport and audio
 owner, and waits for physical audio drain. Its total synthesis/drain deadline is
-60 seconds. Failure, empty audio, Stop, Off, disconnect, provider changes, or audio
-focus loss end preparation without microphone capture. Dedicated headset Next
+60 seconds. Failure, empty audio, Stop, Off, disconnect, provider changes,
+permanent focus loss or a pause longer than ten seconds end preparation
+without microphone capture. Dedicated headset Next
 can cancel this phase, including a manual start. A Next captured during a manual
 announcement still cancels that same unsent interaction if delivered after the
 cue, recording preparation, or capture begins; a fresh key carrying a recording
@@ -951,9 +960,9 @@ skips its follow-up; Record starts an explicit reply to its thread regardless
 of Auto-listen. Playback Stop cancels the interaction, clears the queue, and
 releases the retained voice destination.
 Completing or skipping a replay never discards
-client turn actions, completes a notification ID, or signals reply drain. Like
-any playback, a speech configuration change or focus loss ends it, and an
-explicit Stop still clears pending agent client actions.
+client turn actions, completes a notification ID, or signals reply drain. A
+speech configuration change, permanent focus loss or a pause longer than ten
+seconds ends playback. An explicit Stop still clears pending agent client actions.
 
 An agent's `client.replay_turn` reaches native as a `replay_turn` client
 command, whose strict keys include `turnId` and `assistantResult`. The server
@@ -1083,9 +1092,9 @@ frames lower playback. Confirmation requires four more voiced frames in a
 320 ms window after allowing 100 ms for the gain change. An unconfirmed
 candidate restores playback. Each TTS request owns its own microphone history.
 A device change that breaks pairing retires monitoring. Communication
-playback switches back to media output. A duck request from another app disarms
-the monitor and lowers playback volume. A confirmed interruption instead
-follows the capture focus loss rules.
+playback switches back to media output. Duck requests and transient focus loss
+disarm the monitor during playback. Once reserved for recording, the microphone
+follows the capture focus rules.
 
 A confirmation reserves the existing AudioRecord before retiring the output
 generation. A bounded in-memory queue holds up to five seconds including
@@ -1205,7 +1214,7 @@ queued reply releases the monitor. Consecutive chunks and replies can reuse
 the communication route. If the local buffer expires, the speaker changes
 or the user disables interruptions before attachment, Sedes drops the buffer
 and continues ordinary capture after validation. Loss of microphone permission
-or audio focus stops the handoff.
+or permanent loss of audio focus stops the handoff.
 
 The device preference `waitForFirstUpdate` defaults to false. A recording can
 span other input on the same thread, so the client refreshes the input revision
@@ -1884,13 +1893,20 @@ transient focus. One focus entry is held across consecutive chunks, cues, and
 capture, and released 1.4 seconds after the last request ends unless another
 starts. Changing between playback and capture requests the new focus before
 abandoning the old entry. Callbacks from a replaced entry are ignored. A
-ducking loss lowers playback volume. Every capture focus loss, including ducking,
-interrupts microphone input; other playback focus loss ends playback. Adopted
+ducking loss lowers playback volume to 35%. A transient loss pauses the track
+for up to ten seconds. The next track on that focus entry also waits for gain.
+Drain and route-switch deadlines exclude paused time. If the pause expires,
+playback stops quietly as it does on permanent loss.
+
+Capture and reserved microphone handoffs continue through both transient events.
+If Android then silences that microphone, the runtime handles it as focus loss
+so a failure cue cannot take focus back from the competing app.
+Permanent focus loss interrupts playback and capture. Adopted
 recordings retain their accepted audio and results, with a best-effort failure
 cue only when it can play without reclaiming lost focus. Ordinary playback or
 never-adopted capture keeps its quiet external-stop behavior. Focus loss after
-graceful capture finish cannot discard recognition already draining. A loss
-during the focus hold prevents a silent retry. After release the recorder
+graceful capture finish cannot discard recognition already draining. Permanent
+loss during the focus hold prevents a silent retry. After release the recorder
 must request focus again. The active item retains its identity while automatic
 listening revalidates its target. A late validation response cannot restart
 interrupted capture.
@@ -1927,8 +1943,8 @@ fallback `playback_failed`. Capture failures report
 `microphone_device_unavailable`, `microphone_route_failed`,
 `microphone_silenced`, `microphone_format_unavailable`,
 `microphone_read_failed`, or the fallback `microphone_failed`. Failure to
-obtain focus (`audio_focus_unavailable`) remains an error; losing focus after
-acquiring it interrupts an adopted recording with recovery. Routing is monitored
+obtain focus (`audio_focus_unavailable`) remains an error. Permanent loss after
+acquisition interrupts an adopted recording with recovery. Routing is monitored
 on every supported API (29+): allow initial establishment, validate an explicitly
 selected input, then freeze the actual route and interrupt on loss/change.
 AudioRecordingCallback plus the initial active recording configuration

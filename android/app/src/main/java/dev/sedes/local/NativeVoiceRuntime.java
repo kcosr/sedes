@@ -4989,6 +4989,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             case "interruption_timeout": return "The spoken thread took too long to accept recording. Please repeat your reply.";
             case "microphone_device_unavailable": return "The selected microphone is unavailable. Choose another input in Voice settings.";
             case "microphone_route_failed": return "Android could not route recording to the selected microphone.";
+            case "microphone_silenced": return "Android silenced the microphone. Check microphone access or close other recording apps.";
             case "microphone_format_unavailable": return "The selected microphone could not record 24 kHz mono audio.";
             case "microphone_limit_reached": return "The recording reached its maximum length.";
             case "recognition_failed": return "Speech could not be recognized.";
