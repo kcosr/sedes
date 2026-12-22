@@ -29,7 +29,7 @@ User-facing changes are collected here before release. See the
   `claude_persistent_runtime@9` and Antigravity sidecars to
   `antigravity_account_usage@2`. See
   [agent-managed configuration](docs/operator/configuration.md#agent-managed-configuration).
-  ([#152](https://github.com/kcosr/sedes/pull/152), [#216](https://github.com/kcosr/sedes/pull/216))
+  ([#152](https://github.com/kcosr/sedes/pull/152), [#216](https://github.com/kcosr/sedes/pull/216), [#262](https://github.com/kcosr/sedes/pull/262))
 
 - Execution Settings uses client protocol **179** and runtime wire **18**.
   Upgrade clients, the server, sidecar and bundled workers together. On a current host, adding a supported
@@ -149,6 +149,7 @@ User-facing changes are collected here before release. See the
   Claude and Antigravity allowances and reset times. Agents can refresh stale
   readings across authorized backends without opening conversations. See
   [account quota tools](docs/user/tool-policies.md#read-account-quota).
+  ([#262](https://github.com/kcosr/sedes/pull/262))
 
 - Android **Voice diagnostics** now shows headset taps received by Sedes,
   how Sedes handled them, and audio routing, focus and voice interruption
