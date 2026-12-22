@@ -1,5 +1,6 @@
 import type { BackendAccountUsage } from "../../../shared/protocol/account-usage.js";
-import type { BackendAccountUsageSource } from "../backend-account-usage.js";
+import { withAbort } from "../../runtime/with-abort.js";
+import { AccountUsageRefresh, type BackendAccountUsageSource } from "../backend-account-usage.js";
 import {
   defineCodexAppServerMethod,
   type OfficialCodexClientRequestResult,
@@ -19,16 +20,23 @@ const rateLimitsRead = defineCodexAppServerMethod({
 export class CodexAccountUsageSource implements BackendAccountUsageSource {
   readonly supported = true;
   readonly #listeners = new Set<() => void>();
-  readonly #controller = new AbortController();
+  readonly #lifetime = new AbortController();
+  readonly #measurements = new AccountUsageRefresh(signal => this.#read(AbortSignal.any([signal, this.#lifetime.signal])));
   #snapshot: BackendAccountUsage | null = null;
   #unsubscribeLifecycle: (() => void) | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
-  #reading = false;
-  #closed = false;
 
   constructor(readonly client: CodexSharedClientFacade) {}
 
   snapshot(): BackendAccountUsage | null { return this.#snapshot; }
+
+  quotaSnapshot(): BackendAccountUsage | null { return this.#snapshot; }
+
+  modelKeys(_model: string | undefined): undefined { return undefined; }
+
+  async refresh(signal: AbortSignal): Promise<BackendAccountUsage | null> {
+    return this.#lifetime.signal.aborted ? null : this.#measurements.refresh(signal);
+  }
 
   subscribe(listener: () => void): () => void {
     this.#listeners.add(listener);
@@ -36,21 +44,21 @@ export class CodexAccountUsageSource implements BackendAccountUsageSource {
   }
 
   start(): void {
-    if (this.#closed || this.#unsubscribeLifecycle) return;
+    if (this.#lifetime.signal.aborted || this.#unsubscribeLifecycle) return;
     this.#unsubscribeLifecycle = this.client.subscribeLifecycle(({ state }) => {
       // A remote start returns before attachment. Begin once it is usable;
       // subsequent wakes/reconnections must not trigger additional reads.
-      if (this.#closed || this.#timer || (state !== "ready" && state !== "idle")) return;
-      this.#timer = setInterval(() => { void this.#refresh(); }, POLL_INTERVAL_MS);
+      if (this.#lifetime.signal.aborted || this.#timer || (state !== "ready" && state !== "idle")) return;
+      this.#timer = setInterval(() => { this.#measurements.poll(); }, POLL_INTERVAL_MS);
       this.#timer.unref();
-      void this.#refresh();
+      this.#measurements.poll();
     });
   }
 
   close(): void {
-    if (this.#closed) return;
-    this.#closed = true;
-    this.#controller.abort();
+    if (this.#lifetime.signal.aborted) return;
+    this.#lifetime.abort();
+    this.#measurements.close();
     clearInterval(this.#timer);
     this.#timer = undefined;
     this.#unsubscribeLifecycle?.();
@@ -58,27 +66,33 @@ export class CodexAccountUsageSource implements BackendAccountUsageSource {
     this.#publish(null);
   }
 
-  async #refresh(): Promise<void> {
-    if (this.#closed || this.#reading) return;
-    this.#reading = true;
+  async #read(signal: AbortSignal): Promise<BackendAccountUsage | null> {
     let snapshot: BackendAccountUsage | null = null;
     try {
+      // A remote module can be admitted before its first connection completes.
+      // Join one normal startup/reconnect attempt without advancing its retry clock.
+      const { state } = this.client.lifecycleSnapshot();
+      if (state === "starting" || state === "reconciling") {
+        const pending = this.client.pendingInitialization?.({ includeScheduledReconnect: true });
+        if (pending) await withAbort(pending, signal);
+        signal.throwIfAborted();
+      }
       // The shared facade already takes a short residency lease: a parked
       // runtime wakes for this single read and can park again afterward.
       const result = await this.client.request(rateLimitsRead, {}, {
         timeoutMilliseconds: REQUEST_TIMEOUT_MS,
-        signal: this.#controller.signal,
+        signal,
       });
       snapshot = normalizeAccountUsage(result, Date.now());
     } catch {
       // Unsupported auth, unavailable runtimes, and failed reads all hide the
       // indicator. Keep the fixed schedule so a later login can recover.
-    } finally {
-      this.#reading = false;
     }
     // Stop may finish while the provider's response is in flight. This source
     // belongs to one module lifetime and cannot be restarted after close.
-    if (!this.#closed) this.#publish(snapshot);
+    if (signal.aborted) return null;
+    this.#publish(snapshot);
+    return snapshot;
   }
 
   #publish(snapshot: BackendAccountUsage | null): void {

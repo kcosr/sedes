@@ -678,10 +678,14 @@ Sedes uses the native `account/rateLimits/read` RPC, independently of Provider
 Pulse and experimental recorded usage. One in-memory cache serves every thread
 and client using that backend. It refreshes when the backend first becomes ready
 and every 30 seconds afterward, even with no connected clients. Opening a
-thread or quota details does not fetch again. Changes to the active account in
-the running Codex backend appear on the next successful read; the timestamp
-identifies the last observation. Codex caches managed credentials, so an external
-auth-file change can require a Codex reload or restart before the RPC observes it.
+thread or quota details does not fetch again. An agent granted **Quota** can
+use `sedes_quota_get` to request a new observation between scheduled polls,
+even without an attached Codex thread. Concurrent checks share one request.
+The tool reports an opaque account fingerprint when Codex supplies an
+account ID. Changes to the active login in the running Codex backend appear
+on the next successful read. The timestamp identifies the last observation.
+Codex caches managed credentials, so an external auth-file change can
+require a Codex reload or restart before the RPC observes it.
 
 The timer runs while the backend is enabled. A parked backend can briefly wake
 for the read, then park again; external UDS/TCP connections reconnect without
@@ -694,7 +698,7 @@ existing safety check can require a fresh impact preview and confirmation.
 
 Failed, unsupported, or empty readings hide the line. It also disappears after
 ten minutes without a fresh reading or when a returned reset time passes, until
-the next successful scheduled read. Sedes never assumes a reset has restored
+the next successful read. Sedes never assumes a reset has restored
 quota. Rebuild remote execution sidecars with this version to enable quota reads;
 older sidecars reject the unrecognized method and the indicator stays hidden.
 

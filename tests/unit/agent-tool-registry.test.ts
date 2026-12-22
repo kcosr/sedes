@@ -149,6 +149,7 @@ describe("AgentToolRegistry", () => {
       "pages",
       "images",
       "automations",
+      "quota",
       "research",
       "execution",
     ]);
@@ -165,7 +166,7 @@ describe("AgentToolRegistry", () => {
         ({ id, schemaVersion }) => `${id}@${schemaVersion}`,
       ),
     );
-    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(99);
+    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(100);
   });
 
   it("assembles the complete production catalog only with every domain adapter", () => {
@@ -187,6 +188,7 @@ describe("AgentToolRegistry", () => {
       pages: {} as PageAgentToolService,
       images: {} as ImageShowAgentToolService,
       turnSummaries: { publish: vi.fn() },
+      quota: { execute: vi.fn() },
       executionConfiguration: {} as ExecutionConfigurationTools,
       executionRuntime: {} as RuntimeAgentToolService,
       policyManagement: {} as PolicyManagementAgentToolService,
@@ -257,13 +259,14 @@ describe("AgentToolRegistry", () => {
       pages: {} as PageAgentToolService,
       images: {} as ImageShowAgentToolService,
       turnSummaries: { publish: vi.fn() },
+      quota: { execute: vi.fn() },
       executionConfiguration: {} as ExecutionConfigurationTools,
       executionRuntime: {} as RuntimeAgentToolService,
       policyManagement: {} as PolicyManagementAgentToolService,
     });
     const summaries = canonical.catalogSummaries("cli", "thread_agent");
 
-    expect(summaries).toHaveLength(99);
+    expect(summaries).toHaveLength(100);
     expect(
       Buffer.byteLength(JSON.stringify({ tools: summaries }), "utf8"),
     ).toBeLessThanOrEqual(AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES);
@@ -362,6 +365,7 @@ describe("AgentToolRegistry", () => {
       pages: {} as PageAgentToolService,
       images: {} as ImageShowAgentToolService,
       turnSummaries: { publish: vi.fn() },
+      quota: { execute: vi.fn() },
       executionConfiguration: {} as ExecutionConfigurationTools,
       executionRuntime: {} as RuntimeAgentToolService,
       policyManagement: {} as PolicyManagementAgentToolService,
@@ -475,6 +479,7 @@ describe("AgentToolRegistry", () => {
       pages: {} as PageAgentToolService,
       images: {} as ImageShowAgentToolService,
       turnSummaries: { publish: vi.fn() },
+      quota: { execute: vi.fn() },
       executionConfiguration: {} as ExecutionConfigurationTools,
       executionRuntime: {} as RuntimeAgentToolService,
       policyManagement: {} as PolicyManagementAgentToolService,

@@ -243,7 +243,131 @@ describe("Claude persistent runtime through framed replacement carriers", () => 
     await carrier.close();
   });
 
-  it("reads quota only for an attached conversation and never reconnects for telemetry", async () => {
+  it("uses a scoped temporary lease for explicit quota without attaching a conversation", async () => {
+    const f = await fixture();
+    const { lease } = await f.attach();
+    const client = f.client();
+    const report = {
+      observationId: randomUUID(), verifiedSessions: [],
+      usage: { capturedAt: 123, accountId: null, plan: "Max", includedUsageAllowed: null,
+        windows: [{ scope: { kind: "account" as const }, remainingPercent: 47, durationMinutes: 10_080, resetsAt: null }] },
+    };
+    f.runtime.readAccountUsage.mockResolvedValue({ ...report, verifiedSessions: [{ sessionId: randomUUID(), startupProbeUuid: randomUUID() }] });
+    const signal = new AbortController().signal;
+    const refresh = () => client.readAccountUsage(signal, undefined, { onDemand: true });
+    await expect(refresh()).resolves.toEqual(report);
+    expect(f.runtime.readAccountUsage).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), undefined, {
+      onDemand: true, assertAdmission: expect.any(Function),
+    });
+    expect(lease.release).toHaveBeenCalledOnce();
+    expect(client.current()).toBeUndefined();
+    expect(f.sessions).toHaveLength(0);
+    expect(await client.readAccountUsage(signal)).toBeNull();
+
+    const policy = f.services.executionPolicy(lease.controllerEpoch);
+    installFixturePolicy(f.services, lease.controllerEpoch, serviceConfiguration, {
+      ...policy, backends: policy.backends.map(backend => ({ ...backend, generation: backend.generation + 1 })),
+    });
+    await expect(refresh()).rejects.toThrow("backend_policy_denied");
+    expect(f.runtime.readAccountUsage).toHaveBeenCalledOnce();
+    expect(lease.release).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["service", "runtime", "missing"] as const)("refuses to replace a retained Claude owner for quota (%s)", async mismatch => {
+    const f = await fixture();
+    const { lease } = await f.attach();
+    const client = f.client();
+    const retained = await client.attachment();
+    const lookup = vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "lookup");
+    const ensure = vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "ensure");
+    const execute = vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "execute");
+    if (mismatch === "service") {
+      vi.mocked(f.sidecarRuntime.acquire).mockResolvedValueOnce({ ...lease, serviceIncarnation: randomUUID() });
+    } else lookup.mockResolvedValueOnce(mismatch === "runtime" ? randomUUID() : undefined);
+    const refresh = () => client.readAccountUsage(new AbortController().signal, undefined, { onDemand: true });
+    await expect(refresh()).resolves.toBeNull();
+    if (mismatch === "service") expect(lookup).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(lease.release).toHaveBeenCalledOnce();
+    expect(client.current()).toBe(retained);
+    // The original owner can still serve a subsequent check without a new launch.
+    await refresh();
+    expect(f.runtime.readAccountUsage).toHaveBeenCalledOnce();
+    expect(ensure).not.toHaveBeenCalled();
+    expect(lease.release).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["lookup", "ensure", "execute"] as const)("drains a cancelled quota %s under its lease without interrupting other sessions", async stage => {
+    const f = await fixture();
+    const { lease } = await f.attach();
+    const session = f.client().createSession(sessionOptions(randomUUID()));
+    await session.start();
+    const client = f.client();
+    const controller = new AbortController();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const lookup = vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "lookup");
+    const ensure = vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "ensure");
+    const execute = vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "execute");
+    if (stage === "lookup") lookup.mockImplementationOnce(async () => { await gate; return undefined; });
+    else if (stage === "ensure") {
+      lookup.mockResolvedValueOnce(undefined);
+      ensure.mockImplementationOnce(async () => { await gate; return randomUUID(); });
+    } else f.runtime.readAccountUsage.mockImplementationOnce(async () => { await gate; return null; });
+    const read = client.readAccountUsage(controller.signal, undefined, { onDemand: true });
+    try {
+      const inFlight = { lookup, ensure, execute: f.runtime.readAccountUsage };
+      await vi.waitFor(() => expect(inFlight[stage]).toHaveBeenCalledOnce());
+      expect(lookup).toHaveBeenCalledWith(expect.anything(), lease.controllerEpoch, { deadlineMilliseconds: 10_000 });
+      if (stage === "ensure") expect(ensure).toHaveBeenCalledWith(expect.anything(), 10_000);
+      if (stage === "execute") expect(execute).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "account_usage" }), { deadlineMilliseconds: 10_000 },
+      );
+      controller.abort(new Error("cancelled"));
+      await expect(read).rejects.toThrow("cancelled");
+      expect(lease.release).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await client.close();
+    }
+    expect(lease.release).toHaveBeenCalledOnce();
+    if (stage === "lookup") expect(ensure).not.toHaveBeenCalled();
+    if (stage !== "execute") expect(f.runtime.readAccountUsage).not.toHaveBeenCalled();
+    lease.channel.assertReady();
+    expect(f.sessions[0]!.closed).toBe(false);
+    await session.close();
+  });
+
+  it("refuses a quota wake before acquiring a carrier if the backend has been disabled", async () => {
+    const f = await fixture({ readLaunchConfiguration: () => undefined });
+    const client = f.client();
+    await expect(client.readAccountUsage(new AbortController().signal, undefined, { onDemand: true })).rejects.toThrow("backend_policy_denied");
+    expect(f.sidecarRuntime.acquire).not.toHaveBeenCalled();
+    expect(f.runtime.readAccountUsage).not.toHaveBeenCalled();
+  });
+
+  it("drops an explicit reading if the configured launch changes while probing", async () => {
+    const f = await fixture();
+    const { lease } = await f.attach();
+    const client = f.client();
+    const policy = f.services.executionPolicy(lease.controllerEpoch);
+    f.runtime.readAccountUsage.mockImplementationOnce(async () => {
+      installFixturePolicy(f.services, lease.controllerEpoch, serviceConfiguration, {
+        ...policy, backends: policy.backends.map(backend => ({ ...backend,
+          launchDigest: runtimeLaunchDigest.claude_agent_sdk({ ...configuration, executablePath: "/new/claude" }, {}),
+        })),
+      });
+      return { observationId: randomUUID(), verifiedSessions: [],
+        usage: { capturedAt: 123, accountId: null, plan: "Max", includedUsageAllowed: null,
+          windows: [{ scope: { kind: "account" }, remainingPercent: 47, durationMinutes: 10_080, resetsAt: null }] } };
+    });
+    await expect(client.readAccountUsage(new AbortController().signal, undefined, { onDemand: true }))
+      .rejects.toThrow("claude_persistent_launch_configuration_expired");
+    expect(lease.release).toHaveBeenCalledOnce();
+    expect(f.runtime.readAccountUsage).toHaveBeenCalledOnce();
+  });
+
+  it("reads passive quota only for an attached conversation and never reconnects for telemetry", async () => {
     const f = await fixture();
     const client = f.client();
     const signal = new AbortController().signal;

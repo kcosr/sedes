@@ -89,6 +89,24 @@ before new flagged work. A retained session can still expose output and allow
 Stop. The browser displays the saved launch choice. Provider permission
 decisions can still depend on native policy.
 
+## Profile quota
+
+The private `antigravity_account_usage@2` capability accepts two scopes.
+An attached read requires at least one eligible handle and generation, and can
+use an observation ID to check membership without fetching another sample.
+Only an explicit profile probe can launch the isolated `/usage` command with
+no attached session. It reads the configured host profile, never a thread's
+environment overrides. Its result lists only matching handles, possibly none.
+A profile-only sample stays out of the application snapshot until the host
+verifies an attachment. Profile evidence is private and cannot identify a
+signed-in account.
+
+A temporary remote probe borrows a normal runtime lease, validates the
+configured host and current grant, and releases the lease after the bounded
+exchange. It neither starts ACP nor replaces an existing recovery attachment.
+Controller detach and host shutdown cancel the probe. See
+[account quota](../../operator/backends/antigravity.md#account-quota).
+
 ## Transport and recovery
 
 The reviewed shared ACP v1 binding owns framing, SDK validation and request

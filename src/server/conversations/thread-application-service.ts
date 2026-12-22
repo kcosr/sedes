@@ -205,6 +205,8 @@ export interface ThreadApplicationQueueReader {
 }
 
 export interface ThreadApplicationPresentation {
+  /** Optional next-turn model for backend-owned agent quota matching. Server only. */
+  readonly quotaModelId?: string;
   readonly revision: string;
   readonly backend: BackendPresentation;
   readonly interactionMode: "interactive" | "read_only";

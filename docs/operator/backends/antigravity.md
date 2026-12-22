@@ -237,11 +237,17 @@ The CLI reports profile quota without an account ID or plan. Stop and relaunch
 the backend after changing the CLI login. Thread tool settings such as
 `TMPDIR` and `TZ` can differ while sharing the same CLI profile. A thread
 using a different profile or alternative credentials cannot use this reading.
-For SSH, update both the Sedes server and the remote sidecar to get quota on
-threads with tool overrides. Remote reads require an attached sidecar with
-`antigravity_account_usage@1`. Detached history and offline runtimes do not
-trigger reads. The feature works independently of usage recording and Provider
-Pulse. A failed quota read leaves the conversation available.
+
+With the Quota tool enabled, an agent can also request a check of the
+backend profile without opening a conversation. Only a matching attached
+thread can show that reading in its composer. A profile match cannot prove the
+same account is still signed in after a login change.
+
+For SSH and outbound hosts, update the server and sidecar together. Remote
+quota requires `antigravity_account_usage@2`. An explicit refresh can borrow a
+temporary connection. Browsing detached history never starts a check.
+Quota works independently of usage recording and Provider Pulse. A failed
+quota read leaves the conversation available.
 
 ## Capability boundaries
 

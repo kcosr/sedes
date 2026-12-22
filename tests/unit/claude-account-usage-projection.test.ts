@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { backendAccountUsageSchema } from "../../src/shared/protocol/account-usage.js";
 import {
   claudeAccountUsageModelKeys,
+  claudeAgentQuotaModelKeys,
   projectClaudeAccountUsage,
 } from "../../src/server/backends/claude/claude-account-usage-projection.js";
 
@@ -62,8 +63,8 @@ describe("Claude subscription quota projection", () => {
     const windows = projectClaudeAccountUsage(response(limits), 1_000)?.windows ?? [];
     expect(windows.map(row => row.remainingPercent)).toEqual([100, 0, 35, 47]);
     expect(windows.slice(2).map(row => row.scope)).toEqual([
-      { kind: "model", key: null, label: "Opus" },
-      { kind: "model", key: null, label: "Sonnet" },
+      { kind: "model", key: "claude:opus", label: "Opus" },
+      { kind: "model", key: "claude:sonnet", label: "Sonnet" },
     ]);
   });
 
@@ -77,6 +78,43 @@ describe("Claude subscription quota projection", () => {
 });
 
 describe("Claude model quota keys", () => {
+  it("matches optional Opus and Sonnet limits even with many unrelated model rows", () => {
+    const windows = projectClaudeAccountUsage(response({
+      seven_day: { ...weekly, utilization: 30 },
+      seven_day_opus: { ...weekly, utilization: 100 },
+      seven_day_sonnet: weekly,
+      model_scoped: [
+        ...Array.from({ length: 12 }, (_, i) => ({ ...fable, display_name: `Other ${i}` })),
+        { ...fable, display_name: "Opus" },
+      ],
+    }), 1_000)!.windows;
+    expect(windows[1]).toMatchObject({ scope: { key: "claude:opus" }, remainingPercent: 0 });
+    expect(claudeAgentQuotaModelKeys("claude-opus-5-6[1m]", windows)).toEqual(["claude:opus"]);
+    expect(claudeAgentQuotaModelKeys("claude-sonnet-4-5-20250929", windows)).toEqual(["claude:sonnet"]);
+    expect(claudeAgentQuotaModelKeys("claude-haiku-4-5", windows)).toBeUndefined();
+    expect(claudeAgentQuotaModelKeys("claude-fable-5-2", windows)).toEqual(["claude:fable-5-2", "claude:fable"]);
+    expect(claudeAgentQuotaModelKeys("default", windows)).toEqual([]);
+  });
+
+  it("selects the tighter applicable family or version and never borrows another model's allowance", () => {
+    const windows = projectClaudeAccountUsage(response({
+      seven_day_opus: weekly,
+      model_scoped: [
+        { ...fable, display_name: "Fable", utilization: 100 },
+        { ...fable, display_name: "Fable 5.2", utilization: 10 },
+        { ...fable, display_name: "Claude Opus 5.6" },
+        { ...fable, display_name: "Opus 5.5", utilization: 10 },
+      ],
+    }), 1_000)!.windows;
+    expect(claudeAgentQuotaModelKeys("claude-fable-5-2", windows)).toEqual(["claude:fable", "claude:fable-5-2"]);
+    expect(claudeAgentQuotaModelKeys("claude-opus-5-6", windows)).toEqual(["claude:opus-5-6", "claude:opus"]);
+    expect(claudeAgentQuotaModelKeys("claude-opus-5-5", windows)).toEqual(["claude:opus", "claude:opus-5-5"]);
+    expect(claudeAgentQuotaModelKeys("claude-sonnet-5-6", windows)).toEqual([]);
+    const account = projectClaudeAccountUsage(response({ seven_day: weekly }), 1_000)!.windows;
+    expect(claudeAgentQuotaModelKeys("claude-opus-5-6", account)).toBeUndefined();
+    expect(claudeAgentQuotaModelKeys("claude-sonnet-5-6", account)).toBeUndefined();
+  });
+
   it.each(["claude-fable-5-2", "claude-fable-5-2[1m]"])("matches %s to its version then its family", model => {
     expect(claudeAccountUsageModelKeys(model)).toEqual(["claude:fable-5-2", "claude:fable"]);
   });

@@ -116,10 +116,15 @@ export interface AntigravityInspection {
   readonly blockers: readonly ("active_work" | "pending_interaction" | "unsettled_outcome" | "cleanup_unproven" | "unknown_state")[];
   readonly retainedSessions: readonly (AntigravityIdentity & { readonly handleId: string; readonly generation: string; readonly closed: boolean })[];
 }
-/** Closing a remote proxy releases its attachment, never its persistent host. */
 export interface AntigravityQuotaHandle {
   readonly handleId: string;
   readonly generation: string;
+}
+/** A profile probe can run independently. An attached read always requires matching sessions. */
+export interface AntigravityQuotaRequest {
+  readonly scope: "attached" | "profile";
+  readonly handles: readonly AntigravityQuotaHandle[];
+  readonly observationId?: string;
 }
 export interface AntigravityQuotaObservation {
   readonly ageMs: number;
@@ -127,8 +132,9 @@ export interface AntigravityQuotaObservation {
   readonly usage: BackendAccountUsageReport;
   readonly handles: readonly AntigravityQuotaHandle[];
 }
+/** Closing a remote proxy releases its attachment, never its persistent host. */
 export interface AntigravityPort {
-  readAccountUsage(input: { handles: readonly AntigravityQuotaHandle[]; observationId?: string }, signal: AbortSignal): Promise<AntigravityQuotaObservation | null>;
+  readAccountUsage(input: AntigravityQuotaRequest, signal: AbortSignal): Promise<AntigravityQuotaObservation | null>;
   /** A successor execution-host service proves the bound runtime retired with its predecessor. */
   readonly serviceReplaced?: boolean;
   connect(signal?: AbortSignal): Promise<{ readonly runtimeId: string; readonly version: string }>;

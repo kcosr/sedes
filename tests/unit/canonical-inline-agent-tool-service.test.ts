@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { agentToolCliResultSchema } from "../../src/internal/agent-tool-cli-protocol/index.js";
+import { projectSedesMcpTool, sedesMcpGatewayTools } from "../../src/internal/agent-tool-mcp/mcp-tool-projection.js";
+import { OPENCODE_MCP_PROTOCOL_VERSION, opencodeMcpHello } from "../../src/internal/opencode-mcp/contracts.js";
+import type { QuotaResult, QuotaService } from "../../src/server/agent-tools/tools/quota-get-tool.js";
 import { BackendError } from "../../src/server/backends/contracts.js";
 import { DomainError } from "../../src/server/domain/errors.js";
 import { AgentToolOutput } from "../../src/server/agent-tools/contracts/agent-tool-contracts.js";
@@ -97,6 +101,65 @@ function writeDefinition(input: {
 }
 
 describe("CanonicalInlineAgentToolService", () => {
+  it("exposes quota reads independently to authorized thread agents on every adapter", async () => {
+    const execute = vi.fn<QuotaService["execute"]>().mockResolvedValue({ items: [] });
+    const service = new CanonicalInlineAgentToolService({
+      application: { readThreadStatus: async () => undefined }, quota: { execute },
+    });
+    const request = { toolId: "quota.get", schemaVersion: 1, requestId: "read-quota",
+      input: { all: true, refresh: "if_stale", maxAgeSeconds: 300 } };
+    for (const adapter of ["pi_sdk", "pi_rpc", "mcp", "http", "cli"] as const) {
+      const summaries = service.catalogSummaries(adapter, "thread_agent", new Set(["quota.get"]));
+      expect(summaries).toMatchObject([{ id: "quota.get", group: { id: "quota" } }]);
+      expect(service.catalogSummaries(adapter, "thread_agent", new Set())).toEqual([]);
+      expect(() => service.prepareInlineInvocation(adapter, "principal_client", request))
+        .toThrowError(expect.objectContaining({ code: "permission_denied" }));
+      await expect(service.invoke(request, { ...source, adapter })).resolves.toMatchObject({
+        state: "completed", output: { items: [] },
+      });
+      expect(execute).toHaveBeenLastCalledWith(expect.objectContaining({
+        adapter, tenantId: "tenant-1", principalId: "principal-1", abortSignal: expect.any(AbortSignal),
+      }), request.input);
+    }
+    const tools = service.catalogSummaries("mcp", "thread_agent", new Set(["quota.get"]));
+    expect(opencodeMcpHello.safeParse({
+      protocolVersion: OPENCODE_MCP_PROTOCOL_VERSION, streamID: "10000000-0000-4000-8000-000000000001", catalog: tools,
+    }).success).toBe(true);
+    expect(sedesMcpGatewayTools(tools, "2025-11-25").map(tool => tool.name)).toEqual(["sedes_catalog", "sedes_read"]);
+    const [description] = service.describeMany("mcp", "thread_agent", ["quota.get"]);
+    expect(projectSedesMcpTool(description!, "2025-11-25")).toMatchObject({
+      name: "sedes_quota_get", annotations: { readOnlyHint: true },
+    });
+  });
+
+  it("bounds the largest quota report and rejects provider identity fields at the tool boundary", async () => {
+    const reading: QuotaResult["items"][number] = {
+      backendId: "backend", environmentId: "environment", label: "Antigravity", kind: "antigravity",
+      status: "available", context: "backend", source: "probe", observedAt: "2026-12-21T16:00:00.000Z",
+      ageSeconds: 0, providerMayCache: true, accountFingerprint: null, plan: null,
+      includedUsageAllowed: null, effectiveRemainingPercent: null,
+      windows: Array.from({ length: 8 }, () => ({
+        scope: "model", modelLabel: "Gemini", selected: false, durationMinutes: 300,
+        remainingPercent: 33.5, resetsAt: "2026-12-21T16:45:00.000Z", resetsInSeconds: 2700,
+      })),
+    };
+    const output = { items: Array.from({ length: 64 }, (_, index) => ({ ...reading, backendId: String(index) })) };
+    const execute = vi.fn<QuotaService["execute"]>().mockResolvedValue(output);
+    const service = new CanonicalInlineAgentToolService({
+      application: { readThreadStatus: async () => undefined }, quota: { execute },
+    });
+    const request = { toolId: "quota.get", schemaVersion: 1, requestId: "batch", input: { all: true } };
+    for (const input of [{ maxAgeSeconds: 0 }, { maxAgeSeconds: 601 }, { refresh: "sometimes" }, { tenantId: "other" }]) {
+      await expect(service.invoke({ ...request, input }, source)).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    expect(execute).not.toHaveBeenCalled();
+    const value = await service.invoke(request, source);
+    expect(agentToolCliResultSchema.safeParse({ type: "invoke", value }).success).toBe(true);
+    const leaked = { ...reading, accountId: "private" };
+    execute.mockResolvedValueOnce({ items: [leaked] });
+    await expect(service.invoke(request, source)).rejects.toMatchObject({ code: "internal_error" });
+  });
+
   const media = { type: "image" as const, mimeType: "image/png" as const,
     data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3x8AAAAASUVORK5CYII=" };
   const mediaOutput = { threadId: "source-thread", workspaceId: "workspace-1", projectId: "project-1", backend: "pi" };

@@ -115,6 +115,12 @@ export const CANONICAL_AGENT_TOOL_GROUPS = Object.freeze([
     order: 60,
   }),
   Object.freeze({
+    id: "quota" as const,
+    label: "Quota",
+    description: "Inspect included account quota and reset times. Refreshing may temporarily connect authorized backends.",
+    order: 65,
+  }),
+  Object.freeze({
     id: "research" as const,
     label: "Research",
     description: "Research current public information with external models.",
@@ -1001,6 +1007,15 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
       modelUsage: "none",
       external: "none",
     },
+  }),
+  "quota.get": threadOnlyManifestEntry({
+    id: "quota.get",
+    schemaVersion: 1,
+    environmentAuthority: { kind: "scoped_query", resource: "quota" },
+    description:
+      "Reads included quota windows and reset times for this thread, a selected backend or thread, or authorized backends in bulk. Single reads refresh stale observations by default. Bulk reads default to cached. Refreshing may temporarily connect backends without sending a prompt.",
+    catalog: { groupId: "quota", label: "Read account quota", order: 10 },
+    effects: { application: "read", modelUsage: "none", external: "none" },
   }),
   "research.web_search": manifestEntry({
     environmentAuthority: { kind: "public_information" },

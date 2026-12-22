@@ -36,19 +36,19 @@ describe("agent-tool model content", () => {
     expect(agentToolInvocationResultSchema.safeParse({ invocationId: "cancelled", state: "cancelled", error: { code: "cancelled", message: "Stopped", retryable: false }, modelContent: [image] }).success).toBe(false);
   });
 
-  it("requires v8 local transport and rejects v7 requests and replies", () => {
-    const request = { protocolVersion: 8, requestId: "10000000-0000-4000-8000-000000000001", sourceCapability: "a".repeat(48), operation: { type: "list" } };
-    const response = { protocolVersion: 8, requestId: request.requestId, result: { type: "list", value: { tools: [] } } };
+  it("requires v9 local transport and rejects v8 requests and replies", () => {
+    const request = { protocolVersion: 9, requestId: "10000000-0000-4000-8000-000000000001", sourceCapability: "a".repeat(48), operation: { type: "list" } };
+    const response = { protocolVersion: 9, requestId: request.requestId, result: { type: "list", value: { tools: [] } } };
     expect(agentToolCliRequestSchema.safeParse(request).success).toBe(true);
-    expect(agentToolCliRequestSchema.safeParse({ ...request, protocolVersion: 7 }).success).toBe(false);
+    expect(agentToolCliRequestSchema.safeParse({ ...request, protocolVersion: 8 }).success).toBe(false);
     expect(agentToolCliResponseSchema.safeParse(response).success).toBe(true);
-    expect(agentToolCliResponseSchema.safeParse({ ...response, protocolVersion: 7 }).success).toBe(false);
+    expect(agentToolCliResponseSchema.safeParse({ ...response, protocolVersion: 8 }).success).toBe(false);
   });
 
-  it("requires the OpenCode bridge v5 handshake", () => {
-    const hello = { protocolVersion: 5, streamID: "10000000-0000-4000-8000-000000000001", catalog: [] };
+  it("requires the OpenCode bridge v6 handshake", () => {
+    const hello = { protocolVersion: 6, streamID: "10000000-0000-4000-8000-000000000001", catalog: [] };
     expect(opencodeMcpHello.safeParse(hello).success).toBe(true);
-    expect(opencodeMcpHello.safeParse({ ...hello, protocolVersion: 4 }).success).toBe(false);
+    expect(opencodeMcpHello.safeParse({ ...hello, protocolVersion: 5 }).success).toBe(false);
     expect(opencodeMcpHello.safeParse({ streamID: hello.streamID, catalog: [] }).success).toBe(false);
   });
 
@@ -56,7 +56,7 @@ describe("agent-tool model content", () => {
     const tool = { id: "image.show", schemaVersion: 1, label: "Show image", description: "Show a retained image in chat.",
       group: { id: "images", order: 10 }, effects: { application: "write", modelUsage: "none", external: "none" } };
     expect(agentToolCatalogResponseSchema.safeParse({ tools: [tool] }).success).toBe(true);
-    expect(opencodeMcpHello.safeParse({ protocolVersion: 5, streamID: "10000000-0000-4000-8000-000000000001", catalog: [tool] }).success).toBe(true);
+    expect(opencodeMcpHello.safeParse({ protocolVersion: 6, streamID: "10000000-0000-4000-8000-000000000001", catalog: [tool] }).success).toBe(true);
     expect(agentToolCatalogResponseSchema.safeParse({ tools: [{ ...tool, group: { id: "unknown", order: 10 } }] }).success).toBe(false);
   });
 });

@@ -43,7 +43,7 @@ const workspaceCapability = Object.freeze({
 });
 const agentToolCapability = Object.freeze({
   capabilityId: "agent_tools_cli",
-  majorVersion: 8,
+  majorVersion: 9,
 });
 const agentToolInventory = Object.freeze({
   ...agentToolCapability,
@@ -67,7 +67,7 @@ const workspaceEchoOperation = defineSidecarOperation({
 
 const agentToolCatalogOperation = defineSidecarOperation({
   capabilityId: "agent_tools_cli",
-  majorVersion: 8,
+  majorVersion: 9,
   operation: "catalog.list",
   lane: "operation",
   maximumDeadlineMilliseconds: 1_000,
@@ -76,7 +76,7 @@ const agentToolCatalogOperation = defineSidecarOperation({
 });
 const agentToolDescribeOperation = defineSidecarOperation({
   capabilityId: "agent_tools_cli",
-  majorVersion: 8,
+  majorVersion: 9,
   operation: "catalog.describe",
   lane: "operation",
   maximumDeadlineMilliseconds: 1_000,
@@ -85,7 +85,7 @@ const agentToolDescribeOperation = defineSidecarOperation({
 });
 const agentToolInvokeOperation = defineSidecarOperation({
   capabilityId: "agent_tools_cli",
-  majorVersion: 8,
+  majorVersion: 9,
   operation: "tool.invoke",
   lane: "operation",
   maximumDeadlineMilliseconds: "caller_abort",
@@ -332,15 +332,15 @@ describe("sidecar private protocol", () => {
     await fixture.sedes.close("test_complete");
   });
 
-  it("omits the agent-tool capability when only v7 is offered", async () => {
+  it("omits the agent-tool capability when only v8 is offered", async () => {
     const fixture = peerFixture();
     const hello = await fixture.sedes.call(
       controlHelloOperation,
-      helloRequest([{ ...agentToolInventory, majorVersion: 7 }]),
+      helloRequest([{ ...agentToolInventory, majorVersion: 8 }]),
     );
     expect(hello.sedesCapabilities).toEqual([]);
     expect(fixture.sidecar.supportsOperation(agentToolCatalogOperation)).toBe(false);
-    expect(fixture.sidecar.supportsOperation({ ...agentToolCatalogOperation, majorVersion: 7 })).toBe(false);
+    expect(fixture.sidecar.supportsOperation({ ...agentToolCatalogOperation, majorVersion: 8 })).toBe(false);
     await fixture.sedes.close("test_complete");
   });
 
@@ -567,7 +567,7 @@ describe("sidecar private protocol", () => {
         requestNamespace: "sedes",
         requestId: randomUUID(),
         capabilityId: "agent_tools_cli",
-        majorVersion: 8,
+        majorVersion: 9,
         operation: "catalog.list",
         deadline: { mode: "finite", milliseconds: 1_000 },
         payload: { sourceCapability },

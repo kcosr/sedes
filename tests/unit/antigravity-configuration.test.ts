@@ -51,7 +51,7 @@ describe("Antigravity administration", () => {
     expect(module.connectionKinds).toEqual(["antigravity_acp"]);
     expect(module.remoteRuntimeCapabilities).toMatchObject([
       { capabilityId: "antigravity_runtime", majorVersion: 10 },
-      { capabilityId: "antigravity_account_usage", majorVersion: 1, operations: ["usage.read"] },
+      { capabilityId: "antigravity_account_usage", majorVersion: 2, operations: ["usage.read"] },
     ]);
     const prepared = module.prepare({ backend: { ...backend, protocolRelease: module.protocolRelease },
       connections: [target], executionEnvironments: document.executionEnvironments, environment: {} });

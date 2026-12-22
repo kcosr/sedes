@@ -16,6 +16,9 @@ function source() {
     supported: true,
     close: () => undefined,
     snapshot: vi.fn(() => current),
+    quotaSnapshot: () => current,
+    refresh: async () => current,
+    modelKeys: () => undefined,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     replace(value: BackendAccountUsage | null) { current = value; for (const listener of listeners) listener(); },
   };

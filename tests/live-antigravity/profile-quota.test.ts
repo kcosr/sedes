@@ -6,11 +6,11 @@ import { sshFixture } from "./ssh-fixture.js";
 async function verifyProfileQuota(port: AntigravityPort, { handleId, generation }: AntigravityAttachment) {
   const handles = [{ handleId, generation }];
   const signal = AbortSignal.timeout(30_000);
-  const sample = await port.readAccountUsage({ handles }, signal);
+  const sample = await port.readAccountUsage({ scope: "attached", handles }, signal);
   expect(sample?.handles).toEqual(handles);
   expect(sample?.usage.windows.map(window => window.scope.kind === "model" && window.scope.key))
     .toEqual(expect.arrayContaining(["antigravity:gemini", "antigravity:third-party"]));
-  const cached = await port.readAccountUsage({ handles, observationId: sample!.observationId }, signal);
+  const cached = await port.readAccountUsage({ scope: "attached", handles, observationId: sample!.observationId }, signal);
   expect(cached?.observationId).toBe(sample!.observationId);
   expect(cached?.usage).toEqual(sample!.usage);
 }

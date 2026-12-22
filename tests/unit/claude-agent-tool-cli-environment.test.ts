@@ -1,5 +1,5 @@
 import path from "node:path";
-import { claudeRuntimeQueryEnvironmentSchema } from "../../src/server/backends/claude/worker/claude-runtime-v4.js";
+import { claudeRuntimeQueryEnvironmentSchema } from "../../src/server/backends/claude/worker/claude-runtime-v5.js";
 import { describe, expect, it } from "vitest";
 import {
   claudeAgentToolCliEnvironment,

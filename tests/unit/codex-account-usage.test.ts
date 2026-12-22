@@ -7,11 +7,12 @@ import { codexAccountUsageResult } from "../helpers/codex-account-usage.js";
 const INTERVAL = 30 * 1_000;
 const sources: CodexAccountUsageSource[] = [];
 
-function fixture(residency?: RetainedRuntimeLifecycle) {
+function fixture(residency?: RetainedRuntimeLifecycle, pendingInitialization?: CodexSharedClientFacade["pendingInitialization"]) {
   const read = vi.fn(async () => codexAccountUsageResult());
   const encoded: unknown[] = [];
   const signals: (AbortSignal | undefined)[] = [];
   const client = new CodexSharedClientFacade({
+    pendingInitialization,
     ...(residency ? { residency } : {}),
     current: () => ({
       generation: 1,
@@ -123,6 +124,68 @@ describe("Codex account usage polling", () => {
     await vi.advanceTimersByTimeAsync(INTERVAL);
     expect(wake).toHaveBeenCalledTimes(2);
     expect(retire).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares an explicit probe with a lifecycle poll and another caller, then releases the short lease", async () => {
+    const wake = vi.fn();
+    const retire = vi.fn(async () => undefined);
+    const residency = new RetainedRuntimeLifecycle({ wake, retire });
+    await residency.retain().release(true);
+    retire.mockClear();
+    const f = fixture(residency);
+    f.source.start();
+    const leaving = new AbortController();
+    const first = f.source.refresh(leaving.signal);
+    const second = f.source.refresh(new AbortController().signal);
+    f.client.updateLifecycle({ state: "ready", generation: 1 });
+    leaving.abort();
+    expect(await first).toBeNull();
+    expect(await second).toMatchObject({ accountId: "account-1" });
+    expect(f.read).toHaveBeenCalledOnce();
+    expect(wake).toHaveBeenCalledOnce();
+    expect(retire).toHaveBeenCalledOnce();
+    expect(f.source.quotaSnapshot()).toEqual(f.source.snapshot());
+    expect(f.source.modelKeys("gpt-5")).toBeUndefined();
+
+    f.read.mockRejectedValueOnce(new Error("unavailable"));
+    expect(await f.source.refresh(new AbortController().signal)).toBeNull();
+    expect(f.source.quotaSnapshot()).toBeNull();
+    expect(f.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("joins an authorized pending remote reconnection and coalesces the first readiness poll", async () => {
+    let connected!: () => void;
+    const pending = new Promise<void>(resolve => { connected = resolve; });
+    const initialize = vi.fn(() => pending);
+    const f = fixture(undefined, initialize);
+    f.client.updateLifecycle({ state: "reconciling", generation: 0 });
+    f.source.start();
+    const probe = f.source.refresh(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(initialize).toHaveBeenCalledWith({ includeScheduledReconnect: true });
+    expect(f.read).not.toHaveBeenCalled();
+    f.client.updateLifecycle({ state: "ready", generation: 1 });
+    connected();
+    expect(await probe).toMatchObject({ accountId: "account-1" });
+    expect(f.read).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a scheduled poll alive when its only explicit waiter cancels", async () => {
+    const f = fixture();
+    let resolve!: (result: ReturnType<typeof codexAccountUsageResult>) => void;
+    f.read.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    f.client.updateLifecycle({ state: "ready", generation: 1 });
+    f.source.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const caller = new AbortController();
+    const probe = f.source.refresh(caller.signal);
+    caller.abort();
+    expect(await probe).toBeNull();
+    expect(f.signals[0]?.aborted).toBe(false);
+    resolve(codexAccountUsageResult());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.source.snapshot()?.accountId).toBe("account-1");
+    expect(f.read).toHaveBeenCalledOnce();
   });
 
   it("clears failures and recovers on the same schedule after login or transport recovery", async () => {

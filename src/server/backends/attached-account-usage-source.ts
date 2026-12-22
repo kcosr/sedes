@@ -1,5 +1,5 @@
 import { MAXIMUM_ACCOUNT_USAGE_ELIGIBLE_THREADS, type BackendAccountUsage, type BackendAccountUsageReport } from "../../shared/protocol/account-usage.js";
-import type { BackendAccountUsageSource } from "./backend-account-usage.js";
+import { AccountUsageRefresh, type BackendAccountUsageSource } from "./backend-account-usage.js";
 
 interface AttachedThread { readonly applicationThreadId: string }
 interface AccountObservation<T> {
@@ -17,26 +17,57 @@ interface CachedObservation {
 
 type VerifiedAccountUsage = BackendAccountUsage & { eligibleThreadIds: string[] };
 
-/** One subscription observation per backend. Only admitted conversations drive reads. */
+/** One subscription observation per backend. Attachments drive periodic polling.
+ * Explicit agent probes can also measure the configured login without a conversation. */
 export class AttachedAccountUsageSource<T extends AttachedThread> implements BackendAccountUsageSource {
   readonly supported = true;
   readonly #listeners = new Set<() => void>();
   #snapshot: VerifiedAccountUsage | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #request: { controller: AbortController; membershipOnly: boolean } | undefined;
+  #membership?: AbortController;
   #cached: CachedObservation | undefined;
   #needsMembership = false;
   #nextReadAt = 0;
   readonly #attachments = new Map<string, T>();
   #closed = false;
+  readonly #measurements = new AccountUsageRefresh(
+    (signal, explicit) => this.#read(signal, explicit),
+    () => this.#schedule(),
+  );
 
   constructor(private readonly options: {
     readonly reportedBy: string;
     readonly refreshIntervalMs: number;
-    readonly read: (attachments: readonly T[], signal: AbortSignal, observationId?: string) => Promise<AccountObservation<T> | null>;
+    readonly modelKeys: (model: string) => readonly string[] | undefined;
+    readonly read: (
+      attachments: readonly T[], signal: AbortSignal, observationId: string | undefined, explicit: boolean,
+    ) => Promise<AccountObservation<T> | null>;
   }) {}
 
   snapshot(): BackendAccountUsage | null { return this.#snapshot; }
+
+  quotaSnapshot(): BackendAccountUsage | null {
+    return this.#snapshot ?? (this.#cached
+      ? { ...this.#cached.usage, reportedBy: this.options.reportedBy, eligibleThreadIds: [] }
+      : null);
+  }
+
+  modelKeys(model: string | undefined): readonly string[] | undefined {
+    return model ? this.options.modelKeys(model) : [];
+  }
+
+  async refresh(signal: AbortSignal): Promise<BackendAccountUsage | null> {
+    if (this.#closed || signal.aborted) return null;
+    this.#cancelSchedule();
+    const joinedPoll = this.#measurements.pendingPoll;
+    const result = await this.#measurements.refresh(signal);
+    // A passive read requires a live session. If the last one detached
+    // underneath it, remaining callers can still share one profile probe.
+    if (joinedPoll && !result && !this.#attachments.size && !this.#closed && !signal.aborted) {
+      return this.#measurements.refresh(signal);
+    }
+    return result;
+  }
 
   subscribe(listener: () => void): () => void {
     this.#listeners.add(listener);
@@ -55,7 +86,10 @@ export class AttachedAccountUsageSource<T extends AttachedThread> implements Bac
       if (this.#attachments.get(applicationThreadId) !== attachment) return;
       this.#attachments.delete(applicationThreadId);
       this.#removeEligibility(applicationThreadId);
-      if (!this.#attachments.size) this.#cancel();
+      if (!this.#attachments.size) {
+        this.#cancelSchedule();
+        this.#measurements.stopPolling();
+      }
     };
   }
 
@@ -64,56 +98,58 @@ export class AttachedAccountUsageSource<T extends AttachedThread> implements Bac
     this.#closed = true;
     this.#attachments.clear();
     this.#cached = undefined;
-    this.#cancel();
+    this.#cancelSchedule();
+    this.#measurements.close();
     this.#publish(null);
     this.#listeners.clear();
   }
 
-  #cancel(): void {
+  #cancelSchedule(): void {
     clearTimeout(this.#timer);
     this.#timer = undefined;
-    const request = this.#request;
-    if (request && !request.controller.signal.aborted) {
-      if (request.membershipOnly) {
-        this.#request = undefined;
-      } else {
-        // Reopening after an interrupted provider read may retry shortly after cleanup.
-        this.#nextReadAt = Math.min(this.#nextReadAt, performance.now() + REATTACH_RETRY_MS);
-      }
-      request.controller.abort();
-    }
+    this.#membership?.abort();
+    this.#membership = undefined;
   }
 
   #schedule(): void {
-    if (this.#closed || !this.#attachments.size || (this.#request && !this.#request.membershipOnly)) return;
+    if (this.#closed || !this.#attachments.size || this.#measurements.pending) return;
     const remaining = this.#nextReadAt - performance.now();
     if (!this.#timer) {
       this.#timer = setTimeout(() => {
-        this.#timer = undefined;
         // A slow membership-only RPC must never postpone the next provider read.
-        this.#request?.controller.abort();
-        void this.#read();
+        this.#cancelSchedule();
+        this.#measurements.poll();
       }, Math.max(0, remaining));
       this.#timer.unref();
     }
-    if (remaining > 0 && this.#needsMembership && this.#cached && !this.#request) {
-      void this.#read(this.#cached);
+    if (remaining > 0 && this.#needsMembership && this.#cached && !this.#membership) {
+      const membership = this.#membership = new AbortController();
+      void this.#read(membership.signal, false, this.#cached).finally(() => {
+        if (this.#membership !== membership) return;
+        this.#membership = undefined;
+        this.#schedule();
+      });
     }
   }
 
-  async #read(cached?: CachedObservation): Promise<void> {
-    const request = { controller: new AbortController(), membershipOnly: cached !== undefined };
-    this.#request = request;
+  async #read(signal: AbortSignal, explicit: boolean, cached?: CachedObservation): Promise<BackendAccountUsage | null> {
     this.#needsMembership = false;
-    if (!cached) {
-      this.#cached = undefined;
+    if (explicit && !this.#attachments.size) {
+      // A temporary worker can retire with the probe. Its observation cannot establish
+      // membership for a later conversation, so its first poll must not be delayed.
+      this.#nextReadAt = 0;
+    } else if (!cached) {
       this.#nextReadAt = performance.now() + this.options.refreshIntervalMs;
+      // Reopening after an interrupted provider read may retry shortly after cleanup.
+      signal.addEventListener("abort", () => {
+        this.#nextReadAt = Math.min(this.#nextReadAt, performance.now() + REATTACH_RETRY_MS);
+      }, { once: true });
     }
     const attachments = [...this.#attachments.values()];
     let usage: VerifiedAccountUsage | null = null;
     try {
-      const observation = await this.options.read(attachments, request.controller.signal, cached?.id);
-      if (request.controller.signal.aborted) return;
+      const observation = await this.options.read(attachments, signal, cached?.id, explicit);
+      if (signal.aborted) return null;
       if (!cached) {
         // Main observed the fresh reply now. Remote worker clocks can differ.
         this.#cached = observation ? {
@@ -129,14 +165,12 @@ export class AttachedAccountUsageSource<T extends AttachedThread> implements Bac
         }
       }
     } catch {
-      // Optional provider and membership reads may fail independently of the conversation.
-    } finally {
-      if (this.#request === request) {
-        this.#request = undefined;
-        if (!request.controller.signal.aborted) this.#publish(usage);
-        this.#schedule();
-      }
+      // A failed refresh must never return the preceding sample.
+      if (signal.aborted) return null;
+      if (!cached) this.#cached = undefined;
     }
+    this.#publish(usage);
+    return this.quotaSnapshot();
   }
 
   #removeEligibility(threadId: string): void {

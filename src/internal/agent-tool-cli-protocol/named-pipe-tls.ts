@@ -1,6 +1,6 @@
 import { createConnection, type Socket } from "node:net";
 import tls from "node:tls";
-import { AGENT_TOOL_CLI_PROTOCOL_VERSION } from "./agent-tools-v8.js";
+import { AGENT_TOOL_CLI_PROTOCOL_VERSION } from "./agent-tools-v9.js";
 
 const IDENTITY = `sedes-agent-tools-v${AGENT_TOOL_CLI_PROTOCOL_VERSION}`;
 // PSK authenticates both ends and encrypts credentials even if another local

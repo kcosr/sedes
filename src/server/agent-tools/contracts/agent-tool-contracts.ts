@@ -47,6 +47,7 @@ export type AgentToolGroupId =
   | "pages"
   | "images"
   | "automations"
+  | "quota"
   | "research"
   | "execution";
 

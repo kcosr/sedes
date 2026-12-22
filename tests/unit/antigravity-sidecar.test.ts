@@ -159,15 +159,62 @@ describe("Antigravity persistent sidecar", () => {
     expect(f.launched).toHaveBeenCalledTimes(2);
   });
 
+  it.runIf(process.platform === "linux")("borrows and releases a normal lease for a cold profile probe without starting ACP", async () => {
+    const f = await fixture(true), carrier = await attachment(f);
+    const { port, runtime } = proxy(f, () => carrier.lease);
+    const signal = AbortSignal.timeout(5000);
+    const input = { scope: "profile" as const, handles: [] };
+    expect(await port.readAccountUsage(input, signal)).toMatchObject({ handles: [], usage: { accountId: null,
+      windows: expect.arrayContaining([expect.objectContaining({ remainingPercent: 74 })]) } });
+    expect(runtime.acquire).toHaveBeenCalledOnce();
+    expect(runtime.acquireExisting).not.toHaveBeenCalled();
+    expect(carrier.release).toHaveBeenCalledOnce();
+    expect(f.launched).not.toHaveBeenCalled();
+    expect(f.readHistory).not.toHaveBeenCalled();
+    expect(f.createHost).toHaveBeenCalledOnce();
+
+    installFixturePolicy(f.services, carrier.epoch, serviceConfiguration, { roots: [], capabilities: [], backends: [] });
+    await expect(port.readAccountUsage(input, signal)).rejects.toThrow();
+    expect(runtime.acquire).toHaveBeenCalledTimes(2);
+    expect(carrier.release).toHaveBeenCalledTimes(2);
+    expect(f.launched).not.toHaveBeenCalled();
+  });
+
+  it("releases a late quota lease after caller cancellation without ensuring a host", async () => {
+    const f = await fixture(), carrier = await attachment(f);
+    const { port, runtime } = proxy(f, () => carrier.lease);
+    let acquired!: (lease: SidecarRuntimeLease) => void;
+    runtime.acquire.mockImplementationOnce(() => new Promise(resolve => { acquired = resolve; }));
+    const controller = new AbortController();
+    const read = port.readAccountUsage({ scope: "profile", handles: [] }, controller.signal);
+    controller.abort(new Error("fixture cancelled"));
+    await expect(read).rejects.toThrow("fixture cancelled");
+    acquired(carrier.lease);
+    await port.close();
+    expect(carrier.release).toHaveBeenCalledOnce();
+    expect(f.createHost).not.toHaveBeenCalled();
+  });
+
+  it("does not obtain new probe authority through a recovery port", async () => {
+    const f = await fixture(true), carrier = await attachment(f, "recovery");
+    const runtime = { acquire: vi.fn(async () => carrier.lease), acquireExisting: vi.fn(async () => carrier.lease) };
+    const port = new AntigravityRemotePort({ configuration: f.configuration, sidecarRuntime: runtime, existingOnly: true });
+    cleanup.push(() => port.close());
+    expect(await port.readAccountUsage({ scope: "profile", handles: [] }, AbortSignal.timeout(5000))).toBeNull();
+    expect(runtime.acquire).not.toHaveBeenCalled();
+    expect(runtime.acquireExisting).not.toHaveBeenCalled();
+    expect(f.createHost).not.toHaveBeenCalled();
+  });
+
   it.runIf(process.platform === "linux")("reads the admitted host profile over the optional capability without opening a new runtime", async () => {
     const f = await fixture(true), carrier = await attachment(f);
     const { port, runtime } = proxy(f, () => carrier.lease);
     const signal = AbortSignal.timeout(5000);
-    expect(await port.readAccountUsage({ handles: [{ handleId: "missing", generation: "missing" }] }, signal)).toBeNull();
+    expect(await port.readAccountUsage({ scope: "attached", handles: [{ handleId: "missing", generation: "missing" }] }, signal)).toBeNull();
     expect(runtime.acquire).not.toHaveBeenCalled();
     const { handleId, generation } = await port.attach({ sessionId: "quota", cwd: f.cwd,
       executionEnvironment: { TMPDIR: { kind: "literal", value: f.cwd } } });
-    const input = { handles: [{ handleId, generation }] };
+    const input = { scope: "attached" as const, handles: [{ handleId, generation }] };
     expect(await port.readAccountUsage(input, signal)).toMatchObject({ handles: input.handles,
       usage: { windows: expect.arrayContaining([expect.objectContaining({ remainingPercent: 74 })]) } });
     const original = f.services.executionPolicy(carrier.epoch).backends[0]!;
@@ -181,8 +228,11 @@ describe("Antigravity persistent sidecar", () => {
   it("keeps conversations available when the sidecar does not negotiate profile quota", async () => {
     const f = await fixture(true), carrier = await attachment(f, "normal", antigravityRuntimeCapability.majorVersion, false);
     const { port } = proxy(f, () => carrier.lease);
+    expect(await port.readAccountUsage({ scope: "profile", handles: [] }, AbortSignal.timeout(5000))).toBeNull();
+    expect(carrier.release).toHaveBeenCalledOnce();
+    expect(f.createHost).not.toHaveBeenCalled();
     const { handleId, generation } = await port.attach({ sessionId: "no-quota-capability", cwd: f.cwd });
-    expect(await port.readAccountUsage({ handles: [{ handleId, generation }] }, AbortSignal.timeout(5000))).toBeNull();
+    expect(await port.readAccountUsage({ scope: "attached", handles: [{ handleId, generation }] }, AbortSignal.timeout(5000))).toBeNull();
     expect(f.launched).toHaveBeenCalledTimes(1);
   });
 

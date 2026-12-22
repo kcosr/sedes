@@ -34,7 +34,7 @@ import {
   SidecarOperationRegistry,
   SidecarProtocolPeer,
   SidecarTransportCleanupError,
-  agentToolsV8Operations,
+  agentToolsV9Operations,
   controlGoAwayOperation,
   controlHelloOperation,
   controlPingOperation,
@@ -829,7 +829,7 @@ function validateSedesCapabilities(
   runtimeAuthorized: boolean,
   openCodeToolsAuthorized: boolean,
 ): readonly SidecarCapabilityInventory[] {
-  const expectedOperations = agentToolsV8Operations
+  const expectedOperations = agentToolsV9Operations
     .map(({ operation }) => operation)
     .sort();
   const selected = capabilities.filter((capability) => capability.capabilityId !== "runtime_bodies" || runtimeAuthorized);

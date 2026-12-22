@@ -188,6 +188,7 @@ import { AgentToolEnvironmentAuthorityResolver } from "./agent-tools/environment
 import { PolicyCheckedAgentToolHttpService } from "./agent-tools/http/agent-tool-http-service.js";
 import { AutomationAgentToolService } from "./agent-tools/tools/automation-agent-tool-service.js";
 import { ThreadWorktreeAgentToolService } from "./agent-tools/tools/thread-worktree-agent-tool-service.js";
+import { QuotaAgentToolService } from "./agent-tools/tools/quota-agent-tool-service.js";
 import { RuntimeAgentToolService } from "./agent-tools/tools/runtime-agent-tool-service.js";
 import { PolicyManagementAgentToolService } from "./agent-tools/tools/policy-management-agent-tool-service.js";
 import { CodexCliWebSearchProvider } from "./web-search/codex-cli-web-search-provider.js";
@@ -2358,7 +2359,47 @@ export async function startProductionApplication(
     });
     const clientControlTools = new ClientControlToolService(clientControls, actors, mutations.activity, agentToolSources, turnReplySpeech);
     const executionManagementAccess = new ExecutionManagementAccess(agentToolSources, agentToolPolicies);
+    // Quota probes use ordinary automatic provider admission. They cannot
+    // override a lifecycle preference, apply a pending edit or replace a runtime.
+    const quotaAdmitted = (backendId: string, environmentId: string) =>
+      !drain.isDraining && profiles.some(profile => profile.enabled &&
+        profile.backendInstanceId === backendId && profile.executionEnvironmentId === environmentId) &&
+      configurationRepository.runtime(scope, "backend", backendId).preference === "automatic" &&
+      configurationRepository.runtime(scope, "environment", environmentId).preference === "automatic" &&
+      environmentRuntimes.has(environmentId) &&
+      appliedEnvironmentFingerprints.get(environmentId) === environmentRuntimeFingerprint(environmentId);
+    const quota = new QuotaAgentToolService({
+      scope, access: executionManagementAccess, installationKey: toolProvenanceKey,
+      configuration: () => desiredConfiguration.configuration,
+      resolve({ backendId, environmentId, kind }) {
+        if (!quotaAdmitted(backendId, environmentId)) return "blocked";
+        const runtime = moduleRuntimes.get(backendId);
+        if (!runtime) return "unavailable";
+        if (runtime.scope.tenantId !== scope.tenantId || runtime.scope.principalId !== scope.principalId ||
+            runtime.instance.tenantId !== scope.tenantId || runtime.instance.id !== backendId || runtime.instance.kind !== kind ||
+            runtimeModules.executionEnvironmentId(backendId) !== environmentId || startupEnvironmentPending(backendId) ||
+            appliedBackendFingerprints.get(backendId) !== backendRuntimeFingerprint(backendId)) return "blocked";
+        return runtime.accountUsage;
+      },
+      async prepare({ backendId, environmentId }, signal, authorize) {
+        await hostQueue.run([environmentId], async () => {
+          signal.throwIfAborted();
+          authorize();
+          if (!quotaAdmitted(backendId, environmentId) || moduleRuntimes.has(backendId) || backendStartups.has(backendId)) return;
+          await applyBackendRuntime(backendId);
+          if (moduleRuntimes.has(backendId)) refreshBackendContributions();
+        });
+        // Publication of a connecting module also runs on the host queue.
+        await backendStartups.get(backendId)?.completion;
+      },
+      async threadModel(threadId) {
+        const presentation = await threadPresentation.readCached(scope, threadId);
+        if (!presentation.inputTargetAvailable) throw new Error("quota_thread_unavailable");
+        return presentation.quotaModelId;
+      },
+    });
     const canonicalAgentTools = new CanonicalInlineAgentToolService({
+      quota,
       turnSummaries,
       clientControls: clientControlTools,
       realtimeVoiceReplies: realtimeVoice,

@@ -131,6 +131,7 @@ export const agentToolCatalogSummarySchema: z.ZodType<AgentToolCatalogSummary> =
         "pages",
         "images",
         "automations",
+        "quota",
         "research",
         "execution",
       ]),

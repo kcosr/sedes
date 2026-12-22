@@ -40,11 +40,19 @@ function fixture(childEnvironment: Record<string, string> = environment) {
     close,
   } as unknown as Query);
   const abort = new AbortController();
-  const read = () => readClaudeAccountUsage({ sdk, executablePath: "/bin/claude", environment: childEnvironment, signal: abort.signal });
-  return { auth, create, initialize, usage, close, abort, read };
+  const read = (onDemand = false) => readClaudeAccountUsage({ sdk, executablePath: "/bin/claude", environment: childEnvironment, signal: abort.signal, onDemand });
+  return { sdk, auth, create, initialize, usage, close, abort, read };
 }
 
 describe("Claude's backend subscription probe", () => {
+  it("requires an admitted CLI before an on-demand login check or SDK query", async () => {
+    const { sdk, read, auth, create } = fixture();
+    vi.spyOn(sdk, "readCliRelease").mockResolvedValue("2.0.1");
+    await expect(read(true)).rejects.toThrow("claude_cli_release_below_minimum");
+    expect(auth).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("sends no input, skips transcript behavior scans, and closes its isolated query", async () => {
     const { read, auth, create, usage, close } = fixture();
     const quota = await read();

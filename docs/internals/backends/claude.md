@@ -41,8 +41,8 @@ enabled. One
 principal/backend runtime owns the SDK queries admitted by the shared Sedes
 conversation-runtime budget for that execution environment. A live Sedes thread
 has at most one warm query. The strict worker and persistent sidecar capabilities
-are `claude_runtime@4` and `claude_persistent_runtime@8`. Worker operations are
-defined in `src/server/backends/claude/worker/claude-runtime-v4.ts`; older majors
+are `claude_runtime@5` and `claude_persistent_runtime@9`. Worker operations are
+defined in `src/server/backends/claude/worker/claude-runtime-v5.ts`; older majors
 are not accepted.
 Closing a handle does not delete its Claude session, and attaching the same
 native session twice is denied independently. After a query closes or fails,
@@ -262,7 +262,7 @@ Changing the native configuration directory requires a different store identity.
 
 One process-local account observation serves the principal's Claude backend
 instance and execution environment. Attaching a conversation schedules the first
-read. Concurrent attachments share the read and its five-minute refresh timer.
+automatic read. Concurrent attachments share the read and its five-minute refresh timer.
 The last release ends polling, and Stop closes the source before runtime teardown.
 The application stream publishes the observations independently of turn events.
 
@@ -275,12 +275,33 @@ observation ID lets the worker verify newly attached queries against the same
 account without a provider call or timestamp change. The application snapshot
 pairs the reading with the Sedes thread IDs whose current queries matched.
 Releasing a query removes its eligibility. The worker uses `skipBehaviors: true` to skip the local
-transcript scan and projects only included quota. The private remote operation
-requires a resident runtime.
+transcript scan and projects only included quota. Passive remote checks require
+a resident runtime and a query attached to the current controller.
+
+An explicit `quota.get` refresh uses the same private `account_usage` command
+with `onDemand` set. The command cannot also carry a membership observation ID.
+Main acquires a short normal sidecar lease for a remote refresh, ensures the
+configured launch under current policy, and releases the lease on settlement.
+Cancellation ends the caller's wait immediately. An in-flight RPC drains
+under its own deadline before lease release so the shared carrier stays usable.
+The execution host checks controller admission, grant generation and launch
+digest before the probe and again before returning results. The managed owner
+holds a residency lease across worker initialization and quota lookup. It
+retires a cold quota worker when no other lease remains. The worker checks
+the CLI release and uses the same supervised, prompt-free query and process
+cleanup as the automatic read. An empty verified-session set can supply the
+backend-level reading to an authorized agent. It cannot establish a thread
+match or publish an account bar. Neither the identity proof nor a derived
+fingerprint leaves the execution host.
 
 The Claude adapter projects the next-turn model's ordered match keys. For
 Fable the composer prefers the matching version-specific weekly window, then
-the family window. See [account quota](../../operator/backends/claude.md#account-quota).
+the family window. The server also retains the next-turn model ID in its private
+thread presentation. The quota tool uses this ID or an explicit model ID to
+include optional Opus, Sonnet and Haiku limits. It checks the tighter applicable
+family or version allowance alongside account-wide windows. The composer still
+uses the account-wide line for these models.
+See [account quota](../../operator/backends/claude.md#account-quota).
 
 ## Current context telemetry
 
@@ -300,7 +321,7 @@ late responses cannot restore them. Missing telemetry leaves context unknown
 without failing the conversation. Persistent reads bind the current service,
 controller and startup identity and never launch or reconnect a runtime for the
 meter. The worker requires `query.context_usage` in its exact operation inventory;
-the persistent closed command union requires `claude_persistent_runtime@8`.
+the persistent closed command union requires `claude_persistent_runtime@9`.
 
 Counters continue to come from the transcript projection. Every `usage_changed`
 event replaces the complete context-and-counters snapshot. Neither the context
@@ -1181,7 +1202,7 @@ The alias list is bounded to 128 names of at most 160 characters per skill.
 The catalog exposes at most 512 skills. Client protocol 132 carries the
 optional normalized field; Pi, Codex, Grok, and OpenCode omit it and retain
 their existing behavior. Native `builtin` classification stays private and
-is preserved by `claude_runtime@4` / `claude_persistent_runtime@8` catalogs.
+is preserved by `claude_runtime@5` / `claude_persistent_runtime@9` catalogs.
 Stale selections, terminal-only commands, unclassified builtins, malformed
 commands, and reset-producing forms fail before provider submission.
 
@@ -1383,7 +1404,7 @@ action only on exact native evidence. A lost reply or runtime authority keeps
 the operation uncertain; recovery consults its retained receipt and never
 resends a command whose outcome cannot be proven. Persistent sidecars carry
 the same command, result, and scoped receipt behavior. This operation requires
-the current `claude_runtime@4` / `claude_persistent_runtime@8` capability majors;
+the current `claude_runtime@5` / `claude_persistent_runtime@9` capability majors;
 the shared sidecar wire protocol is 18.
 
 Full accounting receipts are limited to 256 per native query and persistent

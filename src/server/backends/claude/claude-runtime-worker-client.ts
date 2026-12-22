@@ -23,6 +23,7 @@ import {
 import type {
   ClaudeOwnedRuntimeClient,
   ClaudeOwnedRuntimeSession,
+  ClaudeQuotaRefresh,
   ClaudeRuntimeClient,
   ClaudeRuntimeForkOptions,
   ClaudeRuntimeForkResult,
@@ -60,13 +61,13 @@ import {
   claudeRuntimeSessionMessagesOperation,
   claudeRuntimeSessionTranscriptOperation,
   claudeRuntimeSessionRenameOperation,
-  registerClaudeRuntimeV4HostOperations,
+  registerClaudeRuntimeV5HostOperations,
   type ClaudeRuntimeCanUseToolRequest,
   type ClaudeRuntimeCanUseToolResponse,
   type ClaudeRuntimeQueryFailedEvent,
   type ClaudeRuntimeQueryMessageEvent,
   type ClaudeRuntimePermissionResponseAckRequest,
-} from "./worker/claude-runtime-v4.js";
+} from "./worker/claude-runtime-v5.js";
 
 export interface ClaudeRuntimeWorkerClientPeer {
   call<Request, Response>(
@@ -119,7 +120,7 @@ export class ClaudeRuntimeWorkerClient implements ClaudeOwnedRuntimeClient {
       startupEnvironmentVariables: input.startupEnvironmentVariables,
       initializationTimeoutMs: input.initializationTimeoutMs,
     });
-    registerClaudeRuntimeV4HostOperations(input.hostRegistry, {
+    registerClaudeRuntimeV5HostOperations(input.hostRegistry, {
       canUseTool: async (request, context) =>
         await this.#canUseTool(request, context.signal),
       acknowledgePermissionResponse: async (request) =>
@@ -147,10 +148,15 @@ export class ClaudeRuntimeWorkerClient implements ClaudeOwnedRuntimeClient {
     );
   }
 
-  async readAccountUsage(signal: AbortSignal, observationId?: string) {
+  async readAccountUsage(signal: AbortSignal, observationId?: string, refresh?: ClaudeQuotaRefresh) {
     signal.throwIfAborted();
     this.#assertOpen();
-    const { observation } = await this.#peer.call(claudeRuntimeAccountUsageOperation, observationId === undefined ? {} : { observationId }, { signal });
+    if (refresh) {
+      await this.#initialize();
+      signal.throwIfAborted();
+      refresh.assertAdmission?.();
+    }
+    const { observation } = await this.#peer.call(claudeRuntimeAccountUsageOperation, { observationId, onDemand: refresh?.onDemand }, { signal });
     return observation;
   }
 

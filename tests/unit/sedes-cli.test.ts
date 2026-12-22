@@ -170,6 +170,7 @@ describe("Sedes CLI", () => {
       threadGroupDirectory: {} as NonNullable<Dependencies["threadGroupDirectory"]>,
       threadWorktrees: {} as NonNullable<Dependencies["threadWorktrees"]>,
       webSearch: {} as NonNullable<Dependencies["webSearch"]>,
+      quota: { execute: vi.fn() },
       executionConfiguration: {} as NonNullable<Dependencies["executionConfiguration"]>,
       executionRuntime: {} as NonNullable<Dependencies["executionRuntime"]>,
       policyManagement: {} as NonNullable<Dependencies["policyManagement"]>,

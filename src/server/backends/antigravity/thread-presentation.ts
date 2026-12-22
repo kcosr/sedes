@@ -106,6 +106,7 @@ export class AntigravityThreadPresentation implements ThreadBackendPresentationP
     ];
     return {
       revision: `antigravity_${revision}`,
+      ...(quotaModelId ? { quotaModelId } : {}),
       backend: { label: boundDisplayText(input.backend.label), brand: BACKEND_BRANDS.antigravity,
         ...(accountUsageModelKeys ? { accountUsageModelKeys } : {}),
         ...(modelLabel ? { modelLabel: boundDisplayText(modelLabel) } : {}) },

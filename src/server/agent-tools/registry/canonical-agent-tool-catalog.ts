@@ -1,6 +1,7 @@
 import { createTurnPublishSummaryToolDefinition } from "../tools/turn-publish-summary-tool.js";
 import type { TurnSummaryService } from "../../domain/turn-summary-service.js";
 import { createAutomationListToolDefinition, createAutomationDeleteToolDefinition } from "../tools/automation-management-tools.js";
+import { createQuotaGetToolDefinition, type QuotaService } from "../tools/quota-get-tool.js";
 import { createExecutionConfigurationToolDefinitions } from "../tools/execution-configuration-management-tools.js";
 import type { ExecutionConfigurationTools } from "../execution/execution-configuration-tools.js";
 import { createRuntimeManagementToolDefinitions } from "../tools/runtime-management-tools.js";
@@ -135,6 +136,7 @@ export function createCanonicalAgentToolDefinitions(input: {
   readonly threadControl?: AgentThreadControlToolServices;
   readonly webSearch?: WebSearchExecutor;
   readonly threadWorktrees?: AgentThreadWorktreeService;
+  readonly quota?: QuotaService;
   readonly executionConfiguration?: ExecutionConfigurationTools;
   readonly executionRuntime?: RuntimeAgentToolService;
   readonly policyManagement?: PolicyManagementAgentToolService;
@@ -214,6 +216,7 @@ export function createCanonicalAgentToolDefinitions(input: {
       : []),
     ...(input.turnSummaries ? [createTurnPublishSummaryToolDefinition(input.turnSummaries)] : []),
     ...serviceBackedDefinitions,
+    ...(input.quota ? [createQuotaGetToolDefinition(input.quota)] : []),
     ...(input.executionConfiguration ? createExecutionConfigurationToolDefinitions(input.executionConfiguration) : []),
     ...(input.executionRuntime ? createRuntimeManagementToolDefinitions(input.executionRuntime) : []),
     ...(input.policyManagement ? createPolicyManagementToolDefinitions(input.policyManagement) : []),

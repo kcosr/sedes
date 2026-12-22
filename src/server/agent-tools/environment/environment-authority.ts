@@ -57,7 +57,7 @@ export type EnvironmentAuthorityDeclaration =
     }
   | {
       readonly kind: "scoped_query";
-      readonly resource: "environment" | "backend" | "workspace" | "thread" | "task" | "workpad";
+      readonly resource: "environment" | "backend" | "workspace" | "thread" | "task" | "workpad" | "quota";
     }
   | {
       readonly kind: "scope_transition";
@@ -259,7 +259,15 @@ export class AgentToolEnvironmentAuthorityResolver {
     const resolvedResourceRefs = uniqueSortedRefs(isQuery
       ? filterResourceScopeRefs(identifiedRefs, request)
       : identifiedRefs);
-    if (!isQuery) assertResourceScope(identifiedRefs, request);
+    // Only all:true is a filtered quota directory. A named environment,
+    // backend or thread must be admitted in full, including the thread project.
+    const directQuota = request.tool.environmentAuthority.kind === "scoped_query" &&
+      request.tool.environmentAuthority.resource === "quota" && input.all !== true;
+    if (!isQuery || directQuota) assertResourceScope(identifiedRefs, request);
+    // Compare an optional caller-supplied backend only after authorizing the
+    // thread, so guessing its backend cannot disclose a cross-project pairing.
+    if (directQuota && input.threadId !== undefined && input.backendId !== undefined &&
+        !resolvedResourceRefs.some(ref => ref.kind === "backend" && ref.id === input.backendId)) return unavailable();
     const targetEnvironmentIds = Object.freeze(
       [
         ...new Set(
@@ -512,6 +520,30 @@ export class AgentToolEnvironmentAuthorityResolver {
     >["resource"],
   ): readonly ResolvedEnvironmentResourceRef[] {
     const input = inputObject(request.input);
+    if (resource === "quota") {
+      const bulk = input.environmentId !== undefined || input.all === true;
+      if ((input.all !== undefined && input.all !== true) ||
+          (input.all && input.environmentId !== undefined) ||
+          (bulk && (input.backendId !== undefined || input.threadId !== undefined || input.model !== undefined)) ||
+          (!bulk && input.kind !== undefined)) {
+        throw new CanonicalAgentToolRequestError("invalid_input",
+          "Choose a single backend or thread, one environment, or all: true. Use kind only for bulk queries and model only for a single backend.");
+      }
+      if (input.maxAgeSeconds !== undefined && (input.refresh ?? (bulk ? "cached" : "if_stale")) !== "if_stale") {
+        throw new CanonicalAgentToolRequestError("invalid_input", "maxAgeSeconds requires if_stale refresh.");
+      }
+      if (input.all === true) return allowedEnvironments(request, this.reader).map(fact => resourceRef("environment", fact));
+      if (typeof input.environmentId === "string") {
+        return [resourceRef("environment", required(this.reader.resolveConfiguredEnvironment(request.scope, input.environmentId)))];
+      }
+      const threadId = typeof input.threadId === "string" ? input.threadId :
+        input.backendId === undefined ? requiredDefaultThreadId(request) : undefined;
+      const thread = threadId === undefined ? undefined : required(this.reader.resolveThread(request.scope, threadId));
+      const backendId = thread ? required(thread.backendInstanceId) : required(typeof input.backendId === "string" ? input.backendId : undefined);
+      const backend = required(this.reader.resolveBackend(request.scope, backendId));
+      if (thread && thread.environmentId !== backend.environmentId) return unavailable();
+      return [resourceRef("backend", backend), ...(thread ? [resourceRef("thread", thread)] : [])];
+    }
     if (resource === "backend") {
       if (typeof input.environmentId === "string") return [resourceRef("environment", required(this.reader.resolveEnvironment(request.scope, input.environmentId)))];
       return allowedEnvironments(request, this.reader).map(fact => resourceRef("environment", fact));

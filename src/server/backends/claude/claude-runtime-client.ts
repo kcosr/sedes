@@ -1,5 +1,5 @@
-import type { ClaudeAccountUsageObservation } from "./worker/claude-runtime-v4.js";
-export type { ClaudeAccountUsageObservation } from "./worker/claude-runtime-v4.js";
+import type { ClaudeAccountUsageObservation } from "./worker/claude-runtime-v5.js";
+export type { ClaudeAccountUsageObservation } from "./worker/claude-runtime-v5.js";
 import type { InterruptConversationInput, PrepareConversationArchiveInput } from "../contracts.js";
 import type { ClaudeRuntimeCompactDisposition, ClaudeRuntimeCompactInput, ClaudeRuntimeCompactResult } from "./claude-compact-operation.js";
 export { ClaudeRuntimeCompactError, type ClaudeRuntimeCompactDisposition, type ClaudeRuntimeCompactInput, type ClaudeRuntimeCompactResult, type ClaudeCompactUsageReceipt } from "./claude-compact-operation.js";
@@ -34,7 +34,7 @@ import type {
   VerifiedClaudeRuntimeVersion,
 } from "./claude-release-guard.js";
 import type { CanUseTool } from "@anthropic-ai/claude-agent-sdk";
-import type { ClaudeRuntimeAgentToolMcp } from "./worker/claude-runtime-v4.js";
+import type { ClaudeRuntimeAgentToolMcp } from "./worker/claude-runtime-v5.js";
 import {
   runClaudeForkLaunch,
   type ClaudeRuntimeForkOptions,
@@ -208,6 +208,12 @@ export interface ClaudeArchiveRecoveryCut {
   readHistory(): Promise<readonly SessionMessage[]>;
 }
 
+/** Only an explicit quota refresh can wake a worker without a live conversation. */
+export interface ClaudeQuotaRefresh {
+  readonly onDemand: true;
+  readonly assertAdmission?: () => void;
+}
+
 /**
  * Semantic Claude runtime boundary. Implementations may cross a process or SSH
  * carrier, but SDK Query objects, callbacks, streams, and filesystem helpers do
@@ -235,7 +241,7 @@ export interface ClaudeRuntimeClient {
     apply(cut: ClaudeArchiveRecoveryCut): Promise<void>;
   }): Promise<"released" | "busy" | "offline">;
   /** An observation ID only rechecks membership against the resident worker’s unexpired sample. */
-  readAccountUsage(signal: AbortSignal, observationId?: string): Promise<ClaudeAccountUsageObservation | null>;
+  readAccountUsage(signal: AbortSignal, observationId?: string, refresh?: ClaudeQuotaRefresh): Promise<ClaudeAccountUsageObservation | null>;
   startupEnvironmentState?(): Promise<"not_started" | "started" | "unknown">;
   submissionDisposition?(input: {
     readonly sessionId: string;
