@@ -1,4 +1,5 @@
 import type { ClaudePersistentEvent } from "./claude-persistent-runtime-wire.js";
+import { usesClaudeProgressUpdates } from "../claude-message-scope.js";
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): RecordValue | undefined {
@@ -50,7 +51,7 @@ export function replayStateKey(message: RecordValue): string | undefined {
   return undefined;
 }
 
-type Block = { value: RecordValue; stopped: boolean; json: string };
+type Block = { value: RecordValue; updates: boolean; stopped: boolean; json: string };
 type Group = { id: string; streams: ClaudePersistentEvent[]; complete: ClaudePersistentEvent[]; blocks: Map<number, Block>; stopped: boolean; valid: boolean };
 
 /** Only remove a fully framed, fully acknowledged stream whose complete native
@@ -85,7 +86,7 @@ export function compactedStreamSequences(replay: ReadonlyMap<number, ClaudePersi
     if (frame.type === "content_block_start") {
       const block = record(frame.content_block);
       if (!Number.isInteger(index) || typeof index !== "number" || !block || current.blocks.has(index)) { current.valid = false; continue; }
-      current.blocks.set(index, { value: { ...block }, stopped: false, json: "" });
+      current.blocks.set(index, { value: { ...block }, updates: block.type === "thinking" && usesClaudeProgressUpdates(message), stopped: false, json: "" });
     } else if (frame.type === "content_block_delta") {
       const block = typeof index === "number" ? current.blocks.get(index) : undefined;
       const delta = record(frame.delta);
@@ -110,13 +111,18 @@ export function compactedStreamSequences(replay: ReadonlyMap<number, ClaudePersi
     if (!group.valid || !group.stopped || !group.blocks.size || !group.complete.length ||
         [...group.streams, ...group.complete].some(event => unacknowledged.has(event.sequence))) continue;
     const complete = group.complete.flatMap(event => {
-      const content = record(replayMessage(event)?.message)?.content;
-      return Array.isArray(content) ? content : [];
+      const message = replayMessage(event)!;
+      const content = record(message.message)?.content;
+      return Array.isArray(content) ? content.map(value => ({
+        value, updates: record(value)?.type === "thinking" && usesClaudeProgressUpdates(message),
+      })) : [];
     });
     if (complete.length !== group.blocks.size) continue;
     const blocks = [...group.blocks.values()];
-    if (blocks.every(block => block.stopped && complete.filter(value => equivalent(value, block.value)).length === 1) &&
-        complete.every(value => blocks.filter(block => equivalent(value, block.value)).length === 1)) remove.push(...group.streams.map(event => event.sequence));
+    const matches = (block: Block, finished: typeof complete[number]) =>
+      block.updates === finished.updates && equivalent(block.value, finished.value);
+    if (blocks.every(block => block.stopped && complete.filter(value => matches(block, value)).length === 1) &&
+        complete.every(value => blocks.filter(block => matches(block, value)).length === 1)) remove.push(...group.streams.map(event => event.sequence));
   }
   return remove;
 }
@@ -156,12 +162,16 @@ export function historyCovers(candidate: ClaudePersistentEvent, history: unknown
   return !!live && !!persisted && live.type === persisted.type && live.uuid === persisted.uuid &&
     live.session_id === persisted.session_id && (live.parent_tool_use_id ?? null) === (persisted.parent_tool_use_id ?? null) &&
     (live.parent_agent_id ?? null) === (persisted.parent_agent_id ?? null) &&
-    (live.type === "assistant" ? assistantHistoryCovers(live.message, persisted.message) : equivalent(live.message, persisted.message));
+    (live.type === "assistant"
+      ? assistantHistoryCovers(live, persisted)
+      : equivalent(live.message, persisted.message));
 }
 
-function assistantHistoryCovers(live: unknown, persisted: unknown): boolean {
-  const emitted = record(live), canonical = record(persisted);
+function assistantHistoryCovers(live: RecordValue, persisted: RecordValue): boolean {
+  const emitted = record(live.message), canonical = record(persisted.message);
   if (!emitted || !canonical) return false;
+  if (Array.isArray(emitted.content) && emitted.content.some(block => record(block)?.type === "thinking") &&
+      usesClaudeProgressUpdates(live) !== (persisted.thinkingDisplay === "updates")) return false;
   // The SDK emits completed blocks before finalizing usage and stop_reason.
   // Candidates are already ACKed: accounting consumed the exact original, and
   // uncommitted accounting originals never reach this comparison. History may

@@ -770,6 +770,10 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Claude progress updates now appear as assistant messages while Claude
+  works and when you reopen a thread. Empty progress blocks stay hidden.
+  ([#261](https://github.com/kcosr/sedes/pull/261))
+
 - Brief audio interruptions on Android no longer end [Realtime calls or
   recordings](docs/operator/clients/voice.md). Spoken replies can resume after
   a pause of up to ten seconds.

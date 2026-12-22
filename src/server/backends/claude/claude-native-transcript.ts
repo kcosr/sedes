@@ -678,6 +678,7 @@ function toSessionMessage(entry: ClaudeTranscriptEntry): SessionMessage {
     message: entry.message,
     parent_tool_use_id: null,
     parent_agent_id: null,
+    ...(entry.type === "assistant" && entry.thinkingDisplay === "updates" ? { thinkingDisplay: "updates" } : {}),
     ...(entry.interruptedByShutdown === true ? { interruptedByShutdown: true } : {}),
     ...(entry.toolDenialUnanswered === "stream-closed" ? { toolDenialUnanswered: "stream-closed" } : {}),
     ...(entry.isCompactSummary === true ? { isCompactSummary: true } : {}),

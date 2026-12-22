@@ -94,6 +94,9 @@ export async function exerciseClaudeParityCoverage(
   const activity = page.getByRole("button", {
     name: /Activity · 4 tool calls/,
   });
+  const progress = page.locator('[data-item-kind="assistant_message"][data-item-status="completed"]')
+    .filter({ hasText: "I’ll check the PNG and the workspace files." });
+  await expect(progress).toBeVisible();
   await expect(activity).toBeVisible();
   await activity.click();
   await expect(
@@ -137,6 +140,7 @@ export async function exerciseClaudeParityCoverage(
   await page.reload();
   await expect(page).toHaveURL(threadPath);
   await expect(page.getByText(finalText, { exact: true })).toBeVisible();
+  await expect(progress).toBeVisible();
   const restoredActivity = page.getByRole("button", {
     name: /Activity · 4 tool calls/,
   });

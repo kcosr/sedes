@@ -670,6 +670,18 @@ shapes select the common semantic renderers. `WebFetch`, unknown tools, and
 malformed or incomplete known shapes remain bounded generic tools. Titles and
 prose are never classifiers.
 
+Claude Code marks [user-facing progress updates](https://platform.claude.com/docs/en/build-with-claude/thinking/progress-updates/reference)
+with `thinking_display: "updates"` on SDK block starts and completed assistant
+wrappers. Native JSONL uses `thinkingDisplay: "updates"`. The reader carries
+that exact optional marker through the worker and persistent sidecar. In
+this mode a thinking block becomes an assistant message at the first
+nonblank text. Empty blocks consume a native block index but no visible
+position. Other modes and unmarked thinking stay reasoning. Progress notes
+use the ordinary tool-group progress rules and never count as final text.
+Replay can replace a stream or a completed message only with matching
+display evidence. This interpretation is private to Claude. Pi SDK, native
+Pi, Codex, Grok, OpenCode and Antigravity keep their own message rules.
+
 Tool results settle the same stable item, including failure and interruption.
 Live and reopened projection converge on the provider's durable tool-call
 identity.

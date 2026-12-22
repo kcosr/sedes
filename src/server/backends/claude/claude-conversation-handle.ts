@@ -6,7 +6,7 @@ import { ClaudeContextUsageTracker } from "./claude-context-usage.js";
 import type { UsageSink } from "../../usage/contracts.js";
 import { turnFailure } from "../turn-failure.js";
 import type { ResolvedEnvironmentVariables } from "../../environment-variables/runtime-environment.js";
-import { claudeMessageHasVisibleExternalOrigin, claudeMessageIsChildOwned } from "./claude-message-scope.js";
+import { claudeMessageHasVisibleExternalOrigin, claudeMessageIsChildOwned, usesClaudeProgressUpdates } from "./claude-message-scope.js";
 import { ClaudeBackgroundReplies, type ClaudeConsumedBackgroundRun } from "./claude-background-replies.js";
 import { ClaudeBackgroundActivity } from "./claude-background-activity.js";
 import {
@@ -349,15 +349,16 @@ export class ClaudeConversationHandle implements ConversationHandle {
       readonly messageId: string;
       readonly blockIndex: number;
       readonly semanticKind: "assistant_message" | "reasoning";
+      readonly blockType: "text" | "thinking";
       readonly sourceOrder: number;
+      waitingForUpdateText: boolean;
       text: string;
       dirty: boolean;
       lastEmittedAt: number | undefined;
     }
   >();
   #partialFlushTimer: ReturnType<typeof setTimeout> | undefined;
-  #partialMessageId: string | undefined;
-  #partialMessageSourceOrderBase: number | undefined;
+  #partialMessage: { id: string; nextSourceOrder: number } | undefined;
   readonly #startupSupersededMessageUuids = new Set<string>();
   /** Claude Code's reported session state, including work it started itself. */
   #providerState: "idle" | "running" | "requires_action" = "idle";
@@ -2216,8 +2217,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
   #rewriteProjection(retractedUuids: readonly string[]): void {
     this.#partialItems.clear();
     this.#clearPartialFlushTimer();
-    this.#partialMessageId = undefined;
-    this.#partialMessageSourceOrderBase = undefined;
+    this.#partialMessage = undefined;
     if (retractedUuids.length) this.#loseReplyObservation();
     const retracted = new Set(retractedUuids);
     if (!this.#initialHistoryLoaded) {
@@ -2344,8 +2344,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     this.#viewedImages.close();
     this.#partialItems.clear();
     this.#clearPartialFlushTimer();
-    this.#partialMessageId = undefined;
-    this.#partialMessageSourceOrderBase = undefined;
+    this.#partialMessage = undefined;
     this.#projectionInvalidated = true;
     this.#controlLifetime.abort();
     this.#usageAccounting?.close();
@@ -2813,31 +2812,28 @@ export class ClaudeConversationHandle implements ConversationHandle {
     if (!activeBackendTurnId || message.parent_tool_use_id !== null) return;
     const event = message.event;
     if (event.type === "message_start") {
-      this.#partialMessageId = event.message.id;
       const turn = this.#projection.snapshot.turnsById[activeBackendTurnId];
-      this.#partialMessageSourceOrderBase = turn
-        ? Math.max(-2, ...turn.orderedBackendItemIds.map(id => this.#projection.snapshot.itemsById[id]!.sourceOrder)
-          .filter(order => order % 2 === 0)) + 2
-        : undefined;
+      this.#partialMessage = turn ? {
+        id: event.message.id,
+        nextSourceOrder: Math.max(-2, ...turn.orderedBackendItemIds.map(id => this.#projection.snapshot.itemsById[id]!.sourceOrder)
+          .filter(order => order % 2 === 0)) + 2,
+      } : undefined;
       return;
     }
+    const stream = this.#partialMessage;
+    if (!stream) return;
+    const messageId = stream.id;
     if (event.type === "content_block_start") {
-      const messageId = this.#partialMessageId;
-      const sourceOrderBase = this.#partialMessageSourceOrderBase;
-      if (!messageId || sourceOrderBase === undefined) return;
-      const semanticKind: "assistant_message" | "reasoning" | undefined =
-        event.content_block.type === "text"
-          ? "assistant_message"
-          : event.content_block.type === "thinking"
-            ? "reasoning"
-            : undefined;
-      if (!semanticKind) return;
-      const text =
-        event.content_block.type === "text"
-          ? event.content_block.text
-          : event.content_block.type === "thinking"
-            ? event.content_block.thinking
-            : "";
+      const block = event.content_block;
+      if (block.type !== "text" && block.type !== "thinking") {
+        // Tools and other blocks take their slot on completion.
+        stream.nextSourceOrder += 2;
+        return;
+      }
+      const progressUpdate = block.type === "thinking" && usesClaudeProgressUpdates(message);
+      const semanticKind: "assistant_message" | "reasoning" = block.type === "text" || progressUpdate
+        ? "assistant_message" : "reasoning";
+      const text = block.type === "text" ? block.text : block.thinking;
       const backendItemId = partialItemId(
         this.binding.backendConversationId,
         messageId,
@@ -2850,39 +2846,51 @@ export class ClaudeConversationHandle implements ConversationHandle {
         messageId,
         blockIndex: event.index,
         semanticKind,
-        sourceOrder: sourceOrderBase + event.index * 2,
+        blockType: block.type,
+        sourceOrder: stream.nextSourceOrder,
+        waitingForUpdateText: progressUpdate && !text.trim(),
         text,
         dirty: false,
         lastEmittedAt: undefined as number | undefined,
       };
-      const item = partialItem(
-        this.binding.backendConversationId,
-        activeBackendTurnId,
-        partial,
-      );
+      const item = partialItem(this.binding.backendConversationId, activeBackendTurnId, partial);
       this.#partialItems.set(`${messageId}\0${event.index}`, partial);
+      // A signature-only block never gets a visible slot. The native
+      // index still identifies every subsequent streamed and saved item.
+      if (partial.waitingForUpdateText) return;
+      stream.nextSourceOrder += 2;
       this.#emit({ type: "item_started", item });
       return;
     }
     if (event.type === "content_block_delta") {
-      const messageId = this.#partialMessageId;
-      if (!messageId) return;
       const partial = this.#partialItems.get(`${messageId}\0${event.index}`);
       if (!partial) return;
       const delta =
-        event.delta.type === "text_delta"
+        partial.blockType === "text" && event.delta.type === "text_delta"
           ? event.delta.text
-          : event.delta.type === "thinking_delta"
+          : partial.blockType === "thinking" && event.delta.type === "thinking_delta"
             ? event.delta.thinking
             : "";
       if (!delta) return;
       const text = partial.text + delta;
-      const now = Date.now();
       // JSON escaping can expand each UTF-16 code unit to at most 6 UTF-8 bytes
       // (\uXXXX), so any text below this bound cannot exceed the item byte limit.
       const nearLimit =
         partial.semanticKind === "assistant_message" &&
         text.length * 6 >= MAXIMUM_MESSAGE_ITEM_BYTES - 4_096;
+      if (partial.waitingForUpdateText) {
+        partial.text = text;
+        const visible = !!delta.trim();
+        if (!visible && !nearLimit) return;
+        // Enforce the payload limit even on a long whitespace-only prefix.
+        const item = partialItem(this.binding.backendConversationId, activeBackendTurnId, partial);
+        if (!visible) return;
+        partial.waitingForUpdateText = false;
+        stream.nextSourceOrder += 2;
+        this.#emit({ type: "item_started", item });
+        return;
+      }
+      const now = Date.now();
       if (
         nearLimit ||
         partial.lastEmittedAt === undefined ||
@@ -2905,16 +2913,13 @@ export class ClaudeConversationHandle implements ConversationHandle {
       return;
     }
     if (event.type === "content_block_stop") {
-      const messageId = this.#partialMessageId;
-      if (!messageId) return;
       const partial = this.#partialItems.get(`${messageId}\0${event.index}`);
       if (partial?.dirty) this.#emitPartial(partial);
       return;
     }
     if (event.type === "message_stop") {
       this.#flushDirtyPartialItems();
-      this.#partialMessageId = undefined;
-      this.#partialMessageSourceOrderBase = undefined;
+      this.#partialMessage = undefined;
     }
   }
 
@@ -3213,7 +3218,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     ) {
       const reopened = activeBackendTurnId === this.#liveTurnId();
       const items = [...this.#partialItems.values()]
-        .filter((partial) => partial.backendTurnId === activeBackendTurnId)
+        .filter((partial) => partial.backendTurnId === activeBackendTurnId && !partial.waitingForUpdateText)
         .map((partial) =>
           partialItem(
             this.binding.backendConversationId,
@@ -3733,6 +3738,7 @@ async function resolveClaudeAgentToolCli(
 // The SDK's runtime history projection retains these transcript fields even
 // though its current SessionMessage declaration omits it.
 type ClaudeObservedSessionMessage = SessionMessage & {
+  readonly thinkingDisplay?: "updates";
   readonly timestamp?: string;
   readonly origin?: unknown;
   readonly isCompactSummary?: true;
@@ -3761,7 +3767,6 @@ function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-/** Claude Code's reading of a boolean environment variable. */
 function liveSessionMessage(
   message: SDKMessage,
   compactSummary = false,
@@ -3782,6 +3787,7 @@ function liveSessionMessage(
     message: structuredClone(message.message),
     parent_tool_use_id: null,
     parent_agent_id: null,
+    ...(message.type === "assistant" && usesClaudeProgressUpdates(message) ? { thinkingDisplay: "updates" as const } : {}),
     ...("origin" in message && message.origin !== undefined
       ? { origin: structuredClone(message.origin) } : {}),
     ...(message.timestamp !== undefined
