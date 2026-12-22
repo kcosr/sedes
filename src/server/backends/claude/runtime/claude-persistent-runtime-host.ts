@@ -11,7 +11,7 @@ import type { CanUseTool, PermissionResult, SDKMessage } from "@anthropic-ai/cla
 import type { ClaudeOwnedRuntimeClient, ClaudeOwnedRuntimeSession, ClaudeRuntimeClient, ClaudeRuntimeForkResult, ClaudeRuntimeSession } from "../claude-runtime-client.js";
 import { claudeForkLaunchFailure } from "../claude-fork-launch.js";
 import { SidecarOperationError } from "../../../../internal/sidecar-protocol/operation-registry.js";
-import { CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS, claudeRuntimeCompactResponseSchema, type ClaudeRuntimeAgentToolMcp } from "../worker/claude-runtime-v4.js";
+import { CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS, claudeRuntimeCompactResponseSchema, type ClaudeRuntimeAgentToolMcp } from "../worker/claude-runtime-v5.js";
 import type { PersistentSidecarServiceRegistry } from "../../../sidecar/persistent-sidecar-service-registry.js";
 import { SidecarResourceHandoffPendingError } from "../../../sidecar/persistent-sidecar-service-registry.js";
 import type { SidecarUpgradeBlocker } from "../../../../internal/sidecar-protocol/service-management-v1.js";
@@ -421,15 +421,27 @@ export class ClaudePersistentRuntimeHost {
         return { disposition: "unknown" };
       }
       case "account_usage": {
+        const { onDemand, observationId } = command.request;
         const attached = (session: Session | undefined) => session && session.epoch === command.controllerEpoch &&
           session.listener && session.runtime.initialization && !session.runtime.closed && !session.failureCode;
-        if (![...this.#sessions.values()].some(attached)) return { observation: null };
-        const report = await this.input.client.readAccountUsage(signal ?? AbortSignal.timeout(CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS), command.request.observationId);
-        if (!report || ![...this.#sessions.values()].some(attached) || (command.request.observationId !== undefined && report.observationId !== command.request.observationId)) {
+        const eligible = () => onDemand || [...this.#sessions.values()].some(attached);
+        if (!eligible()) return { observation: null };
+        const assertAdmission = () => {
+          signal?.throwIfAborted();
+          this.input.services.assertAdmission(command.controllerEpoch);
+          if (this.#closed || this.#closing || this.#frozen || this.#runtimeStopped || this.#cleanupUnproven)
+            throw new Error("claude_persistent_runtime_unavailable");
+          assertPolicy?.();
+        };
+        const active = signal ?? AbortSignal.timeout(CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS);
+        const report = onDemand
+          ? await this.input.client.readAccountUsage(active, undefined, { onDemand, assertAdmission })
+          : await this.input.client.readAccountUsage(active, observationId);
+        if (!report || !eligible() || (observationId !== undefined && report.observationId !== observationId)) {
           return { observation: null };
         }
         // The controller's backend grant may have been revoked during a provider read.
-        assertPolicy?.();
+        assertAdmission();
         const verifiedSessions = report.verifiedSessions.filter(({ sessionId, startupProbeUuid }) => {
           const session = this.#sessions.get(sessionId);
           return attached(session) && session?.runtime.startupProbeUuid === startupProbeUuid;

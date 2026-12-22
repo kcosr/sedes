@@ -20,11 +20,11 @@ import {
   CLAUDE_RUNTIME_CAPABILITY_ID,
   CLAUDE_RUNTIME_MAJOR_VERSION,
   claudeRuntimeHostOperations,
-  registerClaudeRuntimeV4WorkerOperations,
-  type ClaudeRuntimeV4WorkerHandlers,
-} from "../../src/server/backends/claude/worker/claude-runtime-v4.js";
+  registerClaudeRuntimeV5WorkerOperations,
+  type ClaudeRuntimeV5WorkerHandlers,
+} from "../../src/server/backends/claude/worker/claude-runtime-v5.js";
 
-type HistoryMessage = Awaited<ReturnType<ClaudeRuntimeV4WorkerHandlers["getSessionMessages"]>>["messages"][number];
+type HistoryMessage = Awaited<ReturnType<ClaudeRuntimeV5WorkerHandlers["getSessionMessages"]>>["messages"][number];
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
@@ -155,12 +155,47 @@ describe("ClaudeManagedRuntimeOwner", () => {
     expect(f.backgroundErrors).toEqual([]);
   });
 
-  it("leaves a cold worker untouched for account quota", async () => {
+  it("leaves a cold worker untouched for passive account quota", async () => {
     const f = runtimeHarness();
     const owner = f.owner();
     expect(await owner.readAccountUsage(new AbortController().signal)).toBeNull();
     expect(f.open).not.toHaveBeenCalled();
     await owner.close();
+  });
+
+  it("leases and retires a cold quota worker, preserving concurrent conversation leases", async () => {
+    const f = runtimeHarness();
+    const owner = f.owner();
+    const signal = new AbortController().signal;
+    const refresh = () => owner.readAccountUsage(signal, undefined, { onDemand: true });
+    try {
+      await expect(refresh()).resolves.toEqual(quotaObservation);
+      expect(f.open).toHaveBeenCalledOnce();
+      expect(owner.emptyAfterCleanup()).toBe(true);
+      const query = owner.createSession({
+        executablePath: "/usr/bin/claude", initializationTimeoutMs: 30_000,
+        sessionId: randomUUID(), cwd: "/workspace", launch: "new", environment: {}, onMessage: () => {},
+      });
+      await expect(refresh()).resolves.toEqual(quotaObservation);
+      expect(owner.emptyAfterCleanup()).toBe(false);
+      await query.close();
+      expect(owner.emptyAfterCleanup()).toBe(true);
+      expect(f.open).toHaveBeenCalledTimes(2);
+    } finally { await owner.close(); }
+  });
+
+  it("checks quota admission again after initialization and releases the worker on refusal", async () => {
+    const f = runtimeHarness();
+    const owner = f.owner();
+    const signal = new AbortController().signal;
+    try {
+      const assertAdmission = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error("revoked"); });
+      await expect(owner.readAccountUsage(signal, undefined, { onDemand: true, assertAdmission })).rejects.toThrow("revoked");
+      expect(owner.emptyAfterCleanup()).toBe(true);
+      expect(f.open).toHaveBeenCalledOnce();
+      await expect(owner.readAccountUsage(signal, undefined, { onDemand: true, assertAdmission })).rejects.toThrow("revoked");
+      expect(f.open).toHaveBeenCalledOnce();
+    } finally { await owner.close(); }
   });
 
   it("releases the shared worker only after the last query lease closes and can restart it", async () => {
@@ -631,7 +666,7 @@ function listSessions(owner: ClaudeManagedRuntimeOwner) {
 function runtimeHarness(
   ownerScope: EnvironmentChannelScope = { ...scope, executionEnvironmentId: randomUUID() },
   history?: readonly HistoryMessage[],
-  probeHandler?: ClaudeRuntimeV4WorkerHandlers["probe"],
+  probeHandler?: ClaudeRuntimeV5WorkerHandlers["probe"],
 ) {
   const artifact = {
     buildId: "owner-lifecycle-test",
@@ -680,7 +715,7 @@ function memoryWorkerGeneration(
   sessionNonce: string,
   artifact: ManagedWorkerArtifactRegistration,
   history?: readonly HistoryMessage[],
-  probeHandler?: ClaudeRuntimeV4WorkerHandlers["probe"],
+  probeHandler?: ClaudeRuntimeV5WorkerHandlers["probe"],
 ) {
   const historyPager = new ClaudeHistoryPager<HistoryMessage>();
   const ownerToWorker = new PassThrough();
@@ -731,7 +766,7 @@ function memoryWorkerGeneration(
   });
   const registry = new SidecarOperationRegistry();
   const handlers = lifecycleHandlers();
-  registerClaudeRuntimeV4WorkerOperations(registry, {
+  registerClaudeRuntimeV5WorkerOperations(registry, {
     ...handlers,
     ...(history
       ? {
@@ -785,7 +820,7 @@ function paginatedHistoryHarness(overrides: Partial<ClaudeManagedRuntimeOwnerOpt
   } };
 }
 
-function lifecycleHandlers(): ClaudeRuntimeV4WorkerHandlers {
+function lifecycleHandlers(): ClaudeRuntimeV5WorkerHandlers {
   const unused = () => {
     throw new Error("owner_lifecycle_unexpected_operation");
   };

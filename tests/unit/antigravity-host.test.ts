@@ -4,7 +4,7 @@ import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { antigravityQuotaContext } from "../../src/server/backends/antigravity/host/account-usage-probe.js";
+import { AntigravityQuotaProbe, antigravityQuotaContext } from "../../src/server/backends/antigravity/host/account-usage-probe.js";
 import { AntigravityHost } from "../../src/server/backends/antigravity/host/native-host.js";
 import { ANTIGRAVITY_QUOTA_REFRESH_MS, AntigravityAccountUsageSource } from "../../src/server/backends/antigravity/account-usage-source.js";
 import { AntigravityAcpConnection } from "../../src/server/backends/antigravity/acp-connection.js";
@@ -259,6 +259,46 @@ describe("Antigravity execution host", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
+  it.runIf(process.platform === "linux")("reads the configured profile without ACP and limits composer visibility to verified attachments", async () => {
+    const f = await fixture(1000, true);
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    const source = new AntigravityAccountUsageSource(f.host);
+    const signal = AbortSignal.timeout(15_000);
+    try {
+      expect(source.modelKeys("gemini-4-neon")).toEqual(["antigravity:gemini"]);
+      expect(source.modelKeys("unmatched")).toEqual([]);
+      const [probe, joined] = await Promise.all([source.refresh(signal), source.refresh(signal)]);
+      expect(probe).toMatchObject({ eligibleThreadIds: [], accountId: null, windows: expect.arrayContaining([
+        expect.objectContaining({ remainingPercent: 74, scope: { kind: "model", key: "antigravity:gemini", label: "Gemini" } }),
+      ]) });
+      expect(joined).toEqual(probe);
+      expect(source.quotaSnapshot()).toEqual(probe);
+      expect(source.snapshot()).toBeNull();
+      expect(f.host.snapshot().retainedSessions).toHaveLength(0);
+      expect(f.readHistory).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledOnce();
+      expect(open.mock.calls[0]![1].arguments).toContain("/usage");
+      await expect(stat(open.mock.calls[0]![1].prepared.workingDirectory.canonicalPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+      const api = await f.host.attach({ cwd: f.cwd, sessionId: "different-login",
+        executionEnvironment: { GEMINI_API_KEY: { kind: "literal", value: "fixture" } } });
+      const account = await f.host.attach({ cwd: f.cwd, sessionId: "profile-login" });
+      source.retain({ applicationThreadId: "api", handleId: api.handleId, generation: api.generation });
+      const release = source.retain({ applicationThreadId: "matching", handleId: account.handleId, generation: account.generation });
+      // A new conversation gets a fresh poll after an unattached probe.
+      await vi.waitFor(() => expect(source.snapshot()?.eligibleThreadIds).toEqual(["matching"]), { timeout: 5000 });
+      expect(open).toHaveBeenCalledTimes(4);
+      release();
+      expect(await source.refresh(signal)).toMatchObject({ eligibleThreadIds: [] });
+      expect(source.snapshot()).toBeNull();
+
+      await rm(path.join(f.cwd, ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+      expect(await source.refresh(signal)).toBeNull();
+      expect(source.quotaSnapshot()).toBeNull();
+      expect(open).toHaveBeenCalledTimes(5);
+    } finally { source.close(); }
+  });
+
   it.runIf(process.platform === "linux")("reads only quota for exact attached generations and reuses it on membership checks", async () => {
     const f = await fixture(1000, true);
     const profile = path.join(f.cwd, ".gemini", "antigravity-cli");
@@ -271,8 +311,8 @@ describe("Antigravity execution host", () => {
     expect(setup.initialize.agentInfo?.version).toBe("1.5.25");
     const signal = AbortSignal.timeout(5_000);
     const open = vi.spyOn(f.channels, "openOwnedProcess");
-    const input = { handles: [{ handleId, generation }] };
-    expect(await f.host.readAccountUsage({ handles: [{ handleId, generation: "stale" }] }, signal)).toBeNull();
+    const input = { scope: "attached" as const, handles: [{ handleId, generation }] };
+    expect(await f.host.readAccountUsage({ scope: "attached", handles: [{ handleId, generation: "stale" }] }, signal)).toBeNull();
     expect(open).not.toHaveBeenCalled();
     const revision = f.host.snapshot().revision;
     const result = await f.host.readAccountUsage(input, signal);
@@ -294,7 +334,7 @@ describe("Antigravity execution host", () => {
     await rm(path.join(f.cwd, ".gemini", "antigravity-cli", "antigravity-oauth-token"));
     const prepare = vi.spyOn(f.channels, "prepareOwnedProcess");
     const open = vi.spyOn(f.channels, "openOwnedProcess");
-    expect(await f.host.readAccountUsage({ handles: [{ handleId, generation }] }, AbortSignal.timeout(5000))).toBeNull();
+    expect(await f.host.readAccountUsage({ scope: "attached", handles: [{ handleId, generation }] }, AbortSignal.timeout(5000))).toBeNull();
     expect(prepare).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
   });
@@ -307,7 +347,7 @@ describe("Antigravity execution host", () => {
       vi.spyOn(channel, "close").mockRejectedValueOnce(new Error("fixture cleanup unconfirmed"));
       return channel;
     });
-    const input = { handles: [{ handleId, generation }] }, signal = AbortSignal.timeout(5000);
+    const input = { scope: "attached" as const, handles: [{ handleId, generation }] }, signal = AbortSignal.timeout(5000);
     await expect(f.host.readAccountUsage(input, signal)).rejects.toThrow("fixture cleanup unconfirmed");
     await expect(stat(open.mock.calls[0]![1].prepared.workingDirectory.canonicalPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(f.host.snapshot().blockers).toContain("cleanup_unproven");
@@ -319,7 +359,7 @@ describe("Antigravity execution host", () => {
     const f = await fixture(1000, true);
     const { handleId, generation } = await f.host.attach({ sessionId: "quota-launch", cwd: f.cwd });
     const open = vi.spyOn(f.channels, "openOwnedProcess").mockRejectedValueOnce(new Error("environment_owned_process_cleanup_unconfirmed"));
-    const input = { handles: [{ handleId, generation }] }, signal = AbortSignal.timeout(5000);
+    const input = { scope: "attached" as const, handles: [{ handleId, generation }] }, signal = AbortSignal.timeout(5000);
     await expect(f.host.readAccountUsage(input, signal)).rejects.toThrow("antigravity_quota_launch_cleanup_unproven");
     await expect(stat(open.mock.calls[0]![1].prepared.workingDirectory.canonicalPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(f.host.snapshot().blockers).toContain("cleanup_unproven");
@@ -364,20 +404,62 @@ describe("Antigravity execution host", () => {
     } finally { source.close(); vi.useRealTimers(); }
   });
 
-  it.runIf(process.platform === "linux")("allows a fresh read after detach interrupted the initial probe", async () => {
-    const f = await fixture(1000, true);
-    const identity = { sessionId: "interrupted", cwd: f.cwd };
-    const { handleId, generation } = await f.host.attach(identity);
-    const prepare = f.channels.prepareOwnedProcess.bind(f.channels);
+  function pauseQuotaPreparation(channels: LocalEnvironmentChannelProvider) {
+    const prepare = channels.prepareOwnedProcess.bind(channels);
     let markStarted!: (workingDirectory: string) => void, resume!: () => void;
     const started = new Promise<string>(resolve => { markStarted = resolve; });
     const paused = new Promise<void>(resolve => { resume = resolve; });
-    vi.spyOn(f.channels, "prepareOwnedProcess").mockImplementationOnce(async (scope, input) => {
+    vi.spyOn(channels, "prepareOwnedProcess").mockImplementationOnce(async (scope, input) => {
       markStarted(input.workingDirectory);
       await paused;
       return prepare(scope, input);
     });
-    const input = { handles: [{ handleId, generation }] };
+    return { started, resume };
+  }
+
+  it.runIf(process.platform === "linux").each(["both active", "abort", "release", "revoke", "all abort"])(
+    "retains only admitted callers during a shared quota probe (%s)", async event => {
+      const f = await fixture(1000, true);
+      const context = await antigravityQuotaContext(f.configuration.executablePath!, { HOME: f.cwd, PATH: process.env.PATH! }, f.configuration);
+      const probe = new AntigravityQuotaProbe(f.channels, f.configuration);
+      const { started, resume } = pauseQuotaPreparation(f.channels);
+      const open = vi.spyOn(f.channels, "openOwnedProcess");
+      const handles = [{ handleId: "attached", generation: "generation" }];
+      const attached = new AbortController(), profile = new AbortController();
+      let revoked = false;
+      let directory: string;
+      try {
+        const first = probe.observe(context!, { scope: "attached", handles }, attached.signal, () => handles,
+          () => { if (revoked) throw new Error("fixture revoked"); });
+        directory = await started;
+        const second = probe.observe(context!, { scope: "profile", handles: [] }, profile.signal, () => [], () => {});
+        const other = probe.observe({ ...context!, fingerprint: "other-profile" }, { scope: "profile", handles: [] },
+          profile.signal, () => [], () => {});
+        const outcomes = Promise.allSettled([first, second, other]);
+        if (event === "release") probe.cancelAttached();
+        else if (event === "revoke") revoked = true;
+        else if (event === "abort" || event === "all abort") attached.abort();
+        if (event === "all abort") profile.abort();
+        resume();
+        const [a, b, c] = await outcomes;
+        if (event === "both active") expect(a).toMatchObject({ status: "fulfilled", value: { handles } });
+        else if (event === "release") expect(a).toEqual({ status: "fulfilled", value: null });
+        else expect(a.status).toBe("rejected");
+        if (event === "all abort") expect(b.status).toBe("rejected");
+        else expect(b).toMatchObject({ status: "fulfilled", value: { handles: [], usage: { accountId: null } } });
+        expect(c).toEqual({ status: "fulfilled", value: null });
+      } finally { resume(); await probe.stop(); }
+      expect(open).toHaveBeenCalledTimes(event === "all abort" ? 0 : 1);
+      await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.runIf(process.platform === "linux")("allows a fresh read after detach interrupted the initial probe", async () => {
+    const f = await fixture(1000, true);
+    const identity = { sessionId: "interrupted", cwd: f.cwd };
+    const { handleId, generation } = await f.host.attach(identity);
+    const { started, resume } = pauseQuotaPreparation(f.channels);
+    const input = { scope: "attached" as const, handles: [{ handleId, generation }] };
     const signal = AbortSignal.timeout(5000);
     const interrupted = expect(f.host.readAccountUsage(input, signal)).rejects.toThrow();
     const quotaDirectory = await started;
@@ -391,7 +473,7 @@ describe("Antigravity execution host", () => {
   it.runIf(process.platform === "linux")("preserves the quota sample when busy work prevents Stop", async () => {
     const f = await fixture(1000, true);
     const { handleId, generation } = await f.host.attach({ sessionId: "busy", cwd: f.cwd });
-    const input = { handles: [{ handleId, generation }] }, signal = AbortSignal.timeout(5000);
+    const input = { scope: "attached" as const, handles: [{ handleId, generation }] }, signal = AbortSignal.timeout(5000);
     const sample = await f.host.readAccountUsage(input, signal);
     expect(sample).not.toBeNull();
     await f.host.request({ handleId, operationId: "running", command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
@@ -417,7 +499,7 @@ describe("Antigravity execution host", () => {
     const api = await attach("api-key", { GEMINI_API_KEY: "fixture" });
     const gateway = await attach("gateway", { AGY_LLM_GATEWAY_URL: "https://gateway.example", AGY_LLM_GATEWAY_API_KEY: "fixture" });
     const open = vi.spyOn(f.channels, "openOwnedProcess");
-    const result = await f.host.readAccountUsage({ handles: [base, tools, api, gateway] }, AbortSignal.timeout(5000));
+    const result = await f.host.readAccountUsage({ scope: "attached", handles: [base, tools, api, gateway] }, AbortSignal.timeout(5000));
     expect(result?.handles).toEqual([base, tools]);
     expect(open).toHaveBeenCalledOnce();
     expect(open.mock.calls[0]![1].environment).not.toHaveProperty("BUILD_LABEL");
@@ -429,7 +511,7 @@ describe("Antigravity execution host", () => {
     const directory = path.join(f.cwd, ".gemini", "antigravity-cli");
     await rename(directory, directory + "-previous");
     await mkdir(directory);
-    expect(await f.host.readAccountUsage({ handles: [tools], observationId: result!.observationId }, AbortSignal.timeout(5000))).toBeNull();
+    expect(await f.host.readAccountUsage({ scope: "attached", handles: [tools], observationId: result!.observationId }, AbortSignal.timeout(5000))).toBeNull();
     expect(open).toHaveBeenCalledOnce();
   });
   it("attaches to the exact replayed approval while load waits for an answer, then publishes its settings", async () => {

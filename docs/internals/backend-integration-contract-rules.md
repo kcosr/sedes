@@ -252,6 +252,16 @@ Every source exposes idempotent `close()` cancellation. Explicit Stop closes
 quota sources before actor shutdown or remote provider effects begin; transport
 retirement retains its existing ordering. Unsupported sources close harmlessly.
 
+The [account quota tool](agent-tools.md#account-quota) has a separate
+private snapshot and explicit refresh contract. Implement local and remote
+prompt-free reads of the configured login without requiring a conversation.
+Preserve Stop and Disconnect, share concurrent measurements and release
+temporary leases. A backend-only reading on a thread-scoped source has an
+empty eligibility list. Keep it out of the application snapshot and never
+treat it as verified for a thread. Pi SDK, Pi, Grok and OpenCode explicitly
+decline probes. All seven backends can call the tool through their admitted
+Sedes tool presentations when granted.
+
 The OpenCode 2.3.0 compatibility cutover is provider-private: use one current
 strict SDK/schema profile and its 2.3.0 runtime floor, retaining full native
 history acquisition, counters, delivery evidence, images and usage accounting.
@@ -3709,7 +3719,7 @@ exact-target interrupt. An authoritative idle observation accepts a no-op.
 A stale native target is nonapplication; old-turn disappearance alone never
 proves command acceptance. Drivers record operation/generation evidence before
 effects. Persistent Claude owner evidence survives main-client replacement;
-`claude_runtime@4` and `claude_persistent_runtime@8` are required, without
+`claude_runtime@5` and `claude_persistent_runtime@9` are required, without
 older-contract parsers.
 
 The deadline includes pending-input withdrawal and carrier/SDK acknowledgement.
@@ -4627,7 +4637,7 @@ alternate source claims, and to exactly one presentation, CLI or MCP. Derive
 the calling adapter from the resolved reference, never from a request field,
 so the CLI and `sedes mcp` share routes and relay frames without either
 satisfying the other's surface. The remote relay uses only the
-strict `agent_tools_cli@8` contract advertised for the enabled
+strict `agent_tools_cli@9` contract advertised for the enabled
 `agent_tools_cli` capability; unsupported or stale versions fail closed.
 Discovery may retain a bounded transport deadline, but invocation
 must propagate caller abort without imposing an additional transport execution

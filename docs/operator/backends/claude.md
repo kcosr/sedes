@@ -161,7 +161,7 @@ package bundles Claude Code 2.1.319; Sedes never runs it, removes it at
 install, and always uses the operator-installed executable.
 
 Upgrade local worker artifacts and persistent sidecars with this server:
-Claude requires `claude_runtime@4` and `claude_persistent_runtime@8` for its
+Claude requires `claude_runtime@5` and `claude_persistent_runtime@9` for its
 worker and remote operations, including the account-quota read. Client
 protocol 188 requires a matching browser or packaged-client build.
 
@@ -605,7 +605,7 @@ an estimate against Claude's effective auto-compaction window. Read failures or
 query/model/compaction changes clear old estimates without interrupting work.
 Rebuild local workers and upgrade remote Claude sidecars with this server:
 the worker requires `query.context_usage`, and the persistent runtime requires
-`claude_persistent_runtime@8`. Context telemetry itself needs no browser
+`claude_persistent_runtime@9`. Context telemetry itself needs no browser
 protocol or database migration; follow the current upgrade requirements above.
 
 ## Account quota
@@ -618,7 +618,7 @@ Hover, focus, click, or tap the bar to see the selected window first, followed
 by the other reported limits and reset times. A five-hour row appears only
 when the account reports one.
 
-The first attached thread starts a prompt-free check of the backend's
+The first attached thread starts an automatic prompt-free check of the backend's
 subscription. Attached threads share a five-minute refresh timer. When another
 thread attaches or reopens, the execution host checks whether it uses the
 subscription from the cached reading. Matching threads can display the bar
@@ -629,6 +629,22 @@ Sedes skips the local session activity breakdown. Claude Code may report
 cached values. The timestamp records when Sedes received its report. Missing
 or expired readings disappear, and an unavailable quota leaves the conversation
 usable.
+
+Agents with the **Quota** tool can also request a fresh check of the configured
+backend login without an open thread. A check can temporarily start a worker
+and connect to an enabled remote backend. It creates no conversation and sends
+no prompt. Rebuild the Claude worker and remote sidecar with this server for
+on-demand checks. Older Claude runtime versions fail capability negotiation
+before any request reaches the host. Claude supplies no
+stable account identifier to the tool, so a reading alone cannot prove that
+the account has stayed the same between checks.
+
+For a resolved Opus, Sonnet or Haiku model, the tool also checks the matching
+weekly model allowance when reported. For example, if Opus has 0% remaining
+and the account has 70%, an agent checking that Opus model sees 0% effective
+quota. When no matching allowance is reported, these models use the account
+windows. Fable requires a matching version or family allowance. Use a thread
+read or specify the model ID when deciding whether to dispatch work.
 
 ## Recorded usage
 

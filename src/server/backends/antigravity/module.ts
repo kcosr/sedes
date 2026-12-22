@@ -42,6 +42,7 @@ function createPort({ context, configuration, environment }: CreatePortInput): A
   }
   return new AntigravityHost({
     configuration,
+    assertNativeOwner: () => context.assertNativeOwner?.(configuration.backendInstanceId),
     reserveNativeOwner: () => {
       context.assertNativeOwner?.(configuration.backendInstanceId);
       context.confirmNativeOwner?.(configuration.backendInstanceId);

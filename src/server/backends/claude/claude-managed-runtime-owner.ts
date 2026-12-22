@@ -32,6 +32,7 @@ import type {
 import type {
   ClaudeOwnedRuntimeClient,
   ClaudeOwnedRuntimeSession,
+  ClaudeQuotaRefresh,
   ClaudeRuntimeClient,
   ClaudeRuntimeProbeInput,
   ClaudeRuntimeProbeResult,
@@ -51,7 +52,7 @@ import {
   claudeRuntimeCanUseToolOperation,
   claudeRuntimeHostOperations,
   claudeRuntimeWorkerOperations,
-} from "./worker/claude-runtime-v4.js";
+} from "./worker/claude-runtime-v5.js";
 import { CLAUDE_RUNTIME_WORKER_CLEANUP_PROVEN_FAILURE_EXIT_CODE } from "./worker/claude-outer-process-supervisor.js";
 import {
   claudeHistoryReadScope, CLAUDE_HISTORY_MAXIMUM_SNAPSHOTS, CLAUDE_HISTORY_SNAPSHOT_IDLE_MS,
@@ -191,12 +192,30 @@ export class ClaudeManagedRuntimeOwner implements ClaudeOwnedRuntimeClient {
     return this.#generation === 0 && !this.#starting ? "not_started" : "started";
   }
 
-  async readAccountUsage(signal: AbortSignal, observationId?: string) {
+  async readAccountUsage(signal: AbortSignal, observationId?: string, refresh?: ClaudeQuotaRefresh) {
     signal.throwIfAborted();
+    if (refresh) {
+      if (observationId !== undefined) throw new Error("claude_quota_refresh_requires_new_observation");
+      const active = AbortSignal.any([signal, this.#closeController.signal]);
+      // A quota-only generation must retire when the read finishes. A concurrent
+      // conversation or history acquisition keeps its own residency lease.
+      const temporary = !this.#current && !this.#starting ? this.#residency.retain() : undefined;
+      try {
+        return await this.#residency.run(async () => {
+          active.throwIfAborted();
+          refresh.assertAdmission?.();
+          const client = await this.#client();
+          const usage = await client.readAccountUsage(active, undefined, refresh);
+          active.throwIfAborted();
+          return this.#current?.client === client ? usage : null;
+        });
+      } finally {
+        await temporary?.release(true);
+      }
+    }
     const current = this.#current;
     if (!current || this.#closed || this.#retirementFailure !== undefined) return null;
-    // The resident generation keeps its acknowledged launch environment until restart.
-    // Reading it neither acquires a lease nor starts a replacement worker.
+    // Passive telemetry never wakes a worker or extends its lifetime.
     const usage = await current.client.readAccountUsage(AbortSignal.any([signal, this.#closeController.signal]), observationId);
     return this.#current === current && !this.#closed ? usage : null;
   }

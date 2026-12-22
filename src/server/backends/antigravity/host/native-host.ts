@@ -14,7 +14,7 @@ import { antigravityNativeActivity } from "./native-activity.js";
 import { antigravityTerminatedExecutionHeads, antigravityNativeTerminalOutcome, antigravityNativeExecutionsSettled } from "../native-execution.js";
 import { antigravityCommandSchema, antigravityAgentToolsSchema, antigravityHistoryReadSchema } from "../sidecar/wire.js";
 import type { AntigravityNativeHistoryReader } from "../native-history.js";
-import { AntigravityError, type AntigravityPort, type AntigravityRuntimeConfiguration, type AntigravityIdentity,
+import { AntigravityError, type AntigravityPort, type AntigravityQuotaRequest, type AntigravityRuntimeConfiguration, type AntigravityIdentity,
   type AntigravityArchiveOperation, type AntigravityRetiredArchive, type AntigravityArchiveOwner, type AntigravityArchiveProbe, type AntigravityArchiveState, type AntigravityCommand,
   type AntigravitySetup, type AntigravitySessionLaunch, type AntigravityAttachment, type AntigravityEvent, type AntigravityOutcome,
   type AntigravityHistory, type AntigravityInspection, type AntigravityFailure } from "../port.js";
@@ -111,6 +111,7 @@ export class AntigravityHost implements AntigravityPort {
     readonly channels: ExecutionEnvironmentChannelProvider;
     readonly environment: Readonly<Record<string, string | undefined>>;
     readonly history: AntigravityNativeHistoryReader;
+    readonly assertNativeOwner?: () => void;
     readonly reserveNativeOwner?: () => void;
     readonly releaseNativeOwner?: () => void;
     readonly removeProbe?: (identity: AntigravityIdentity) => Promise<void>;
@@ -212,21 +213,27 @@ export class AntigravityHost implements AntigravityPort {
     }
     finally { clearTimeout(timer); this.#launchControllers.delete(controller); }
   }
-  async readAccountUsage(input: Parameters<AntigravityPort["readAccountUsage"]>[0], signal: AbortSignal, authority = localAuthority) {
-    this.#admit(authority, signal);
+  async readAccountUsage(input: AntigravityQuotaRequest, signal: AbortSignal, authority = localAuthority) {
+    const admit = () => {
+      this.#admit(authority, signal);
+      if (input.scope === "profile") this.input.assertNativeOwner?.();
+    };
+    admit();
     const eligibleSessions = () => input.handles.flatMap(handle => {
       const session = this.#sessions.get(handle.handleId);
       return session?.quotaContext && session.generation === handle.generation && session.attached && !session.closed &&
         !session.loadPermissionChanged && !session.loadFailed &&
         session.setup.initialize.authMethods?.some(method => method.id === "oauth-personal") ? [session] : [];
     });
-    if (!eligibleSessions().length) return null;
+    if (input.scope !== "profile" && !eligibleSessions().length) return null;
+    if (input.scope === "profile" && input.observationId !== undefined) return null;
     const executable = await this.#executable();
     const context = await antigravityQuotaContext(executable.canonicalPath, await this.#environment(), this.input.configuration);
     if (!context) return null;
-    return this.#quota.observe(context, input.observationId, signal,
+    admit();
+    return this.#quota.observe(context, input, signal,
       () => eligibleSessions().filter(s => s.quotaContext === context.fingerprint).map(({ handleId, generation }) => ({ handleId, generation })),
-      () => this.#admit(authority, signal));
+      admit);
   }
   async catalog(input: Parameters<AntigravityPort["catalog"]>[0], signal?: AbortSignal, authority = localAuthority): Promise<AntigravitySetup> {
     this.#admit(authority, signal);
@@ -891,7 +898,7 @@ export class AntigravityHost implements AntigravityPort {
   async release(input: Parameters<AntigravityPort["release"]>[0], signal?: AbortSignal, authority = localAuthority) {
     this.#current(authority, signal); if (this.#released.has(input.handleId)) return;
     const session = this.#get(input.handleId); session.attached = false;
-    if (![...this.#sessions.values()].some(other => other.attached && !other.closed && other.quotaContext)) this.#quota.cancel();
+    if (![...this.#sessions.values()].some(other => other.attached && !other.closed && other.quotaContext)) this.#quota.cancelAttached();
     const history = await this.#refreshNative(session);
     if (!this.#busy(session) && !session.operations.size && session.sequence === session.acknowledged) await this.#retire(session, true, undefined, history);
   }

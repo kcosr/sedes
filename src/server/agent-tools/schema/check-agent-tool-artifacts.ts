@@ -20,6 +20,7 @@ import type { AgentThreadControlToolServices } from "../tools/thread-control-too
 import type { WebSearchExecutor } from "../tools/web-search-tool.js";
 import type { AgentThreadWorktreeService } from "../tools/thread-worktree-tools.js";
 import type { ExecutionConfigurationTools } from "../execution/execution-configuration-tools.js";
+import type { QuotaService } from "../tools/quota-get-tool.js";
 import type { RuntimeAgentToolService } from "../tools/runtime-agent-tool-service.js";
 import type { PolicyManagementAgentToolService } from "../tools/policy-management-agent-tool-service.js";
 
@@ -206,6 +207,7 @@ function definitions(): readonly AgentToolDefinition[] {
     threadControl: artifactThreadControl,
     webSearch: artifactWebSearch,
     threadWorktrees: artifactThreadWorktrees,
+    quota: unavailableDomainService<QuotaService>("quota_service"),
     executionConfiguration: unavailableDomainService<ExecutionConfigurationTools>("execution_configuration_service"),
     executionRuntime: unavailableDomainService<RuntimeAgentToolService>("execution_runtime_service"),
     policyManagement: unavailableDomainService<PolicyManagementAgentToolService>("policy_management_service"),

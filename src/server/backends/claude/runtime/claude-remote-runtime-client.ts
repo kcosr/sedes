@@ -12,6 +12,7 @@ import { z } from "zod";
 import type { CanUseTool, SDKMessage, SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import type { EnvironmentChannelScope } from "../../../execution/environment-channel.js";
 import { withAbort } from "../../../runtime/with-abort.js";
+import type { ClaudeQuotaRefresh } from "../claude-runtime-client.js";
 import { existingSidecarIsOffline, isSidecarRevisionChanged, type SidecarRuntimeLease, type SidecarRuntimeProvider } from "../../../sidecar/runtime-channel.js";
 import type { ClaudeRuntimeClient, ClaudeRuntimeForkOptions, ClaudeRuntimeForkResult, ClaudeRuntimeProbeInput, ClaudeRuntimeProbeResult, ClaudeRuntimeSession, ClaudeRuntimeSessionOptions, ClaudeSubmissionDisposition } from "../claude-runtime-client.js";
 import { claudeForkLaunchFailure } from "../claude-fork-launch.js";
@@ -19,7 +20,7 @@ import { SidecarOperationError } from "../../../../internal/sidecar-protocol/ope
 import type { ClaudeSdkSessionInitialization } from "../claude-sdk-session.js";
 import { verifyClaudeRuntimeVersion } from "../claude-release-guard.js";
 import { resolveClaudeSafeSkills, type ClaudeSafeSkill } from "../claude-skills.js";
-import * as worker from "../worker/claude-runtime-v4.js";
+import * as worker from "../worker/claude-runtime-v5.js";
 import { CLAUDE_PERSISTENT_MAXIMUM_SESSIONS, claudeArchivePreparationSchema, claudePersistentCompactResponseSchema, claudePersistentCompactDispositionResponseSchema, claudePersistentOpenRequestSchema, claudePersistentRetireResponseSchema, claudePersistentSubmissionDispositionResponseSchema, claudePersistentConfigurationSchema, claudePersistentAttachmentSchema, claudePersistentSendResponseSchema, type ClaudePersistentConfiguration, type ClaudePersistentCommand, type ClaudePersistentEvent } from "./claude-persistent-runtime-wire.js";
 import { ClaudeSidecarRuntimeConnection, claudePersistentRuntimeOperations } from "./claude-sidecar-runtime.js";
 import { CLAUDE_CONTEXT_USAGE_TIMEOUT_MS } from "../claude-context-usage.js";
@@ -50,6 +51,7 @@ function archiveCarrierClosed(error: unknown): boolean {
 export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
   readonly #sessions = new Map<string, PersistentSession>();
   readonly #controller = new AbortController();
+  readonly #temporaryProbes = new Set<Promise<unknown>>();
   #attachment: Attachment | undefined;
   #lastConfiguration?: ClaudePersistentConfiguration;
   #connecting: Promise<Attachment> | undefined;
@@ -80,17 +82,68 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
     return this.#retainedIdentity ? "started" : "unknown";
   }
 
-  async readAccountUsage(signal: AbortSignal, observationId?: string) {
+  async readAccountUsage(signal: AbortSignal, observationId?: string, refresh?: ClaudeQuotaRefresh) {
     signal.throwIfAborted();
+    if (refresh) {
+      if (observationId !== undefined) throw new Error("claude_quota_refresh_requires_new_observation");
+      const active = AbortSignal.any([signal, this.#controller.signal]);
+      const probe = this.#refreshAccountUsage(active).finally(() => this.#temporaryProbes.delete(probe));
+      this.#temporaryProbes.add(probe);
+      return withAbort(probe, active);
+    }
     const attachment = this.#attachment;
     if (this.#closed || !attachment) return null;
     const operation = worker.claudeRuntimeAccountUsageOperation;
-    // An observation never calls attachment() or execute()'s launch/retry path.
-    const reply = await attachment.connection.execute({
+    // Passive telemetry never initiates attachment or retries.
+    const reply = await withAbort(attachment.connection.execute({
       action: "account_usage", request: observationId === undefined ? {} : { observationId }, runtimeId: attachment.runtimeId, controllerEpoch: attachment.lease.controllerEpoch,
-    }, { signal, deadlineMilliseconds: worker.CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS });
+    }, { deadlineMilliseconds: worker.CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS }), signal);
     if (this.#attachment !== attachment) return null;
     return operation.responseSchema.parse(reply).observation;
+  }
+
+  async #refreshAccountUsage(signal: AbortSignal) {
+    this.#assertOpen();
+    // Acquire a normal, independently releasable lease. A quota probe cannot
+    // adopt a recovery-only carrier or leave a conversation subscription behind.
+    this.#desiredConfiguration();
+    const retainedAtStart = this.#retainedIdentity;
+    const lease = await this.input.sidecarRuntime.acquire(signal);
+    try {
+      signal.throwIfAborted();
+      const sameOwner = (runtimeId?: string) => [retainedAtStart, this.#retainedIdentity].every(owner =>
+        !owner || (owner.serviceIncarnation === lease.serviceIncarnation && (!runtimeId || owner.runtimeId === runtimeId)));
+      if (!sameOwner()) return null;
+      lease.channel.assertReady();
+      if (!claudePersistentRuntimeOperations.every(operation => lease.channel.supportsOperation(operation))) return null;
+      const connection = new ClaudeSidecarRuntimeConnection(lease.channel, this.input.scope.backendInstanceId);
+      const configuration = this.#desiredConfiguration();
+      // Drain each bounded RPC under the lease. Cancelling a partially written
+      // frame could disconnect other conversations sharing this carrier.
+      const deadlineMilliseconds = worker.CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS;
+      let runtimeId = await connection.lookup(configuration, lease.controllerEpoch, { deadlineMilliseconds });
+      signal.throwIfAborted();
+      const sameLaunch = () => {
+        const current = this.#desiredConfiguration();
+        return runtimeLaunchDigest.claude_agent_sdk(current, current.startupEnvironmentVariables) ===
+          runtimeLaunchDigest.claude_agent_sdk(configuration, configuration.startupEnvironmentVariables);
+      };
+      if (!runtimeId) {
+        // A missing retained runtime is a loss of authority, never a cold start.
+        if (retainedAtStart || this.#retainedIdentity || !sameLaunch()) return null;
+        runtimeId = await connection.ensure(configuration, deadlineMilliseconds);
+        signal.throwIfAborted();
+      }
+      if (!sameOwner(runtimeId) || !sameLaunch()) return null;
+      const reply = await connection.execute({
+        action: "account_usage", request: { onDemand: true }, runtimeId, controllerEpoch: lease.controllerEpoch,
+      }, { deadlineMilliseconds });
+      signal.throwIfAborted();
+      if (!sameOwner(runtimeId) || !sameLaunch()) return null;
+      return worker.claudeRuntimeAccountUsageOperation.responseSchema.parse(reply).observation;
+    } finally {
+      lease.release();
+    }
   }
 
   async probe(input: ClaudeRuntimeProbeInput): Promise<ClaudeRuntimeProbeResult> {
@@ -201,7 +254,7 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
       lease.channel.assertReady();
       if (!claudePersistentRuntimeOperations.every(operation => lease.channel.supportsOperation(operation))) throw new Error("claude_remote_runtime_unsupported");
       const connection = new ClaudeSidecarRuntimeConnection(lease.channel, this.input.scope.backendInstanceId);
-      runtimeId = await connection.lookup(configuration, lease.controllerEpoch, signal);
+      runtimeId = await connection.lookup(configuration, lease.controllerEpoch, { signal });
       if (!runtimeId) {
         if (input.retainedOwner || reconnect) throw new Error("claude_archive_owner_changed");
         return "released";
@@ -322,7 +375,7 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
       await Promise.all([...this.#sessions.values()].map(session => session.close()));
     } finally {
       this.#discard();
-      await this.#connecting?.catch(() => undefined);
+      await Promise.allSettled([this.#connecting, ...this.#temporaryProbes]);
     }
   }
   forget(session: PersistentSession): void {

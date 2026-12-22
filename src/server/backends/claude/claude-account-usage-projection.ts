@@ -20,9 +20,25 @@ export function claudeAccountUsageModelKeys(model: string | null): string[] | un
 }
 
 function modelKey(label: string): string | null {
-  if (/^fable$/i.test(label)) return fableFamily;
-  const version = /^fable (\d+(?:\.\d+)*)$/i.exec(label)?.[1];
-  return version ? `${fableFamily}-${version.replaceAll(".", "-")}` : null;
+  const match = /^(?:Claude )?(Fable|Opus|Sonnet|Haiku)(?: (\d+(?:\.\d+)*))?$/i.exec(label);
+  if (!match) return null;
+  const family = `claude:${match[1]!.toLowerCase()}`;
+  return match[2] ? `${family}-${match[2].replaceAll(".", "-")}` : family;
+}
+
+/** Dispatch also has to respect optional model caps the composer shows only in details. */
+export function claudeAgentQuotaModelKeys(model: string, windows: readonly UsageWindow[]): string[] | undefined {
+  const fable = claudeAccountUsageModelKeys(model);
+  const match = /^claude-(opus|sonnet|haiku)-(\d{1,3}(?:-\d{1,3})?)(?:-\d{8})?(?:\[1m\])?$/.exec(model);
+  const candidates = fable ?? (match && [`claude:${match[1]}-${match[2]}`, `claude:${match[1]}`]);
+  if (!candidates) return [];
+  const keys = windows.flatMap(({ scope, remainingPercent }) =>
+    scope.kind === "model" && scope.key !== null && candidates.includes(scope.key)
+      ? [{ key: scope.key, remainingPercent }] : []);
+  // The agent service selects the first available model key in addition to
+  // all account windows. Prefer the tighter of overlapping weekly caps.
+  if (keys.length) return keys.sort((a, b) => a.remainingPercent - b.remainingPercent).map(row => row.key);
+  return fable ?? (windows.some(({ scope }) => scope.kind === "account") ? undefined : []);
 }
 
 function projectWindow(
@@ -58,8 +74,9 @@ export function projectClaudeAccountUsage(
     projectWindow(limits.seven_day, WEEK, account),
   ].filter(window => window !== null);
 
-  // Retain space for the family and its versioned rows ahead of informational rows.
-  let familyWindow: UsageWindow | undefined;
+  // Keep recognized family limits ahead of versioned and informational rows
+  // so a long list of unrelated labels cannot crowd out an Opus/Sonnet cap.
+  const families = new Map<string, UsageWindow>();
   const versions = new Map<string, UsageWindow>();
   const otherModels = new Map<string, UsageWindow>();
   function addModel(label: string, row: Limits["seven_day"]) {
@@ -67,13 +84,12 @@ export function projectClaudeAccountUsage(
     const key = modelKey(label);
     const window = projectWindow(row, WEEK, { kind: "model", label, key });
     if (!window) return;
-    if (key === fableFamily) {
-      familyWindow ??= window;
-      return;
-    }
-    const bucket = key === null ? otherModels : versions;
+    const bucket = key === null ? otherModels : key.includes("-") ? versions : families;
     const id = key ?? label.toLowerCase();
-    if (bucket.size < MAXIMUM_ACCOUNT_USAGE_WINDOWS && !bucket.has(id)) bucket.set(id, window);
+    const previous = bucket.get(id);
+    if (previous ? window.remainingPercent < previous.remainingPercent : bucket.size < MAXIMUM_ACCOUNT_USAGE_WINDOWS) {
+      bucket.set(id, window);
+    }
   }
   if (Array.isArray(limits.model_scoped)) {
     for (const row of limits.model_scoped) {
@@ -82,8 +98,7 @@ export function projectClaudeAccountUsage(
   }
   addModel("Opus", limits.seven_day_opus);
   addModel("Sonnet", limits.seven_day_sonnet);
-  if (familyWindow) windows.push(familyWindow);
-  windows.push(...versions.values(), ...otherModels.values());
+  windows.push(...families.values(), ...versions.values(), ...otherModels.values());
   if (!windows.length) return null;
 
   const plan = typeof result.subscription_type === "string" ? result.subscription_type.trim() : "";

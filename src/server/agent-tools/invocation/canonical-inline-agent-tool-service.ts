@@ -49,6 +49,7 @@ import {
 } from "../registry/agent-tool-registry.js";
 import { createCanonicalAgentToolDefinitions } from "../registry/canonical-agent-tool-catalog.js";
 import type { ExecutionConfigurationTools } from "../execution/execution-configuration-tools.js";
+import type { QuotaService } from "../tools/quota-get-tool.js";
 import type { RuntimeAgentToolService } from "../tools/runtime-agent-tool-service.js";
 import type { PolicyManagementAgentToolService } from "../tools/policy-management-agent-tool-service.js";
 import type { AgentManagementService } from "../application/agent-management-service.js";
@@ -323,6 +324,7 @@ export class CanonicalInlineAgentToolService {
     readonly clientControls?: ClientControlToolService;
     readonly realtimeVoiceReplies?: RealtimeVoiceReplyTools;
     readonly management?: AgentManagementService;
+    readonly quota?: QuotaService;
     readonly executionConfiguration?: ExecutionConfigurationTools;
     readonly executionRuntime?: RuntimeAgentToolService;
     readonly policyManagement?: PolicyManagementAgentToolService;

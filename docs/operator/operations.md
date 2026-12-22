@@ -707,6 +707,12 @@ for new GPT and default thread calls. Upgrade server and clients together.
 Migration 206 selects Direct for existing accounts and preserves saved
 settings and revisions.
 
+The **Quota** tool group requires version 9 of the local Sedes agent-tool
+protocol and `agent_tools_cli@9` on remote execution hosts. The OpenCode MCP
+bridge uses handshake version 6. Upgrade the server, sidecars and separately
+installed Sedes CLI/MCP executables together. Existing thread tool policies
+keep their grants. Enable **Read account quota** on the threads that need it.
+
 Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,

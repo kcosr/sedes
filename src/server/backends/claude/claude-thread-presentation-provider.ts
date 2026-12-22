@@ -93,6 +93,7 @@ export class ClaudeThreadPresentationProvider implements ThreadBackendPresentati
       settings.effectiveModelState === "confirmed"
         ? settings.effectiveModel
         : null;
+    const quotaModelId = settings.model ?? effectiveModelId;
     const effectiveDescriptor = catalogModels.find(
       ({ provider, id }) =>
         provider === input.connection.id && id === effectiveModelId,
@@ -257,6 +258,7 @@ export class ClaudeThreadPresentationProvider implements ThreadBackendPresentati
       .slice(0, 40);
     return {
       revision: `claude_${revision}`,
+      ...(quotaModelId ? { quotaModelId } : {}),
       backend: {
         label: boundDisplayText(input.backend.label),
         brand: BACKEND_BRANDS.claude_agent_sdk,

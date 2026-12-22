@@ -17,6 +17,7 @@ import {
 import { SidecarProtocolDeliveryError } from "../../../../internal/sidecar-protocol/contracts.js";
 import { claudeConfigDirectory, resolveClaudeExecutable, type ClaudeChildEnvironment } from "../claude-child-environment.js";
 import { snapshotBoundedJson } from "../../../provider-protocol/json/bounded-json-snapshot.js";
+import { withAbort } from "../../../runtime/with-abort.js";
 import type { ClaudeSdkFacade } from "../claude-sdk-facade.js";
 import { ClaudeAccountUsageCache, readClaudeAccountUsage } from "../claude-account-usage-probe.js";
 import { probeClaudeSdkDirect } from "../claude-sdk-probe.js";
@@ -37,8 +38,9 @@ import {
   claudeRuntimePermissionResponseAckOperation,
   claudeRuntimeQueryFailedEventSchema,
   claudeRuntimeQueryMessageEventSchema,
-  type ClaudeRuntimeV4WorkerHandlers,
-} from "./claude-runtime-v4.js";
+  type ClaudeAccountUsageObservation,
+  type ClaudeRuntimeV5WorkerHandlers,
+} from "./claude-runtime-v5.js";
 import type { ClaudeQueryProcessScope } from "./tracked-claude-sdk-facade.js";
 
 export interface ClaudeRuntimeWorkerProtocolPeer {
@@ -92,12 +94,12 @@ type RuntimeConfiguration = {
 /**
  * Provider-private owner for all SDK and native-store work in one worker
  * generation. The main server communicates with this host only through the
- * closed claude_runtime@4 binding.
+ * closed claude_runtime@5 binding.
  */
 export class ClaudeRuntimeWorkerHost {
-  readonly handlers: ClaudeRuntimeV4WorkerHandlers;
+  readonly handlers: ClaudeRuntimeV5WorkerHandlers;
   readonly #sdk: ClaudeSdkFacade;
-  readonly #history = new ClaudeHistoryPager<Awaited<ReturnType<ClaudeRuntimeV4WorkerHandlers["getSessionMessages"]>>["messages"][number]>();
+  readonly #history = new ClaudeHistoryPager<Awaited<ReturnType<ClaudeRuntimeV5WorkerHandlers["getSessionMessages"]>>["messages"][number]>();
   readonly #peer: ClaudeRuntimeWorkerProtocolPeer;
   readonly #maximumQueries: number;
   readonly #queries = new Map<string, ActiveQuery>();
@@ -107,7 +109,7 @@ export class ClaudeRuntimeWorkerHost {
   readonly #queryProcessScope: () => ClaudeQueryProcessScope;
   readonly #closeController = new AbortController();
   readonly #accountUsageCache = new ClaudeAccountUsageCache();
-  #accountRead?: ReturnType<typeof readClaudeAccountUsage>;
+  #accountRead?: { onDemand: boolean; signal: AbortSignal; promise: Promise<ClaudeAccountUsageObservation | null> };
   #configuration: RuntimeConfiguration | undefined;
   #initializing: Promise<RuntimeConfiguration> | undefined;
   #closed = false;
@@ -129,10 +131,12 @@ export class ClaudeRuntimeWorkerHost {
       (() => ({ sdk: options.sdk, close: async () => undefined }));
     this.#peer = options.peer;
     this.#maximumQueries = maximumQueries;
-    const handlers: ClaudeRuntimeV4WorkerHandlers = {
+    const handlers: ClaudeRuntimeV5WorkerHandlers = {
       initialize: async (request, context) =>
         await this.#initialize(request, context.signal),
-      accountUsage: async ({ observationId }, context) => ({ observation: await this.#readAccountUsage(context.signal, observationId) }),
+      accountUsage: async ({ observationId, onDemand }, context) => ({
+        observation: await this.#readAccountUsage(context.signal, observationId, onDemand),
+      }),
       probe: async ({ cwd }, context) => await this.#probe(cwd, context.signal),
       listSessions: async (request) => await this.#listSessions(request),
       getSessionInfo: async (request) => await this.#getSessionInfo(request),
@@ -207,7 +211,7 @@ export class ClaudeRuntimeWorkerHost {
     this.#accountUsageCache.clear();
     this.#closeController.abort();
     this.#closePromise ??= Promise.allSettled([
-      ...[...this.#queries.values()].map(({ session }) => session.close()), this.#accountRead,
+      ...[...this.#queries.values()].map(({ session }) => session.close()), this.#accountRead?.promise,
     ]).then(() => {
       this.#queries.clear();
       this.#queryBySessionId.clear();
@@ -216,29 +220,45 @@ export class ClaudeRuntimeWorkerHost {
     return this.#closePromise;
   }
 
-  async #readAccountUsage(signal: AbortSignal, observationId?: string) {
+  async #readAccountUsage(signal: AbortSignal, observationId?: string, onDemand = false): Promise<ClaudeAccountUsageObservation | null> {
     this.#assertOpen();
     signal.throwIfAborted();
-    if (![...this.#queries.values()].some(({ session, launch }) =>
+    if (!onDemand && ![...this.#queries.values()].some(({ session, launch }) =>
       launch !== "fork" && session.initialization && !session.closed)) return null;
     if (observationId !== undefined) return await this.#accountUsageCache.observe(observationId, this.#queries.values());
-    if (this.#accountRead) return null;
+    const active = this.#accountRead;
+    if (active) {
+      // A passive probe relies on an admitted conversation for CLI version
+      // checks. Drain it before starting a separately verified explicit read.
+      const needsReleaseCheck = onDemand && !active.onDemand;
+      const observation = await withAbort(active.promise.catch(error => {
+        if (!needsReleaseCheck && !active.signal.aborted) throw error;
+        return null;
+      }), signal);
+      signal.throwIfAborted();
+      if (needsReleaseCheck || active.signal.aborted) return this.#readAccountUsage(signal, undefined, onDemand);
+      // A query may have attached since the first caller's membership check.
+      return observation && this.#accountUsageCache.observe(observation.observationId, this.#queries.values());
+    }
+    const owner = AbortSignal.any([signal, this.#closeController.signal]);
+    const promise = this.#sampleAccountUsage(owner, onDemand).finally(() => { this.#accountRead = undefined; });
+    this.#accountRead = { onDemand, signal: owner, promise };
+    return promise;
+  }
+
+  async #sampleAccountUsage(signal: AbortSignal, onDemand: boolean) {
     this.#accountUsageCache.clear();
     const configuration = this.#configured();
     const processes = this.#queryProcessScope();
-    // The resident conversation permits a read; its own workspace, credentials,
-    // tools and stream never participate in the account query.
-    this.#accountRead = readClaudeAccountUsage({
+    // Both attached and on-demand reads use the worker's configured login.
+    // A conversation's workspace, tools and stream never participate.
+    const sample = await readClaudeAccountUsage({
       sdk: processes.sdk, executablePath: configuration.executablePath, environment: configuration.environment,
-      signal: AbortSignal.any([signal, this.#closeController.signal]),
+      onDemand, signal,
     }).finally(() => processes.close());
-    try {
-      const sample = await this.#accountRead;
-      if (this.#closed || signal.aborted || !sample) return null;
-      const id = this.#accountUsageCache.store(sample);
-      return await this.#accountUsageCache.observe(id, this.#queries.values());
-    }
-    finally { this.#accountRead = undefined; }
+    if (this.#closed || signal.aborted || !sample) return null;
+    const id = this.#accountUsageCache.store(sample);
+    return withAbort(this.#accountUsageCache.observe(id, this.#queries.values()), signal);
   }
 
   async #probe(cwd: string, signal: AbortSignal) {
@@ -264,7 +284,7 @@ export class ClaudeRuntimeWorkerHost {
   }
 
   async #listSessions(
-    request: Parameters<ClaudeRuntimeV4WorkerHandlers["listSessions"]>[0],
+    request: Parameters<ClaudeRuntimeV5WorkerHandlers["listSessions"]>[0],
   ) {
     this.#assertOpen();
     const sessions = await this.#sdk.listSessions(
@@ -275,7 +295,7 @@ export class ClaudeRuntimeWorkerHost {
   }
 
   async #getSessionInfo(
-    request: Parameters<ClaudeRuntimeV4WorkerHandlers["getSessionInfo"]>[0],
+    request: Parameters<ClaudeRuntimeV5WorkerHandlers["getSessionInfo"]>[0],
   ) {
     this.#assertOpen();
     const session = await this.#sdk.getSessionInfo(
@@ -287,7 +307,7 @@ export class ClaudeRuntimeWorkerHost {
   }
 
   async #getSessionMessages(
-    request: Parameters<ClaudeRuntimeV4WorkerHandlers["getSessionMessages"]>[0],
+    request: Parameters<ClaudeRuntimeV5WorkerHandlers["getSessionMessages"]>[0],
   ) {
     this.#assertOpen();
     const { sessionId, offset: _offset, limit: _limit, cursor: _cursor, maintenance: _maintenance, ...options } = request;
@@ -328,7 +348,7 @@ export class ClaudeRuntimeWorkerHost {
   }
 
   async #renameSession(
-    request: Parameters<ClaudeRuntimeV4WorkerHandlers["renameSession"]>[0],
+    request: Parameters<ClaudeRuntimeV5WorkerHandlers["renameSession"]>[0],
   ) {
     this.#assertOpen();
     await this.#sdk.renameSession(
@@ -341,7 +361,7 @@ export class ClaudeRuntimeWorkerHost {
   }
 
   async #openQuery(
-    request: Parameters<ClaudeRuntimeV4WorkerHandlers["openQuery"]>[0],
+    request: Parameters<ClaudeRuntimeV5WorkerHandlers["openQuery"]>[0],
     signal: AbortSignal,
   ) {
     this.#assertOpen();
@@ -520,7 +540,7 @@ export class ClaudeRuntimeWorkerHost {
   }
 
   async #sendQuery(
-    request: Parameters<ClaudeRuntimeV4WorkerHandlers["sendQuery"]>[0],
+    request: Parameters<ClaudeRuntimeV5WorkerHandlers["sendQuery"]>[0],
   ) {
     this.#assertOpen();
     if (
@@ -646,7 +666,7 @@ export class ClaudeRuntimeWorkerHost {
   }
 
   async #initialize(
-    request: Parameters<ClaudeRuntimeV4WorkerHandlers["initialize"]>[0],
+    request: Parameters<ClaudeRuntimeV5WorkerHandlers["initialize"]>[0],
     signal: AbortSignal,
   ): Promise<{ readonly initialized: true; readonly configDirectory: string }> {
     this.#assertOpen();

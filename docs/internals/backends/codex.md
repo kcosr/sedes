@@ -32,7 +32,11 @@ troubleshooting, see the [Codex operator guide](../../operator/backends/codex.md
 `CodexAccountUsageSource` owns one in-memory snapshot and one 30-second timer
 per principal/backend/environment runtime. The first `ready` or `idle` lifecycle
 observation starts polling; later transitions do not fetch immediately. At most
-one `account/rateLimits/read` request is in flight. The shared facade's existing
+one `account/rateLimits/read` request is in flight. Explicit `quota.get`
+refreshes and scheduled reads share that request and cache. Cancelling one
+caller leaves the request running for any remaining callers or scheduled poll.
+During startup or reconnection the read can join one pending connection
+attempt without advancing the supervisor's retry timer. The shared facade's
 short residency lease wakes a parked runtime for the read and releases it
 afterward. Operator Stop closes quota sources before actor cleanup and remote
 shutdown begin. Module close and pre-cleanup Stop also close the source

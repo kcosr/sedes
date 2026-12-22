@@ -304,6 +304,19 @@ describe("ClaudeThreadActionPersistence", () => {
     ).toEqual({ revision: 2 });
   });
 
+  it("uses a confirmed Claude model for quota when there is no desired model", async () => {
+    const { database, settings, modelEfforts } = fixture("low");
+    database.exec("UPDATE application_threads SET backing_state = 'bound'; UPDATE claude_thread_settings SET desired_model = NULL");
+    const presentation = new ClaudeThreadPresentationProvider(
+      settings, modelEfforts, permissionPolicy, compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
+    );
+    expect((await presentation.read(presentationTarget)).quotaModelId).toBeUndefined();
+    settings.confirmEffectiveModel(scope, applicationThreadId, {
+      expectedRevision: 0, model: "claude-opus-5-6", queryGeneration: 1, now: 2,
+    });
+    expect((await presentation.read(presentationTarget)).quotaModelId).toBe("claude-opus-5-6");
+  });
+
   it("presents model and effort as independent selectors", async () => {
     const { database, settings, modelEfforts } = fixture("low");
     database
@@ -352,6 +365,7 @@ describe("ClaudeThreadActionPersistence", () => {
 
     const presentation = await readPresentation();
     expect(presentation.backend.accountUsageModelKeys).toBeUndefined();
+    expect(presentation.quotaModelId).toBe("claude-sonnet-5");
     expect(presentation.skills).toEqual([{ id: "canonical-skill", name: { text: "canonical" }, reference: "/canonical", aliases: ["old-directory"] }]);
     expect(
       presentation.settings.values.find(({ id }) => id === "model"),
@@ -382,6 +396,7 @@ describe("ClaudeThreadActionPersistence", () => {
     });
     const changed = await readPresentation();
     expect(changed.revision).not.toBe(presentation.revision);
+    expect(changed.quotaModelId).toBe("claude-fable-5-2");
     expect(changed.backend.accountUsageModelKeys).toEqual(["claude:fable-5-2", "claude:fable"]);
     settings.confirmEffectiveModel(scope, applicationThreadId, {
       expectedRevision: 3, model: "claude-fable-5-2", queryGeneration: 1, now: 5,

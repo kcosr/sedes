@@ -11,7 +11,7 @@ import { claudePersistentCommandSchema, claudePersistentConfigurationSchema, cla
   type ClaudePersistentCommand, type ClaudePersistentConfiguration, type ClaudePersistentEvent } from "./claude-persistent-runtime-wire.js";
 import type { ClaudePersistentRuntimeRegistry } from "./claude-persistent-runtime-registry.js";
 
-const capability = { capabilityId: "claude_persistent_runtime", majorVersion: 8 } as const;
+const capability = { capabilityId: "claude_persistent_runtime", majorVersion: 9 } as const;
 const stopRefusals = new Map<string, BackendRuntimeControlRejectedError["reason"]>([
   ["claude_persistent_confirmation_stale", "confirmation_stale"],
   ["claude_persistent_restart_blocked", "blocked"],
@@ -141,7 +141,13 @@ export function registerClaudePersistentRuntimeHost(input: ProviderPolicyAttachm
           stage, frameBytes: bytes, queuedEventBytes: eventBytes, queuedEventCount: eventCount, requestedClose: true }, error);
         detach();
       }).finally(() => { eventCount--; eventBytes -= bytes; });
-    }, () => currentBackendGrant(input, host.workerIdentity), context.signal);
+    }, () => {
+      const grant = currentBackendGrant(input, host.workerIdentity);
+      if (command.action === "account_usage" && command.request.onDemand &&
+          grant.launchDigest !== observedLaunchDigest(host.workerIdentity)) {
+        throw new SidecarOperationError("claude_persistent_launch_configuration_expired");
+      }
+    }, context.signal);
     return await input.channel.encodeBody(result);
   });
   return detach;
@@ -150,11 +156,11 @@ export function registerClaudePersistentRuntimeHost(input: ProviderPolicyAttachm
 export class ClaudeSidecarRuntimeConnection {
   constructor(readonly channel: SidecarRuntimeChannel, readonly backendInstanceId: string) {}
   close(): void {}
-  async ensure(configuration: ClaudePersistentConfiguration): Promise<string> {
-    return (await this.channel.call(claudePersistentRuntimeEnsureOperation, configuration)).runtimeId;
+  async ensure(configuration: ClaudePersistentConfiguration, deadlineMilliseconds?: number): Promise<string> {
+    return (await this.channel.call(claudePersistentRuntimeEnsureOperation, configuration, { deadlineMilliseconds })).runtimeId;
   }
-  async lookup(configuration: ClaudePersistentConfiguration, controllerEpoch: number, signal?: AbortSignal): Promise<string | undefined> {
-    return (await this.channel.call(claudePersistentRuntimeLookupOperation, { configuration, controllerEpoch }, { signal })).runtimeId ?? undefined;
+  async lookup(configuration: ClaudePersistentConfiguration, controllerEpoch: number, options?: { signal?: AbortSignal; deadlineMilliseconds?: number }): Promise<string | undefined> {
+    return (await this.channel.call(claudePersistentRuntimeLookupOperation, { configuration, controllerEpoch }, options)).runtimeId ?? undefined;
   }
   async inspect(input: z.infer<typeof administrationRequestSchema>) {
     return await this.channel.call(claudePersistentRuntimeInspectOperation, input);

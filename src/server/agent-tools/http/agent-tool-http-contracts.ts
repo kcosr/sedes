@@ -124,6 +124,7 @@ const agentToolContractArtifactBaseSchema = z.strictObject({
       "pages",
       "images",
       "automations",
+      "quota",
       "research",
       "execution",
     ]),

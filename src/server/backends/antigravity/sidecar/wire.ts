@@ -85,11 +85,13 @@ export const antigravityHostCommandSchema = z.discriminatedUnion("action", [
 export type AntigravityHostCommand = z.infer<typeof antigravityHostCommandSchema>;
 export type AntigravityHostCommandInput = AntigravityHostCommand extends infer Command
   ? Command extends AntigravityHostCommand ? Omit<Command, "controllerEpoch" | "serviceIncarnation"> : never : never;
-const quotaHandles = z.array(z.strictObject({ handleId: id, generation: id })).min(1).max(MAXIMUM_ACCOUNT_USAGE_ELIGIBLE_THREADS);
-const quotaCapability = { capabilityId: "antigravity_account_usage", majorVersion: 1 } as const;
+const quotaHandles = z.array(z.strictObject({ handleId: id, generation: id })).max(MAXIMUM_ACCOUNT_USAGE_ELIGIBLE_THREADS);
+const quotaCapability = { capabilityId: "antigravity_account_usage", majorVersion: 2 } as const;
 export const antigravityQuotaOperation = {
   ...quotaCapability, operation: "usage.read", lane: "operation", maximumDeadlineMilliseconds: 30_000,
-  requestSchema: z.strictObject({ ...authority, runtimeId: id, handles: quotaHandles, observationId: z.uuid().optional() }),
+  requestSchema: z.strictObject({ ...authority, runtimeId: id, scope: z.enum(["attached", "profile"]),
+    handles: quotaHandles, observationId: z.uuid().optional() })
+    .refine(input => input.scope === "attached" ? input.handles.length > 0 : input.observationId === undefined),
   responseSchema: z.strictObject({ handles: quotaHandles, usage: backendAccountUsageReportSchema, observationId: z.uuid(),
     ageMs: z.number().int().nonnegative().max(MAXIMUM_ACCOUNT_USAGE_AGE_MS) }).nullable(),
 } as const;

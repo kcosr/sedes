@@ -23,8 +23,11 @@ User-facing changes are collected here before release. See the
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231), [#255](https://github.com/kcosr/sedes/pull/255), [#256](https://github.com/kcosr/sedes/pull/256))
 
 - Update the server, sidecars, and Sedes tool executables together for
-  `agent_tools_cli@8`, the 64 KiB discovery budget, and the Execution catalog
-  group. OpenCode uses MCP helper protocol **5**. See
+  `agent_tools_cli@9`, the 64 KiB discovery budget, and the Execution and
+  Quota catalog groups. OpenCode uses MCP helper protocol **6**. For quota
+  checks, update Claude workers to `claude_runtime@5`, Claude sidecars to
+  `claude_persistent_runtime@9` and Antigravity sidecars to
+  `antigravity_account_usage@2`. See
   [agent-managed configuration](docs/operator/configuration.md#agent-managed-configuration).
   ([#152](https://github.com/kcosr/sedes/pull/152), [#216](https://github.com/kcosr/sedes/pull/216))
 
@@ -73,7 +76,7 @@ User-facing changes are collected here before release. See the
 
 - Upgrade the server and browser/packaged clients together for client protocol
   **188**. Upgrade Claude and Codex sidecars with the server for
-  `claude_persistent_runtime@8` and `codex_runtime@2` to check an unopened
+  `claude_persistent_runtime@9` and `codex_runtime@2` to check an unopened
   thread’s activity. Upgrade Antigravity sidecars to `antigravity_runtime@10`
   for [thread permission settings](docs/operator/backends/antigravity.md#tool-permissions).
   Rebuild Android and Electron clients for native voice snapshot **17**
@@ -141,6 +144,11 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81), [#83](https://github.com/kcosr/sedes/pull/83), [#87](https://github.com/kcosr/sedes/pull/87), [#88](https://github.com/kcosr/sedes/pull/88), [#92](https://github.com/kcosr/sedes/pull/92), [#95](https://github.com/kcosr/sedes/pull/95), [#111](https://github.com/kcosr/sedes/pull/111))
 
 ### Added
+
+- Grant **Quota → Read account quota** to let agents check remaining Codex,
+  Claude and Antigravity allowances and reset times. Agents can refresh stale
+  readings across authorized backends without opening conversations. See
+  [account quota tools](docs/user/tool-policies.md#read-account-quota).
 
 - Android **Voice diagnostics** now shows headset taps received by Sedes,
   how Sedes handled them, and audio routing, focus and voice interruption

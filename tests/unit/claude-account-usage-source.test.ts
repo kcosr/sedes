@@ -19,6 +19,40 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("Claude account usage polling", () => {
+  it("updates the agent's matching model limits when the subscription changes", async () => {
+    const readAccountUsage = vi.fn(async () => observation).mockResolvedValueOnce({
+      ...observation,
+      usage: { ...sample, windows: [...sample.windows, {
+        scope: { kind: "model", label: "Opus", key: "claude:opus" },
+        remainingPercent: 0, durationMinutes: 10_080, resetsAt: null,
+      }] },
+    });
+    const source = new ClaudeAccountUsageSource({ readAccountUsage });
+    try {
+      const signal = new AbortController().signal;
+      await source.refresh(signal);
+      expect(source.modelKeys(undefined)).toEqual([]);
+      expect(source.modelKeys("claude-opus-5-6")).toEqual(["claude:opus"]);
+      expect(source.modelKeys("claude-sonnet-5-6")).toBeUndefined();
+      await source.refresh(signal);
+      expect(source.modelKeys("claude-opus-5-6")).toBeUndefined();
+    } finally { source.close(); }
+  });
+
+  it("requests an explicit backend observation without granting thread membership", async () => {
+    const readAccountUsage = vi.fn(async () => ({ ...observation, verifiedSessions: [] }));
+    const source = new ClaudeAccountUsageSource({ readAccountUsage });
+    try {
+      const result = await source.refresh(new AbortController().signal);
+      expect(readAccountUsage).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), undefined, { onDemand: true });
+      expect(result).toMatchObject({ eligibleThreadIds: [], windows: sample.windows });
+      expect(source.snapshot()).toBeNull();
+      expect(source.modelKeys("claude-fable-5-2")).toEqual(["claude:fable-5-2", "claude:fable"]);
+      await vi.advanceTimersByTimeAsync(interval);
+      expect(readAccountUsage).toHaveBeenCalledOnce();
+    } finally { source.close(); }
+  });
+
   it("keeps a single backend cache and cadence while any admitted conversation is present", async () => {
     const readAccountUsage = vi.fn(async (_signal: AbortSignal, _id?: string) => observation);
     const source = new ClaudeAccountUsageSource({ readAccountUsage });

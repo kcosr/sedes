@@ -18,7 +18,7 @@ import { CLAUDE_CONTEXT_USAGE_TIMEOUT_MS, claudeContextUsageSchema } from "../cl
 import { claudeCompactUsageReceiptSchema } from "../claude-compact-usage-receipt.js";
 
 export const CLAUDE_RUNTIME_CAPABILITY_ID = "claude_runtime" as const;
-export const CLAUDE_RUNTIME_MAJOR_VERSION = 4 as const;
+export const CLAUDE_RUNTIME_MAJOR_VERSION = 5 as const;
 // The sidecar frame ceiling is a little over 96 MiB. Keep enough room for
 // the request/event envelope and JSON escaping rather than treating the whole
 // transport frame as provider payload authority.
@@ -544,7 +544,8 @@ export type ClaudeAccountUsageObservation = z.infer<typeof claudeAccountUsageObs
 
 export const claudeRuntimeAccountUsageOperation = operation({
   operation: "runtime.account_usage",
-  requestSchema: z.strictObject({ observationId: uuidSchema.optional() }),
+  requestSchema: z.strictObject({ observationId: uuidSchema.optional(), onDemand: z.literal(true).optional() })
+    .refine(request => !request.onDemand || !request.observationId, "A fresh probe cannot reuse a prior observation."),
   responseSchema: z.strictObject({ observation: claudeAccountUsageObservationSchema.nullable() }),
   maximumDeadlineMilliseconds: CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS,
   lane: "operation",
@@ -727,7 +728,7 @@ type HandlerFor<Definition> = Definition extends {
   ? SidecarOperationHandler<Request, Response>
   : never;
 
-export interface ClaudeRuntimeV4WorkerHandlers {
+export interface ClaudeRuntimeV5WorkerHandlers {
   readonly initialize: HandlerFor<typeof claudeRuntimeInitializeOperation>;
   readonly accountUsage: HandlerFor<typeof claudeRuntimeAccountUsageOperation>;
   readonly probe: HandlerFor<typeof claudeRuntimeProbeOperation>;
@@ -766,9 +767,9 @@ export interface ClaudeRuntimeV4WorkerHandlers {
   readonly closeQuery: HandlerFor<typeof claudeRuntimeQueryCloseOperation>;
 }
 
-export function registerClaudeRuntimeV4WorkerOperations(
+export function registerClaudeRuntimeV5WorkerOperations(
   registry: SidecarOperationRegistry,
-  handlers: ClaudeRuntimeV4WorkerHandlers,
+  handlers: ClaudeRuntimeV5WorkerHandlers,
 ): void {
   registry.register(claudeRuntimeInitializeOperation, handlers.initialize);
   registry.register(claudeRuntimeProbeOperation, handlers.probe);
@@ -816,7 +817,7 @@ export function registerClaudeRuntimeV4WorkerOperations(
   registry.register(claudeRuntimeQueryCloseOperation, handlers.closeQuery);
 }
 
-export function registerClaudeRuntimeV4HostOperations(
+export function registerClaudeRuntimeV5HostOperations(
   registry: SidecarOperationRegistry,
   handlers: {
     readonly canUseTool: HandlerFor<typeof claudeRuntimeCanUseToolOperation>;

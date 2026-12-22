@@ -35,6 +35,7 @@ const groupIds = new Set([
   "pages",
   "images",
   "automations",
+  "quota",
   "research",
   "execution",
 ]);
@@ -285,7 +286,7 @@ function validateEnvironmentAuthority(definition: AgentToolDefinition): void {
   }
   if (
     authority.kind === "scoped_query" &&
-    ["environment", "workspace", "thread", "task", "workpad", "backend"].includes(
+    ["environment", "workspace", "thread", "task", "workpad", "backend", "quota"].includes(
       authority.resource,
     ) &&
     Object.keys(authority).every((key) => ["kind", "resource"].includes(key))

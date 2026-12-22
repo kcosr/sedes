@@ -3,8 +3,20 @@ import { controlHelloOperation } from "../../src/internal/sidecar-protocol/contr
 import { SidecarOperationRegistry } from "../../src/internal/sidecar-protocol/operation-registry.js";
 import { recordUncoveredRuntimeOperation } from "../../src/server/sidecar/sidecar-runtime-launch-coverage.js";
 import { antigravityRuntimeOperations } from "../../src/server/backends/antigravity/sidecar/wire.js";
+import { claudePersistentRuntimeOperations } from "../../src/server/backends/claude/runtime/claude-sidecar-runtime.js";
 
 describe("sidecar runtime launch coverage", () => {
+  it("covers the current persistent Claude operations and fences the previous major", async () => {
+    const recorder = { markUnsupported: vi.fn(async () => {}) };
+    for (const operation of claudePersistentRuntimeOperations) {
+      expect(recordUncoveredRuntimeOperation(recorder, operation)).toBeUndefined();
+      await recordUncoveredRuntimeOperation(recorder, { ...operation, majorVersion: 8 });
+    }
+    expect(recorder.markUnsupported.mock.calls).toEqual(
+      claudePersistentRuntimeOperations.map(operation => [`claude_persistent_runtime:8:${operation.operation}`]),
+    );
+  });
+
   it("covers audited Antigravity operations while fencing new operations and versions", async () => {
     const recorder = { markUnsupported: vi.fn(async () => {}) };
     for (const operation of antigravityRuntimeOperations) {

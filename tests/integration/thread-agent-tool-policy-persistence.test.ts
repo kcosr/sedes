@@ -792,6 +792,7 @@ describe("thread agent tool policy persistence", () => {
         "automation.set_state",
         "automation.run_now",
         "automation.delete",
+        "quota.get",
         "research.web_search",
         "environment.get",
         "environment.create",

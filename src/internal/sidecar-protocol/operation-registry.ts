@@ -144,7 +144,7 @@ function validateDefinition(
       definition.operation === "tool.invoke" &&
       definition.lane === "operation") ||
     (definition.capabilityId === "claude_runtime" &&
-      definition.majorVersion === 4 &&
+      definition.majorVersion === 5 &&
       [
         "query.can_use_tool",
         "query.open",

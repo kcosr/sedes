@@ -9,13 +9,15 @@ import type { ClaudeSdkSession } from "./claude-sdk-session.js";
 import { ClaudeInputQueue } from "./claude-input-queue.js";
 import type { ClaudeSdkFacade } from "./claude-sdk-facade.js";
 import { assertClaudeSubscriptionAuthStatus } from "./claude-sdk-probe.js";
-import { CLAUDE_ACCOUNT_USAGE_REFRESH_INTERVAL_MS, CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS, type ClaudeAccountUsageObservation } from "./worker/claude-runtime-v4.js";
+import { verifyClaudeRuntimeVersion } from "./claude-release-guard.js";
+import { CLAUDE_ACCOUNT_USAGE_REFRESH_INTERVAL_MS, CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS, type ClaudeAccountUsageObservation } from "./worker/claude-runtime-v5.js";
 
 /** A backend-account query. Its input stays open and never receives a message. */
 export async function readClaudeAccountUsage(input: {
   readonly sdk: ClaudeSdkFacade;
   readonly executablePath: string;
   readonly environment: ClaudeChildEnvironment;
+  readonly onDemand?: boolean;
   readonly signal: AbortSignal;
 }): Promise<{ usage: BackendAccountUsageReport; accountKey: string } | null> {
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS)]);
@@ -23,6 +25,13 @@ export async function readClaudeAccountUsage(input: {
   const cwd = "/";
   if (!await withAbort(permitsClaudeSubscriptionQuota(cwd, input.environment, ["user"]), signal)) return null;
   signal.throwIfAborted();
+  if (input.onDemand) {
+    // A cold worker has no admitted conversation that already checked this CLI.
+    verifyClaudeRuntimeVersion(await withAbort(input.sdk.readCliRelease(
+      input.executablePath, CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS, input.environment, cwd, signal,
+    ), signal));
+    signal.throwIfAborted();
+  }
   const status = await input.sdk.readCliAuthStatus(
     input.executablePath, CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS, input.environment, cwd, signal,
   );

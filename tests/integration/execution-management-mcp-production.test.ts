@@ -7,6 +7,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { isSideEffectFreeRead, SEDES_MCP_GATEWAY_NAMES } from "../../src/internal/agent-tool-mcp/mcp-tool-projection.js";
 import { configurationDocumentSchema } from "../../src/shared/protocol/configuration-admin.js";
+import { ClaudeManagedRuntimeOwner } from "../../src/server/backends/claude/claude-managed-runtime-owner.js";
 import { ConfigurationAdminService } from "../../src/server/configuration-admin/configuration-admin-service.js";
 import { DatabaseAgentToolSourceAuthority } from "../../src/server/agent-tools/application/database-agent-tool-source-authority.js";
 import { CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES } from "../../src/server/agent-tools/registry/canonical-agent-tool-manifest.js";
@@ -66,7 +67,7 @@ describe("production execution management through the built MCP executable", () 
     directory = undefined;
   });
 
-  async function fixture(mode: Mode) {
+  async function fixture(mode: Mode, tools = executionToolIds()) {
     directory = await mkdtemp(path.join(os.tmpdir(), "sedes-management-mcp-"));
     await writeFile(path.join(directory, "server.json"), JSON.stringify({ schemaVersion: 11, packagedClients: [] }));
     // This test exercises real production registration, admission, persistence,
@@ -136,7 +137,7 @@ describe("production execution management through the built MCP executable", () 
       expectedRevision: policies.get(scope, source.id).revision, enabled: true, enabledToolIds,
       presentation: { surface: "native", mode }, resourceScope: { allowOtherEnvironments, allowOtherProjects: true }, now: Date.now(),
     });
-    setPolicy();
+    setPolicy(tools);
     const sources = new DatabaseAgentToolSourceAuthority(database, await loadOrCreateToolProvenanceKey(directory));
     const trusted = sources.resolveInScope(scope, source.id, new AbortController().signal);
     const reference = sources.issue(trusted, "management_http", "mcp");
@@ -157,6 +158,46 @@ describe("production execution management through the built MCP executable", () 
     const revision = () => configuration.repository.get(scope).revision;
     return { client, call, scope, configuration, environmentId, source, policies, setPolicy, revision };
   }
+
+  it.each(["individual", "progressive"] as const)("checks quota with only the Quota grant via %s MCP", async mode => {
+    const f = await fixture(mode, ["quota.get"]);
+    // The sibling has no conversation. Keep native account access offline
+    // while exercising the production quota source, grants and cache.
+    const probe = vi.spyOn(ClaudeManagedRuntimeOwner.prototype, "readAccountUsage").mockResolvedValue({
+      observationId: randomUUID(), verifiedSessions: [],
+      usage: { capturedAt: Date.now(), accountId: null, plan: "Max", includedUsageAllowed: null, windows: [
+        { scope: { kind: "account" }, remainingPercent: 70, durationMinutes: 300, resetsAt: null },
+        { scope: { kind: "model", key: "claude:opus", label: "Opus" }, remainingPercent: 0,
+          durationMinutes: 10_080, resetsAt: Date.now() + 3600_000 },
+      ] },
+    });
+    const quota = output(await f.call("quota.get", { all: true }));
+    expect(quota.items).toMatchObject([
+      { backendId: sourceBackendId, environmentId: f.environmentId, context: "backend", source: "none", windows: [] },
+      { backendId: siblingBackendId, environmentId: f.environmentId, context: "backend", source: "none", windows: [] },
+    ]);
+    expect(JSON.stringify(quota)).not.toMatch(/API_TOKEN|preserved-literal|uninstalled/);
+    expect(output(await f.call("quota.get", { refresh: "cached" })).items).toMatchObject([
+      { backendId: sourceBackendId, context: "thread", windows: [] },
+    ]);
+    expect(probe).not.toHaveBeenCalled();
+    const conditional = { all: true, kind: "claude_agent_sdk", refresh: "if_stale", maxAgeSeconds: 300 };
+    expect(output(await f.call("quota.get", conditional)).items).toMatchObject([
+      { backendId: siblingBackendId, status: "available", source: "probe", effectiveRemainingPercent: 70 },
+    ]);
+    expect(output(await f.call("quota.get", conditional)).items).toMatchObject([{ source: "cached" }]);
+    expect(output(await f.call("quota.get", { backendId: siblingBackendId, model: "claude-opus-5-6" })).items)
+      .toMatchObject([{ status: "available", context: "backend", accountFingerprint: null, effectiveRemainingPercent: 0 }]);
+    expect(probe).toHaveBeenCalledOnce();
+    expect(error(await f.call("quota.get", { all: true, backendId: sourceBackendId })))
+      .toMatchObject({ error: { code: "invalid_input" } });
+    f.setPolicy(["backend.list"]);
+    // Individual MCP removes the tool from discovery. The progressive gateway
+    // still accepts the read envelope and denies its now-revoked operation.
+    const denied = f.call("quota.get", { all: true });
+    if (mode === "individual") await expect(denied).rejects.toThrow("Unknown tool");
+    else expect((await denied).isError).toBe(true);
+  }, 30_000);
 
   it.each(["individual", "progressive"] as const)("reads literals and applies scoped partial edits with durable replay via %s MCP", async mode => {
     const f = await fixture(mode);

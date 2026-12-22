@@ -9,9 +9,15 @@ import { isOwnedProcessCleanupUncertain, type ExecutionEnvironmentChannelProvide
 import { withAbort } from "../../../runtime/with-abort.js";
 import { MAXIMUM_ACCOUNT_USAGE_AGE_MS, type BackendAccountUsageReport } from "../../../../shared/protocol/account-usage.js";
 import { projectAntigravityQuota } from "../account-usage-projection.js";
-import type { AntigravityQuotaHandle, AntigravityQuotaObservation, AntigravityRuntimeConfiguration } from "../port.js";
+import type { AntigravityQuotaHandle, AntigravityQuotaObservation, AntigravityQuotaRequest, AntigravityRuntimeConfiguration } from "../port.js";
 
 type Sample = { observationId: string; usage: BackendAccountUsageReport; context: string; measuredAt: number };
+type ProbeCaller = {
+  signal: AbortSignal;
+  requiresAttachment: boolean;
+  eligible: () => readonly AntigravityQuotaHandle[];
+  assertAdmission: () => void;
+};
 type ProbeCleanup = { cwd: string; channel?: EnvironmentOwnedProcessChannel; launchCleanupUnproven?: boolean };
 export type QuotaProcessContext = { executablePath: string; appDataDirectory: string; environment: Readonly<Record<string, string>>; fingerprint: string };
 
@@ -66,7 +72,7 @@ async function readPipe(stream: AsyncIterable<Uint8Array>, keep: boolean): Promi
 
 /** Optional profile observations have their own process lifetime and never count as conversation work. */
 export class AntigravityQuotaProbe {
-  #pending?: { controller: AbortController; read: Promise<Sample | null> };
+  #pending?: { context: string; callers: Set<ProbeCaller>; controller: AbortController; read: Promise<Sample | null> };
   #cached?: Sample;
   #disabled = false;
   #incompleteCleanup?: ProbeCleanup;
@@ -74,30 +80,57 @@ export class AntigravityQuotaProbe {
 
   get cleanupUnproven(): boolean { return this.#incompleteCleanup !== undefined; }
 
-  async observe(context: QuotaProcessContext, observationId: string | undefined, signal: AbortSignal,
+  async observe(context: QuotaProcessContext, input: AntigravityQuotaRequest, signal: AbortSignal,
     eligible: () => readonly AntigravityQuotaHandle[], assertAdmission: () => void): Promise<AntigravityQuotaObservation | null> {
-    if (this.#disabled || this.cleanupUnproven || !eligible().length) return null;
+    const { observationId } = input;
+    const requiresAttachment = input.scope !== "profile";
+    if (this.#disabled || this.cleanupUnproven || (requiresAttachment && !eligible().length)) return null;
     let sample = this.#cached;
     if (observationId !== undefined) {
       if (sample?.observationId !== observationId) return null;
     } else {
-      // The attached source schedules fresh reads. Membership calls always carry a sample ID.
-      if (!this.#pending) {
-        this.#cached = undefined;
-        const controller = new AbortController();
-        const read = this.#run(context, AbortSignal.any([controller.signal, signal, AbortSignal.timeout(20_000)]),
-          () => { assertAdmission(); if (!eligible().length) throw new Error("antigravity_quota_detached"); })
-          .then(usage => usage && !controller.signal.aborted && !signal.aborted ? this.#cached = {
-            usage, observationId: randomUUID(), context: context.fingerprint, measuredAt: performance.now(),
-          } : null).finally(() => { this.#pending = undefined; });
-        this.#pending = { controller, read };
+      signal.throwIfAborted();
+      const caller = { signal, requiresAttachment, eligible, assertAdmission };
+      const pending = this.#pending ??= this.#start(context);
+      if (pending.context !== context.fingerprint || pending.controller.signal.aborted) return null;
+      pending.callers.add(caller);
+      try {
+        sample = (await withAbort(pending.read, signal)) ?? undefined;
+        if (!pending.callers.has(caller)) return null;
+      } finally {
+        pending.callers.delete(caller);
+        if (!pending.callers.size && this.#pending === pending) pending.controller.abort();
       }
-      sample = (await withAbort(this.#pending.read, signal)) ?? undefined;
     }
     assertAdmission(); signal.throwIfAborted();
     const handles = eligible();
-    return sample && sample.context === context.fingerprint && performance.now() - sample.measuredAt < MAXIMUM_ACCOUNT_USAGE_AGE_MS && handles.length
+    return sample && sample.context === context.fingerprint && performance.now() - sample.measuredAt < MAXIMUM_ACCOUNT_USAGE_AGE_MS && (!requiresAttachment || handles.length)
       ? { observationId: sample.observationId, usage: sample.usage, ageMs: Math.max(0, Math.floor(performance.now() - sample.measuredAt)), handles } : null;
+  }
+
+  #start(context: QuotaProcessContext) {
+    this.#cached = undefined;
+    const callers = new Set<ProbeCaller>();
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
+    // Launch and cache only while at least one matching caller is still
+    // admitted. Each caller independently rechecks its own grant and handles.
+    const admit = () => {
+      signal.throwIfAborted();
+      let failure: unknown;
+      for (const caller of callers) {
+        if (caller.signal.aborted || (caller.requiresAttachment && !caller.eligible().length)) continue;
+        try { caller.assertAdmission(); return; }
+        catch (error) { failure = error; }
+      }
+      throw failure ?? new Error("antigravity_quota_detached");
+    };
+    const read = this.#run(context, signal, admit).then(usage => {
+      if (!usage || signal.aborted) return null;
+      admit();
+      return this.#cached = { usage, observationId: randomUUID(), context: context.fingerprint, measuredAt: performance.now() };
+    }).finally(() => { this.#pending = undefined; });
+    return { context: context.fingerprint, callers, controller, read };
   }
 
   async #run(context: QuotaProcessContext, signal: AbortSignal, assertAdmission: () => void): Promise<BackendAccountUsageReport | null> {
@@ -147,6 +180,15 @@ export class AntigravityQuotaProbe {
       // Even an unconfirmed process close must attempt to remove the credential copy.
       await rm(cleanup.cwd, { recursive: true, force: true });
     }
+  }
+
+  cancelAttached(): void {
+    const pending = this.#pending;
+    if (!pending) return;
+    for (const caller of pending.callers) {
+      if (caller.requiresAttachment) pending.callers.delete(caller);
+    }
+    if (!pending.callers.size) pending.controller.abort();
   }
 
   cancel(): void {

@@ -110,6 +110,65 @@ An agent cannot create or configure another Agent/thread with a broader tool
 policy than its own and then use it to bypass this boundary. Existing
 independently configured destination threads keep their own policy.
 
+## Read account quota
+
+Grant **Quota → Read account quota** to let a thread check remaining included
+allowances on Codex, Claude and Antigravity (including Gemini). This single
+grant covers cached and live reads. A refresh may temporarily connect an
+eligible backend or wake a parked runtime without sending a model prompt.
+It respects **Disconnect**, **Stop** and disabled backends. A remote probe
+releases its lease when done. The sidecar may keep an idle runtime or retain
+ownership of its native profile until **Stop**. No Execution management grant
+is required.
+
+Ask the agent to use `sedes_quota_get` (`quota.get` on the CLI). Each call
+returns an `items` array with one entry per backend. To check all authorized
+backends and refresh just the missing, expired or five-minute-old readings, use
+
+```json
+{ "all": true, "refresh": "if_stale", "maxAgeSeconds": 300 }
+```
+
+| Input | What it checks |
+| --- | --- |
+| `{}` | This thread's login and model |
+| `{"backendId":"…"}` | The configured backend login, even with no open thread |
+| `{"threadId":"…"}` | A particular authorized thread's login. A supplied backend ID must match. |
+| `{"environmentId":"…"}` | Supported backends in one environment |
+| `{"all":true}` | Supported backends across allowed environments |
+
+Add `model` to a single check to select a model's quota windows, or filter a
+bulk check with `kind` (`codex_app_server`, `claude_agent_sdk` or `antigravity`).
+Single checks default to `if_stale`. Bulk checks default to `cached`, which
+never wakes a backend. `maxAgeSeconds` applies to `if_stale` and ranges from
+1 to 600, default 300. `always` requests a new check even if the observation
+is recent. Simultaneous requests can share one check. Providers may cache
+their answers. The timestamp measures when Sedes obtained the observation.
+
+Check each item's `status`. Only `available` reports a current observation.
+Check `includedUsageAllowed` separately. A value of `false` rules out included
+work even if quota remains. A value of `null` means eligibility is unknown.
+Codex reports ordinary account windows only. Passing a model does not check
+separate model-specific limits on Codex.
+
+Each window includes `remainingPercent`, scope and, when reported, its
+duration in minutes, UTC reset time (`resetsAt`) and countdown
+(`resetsInSeconds`). These times describe allowance resets. Subscription
+expiration dates are unavailable. Check all applicable five-hour, weekly and
+model limits. A null `effectiveRemainingPercent` can mean you need to select
+a model. For example, Antigravity reports Gemini separately from its shared
+Claude and GPT allowance.
+An `unverified` thread may use different credentials or have no attached
+session. A backend reading alone cannot establish which login that thread uses.
+
+For scheduled work, use `always` on the worker context before each small task.
+Stop the run if the fingerprint changes, the allowance unexpectedly increases,
+a reset changes or passes, or data becomes stale or unavailable. Qualify any
+later run independently. Only Codex can currently provide a stable account
+fingerprint, and it can be absent. Without one, prefer monitoring only.
+Switches during a task and upstream caching can defeat detection. These tools
+do not reserve quota, disable paid overage or enforce a spending limit.
+
 ## Delegate management to an agent
 
 The **Execution** tool group lets a thread agent inspect and manage environments,

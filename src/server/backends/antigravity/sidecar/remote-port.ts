@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { withAbort } from "../../../runtime/with-abort.js";
 import { isSidecarRevisionChanged, type SidecarRuntimeLease, type SidecarRuntimeProvider } from "../../../sidecar/runtime-channel.js";
-import { AntigravityError, type AntigravityPort, type AntigravityRuntimeConfiguration } from "../port.js";
+import { AntigravityError, type AntigravityPort, type AntigravityQuotaRequest, type AntigravityRuntimeConfiguration } from "../port.js";
 import { antigravityRuntimeOperations, antigravityHostCommandSchema, antigravityHostCommandLane, antigravityQuotaOperation,
   antigravityHostResponseSchema, antigravityExecuteOperation, antigravityControlOperation,
   antigravitySetupSchema, antigravityIdentitySchema, antigravityListSchema, antigravityHistorySchema,
@@ -20,6 +20,7 @@ export class AntigravityRemotePort implements AntigravityPort {
   #serviceReplaced = false;
   readonly #handles = new Set<string>();
   readonly #lifetime = new AbortController();
+  readonly #temporaryProbes = new Set<Promise<unknown>>();
   constructor(readonly input: { readonly configuration: AntigravityRuntimeConfiguration;
     readonly assertNativeOwner?: (backendInstanceId: string) => void;
     readonly confirmNativeOwner?: (id: string | null, expectedOwner?: string) => void; readonly sidecarRuntime: SidecarRuntimeProvider; readonly existingOnly?: boolean }) {}
@@ -48,33 +49,40 @@ export class AntigravityRemotePort implements AntigravityPort {
         retained = true; return this.input.sidecarRuntime.acquire(this.#lifetime.signal, { existingOnly: true });
       });
     try {
-      lease.channel.assertReady();
-      if (!antigravityRuntimeOperations.every(operation => lease.channel.supportsOperation(operation))) throw new AntigravityError("antigravity_remote_unsupported");
-      if (this.#identity && lease.serviceIncarnation !== this.#identity.serviceIncarnation) {
-        // A successor service starts only after its predecessor and every
-        // process it launched are retired; the bound runtime ended with it.
-        this.#serviceReplaced = true;
-        throw new AntigravityError("antigravity_runtime_incarnation_changed", "sent_outcome_unknown");
-      }
-      // A fresh normal proxy must check its configured native profile even on
-      // an existing-only lease. Recovery of a previously bound runtime can
-      // rely on its pinned incarnation and runtime ID across configuration drift.
-      let value = await call(lease, retained && (this.#identity || this.input.existingOnly)
-        ? { action: "lookup_retained", backendInstanceId: this.input.configuration.backendInstanceId }
-        : { action: "lookup", configuration: this.input.configuration }, this.#lifetime.signal);
-      if (value === null && !this.#identity && !retained) {
-        this.input.assertNativeOwner?.(this.input.configuration.backendInstanceId);
-        value = await call(lease, { action: "ensure", configuration: this.input.configuration }, this.#lifetime.signal);
-      }
-      if (value === null) throw new AntigravityError("antigravity_retained_runtime_missing");
-      const { runtimeId } = runtimeSchema.parse(value);
-      if (this.#identity && runtimeId !== this.#identity.runtimeId) throw new AntigravityError("antigravity_runtime_incarnation_changed", "sent_outcome_unknown");
+      const runtimeId = await this.#resolveRuntime(lease, retained, this.#lifetime.signal);
       if (this.#closed) throw new AntigravityError("antigravity_remote_closed");
-      this.input.confirmNativeOwner?.(this.input.configuration.backendInstanceId);
       this.#identity = { runtimeId, serviceIncarnation: lease.serviceIncarnation };
       const attachment = { lease, runtimeId, retained, released: false }; this.#attachment = attachment;
       void lease.closed.then(() => this.#discard(attachment), () => this.#discard(attachment)); return attachment;
     } catch (error) { lease.release(); throw error; }
+  }
+  async #resolveRuntime(lease: SidecarRuntimeLease, retained: boolean, signal: AbortSignal) {
+    signal.throwIfAborted();
+    lease.channel.assertReady();
+    if (!antigravityRuntimeOperations.every(operation => lease.channel.supportsOperation(operation))) throw new AntigravityError("antigravity_remote_unsupported");
+    if (this.#identity && lease.serviceIncarnation !== this.#identity.serviceIncarnation) {
+      // A successor service starts only after its predecessor and every
+      // process it launched are retired; the bound runtime ended with it.
+      this.#serviceReplaced = true;
+      throw new AntigravityError("antigravity_runtime_incarnation_changed", "sent_outcome_unknown");
+    }
+    // A fresh normal proxy must check its configured native profile even on
+    // an existing-only lease. Recovery of a previously bound runtime can
+    // rely on its pinned incarnation and runtime ID across configuration drift.
+    let value = await call(lease, retained && (this.#identity || this.input.existingOnly)
+      ? { action: "lookup_retained", backendInstanceId: this.input.configuration.backendInstanceId }
+      : { action: "lookup", configuration: this.input.configuration }, this.#lifetime.signal);
+    signal.throwIfAborted();
+    if (value === null && !this.#identity && !retained) {
+      this.input.assertNativeOwner?.(this.input.configuration.backendInstanceId);
+      value = await call(lease, { action: "ensure", configuration: this.input.configuration }, this.#lifetime.signal);
+    }
+    if (value === null) throw new AntigravityError("antigravity_retained_runtime_missing");
+    const { runtimeId } = runtimeSchema.parse(value);
+    if (this.#identity && runtimeId !== this.#identity.runtimeId) throw new AntigravityError("antigravity_runtime_incarnation_changed", "sent_outcome_unknown");
+    if (this.#closed) throw new AntigravityError("antigravity_remote_closed");
+    this.input.confirmNativeOwner?.(this.input.configuration.backendInstanceId);
+    return runtimeId;
   }
   #release(attachment: Attachment) { if (!attachment.released) { attachment.released = true; attachment.lease.release(); } }
   #discard(attachment: Attachment) { if (this.#attachment === attachment) this.#attachment = undefined; this.#release(attachment); }
@@ -82,17 +90,40 @@ export class AntigravityRemotePort implements AntigravityPort {
     const attachment = await this.#get(signal, existingOnly);
     return call(attachment.lease, { action, runtimeId: attachment.runtimeId, input } as AntigravityHostCommandInput, signal);
   }
-  async readAccountUsage(input: Parameters<AntigravityPort["readAccountUsage"]>[0], signal: AbortSignal) {
-    const attachment = this.#attachment;
-    if (!attachment || attachment.retained || this.#closed || !attachment.lease.channel.supportsOperation(antigravityQuotaOperation)) return null;
-    const { lease, runtimeId } = attachment;
+  async readAccountUsage(input: AntigravityQuotaRequest, signal: AbortSignal) {
+    if (this.#closed || this.input.existingOnly) return null;
     signal.throwIfAborted();
-    // Drain the bounded RPC on this carrier. Cancelling a partial frame would disconnect unrelated conversations.
-    const result = await withAbort(lease.channel.call(antigravityQuotaOperation, {
-      controllerEpoch: lease.controllerEpoch, serviceIncarnation: lease.serviceIncarnation, runtimeId,
-      handles: [...input.handles], observationId: input.observationId,
-    }), signal);
+    const attachment = this.#attachment;
+    if (!attachment || attachment.retained) {
+      if (input.scope !== "profile") return null;
+      // Only an explicit probe can acquire a temporary, normal lease. Never
+      // replace a retained attachment or bind future work to the probe's host.
+      const probe = this.#probeProfile(input, AbortSignal.any([signal, this.#lifetime.signal]))
+        .finally(() => this.#temporaryProbes.delete(probe));
+      this.#temporaryProbes.add(probe);
+      return withAbort(probe, signal);
+    }
+    if (!attachment.lease.channel.supportsOperation(antigravityQuotaOperation)) return null;
+    const result = await withAbort(this.#quota(attachment.lease, attachment.runtimeId, input), signal);
     return this.#attachment === attachment ? result : null;
+  }
+  async #probeProfile(input: AntigravityQuotaRequest, signal: AbortSignal) {
+    const lease = await this.input.sidecarRuntime.acquire(signal);
+    try {
+      if (!lease.channel.supportsOperation(antigravityQuotaOperation)) return null;
+      const runtimeId = await this.#resolveRuntime(lease, false, signal);
+      signal.throwIfAborted();
+      const result = await this.#quota(lease, runtimeId, input);
+      signal.throwIfAborted();
+      return result;
+    } finally { lease.release(); }
+  }
+  #quota(lease: SidecarRuntimeLease, runtimeId: string, input: AntigravityQuotaRequest) {
+    // Drain the bounded RPC on this carrier. Cancelling a partial frame would disconnect unrelated conversations.
+    return lease.channel.call(antigravityQuotaOperation, {
+      controllerEpoch: lease.controllerEpoch, serviceIncarnation: lease.serviceIncarnation, runtimeId,
+      scope: input.scope, handles: [...input.handles], observationId: input.observationId,
+    });
   }
   async catalog(input: Parameters<AntigravityPort["catalog"]>[0], signal?: AbortSignal) { return antigravitySetupSchema.parse(await this.#invoke("catalog", input, signal)); }
   async connect(signal?: AbortSignal) { return z.strictObject({ runtimeId: z.string().uuid(), version: z.string().min(1).max(128) }).parse(await this.#invoke("connect", {}, signal)); }
@@ -165,7 +196,7 @@ export class AntigravityRemotePort implements AntigravityPort {
   async close() {
     if (this.#closed) return; this.#closed = true; this.#lifetime.abort();
     if (this.#attachment) this.#discard(this.#attachment);
-    await Promise.allSettled([this.#opening?.promise]);
+    await Promise.allSettled([this.#opening?.promise, ...this.#temporaryProbes]);
   }
 }
 /** Inspect an exact migrated candidate even when its saved launch definition is gone. */

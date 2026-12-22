@@ -188,8 +188,8 @@ the invocation envelope while retaining the 256 KiB ingress cap for other tools.
 The repository checks the projected tool result before committing, and tool
 rejections retain actionable content, revision-byte, and attribution diagnostics.
 Update CLI executables and sidecars together. The local protocol and
-`agent_tools_cli` capability are version 8. OpenCode tool invocation uses
-`opencode_tools@3`, and its MCP bridge handshake is version 5.
+`agent_tools_cli` capability are version 9. OpenCode tool invocation uses
+`opencode_tools@3`, and its MCP bridge handshake is version 6.
 
 ## Deletion
 

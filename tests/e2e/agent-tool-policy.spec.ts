@@ -496,11 +496,20 @@ test.describe.serial("agent tool policy", () => {
       await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     }
     await expect.poll(() => groups.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
-    await expect(groups.getByRole("button", { name: "Automations", exact: true })).toBeInViewport();
+    const quotaGroup = groups.getByRole("button", { name: "Quota", exact: true });
+    await expect(quotaGroup).toBeInViewport();
     await capture(page, testInfo, "agent-tools-mobile-groups-scrolled.png");
     await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await touch.detach();
-    await settings.getByRole("button", { name: "Automations" }).click();
+    await quotaGroup.click();
+    const quota = settings.getByRole("checkbox", { name: "Read account quota", exact: true });
+    await expect(quota).not.toBeChecked();
+    await quota.click();
+    await expect(quota).toBeChecked();
+    const automations = groups.getByRole("button", { name: "Automations", exact: true });
+    await automations.scrollIntoViewIfNeeded();
+    await expect(automations).toBeInViewport();
+    await automations.click();
     await expect(
       settings.getByRole("checkbox", {
         name: "Run automation now (starts model work)",

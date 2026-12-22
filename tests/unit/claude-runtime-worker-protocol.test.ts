@@ -15,11 +15,13 @@ import { SidecarProtocolDeliveryError } from "../../src/internal/sidecar-protoco
 import { ClaudeAccountUsageCache } from "../../src/server/backends/claude/claude-account-usage-probe.js";
 import { readClaudeSessionHistory } from "../../src/server/backends/claude/claude-session-history.js";
 import type { ClaudeSdkFacade } from "../../src/server/backends/claude/claude-sdk-facade.js";
+import type { ClaudeQueryProcessScope } from "../../src/server/backends/claude/worker/tracked-claude-sdk-facade.js";
 import {
   CLAUDE_ACCOUNT_USAGE_REFRESH_INTERVAL_MS,
   CLAUDE_RUNTIME_MAXIMUM_HISTORY_RESPONSE_BYTES,
   CLAUDE_RUNTIME_MAXIMUM_JSON_BYTES,
   claudeRuntimeCanUseToolOperation,
+  claudeRuntimeAccountUsageOperation,
   claudeRuntimePermissionResponseAckOperation,
   claudeRuntimeInitializeOperation,
   claudeRuntimeProbeOperation,
@@ -36,9 +38,9 @@ import {
   claudeRuntimeQueryCompactOperation,
   claudeRuntimeSessionMessagesResponseSchema,
   claudeRuntimeWorkerOperations,
-  registerClaudeRuntimeV4HostOperations,
-  registerClaudeRuntimeV4WorkerOperations,
-} from "../../src/server/backends/claude/worker/claude-runtime-v4.js";
+  registerClaudeRuntimeV5HostOperations,
+  registerClaudeRuntimeV5WorkerOperations,
+} from "../../src/server/backends/claude/worker/claude-runtime-v5.js";
 import {
   ClaudeRuntimeWorkerHost,
   type ClaudeRuntimeWorkerProtocolPeer,
@@ -55,7 +57,7 @@ const context = () => ({
   signal: new AbortController().signal,
 });
 
-describe("claude_runtime@4 protocol", () => {
+describe("claude_runtime@5 protocol", () => {
   it("keeps compaction instructions and auxiliary receipts in a strict dedicated wire", () => {
     const request = { queryId: QUERY_ID, operationId: OPERATION_ID, instructions: "preserve tasks" };
     expect(claudeRuntimeQueryCompactRequestSchema.parse(request)).toEqual(request);
@@ -128,7 +130,7 @@ describe("claude_runtime@4 protocol", () => {
   it("publishes one exact closed worker inventory and the parked reverse operation", () => {
     const workerRegistry = new SidecarOperationRegistry();
     const noHandler = vi.fn(async () => ({})) as never;
-    registerClaudeRuntimeV4WorkerOperations(workerRegistry, {
+    registerClaudeRuntimeV5WorkerOperations(workerRegistry, {
       initialize: noHandler,
       probe: noHandler,
       listSessions: noHandler,
@@ -153,7 +155,7 @@ describe("claude_runtime@4 protocol", () => {
     expect(workerRegistry.capabilities()).toEqual([
       {
         capabilityId: "claude_runtime",
-        majorVersion: 4,
+        majorVersion: 5,
         operations: [
           "query.cancel_input",
           "query.close",
@@ -178,19 +180,20 @@ describe("claude_runtime@4 protocol", () => {
         ],
       },
     ]);
+    expect(workerRegistry.resolve({ ...claudeRuntimeAccountUsageOperation, majorVersion: 4 })).toBeUndefined();
     expect(claudeRuntimeWorkerOperations).toHaveLength(20);
     expect(claudeRuntimeQueryContextUsageOperation.maximumDeadlineMilliseconds).toBe(5_000);
     expect(claudeRuntimeQueryContextUsageOperation.responseSchema.safeParse({ usedTokens: 1, windowTokens: 100, percent: 1, categories: [] }).success).toBe(false);
 
     const hostRegistry = new SidecarOperationRegistry();
-    registerClaudeRuntimeV4HostOperations(hostRegistry, {
+    registerClaudeRuntimeV5HostOperations(hostRegistry, {
       canUseTool: noHandler,
       acknowledgePermissionResponse: noHandler,
     });
     expect(hostRegistry.capabilities()).toEqual([
       {
         capabilityId: "claude_runtime",
-        majorVersion: 4,
+        majorVersion: 5,
         operations: ["query.can_use_tool", "query.permission_response_ack"],
       },
     ]);
@@ -828,7 +831,63 @@ describe("ClaudeRuntimeWorkerHost", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("admits one backend-account probe only with a resident query and keeps thread settings out of it", async () => {
+  it.each(["explicit", "passive", "cancelled"] as const)("handles an explicit read while a %s quota probe drains", async first => {
+    const previousConfig = process.env.CLAUDE_CONFIG_DIR;
+    const configDirectory = await mkdtemp("/tmp/sedes-claude-worker-test-");
+    const account = queryFacade();
+    const conversation = queryFacade();
+    const gate = deferred<void>();
+    const cleanup = vi.fn(() => gate.promise);
+    const usage = vi.fn(async (): Promise<SDKControlGetUsageResponse> => ({
+      subscription_type: "max", rate_limits_available: true, behaviors: null,
+      rate_limits: { seven_day: { utilization: 53, resets_at: null } },
+      session: { total_cost_usd: 0, total_api_duration_ms: 0, total_duration_ms: 0,
+        total_lines_added: 0, total_lines_removed: 0, model_usage: {} },
+    }));
+    const scopes = vi.fn((): ClaudeQueryProcessScope => ({ sdk: {
+      ...account.sdk,
+      createQuery: (input: Parameters<ClaudeSdkFacade["createQuery"]>[0]) =>
+        Object.assign(account.sdk.createQuery(input), { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: usage }),
+    }, close: cleanup }));
+    if (first === "passive") scopes.mockReturnValueOnce({ sdk: conversation.sdk, close: vi.fn() });
+    const host = new ClaudeRuntimeWorkerHost({ sdk: conversation.sdk, queryProcessScope: scopes, peer: inertPeer() });
+    try {
+      await host.handlers.initialize({ executablePath: process.execPath, configDirectory, initializationTimeoutMs: 1_000 }, context());
+      if (first === "passive") await host.handlers.openQuery({
+        queryId: QUERY_ID, sessionId: SESSION_ID, cwd: "/workspace", launch: "new", enableCanUseTool: false, environment: {},
+      }, context());
+      const owner = new AbortController();
+      const initial = host.handlers.accountUsage(first === "passive" ? {} : { onDemand: true }, { ...context(), signal: owner.signal });
+      await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce());
+      const joined = host.handlers.accountUsage({ onDemand: true }, context());
+      const abandoned = new AbortController();
+      const cancelled = host.handlers.accountUsage({ onDemand: true }, { ...context(), signal: abandoned.signal });
+      abandoned.abort(new Error("caller_left"));
+      await expect(cancelled).rejects.toThrow("caller_left");
+      expect(usage).toHaveBeenCalledOnce();
+      if (first === "cancelled") owner.abort();
+      gate.resolve();
+      const original = (await initial).observation;
+      const result = (await joined).observation;
+      expect(result?.usage.windows[0]?.remainingPercent).toBe(47);
+      if (first === "explicit") expect(result?.observationId).toBe(original?.observationId);
+      if (first === "cancelled") expect(original).toBeNull();
+      if (first === "passive") {
+        expect(result?.observationId).not.toBe(original?.observationId);
+        expect(result?.verifiedSessions).toHaveLength(1);
+      }
+      expect(usage).toHaveBeenCalledTimes(first === "explicit" ? 1 : 2);
+      expect(account.sdk.readCliRelease).toHaveBeenCalledTimes(first === "cancelled" ? 2 : 1);
+    } finally {
+      gate.resolve();
+      await host.close();
+      if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = previousConfig;
+      await rm(configDirectory, { recursive: true });
+    }
+  });
+
+  it("requires a resident query for passive telemetry and keeps thread settings out of it", async () => {
     const previousConfig = process.env.CLAUDE_CONFIG_DIR;
     const configDirectory = await mkdtemp("/tmp/sedes-claude-worker-test-");
     const conversation = queryFacade();
@@ -880,7 +939,7 @@ describe("ClaudeRuntimeWorkerHost", () => {
       }, context());
       const reading = check();
       await vi.waitFor(() => expect(usage).toHaveBeenCalledExactlyOnceWith({ skipBehaviors: true }));
-      await expect(check()).resolves.toEqual({ observation: null });
+      const concurrent = check();
       expect(scopes).toHaveBeenCalledTimes(4);
       expect(conversation.options().env).toMatchObject({ ACCOUNT_SCOPE: "project", THREAD_ONLY: "thread" });
       expect(account.options()).toMatchObject({ cwd: "/", persistSession: false, env: { ACCOUNT_SCOPE: "backend" } });
@@ -892,6 +951,7 @@ describe("ClaudeRuntimeWorkerHost", () => {
           total_lines_added: 0, total_lines_removed: 0, model_usage: {} },
       });
       const observation = (await reading).observation!;
+      await expect(concurrent).resolves.toEqual({ observation });
       expect(observation).toEqual({ observationId: expect.any(String), verifiedSessions: [{ sessionId: SESSION_ID, startupProbeUuid: opened.startupProbeUuid }], usage: {
         capturedAt: expect.any(Number), accountId: null, plan: "Max", includedUsageAllowed: null,
         windows: [{ scope: { kind: "account" }, remainingPercent: 47, durationMinutes: 10_080, resetsAt: null }],
@@ -924,6 +984,24 @@ describe("ClaudeRuntimeWorkerHost", () => {
       await host.handlers.closeQuery({ queryId: QUERY_ID }, context());
       await expect(check()).resolves.toEqual({ observation: null });
       expect(scopes).toHaveBeenCalledTimes(6);
+      // Explicit on-demand observations use the neutral worker profile even
+      // with no attached or retained SDK conversation.
+      const cold = queryFacade();
+      const cleanup = vi.fn();
+      scopes.mockReturnValueOnce({ sdk: {
+        ...cold.sdk,
+        createQuery: (input: Parameters<ClaudeSdkFacade["createQuery"]>[0]) =>
+          Object.assign(cold.sdk.createQuery(input), { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: usage }),
+      }, close: cleanup });
+      expect(claudeRuntimeAccountUsageOperation.requestSchema.safeParse({ onDemand: true, observationId: randomUUID() }).success).toBe(false);
+      await expect(host.handlers.accountUsage({ onDemand: true }, context())).resolves.toMatchObject({
+        observation: { verifiedSessions: [], usage: { accountId: null, windows: [{ remainingPercent: 47 }] } },
+      });
+      expect(host.activeQueryCount).toBe(0);
+      expect(cold.sdk.readCliRelease).toHaveBeenCalledOnce();
+      expect(cold.options()).toMatchObject({ cwd: "/", persistSession: false, env: { ACCOUNT_SCOPE: "backend" } });
+      expect(cold.close).toHaveBeenCalledOnce();
+      expect(cleanup).toHaveBeenCalledOnce();
     } finally {
       await host.close();
       if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR;
