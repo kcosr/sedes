@@ -1143,6 +1143,65 @@ describe("ClaudeConversationHandle", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it("streams only visible Claude updates as assistant messages with stable identity across tool use and reopen", async () => {
+    const provider = fixture();
+    const { handle } = createHandle(provider);
+    const established = await handle.establishProjection({ signal: new AbortController().signal });
+    const events: BackendConversationEvent[] = [];
+    established.subscribeFromNext(({ event }) => events.push(event));
+    const id = "msg-check";
+    const frame = (event: unknown) => provider.messages.push({
+      type: "stream_event", uuid: crypto.randomUUID(), session_id: SESSION_ID, parent_tool_use_id: null,
+      thinking_display: "updates", event,
+    } as unknown as SDKMessage);
+    const row = (block: unknown, update = false) => ({
+      type: "assistant", uuid: crypto.randomUUID(), session_id: SESSION_ID, parent_tool_use_id: null,
+      ...(update ? { thinking_display: "updates" } : {}),
+      message: { id, role: "assistant", content: [block], stop_reason: null },
+    });
+    const thinking = (thinking: string) => ({ type: "thinking", thinking, signature: "opaque" });
+    const note = " Checking **files**.\n\n";
+    const input = { type: "user", uuid: OPERATION_ID, session_id: SESSION_ID, parent_tool_use_id: null,
+      message: { role: "user", content: "Inspect the files" } };
+    const empty = row(thinking(""), true);
+    const update = row(thinking(note), true);
+    const tool = row({ type: "tool_use", id: "read-1", name: "Read", input: { file_path: "/workspace/file" } });
+    try {
+      provider.messages.push(input as SDKMessage);
+      provider.messages.push(nativeFrames.start(id));
+      const start = (index: number) => frame({ type: "content_block_start", index, content_block: thinking("") });
+      start(0);
+      frame({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "opaque" } });
+      provider.messages.push(empty as unknown as SDKMessage);
+      frame({ type: "content_block_stop", index: 0 });
+      start(1);
+      for (const text of [" ", "Checking", " **files**.\n\n"]) {
+        frame({ type: "content_block_delta", index: 1, delta: { type: "thinking_delta", thinking: text } });
+      }
+      const updates = () => events.flatMap(event => "item" in event && event.item.semanticKind === "assistant_message" ? [event] : []);
+      await vi.waitFor(() => expect(updates().at(-1)).toMatchObject({ type: "item_updated", item: { markdown: { text: note } } }));
+      expect(updates()[0]).toMatchObject({ type: "item_started", item: { status: "streaming", sourceOrder: 2, markdown: { text: " Checking" } } });
+      const itemId = updates()[0]!.item.backendItemId;
+      provider.messages.push(update as unknown as SDKMessage);
+      frame({ type: "content_block_stop", index: 1 });
+      provider.messages.push(tool as unknown as SDKMessage);
+      frame({ type: "message_stop" });
+      await vi.waitFor(() => expect(updates().at(-1)).toMatchObject({
+        liveProgress: true, item: { responsePhase: "provisional", status: "completed", markdown: { text: note } },
+      }));
+      expect(new Set(updates().map(event => event.item.backendItemId))).toEqual(new Set([itemId]));
+      expect(updates().filter(event => event.type === "item_completed")).toHaveLength(1);
+      expect(events.some(event => "item" in event && event.item.semanticKind === "reasoning")).toBe(false);
+      const reopened = projectClaudeHistory([input, empty, update, tool].map(({ uuid, type, message }) => ({
+        uuid, type, session_id: SESSION_ID, parent_tool_use_id: null, parent_agent_id: null,
+        message: type === "assistant" ? { ...message, stop_reason: "tool_use" } : message,
+        ...(uuid === empty.uuid || uuid === update.uuid ? { thinkingDisplay: "updates" } : {}),
+      })));
+      expect(reopened.snapshot.itemsById[itemId]).toEqual(updates().at(-1)!.item);
+      expect((await handle.history({ limit: 10 })).itemsById).toEqual(reopened.snapshot.itemsById);
+    } finally { await handle.close(); }
+  });
+
   it("qualifies late tool-use group reclassification as live progress without terminal or history backfill", async () => {
     const provider = fixture();
     const { handle } = createHandle(provider);
@@ -1244,7 +1303,7 @@ describe("ClaudeConversationHandle", () => {
     } finally { await handle.close(); }
   });
 
-  it("fails closed when accumulated live text exceeds the complete message limit", async () => {
+  it.each(["text", "blank update"])("fails closed when accumulated live %s exceeds the complete message limit", async (kind) => {
     const provider = fixture();
     const onError = vi.fn();
     const { handle, release } = createHandle(provider, vi.fn(), { onError });
@@ -1258,16 +1317,24 @@ describe("ClaudeConversationHandle", () => {
     } as SDKMessage);
     const pushStream = (event: unknown) => provider.messages.push({
       type: "stream_event", uuid: crypto.randomUUID(), session_id: SESSION_ID,
+      ...(kind === "blank update" ? { thinking_display: "updates" } : {}),
       parent_tool_use_id: null, event,
     } as SDKMessage);
     pushStream({ type: "message_start", message: { id: "oversized-assistant" } });
-    pushStream({ type: "content_block_start", index: 0, content_block: { type: "text", text: "safe prefix" } });
-    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
-      type: "item_started", item: expect.objectContaining({ markdown: { text: "safe prefix" } }),
-    })));
-    pushStream({ type: "content_block_delta", index: 0, delta: {
-      type: "text_delta", text: "x".repeat(16 * 1024 * 1024),
-    } });
+    if (kind === "blank update") {
+      pushStream({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } });
+      pushStream({ type: "content_block_delta", index: 0, delta: {
+        type: "thinking_delta", thinking: " ".repeat(MAXIMUM_MESSAGE_ITEM_BYTES),
+      } });
+    } else {
+      pushStream({ type: "content_block_start", index: 0, content_block: { type: "text", text: "safe prefix" } });
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+        type: "item_started", item: expect.objectContaining({ markdown: { text: "safe prefix" } }),
+      })));
+      pushStream({ type: "content_block_delta", index: 0, delta: {
+        type: "text_delta", text: "x".repeat(MAXIMUM_MESSAGE_ITEM_BYTES),
+      } });
+    }
     await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({
       code: "claude_message_payload_too_large",
     })));

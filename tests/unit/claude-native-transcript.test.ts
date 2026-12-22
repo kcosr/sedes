@@ -75,6 +75,33 @@ function refactorShaped(legacyEmptyContent = false): { fixture: ClaudeTranscript
 }
 
 describe("Claude native transcript reader", () => {
+  it("projects marked progress notes before their tool and keeps other thinking private to reasoning", async () => {
+    const fixture = new ClaudeTranscriptFixture(workspace);
+    fixture.prompt("Inspect the parser.");
+    const note = "Checking the **parser** now.\n\n";
+    const thinking = (text: string) => ({ type: "thinking", thinking: text, signature: "opaque" });
+    const extra = { thinkingDisplay: "updates" };
+    fixture.reply([thinking(""), thinking(" \n"), thinking(note)], { messageId: "msg_check", extra, stopReason: "tool_use" });
+    const [read] = fixture.reply([{ type: "tool_use", id: "read-1", name: "Read", input: { file_path: "/parser" } }],
+      { messageId: "msg_check", stopReason: "tool_use" });
+    fixture.toolResult("read-1", read!);
+    for (const thinkingDisplay of [undefined, "summarized", "omitted", "other"]) {
+      fixture.reply([thinking(note)], { extra: { thinkingDisplay } });
+    }
+    fixture.answer("Done.");
+    const messages = await ours(fixture);
+    const { snapshot } = projectClaudeHistory(messages);
+    const turn = snapshot.turnsById[snapshot.orderedBackendTurnIds[0]!]!;
+    const items = turn.orderedBackendItemIds.map(id => snapshot.itemsById[id]!);
+    expect(items.map(item => item.semanticKind)).toEqual([
+      "user_message", "assistant_message", "file_read", "reasoning", "reasoning", "reasoning", "reasoning", "assistant_message",
+    ]);
+    expect(items[1]).toMatchObject({ markdown: { text: note }, responsePhase: "provisional", sourceOrder: 2 });
+    expect(items[2]).toMatchObject({ status: "completed", sourceOrder: 4 });
+    expect(items.at(-1)).toMatchObject({ markdown: { text: "Done." }, responsePhase: "final" });
+    expect(JSON.stringify(snapshot)).not.toContain("opaque");
+  });
+
   it.each([false, true])("reads a startup-message tip through its true chain, as the pinned SDK now does (legacy empty content: %s)", async (legacyEmptyContent) => {
     const { fixture, lastReply, deadEnds } = refactorShaped(legacyEmptyContent);
     fixture.startupMessage({ legacyEmptyContent });

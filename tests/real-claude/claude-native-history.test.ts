@@ -145,8 +145,12 @@ describe.sequential("real Claude native history", () => {
       expect(ours.at(-1)).toMatchObject({ type: "assistant" });
       expect(JSON.stringify(ours.at(-1)?.message)).toContain("SEDES_ALPHA_7F3 SEDES_BETA_2C9");
       expect(ours.map(({ uuid }) => uuid)).toEqual(expect.arrayContaining(deadEnds.map(({ uuid }) => uuid as string)));
-      // SDK 0.3.274 stopped at the dead end; 0.3.287 reads through the meta tip too.
-      expect(theirs).toEqual(ours);
+      // SDK 0.3.319 reads through the meta tip but drops the display marker.
+      // Check that field against the original JSONL, and every other field against the SDK.
+      const updates = new Set(rows.filter(row => row.type === "assistant" && row.thinkingDisplay === "updates")
+        .map(row => row.uuid));
+      expect(ours).toEqual(theirs.map(message => updates.has(message.uuid)
+        ? { ...message, thinkingDisplay: "updates" } : message));
       console.info(`[real-claude] parallel resume: ${ours.length} messages through the true tip; SDK ${theirs.length}; dead ends ${deadEnds.length}`);
     } finally {
       await handle.close();

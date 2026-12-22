@@ -67,6 +67,7 @@ import { ConversationOperationRepository } from "../../src/server/db/repositorie
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
+import { NotificationLifecycleObserver } from "../../src/server/domain/notification-lifecycle-observer.js";
 import { LocalExecutionEnvironment } from "../../src/server/execution/local-execution-environment.js";
 import { LocalEnvironmentChannelProvider } from "../../src/server/execution/local-environment-channel.js";
 import { unavailableEnvironmentOperations } from "../../src/server/execution/environment-operations.js";
@@ -266,7 +267,9 @@ class FakeClaudeSdk implements ClaudeSdkFacade {
         : { ...assistant, user_message_uuid: prompt.uuid, user_message_uuids: [prompt.uuid] } as SDKMessage);
       this.emitDuringTurn = (message) => {
         if (message.type === "assistant" || message.type === "user") {
-          this.#sessions.get(sessionId)!.push(message as unknown as SessionMessage);
+          const saved = "thinking_display" in message && message.thinking_display === "updates"
+            ? { ...message, thinkingDisplay: "updates" } : message;
+          this.#sessions.get(sessionId)!.push(saved as unknown as SessionMessage);
         }
         queue.push(message);
       };
@@ -573,8 +576,11 @@ describe("Claude production application integration", () => {
       targets.bindWorkspacePublications({
         handoffAuthoritativeReplacement: () => undefined,
       });
+      const progressNotifications = vi.fn();
+      const notifications = new NotificationLifecycleObserver(inventory, progressNotifications);
       actors = new ConversationActorManager({
         environments: execution,
+        onLiveProgress: (scope, threadId, input) => notifications.progress(scope, threadId, input),
         attachmentDelivery: {} as never,
         retentionMilliseconds: 60_000,
         runtimeBudget: 8,
@@ -604,7 +610,7 @@ describe("Claude production application integration", () => {
         connectionProfileId: connection.id,
       });
       return { database, scope, workspace, instance, connection, registry, usage, runtimeModules, inventory,
-        bindings, targets, actors, completion, lifecycleTargets, lifecycle, resolvedTarget, close };
+        bindings, targets, actors, completion, lifecycleTargets, lifecycle, resolvedTarget, progressNotifications, close };
     } catch (error) {
       await close();
       throw error;
@@ -739,7 +745,7 @@ describe("Claude production application integration", () => {
     const sdk = new FakeClaudeSdk(signals);
     sdk.deferResult = true;
     const { database, scope, workspace, instance, connection, registry, usage, runtimeModules, inventory,
-      bindings, targets, actors, completion, lifecycleTargets, lifecycle, resolvedTarget, close } = await createApplication(sdk);
+      bindings, targets, actors, completion, lifecycleTargets, lifecycle, resolvedTarget, progressNotifications, close } = await createApplication(sdk);
     let releaseObservedActor: (() => void) | undefined;
     try {
       await probeClaudeSdkDirect({
@@ -905,10 +911,10 @@ describe("Claude production application integration", () => {
       } as SDKMessage);
       const idlePulse = () => sdk.emitDuringTurn!({ type: "system", subtype: "session_state_changed",
         state: "idle", uuid: crypto.randomUUID(), session_id: SESSION_ID });
-      const assistantFrame = (content: unknown[], stop_reason: string) => ({
+      const assistantFrame = (content: unknown[], stop_reason: string | null, id = crypto.randomUUID()) => ({
         type: "assistant", uuid: crypto.randomUUID(), session_id: SESSION_ID,
         parent_tool_use_id: null, parent_agent_id: null,
-        message: { id: crypto.randomUUID(), role: "assistant", content, stop_reason,
+        message: { id, role: "assistant", content, stop_reason,
           type: "message", model: "claude-sonnet-5", usage: { input_tokens: 1, output_tokens: 1 }, stop_sequence: null },
       }) as unknown as SDKMessage;
       // Background child traffic must not invalidate the main projection.
@@ -920,7 +926,14 @@ describe("Claude production application integration", () => {
       } as SDKMessage);
       // Assistant frames and SDK scheduler idle pulses do not end the request.
       idlePulse();
-      sdk.emitDuringTurn!(assistantFrame([{ type: "tool_use", id: "read-active", name: "Read", input: { file_path: "/workspace/file" } }], "tool_use"));
+      const readId = crypto.randomUUID();
+      const progressText = "Checking the active file.";
+      const update = {
+        ...assistantFrame([{ type: "thinking", thinking: progressText, signature: "opaque" }], null, readId),
+        thinking_display: "updates",
+      };
+      sdk.emitDuringTurn!(update);
+      sdk.emitDuringTurn!(assistantFrame([{ type: "tool_use", id: "read-active", name: "Read", input: { file_path: "/workspace/file" } }], "tool_use", readId));
       sdk.emitDuringTurn!({ type: "user", uuid: crypto.randomUUID(), session_id: SESSION_ID, parent_tool_use_id: null,
         message: { role: "user", content: [{ type: "tool_result", tool_use_id: "read-active", content: "File read complete" }] },
       } as SDKMessage);
@@ -930,6 +943,12 @@ describe("Claude production application integration", () => {
       await vi.waitFor(async () => {
         const current = await assertActiveControls();
         expect(JSON.stringify(current.itemsById)).toContain("Still checking the active request.");
+        expect(Object.values(current.itemsById)).toContainEqual(expect.objectContaining({
+          kind: "assistant_message", markdown: { text: progressText },
+        }));
+        expect(progressNotifications.mock.calls.map(([, payload]) => payload)).toMatchObject([
+          { event: "turn.progress", progress: { phase: "provisional", text: progressText } },
+        ]);
         expect(current.backgroundActivity).toMatchObject({ state: "known", agents: 1 });
         expect(JSON.stringify(current.itemsById)).not.toContain("Child-only");
       });
@@ -939,6 +958,7 @@ describe("Claude production application integration", () => {
       await vi.waitFor(() => expect(observed.actor.authoritativelySettled).toBe(true));
       expectBackendSessionSummary(database, scope, created.applicationThreadId, SESSION_ID);
       const snapshot = await threads.snapshot(scope, created.applicationThreadId);
+      expect(progressNotifications).toHaveBeenCalledOnce();
       expect(observed.actor.timeline.generation).toBe(activeGeneration);
       expect(snapshot.backgroundActivity).toMatchObject({ state: "known", agents: 1 });
       expect(snapshot.capabilities.operations).toContainEqual(expect.objectContaining({ id: "interrupt", available: false }));

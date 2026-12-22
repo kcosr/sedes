@@ -439,12 +439,11 @@ describe("ClaudeRuntimeWorkerHost", () => {
       });
       expect(process.env.CLAUDE_CONFIG_DIR).toBe(configDirectory);
 
-      await expect(
-        host.handlers.getSessionMessages(
-          { sessionId: SESSION_ID, dir: "/workspace", maintenance: true },
-          context(),
-        ),
-      ).resolves.toEqual({
+      const history = await host.handlers.getSessionMessages(
+        { sessionId: SESSION_ID, dir: "/workspace", maintenance: true },
+        context(),
+      );
+      expect(claudeRuntimeSessionMessagesResponseSchema.parse(history)).toEqual({
         nextCursor: null,
         messages: [
           // Queued input keeps its marker; the SDK's local-command marker does not cross.
@@ -481,8 +480,16 @@ describe("ClaudeRuntimeWorkerHost", () => {
             isCompactSummary: true,
             is_meta: true,
           },
+          {
+            type: "assistant", uuid: QUERY_ID, session_id: SESSION_ID,
+            message: { role: "assistant", content: [{ type: "thinking", thinking: "Checking." }] },
+            parent_tool_use_id: null, parent_agent_id: null, thinkingDisplay: "updates",
+          },
         ],
       });
+      expect(() => claudeRuntimeSessionMessagesResponseSchema.parse({ nextCursor: null, messages: [
+        { ...history.messages.at(-1), thinkingDisplay: "summarized" },
+      ] })).toThrow();
       expect(() => claudeRuntimeSessionMessagesResponseSchema.parse({ nextCursor: null, messages: [
         { type: "user", uuid: SUMMARY_ID, session_id: SESSION_ID, message: {}, parent_tool_use_id: null,
           parent_agent_id: null, isCompactSummary: false },
@@ -1477,6 +1484,11 @@ function helperFacade(): ClaudeSdkFacade {
         timestamp: "2026-08-27T12:00:01.000Z",
         isCompactSummary: true,
         is_meta: true,
+      } as never,
+      {
+        type: "assistant", uuid: QUERY_ID, session_id: SESSION_ID,
+        message: { role: "assistant", content: [{ type: "thinking", thinking: "Checking." }] },
+        parent_tool_use_id: null, parent_agent_id: null, thinkingDisplay: "updates",
       } as never,
     ]),
     hasSessionTranscript: vi.fn(async () => true),

@@ -228,6 +228,8 @@ export const claudeRuntimeSessionMessageSchema = z.strictObject({
   message: boundedJsonValueSchema,
   parent_tool_use_id: z.string().max(256).nullable(),
   parent_agent_id: z.string().max(256).nullable(),
+  /** Only this display mode identifies user-facing text in thinking blocks. */
+  thinkingDisplay: z.literal("updates").optional(),
   origin: boundedJsonValueSchema.optional(),
   /** Native meta inputs retain their context role across history transport. */
   is_meta: z.literal(true).optional(),
