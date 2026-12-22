@@ -134,6 +134,34 @@ describe("Claude assistant response classification", () => {
     expect(Object.values(snapshot.itemsById).filter(item => item.semanticKind === "assistant_message")
       .map(item => [item.markdown.text, item.responsePhase])).toEqual([["Checking", "provisional"], ["", "final"]]);
   });
+
+  it("never classifies a progress note as the final answer, even on a terminal message", () => {
+    const messages = [user(uuid(1), "Inspect"), {
+      ...fragment(2, "msg-last", [
+        { type: "thinking", thinking: "Still checking.", signature: "s" }, { type: "text", text: "Done." },
+      ], "stop_sequence"),
+      thinkingDisplay: "updates",
+    }];
+    const { snapshot } = projectClaudeHistory(messages);
+    expect(Object.values(snapshot.itemsById).filter(item => item.semanticKind === "assistant_message")
+      .map(item => [item.markdown.text, item.responsePhase])).toEqual([["Still checking.", "provisional"], ["Done.", "final"]]);
+    expect(projectClaudeHistoryPage(messages, { limit: 1 }).itemsById).toEqual(snapshot.itemsById);
+  });
+
+  it("keeps an update provisional when the token limit cuts the message short and Claude continues", () => {
+    const messages = [user(uuid(1), "Inspect"), {
+      ...fragment(2, "msg-cut", [{ type: "thinking", thinking: "Checking.", signature: "s" }], "max_tokens"),
+      thinkingDisplay: "updates",
+    }];
+    const update = Object.values(projectClaudeHistory(messages).snapshot.itemsById).at(-1)!;
+    expect(update).toMatchObject({
+      semanticKind: "assistant_message", responsePhase: "provisional", markdown: { text: "Checking." },
+    });
+    const continued = projectClaudeHistory([...messages,
+      fragment(3, "msg-next", [{ type: "text", text: "One more file." }], null)]);
+    expect(continued.snapshot.runState).toBe("running");
+    expect(continued.snapshot.itemsById[update.backendItemId]).toEqual(update);
+  });
 });
 
 describe("Claude turn completion from native stop reasons", () => {

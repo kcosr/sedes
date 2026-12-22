@@ -1,7 +1,7 @@
 import { ClaudeInterruptOperations, assertClaudeInterruptTime } from "../claude-interrupt-operation.js";
 import type { BackendMutationReconciliation, InterruptConversationInput } from "../../contracts.js";
 import { assertClaudeCompactReceiptScope, ClaudeRuntimeCompactError, type ClaudeRuntimeCompactDisposition, type ClaudeRuntimeCompactInput } from "../claude-compact-operation.js";
-import { claudeMessageIsChildOwned } from "../claude-message-scope.js";
+import { claudeMessageIsChildOwned, usesClaudeProgressUpdates } from "../claude-message-scope.js";
 import { attachmentDiagnostic } from "../../../diagnostics/attachment-diagnostics.js";
 import { ClaudeBackgroundActivity } from "../claude-background-activity.js";
 import { claudeCommandLifecycle, claudeResultIsNotificationDrain, claudeResultIsUnrelated, claudeResultUserMessageIds } from "../claude-result-lifecycle.js";
@@ -1555,12 +1555,14 @@ function retainedCount(session: Session): number { return session.events.size + 
 /** Only plain delta frames fold before any main sees them. A consumption stamp,
  * time-to-first-token, or any unreviewed field keeps the frame exact. */
 const plainStreamEventKeys = ["event", "parent_tool_use_id", "session_id", "type", "uuid"].join();
+const updateStreamEventKeys = ["event", "parent_tool_use_id", "session_id", "thinking_display", "type", "uuid"].join();
 function coalesceUnofferedDelta(previous: ClaudePersistentEvent, current: ClaudePersistentEvent): ClaudePersistentEvent | undefined {
   if (previous.payload.kind !== "message" || current.payload.kind !== "message" || previous.payload.consumedTurnRootUuid || current.payload.consumedTurnRootUuid) return undefined;
   const keys = (value: unknown) => { const fields = object(value); return fields ? Object.keys(fields).sort().join() : undefined; };
   const plain = (value: unknown) => {
     const message = object(value); const frame = object(message?.event); const delta = object(frame?.delta);
-    return keys(message) === plainStreamEventKeys && keys(frame) === "delta,index,type" && delta !== undefined && Object.keys(delta).length === 2;
+    const expectedKeys = message && usesClaudeProgressUpdates(message) ? updateStreamEventKeys : plainStreamEventKeys;
+    return keys(message) === expectedKeys && keys(frame) === "delta,index,type" && delta !== undefined && Object.keys(delta).length === 2;
   };
   if (!plain(previous.payload.message) || !plain(current.payload.message)) return undefined;
   return coalesceDelta(previous, current);
@@ -1574,6 +1576,7 @@ function coalesceDelta(previous: ClaudePersistentEvent, current: ClaudePersisten
   const a = object(previous.payload.message); const b = object(current.payload.message);
   if (!a || !b) return undefined;
   if (a.type !== "stream_event" || b.type !== "stream_event" || a.parent_tool_use_id !== b.parent_tool_use_id) return undefined;
+  if (a.thinking_display !== b.thinking_display) return undefined;
   const ae = object(a.event); const be = object(b.event);
   if (!ae || !be || ae.type !== "content_block_delta" || be.type !== ae.type || ae.index !== be.index) return undefined;
   const ad = object(ae.delta); const bd = object(be.delta);

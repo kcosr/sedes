@@ -295,7 +295,11 @@ backend allowlist for launching and selecting these modes:
 | `acceptEdits`       | Automatically accept supported edit operations.                                                |
 | `dontAsk`           | Deny operations not already allowed.                                                           |
 | `auto`              | Use Claude's automatic permission classification.                                              |
-| `bypassPermissions` | Bypass Claude permission checks; must be explicitly allowed and can never be a target default. |
+| `bypassPermissions` | Skip ordinary permission checks. Requires explicit approval in the allowlist and cannot be a target default. |
+
+Claude Code can still [ask for approval in bypass mode](https://code.claude.com/docs/en/permission-modes#skip-all-checks-with-bypasspermissions-mode).
+For example, a Bash command can trigger a safety prompt when Claude Code
+cannot rule out a dangerous removal. Sedes passes that request to you.
 
 The selected model, effort, and permission mode apply together at a turn
 boundary. Sedes blocks new work when an observed state cannot safely satisfy
@@ -346,6 +350,12 @@ The Claude backend can:
 - retain direct main-loop turn usage and separate cumulative pipeline totals; and
 - fork an idle thread at its latest successfully completed ordinary turn or an
   exact successfully completed ordinary turn.
+
+Claude Code’s progress notes appear as assistant messages while it works
+and when you reopen the thread. Empty thinking blocks in this mode stay
+hidden. A live note that accompanies a tool call can trigger a
+`turn.progress` notification under your existing settings. Reopening the
+thread does not send notifications again.
 
 The skill picker also searches safe alternate names supplied by Claude,
 including the directory name of a renamed skill. Selecting a match invokes

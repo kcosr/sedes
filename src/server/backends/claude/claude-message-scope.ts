@@ -1,5 +1,10 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
+/** The CLI stamps the SDK wrapper, outside the Messages API content. */
+export function usesClaudeProgressUpdates(message: object): boolean {
+  return "thinking_display" in message && message.thinking_display === "updates";
+}
+
 /** Claude exposes these external inputs even when it marks them as meta. */
 export function claudeMessageHasVisibleExternalOrigin(origin: unknown): boolean {
   if (typeof origin !== "object" || origin === null || !("kind" in origin)) return false;

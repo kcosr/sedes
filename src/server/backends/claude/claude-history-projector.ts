@@ -259,6 +259,7 @@ interface ParsedSessionMessage {
   readonly assistantMessageId?: string;
   /** Explicit null means this streamed block is not a turn boundary. */
   readonly assistantStopReason?: string | null;
+  readonly thinkingDisplay?: "updates";
   /** Provider-authored transcript time; absent on older Claude emitters. */
   readonly timestamp?: string;
   /** Claude Code's compaction summary: the model's context for what came before. */
@@ -333,7 +334,7 @@ interface StoppedToolResult {
 
 interface AssistantResponseGroup {
   readonly hasNativeMessageIdentity: boolean;
-  readonly itemIds: string[];
+  readonly items: { id: string; progressUpdate: boolean }[];
   hasToolUse: boolean;
   stopReason?: string;
 }
@@ -1011,7 +1012,7 @@ function buildTimeline(
       if (!responseGroup) {
         responseGroup = {
           hasNativeMessageIdentity: message.assistantMessageId !== undefined,
-          itemIds: [],
+          items: [],
           hasToolUse: false,
         };
         responseGroups.set(responseGroupId, responseGroup);
@@ -1047,7 +1048,11 @@ function buildTimeline(
         current.terminalAt = message.timestamp;
       }
       for (const [blockIndex, block] of content.entries()) {
-        if (block.type === "text") {
+        if (block.type === "text" || (block.type === "thinking" && message.thinkingDisplay === "updates")) {
+          const text = block.type === "text" ? block.text : block.thinking;
+          // In updates mode Claude leaves the reasoning blocks empty. Keep
+          // their native block positions for identity, but render no item.
+          if (block.type === "thinking" && !text.trim()) continue;
           const itemId = addItem(
             current,
             itemsById,
@@ -1055,12 +1060,12 @@ function buildTimeline(
             blockIndex,
             {
               semanticKind: "assistant_message",
-              markdown: preserveClaudeMessageText(block.text),
+              markdown: preserveClaudeMessageText(text),
             },
             "completed",
             assistantItemIdentity(message, assistantBlockBase + blockIndex),
           );
-          responseGroup.itemIds.push(itemId);
+          responseGroup.items.push({ id: itemId, progressUpdate: block.type === "thinking" });
         } else if (block.type === "thinking") {
           addItem(
             current,
@@ -1221,11 +1226,13 @@ function classifyAssistantResponses(
     for (const group of groups.values()) {
       const responsePhase = group === identifiedFinal ? "final" as const :
         group.hasToolUse || identifiedFinal !== undefined ? "provisional" as const : undefined;
-      if (responsePhase === undefined) continue;
-      for (const id of group.itemIds) {
+      // Wait for live group evidence so a later tool block qualifies the
+      // update for progress. A cut-short turn can end on the update alone.
+      if (responsePhase === undefined && group === last && turnsById[turnId]?.status === "in_progress") continue;
+      for (const { id, progressUpdate } of group.items) {
         const item = itemsById[id];
-        if (item?.semanticKind === "assistant_message") {
-          itemsById[id] = { ...item, responsePhase };
+        if (item?.semanticKind === "assistant_message" && (progressUpdate || responsePhase !== undefined)) {
+          itemsById[id] = { ...item, responsePhase: progressUpdate ? "provisional" : responsePhase };
         }
       }
     }
@@ -1558,6 +1565,7 @@ function parseMessages(
       ...(candidate.origin !== undefined ? { origin: candidate.origin } : {}),
       ...(type === "user" && candidate.is_meta === true ? { meta: true as const } : {}),
       ...(type === "user" && candidate.sedesAbsorbedMidTurn === true ? { absorbedMidTurn: true as const } : {}),
+      ...(type === "assistant" && candidate.thinkingDisplay === "updates" ? { thinkingDisplay: "updates" as const } : {}),
       ...(type === "assistant" &&
       isPlainRecord(candidate.message) &&
       boundedNativeId(candidate.message.id)

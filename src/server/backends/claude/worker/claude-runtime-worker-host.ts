@@ -304,6 +304,9 @@ export class ClaudeRuntimeWorkerHost {
         message: snapshotJson(message.message),
         parent_tool_use_id: message.parent_tool_use_id,
         parent_agent_id: message.parent_agent_id,
+        ...(message.type === "assistant" && "thinkingDisplay" in message && message.thinkingDisplay === "updates"
+          ? { thinkingDisplay: "updates" as const }
+          : {}),
         ...("origin" in message && message.origin !== undefined
           ? { origin: snapshotJson(message.origin) }
           : {}),

@@ -1070,9 +1070,22 @@ class ClaudeE2eSdk implements ClaudeSdkFacade {
         stop_sequence: null,
         usage: { input_tokens: 11, output_tokens: 13 },
       },
-    } as unknown as ClaudeSessionMessage & ClaudeMessage;
-    messages.push(toolMessage);
-    queue.push(toolMessage);
+    };
+    const progress = {
+      ...toolMessage,
+      uuid: crypto.randomUUID(),
+      message: {
+        ...toolMessage.message,
+        content: [
+          { type: "thinking", thinking: "", signature: "opaque" },
+          { type: "thinking", thinking: "I’ll check the PNG and the workspace files.", signature: "opaque" },
+        ],
+      },
+    };
+    messages.push({ ...progress, thinkingDisplay: "updates" } as unknown as ClaudeSessionMessage);
+    queue.push({ ...progress, thinking_display: "updates" } as unknown as ClaudeMessage);
+    messages.push(toolMessage as unknown as ClaudeSessionMessage);
+    queue.push(toolMessage as unknown as ClaudeMessage);
 
     // Preserve an observable in-flight activity state for the browser test.
     await new Promise((resolve) => setTimeout(resolve, 2_000));

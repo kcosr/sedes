@@ -98,6 +98,43 @@ describe("Claude acknowledged replay retention", () => {
     values[4] = message({ type: "assistant", message: { id: "api-message", content: [{ type: "text", text: "hello" }, { type: "text", text: "hello" }] } });
     expect(compactedStreamSequences(events(values), new Map())).toEqual([]);
   });
+  it("combines detached update deltas without crossing a display or metadata boundary", async () => {
+    const f = await fixture();
+    f.host.detach();
+    const delta = (thinking: string, metadata: Record<string, unknown>) => message({
+      type: "stream_event", ...metadata,
+      event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking } },
+    });
+    const updates = { thinking_display: "updates" };
+    await f.session.emit(delta("Checking ", updates));
+    await f.session.emit(delta("files.", updates));
+    await f.session.emit(delta("Unmarked", {}));
+    await f.session.emit(delta("Marked", updates));
+    await f.session.emit(delta("Stamped", { ...updates, future_metadata: true }));
+    expect((await f.snapshot()).events.map(event => event.payload)).toMatchObject([
+      { message: { ...updates, event: { delta: { thinking: "Checking files." } } } },
+      { message: { event: { delta: { thinking: "Unmarked" } } } },
+      { message: { ...updates, event: { delta: { thinking: "Marked" } } } },
+      { message: { ...updates, future_metadata: true, event: { delta: { thinking: "Stamped" } } } },
+    ]);
+  });
+  it("requires the same progress marker to reclaim a thinking stream and its completed message", () => {
+    const frames = stream("msg-check");
+    const block = { type: "thinking", thinking: "Checking." };
+    frames[1] = message({ type: "stream_event", thinking_display: "updates",
+      event: { type: "content_block_start", index: 0, content_block: { ...block, thinking: "" } } });
+    frames[2] = message({ type: "stream_event", thinking_display: "updates",
+      event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: block.thinking } } });
+    const row = { type: "assistant", uuid: randomUUID(), message: { id: "msg-check", content: [block] } };
+    frames[4] = message(row);
+    expect(compactedStreamSequences(events(frames), new Map())).toEqual([]);
+    frames[4] = message({ ...row, thinking_display: "updates" });
+    const replay = events(frames);
+    expect(compactedStreamSequences(replay, new Map())).toEqual([1, 2, 3, 4, 6]);
+    const history = { ...row, session_id: sessionId };
+    expect(historyCovers(replay.get(5)!, history)).toBe(false);
+    expect(historyCovers(replay.get(5)!, { ...history, thinkingDisplay: "updates" })).toBe(true);
+  });
   it("matches complete tool blocks by content without guessing their native indexes", () => {
     const frame = (event: unknown) => message({ type: "stream_event", event });
     const block = { type: "tool_use", id: "tool", name: "Read", input: { path: "/file" } };
@@ -173,6 +210,7 @@ describe("Claude acknowledged replay retention", () => {
     const value = complete();
     const candidate = events([value]).get(1)!;
     expect(historyCovers(candidate, { ...value, parent_agent_id: null })).toBe(true);
+    expect(historyCovers(candidate, { ...value, thinkingDisplay: "updates" })).toBe(true);
     expect(historyCovers(candidate, { ...value, uuid: randomUUID() })).toBe(false);
     expect(historyCovers(candidate, { ...value, message: { content: [] } })).toBe(false);
     expect(historyCovers(candidate, { ...value, message: Object.assign(Object.create(null), (value as { message: object }).message) })).toBe(true);
