@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { PiSessionClaims } from "../pi-session-claims.js";
+import { staleSteerReceipt } from "./submission-identity.js";
 import { DomainError } from "../../../domain/errors.js";
 import type { RequestScope } from "../../../identity/identity-provider.js";
 
@@ -94,12 +95,22 @@ export class PiNativeThreadRepository {
           scope.principalId, applicationThreadId, input.operationId, input.kind,
           input.requestHash);
       const row = this.database.prepare(`SELECT operation_kind AS kind,
-        request_hash AS requestHash
+        request_hash AS requestHash, prepare_attempt AS prepareAttempt
         FROM pi_native_operations WHERE tenant_id = ? AND owner_principal_id = ?
           AND application_thread_id = ? AND operation_id = ?`).get(scope.tenantId,
-            scope.principalId, applicationThreadId, input.operationId) as { readonly kind: string; readonly requestHash: string };
+            scope.principalId, applicationThreadId, input.operationId) as { kind: string; requestHash: string; prepareAttempt: number };
       if (row.requestHash !== input.requestHash || row.kind !== input.kind) {
-        throw new DomainError("conflict", "The Pi operation identity was reused with different input.");
+        // Consume the original Steer's proof and reserve its sole authorized
+        // Submit atomically. The next host request gets a new attempt ID.
+        const changed = input.kind === "submission" && this.database.prepare(`
+          UPDATE pi_native_operations
+          SET request_hash = ?, state = 'prepared', receipt_json = NULL, prepare_attempt = prepare_attempt + 1
+          WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND operation_id = ?
+            AND operation_kind = 'submission' AND request_hash = ? AND prepare_attempt = ?
+            AND state = 'completed' AND dispatch_started = 0 AND receipt_json = ?
+        `).run(input.requestHash, scope.tenantId, scope.principalId, applicationThreadId, input.operationId,
+          row.requestHash, row.prepareAttempt, JSON.stringify(staleSteerReceipt(row, input.requestHash))).changes;
+        if (changed !== 1) throw new DomainError("conflict", "The Pi operation identity was reused with different input.");
       }
       return this.getOperation(scope, applicationThreadId, input.operationId)!;
     })();

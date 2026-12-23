@@ -377,9 +377,9 @@ as failed without Claude's error text. A read Claude answered with text, or
 whose image Sedes cannot validate or store, shows no image. Images from MCP or
 other tools, and reads inside subagents, are not shown.
 
-Steer sends input at Claude’s next native opportunity, including during active
-work, using conversation-scoped delivery. It may join the current turn
-or start the next if the current turn has finished. Pending input remains
+Steer sends input at Claude’s next native opportunity, even with ordinary work
+waiting in Sedes Queue. It may join the current turn or start the next if the
+current turn has finished by the time Claude takes it. Pending input remains
 visible until Claude confirms incorporation. Steer does not interrupt work.
 Steer relies on the consumption acknowledgments Claude Code has
 sent since 2.1.274, which let Sedes track delivery reliably.
@@ -389,32 +389,30 @@ entries or an empty native queue never authorize an automatic resend. A late
 consumption acknowledgment can still resolve that same delivery.
 If the original delivery can no longer be tracked, the input becomes a failed
 queue item explicitly marked with an unknown outcome. Claude may already have
-received it. You can acknowledge the failure or restore the text to review
-before deciding whether to send again; Sedes never resends it automatically.
+received it. Review the conversation before dismissing it or restoring your
+message to the composer. Sedes never resends it automatically.
 
-**Stop** also withdraws every steer Claude has received but not started, as
-Pi's Stop clears its steering queue, so it no longer runs as the next turn.
-On a remote host this includes a steer sent before Sedes restarted while the
-Claude session kept running.
-Sedes relies on Claude's own confirmation for each withdrawn steer. Its card
-then shows it failed and was not sent; restore it to the composer or dismiss
-it. Later queued messages wait for that choice, and Sedes never resends it. A
-steer Claude had already started stays with the stopped turn. Stop does not
-withdraw Claude's own queued work: a background task that finished during the
-stopped turn can still start a turn of its own afterwards. Remote hosts need a
-sidecar built from this version, which performs the withdrawal (runtime
-protocol 17).
+**Stop** also withdraws every Steer Claude has received but has yet to start.
+On a remote host this includes a Steer sent before Sedes restarted while the
+Claude session kept running. Remote hosts need a sidecar with runtime
+protocol 17 to withdraw these inputs.
 
-Queue is Sedes-owned next-turn work. It is not SDK stream injection and is not
-relabeled as Steer. An unconfirmed delivery pauses subsequent dispatch and shows
-“Queue paused: an earlier delivery needs reconciliation” above the composer.
-Use **Reconcile delivery** to check the original submission; your draft and
-later queued messages remain intact while confirmation is pending. If the
-remote Claude session that received the message has ended and its history
-shows no acceptance, the message becomes a failed queue item marked with an
-unknown outcome: Claude may still have received it. Review the conversation,
-then dismiss it or restore its text to send again. Later queued messages wait
-for that choice, and Sedes never resends it automatically.
+When Claude confirms withdrawal, the card shows **Not sent**. If it was your
+message, queued work waits for you to restore or dismiss it. If it was an
+automated result, earlier queued work can run and later work waits for you
+to dismiss the result. Sedes never resends a withdrawn Steer. A Steer Claude
+had already started stays with the stopped turn. Claude's own queued work,
+such as a background task that finished during the stopped turn, can still
+start a turn of its own afterwards.
+
+Sedes holds queued work until in-flight Steers resolve and Claude settles.
+If Claude's delivery tracker or the remote input journal is full, a server-chosen
+Steer can return to Queue on confirmed refusal before admission. An uncertain
+delivery pauses subsequent dispatch. Use **Reconcile delivery** to check the
+original submission. Your draft and later queued messages remain intact while
+confirmation is pending. If the remote Claude session ends and its history
+shows no acceptance, the message becomes a failed queue item with an unknown
+outcome. Queued work waits for you to review it.
 
 On the reviewed 2.1.287 runtime, native background inventories keep subagents
 and commands visible after the main response finishes. Ordinary Send remains

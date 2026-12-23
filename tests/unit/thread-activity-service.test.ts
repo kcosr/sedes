@@ -435,7 +435,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
         const item = queue.enqueue(h.scope, threadId, { mutationId, text: "Steer", contextExcerpts: [], attachmentIds: [], taskReferences: [],
           source: { kind: "direct_input", expectedThreadRevision: queue.getThreadRevision(h.scope, threadId),
             resolvedDeliveryMode: "steer", resolvedSteerTarget: { kind: "conversation" } }, now: Date.now() }).item;
-        queue.reserveHeadForSteer(h.scope, threadId, item.id, { steerOperationId: mutationId,
+        queue.reserveHeadForSteer(h.scope, threadId, item.id, { steerOperationId: mutationId, target: { kind: "conversation" },
           expectedThreadRevision: queue.getThreadRevision(h.scope, threadId), now: Date.now() });
       }
       h.database.prepare(`INSERT INTO mutation_receipts

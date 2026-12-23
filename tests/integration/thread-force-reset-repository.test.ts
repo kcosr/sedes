@@ -436,8 +436,8 @@ describe("thread force-reset repository", () => {
       const queued = queue.enqueue(current.scope, current.rootId, {
         id: "composer-steer-row", mutationId: "composer-steer-operation", text: draft.text,
         contextExcerpts: draft.contextExcerpts, taskReferences: draft.taskReferences, attachmentIds: [],
-        source: { kind: "composer", requestedDeliveryMode: "steer", requestedSteerTarget: { kind: "conversation" },
-          resolvedDeliveryMode: "steer", resolvedSteerTarget: { kind: "conversation" },
+        // Manual promotion owns a distinct operation from the original queue admission.
+        source: { kind: "composer", requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue",
           expectedThreadRevision: revision(current, current.rootId), expectedDraftRevision: draft.revision }, now: 500,
       }).item;
       const expectedThreadRevision = revision(current, current.rootId);

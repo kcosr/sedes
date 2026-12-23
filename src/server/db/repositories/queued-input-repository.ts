@@ -3,8 +3,16 @@ import { assertAutomationDispatchClaim } from "./automation-dispatch-claim.js";
 import { z } from "zod";
 import { AutomationDeferredError } from "../../domain/automation-deferred.js";
 import { steerTargetSchema, type SteerTarget } from "../../../shared/protocol/conversation.js";
+import {
+  blocksSteerAdmission,
+  failedInputPausesAll,
+  isSteerRow,
+  MAXIMUM_ACTIVE_QUEUED_INPUTS,
+} from "../../../shared/queued-input-order.js";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { UserInputRevisionRepository } from "./user-input-revision-repository.js";
+import { resetModelFailureRetryOnAcceptance } from "./model-failure-retry-state.js";
 import type Database from "better-sqlite3";
 import type { ConversationSubmissionSource } from "../../backends/contracts.js";
 import { prepareCached } from "../prepared-statements.js";
@@ -138,7 +146,7 @@ export const DEFAULT_QUEUE_RETRY_POLICY: QueueRetryPolicy = {
   maximumDelayMilliseconds: 60_000,
 };
 
-export const MAXIMUM_ACTIVE_QUEUED_INPUTS = 500;
+export { MAXIMUM_ACTIVE_QUEUED_INPUTS };
 
 const storedAutomaticRetryOriginSchema = z.strictObject({
   kind: z.literal("automatic_retry"),
@@ -158,33 +166,32 @@ export function isResolvedSteer(
   return item.resolvedDeliveryMode === "steer";
 }
 
-/** The Steer was refused before dispatch solely because an earlier input must go first. */
+/** The trigger kind alone also covers callbacks and other application input. */
+function isManualUserInput(item: QueuedInputRecord): boolean {
+  return item.isUserInput === 1 && item.triggerKind === "user" &&
+    item.initiatingAgentThreadId === null && item.initiatingToolClientId === null &&
+    item.completionCallbackId === null;
+}
+
+/** The Steer was refused before dispatch because another input has priority. */
 export class SteerBlockedByEarlierInputError extends DomainError {
   constructor(message: string) {
     super("invalid_transition", message);
   }
 }
 
-/**
- * SQL predicate for a queued Steer that crossed its provider boundary and now
- * awaits exact materialization evidence (its receipt is
- * `pending_materialization`). Such a row stays in the ordered queue until its
- * own evidence resolves it, but a later resolved Steer may be delivered behind
- * it. Nothing else may pass it: ordinary Submit and Queue work waits.
- */
-function awaitingSteerMaterialization(alias: string): string {
-  return `(
-    ${alias}.state = 'dispatching' AND ${alias}.delivery_mode = 'steer'
-    AND EXISTS (
-      SELECT 1 FROM mutation_receipts AS awaiting_steer
-      WHERE awaiting_steer.tenant_id = ${alias}.tenant_id
-        AND awaiting_steer.principal_id = ${alias}.owner_principal_id
-        AND awaiting_steer.thread_id = ${alias}.application_thread_id
-        AND awaiting_steer.mutation_id = ${alias}.reconciliation_token
-        AND awaiting_steer.operation_kind = 'conversation_steer'
-        AND awaiting_steer.result_code = 'pending_materialization'
-    )
-  )`;
+type QueueOrderRow = Pick<QueuedInputRecord,
+  "id" | "state" | "resolvedDeliveryMode" | "deliveryMode" | "isUserInput" | "failureReason" | "nextAttemptAt"
+> & {
+  readonly originKind: string | null;
+  readonly claimed: 0 | 1;
+  readonly awaitingMaterialization: 0 | 1;
+};
+
+function blocksNewSteer(row: QueueOrderRow): boolean {
+  return (row.state === "pending" && row.claimed === 1) || blocksSteerAdmission({
+    ...row, inputOrigin: row.originKind === null ? null : { kind: row.originKind },
+  });
 }
 
 export type QueueFailureAttention = {
@@ -387,33 +394,58 @@ export class QueuedInputRepository {
     this.#callbacks = new ThreadCompletionCallbackRepository(database);
   }
 
-  /**
-   * Unresolved non-Steer work, or any unacknowledged failure, must deliver or
-   * be cleared before another Steer may be admitted. Admission, direct-input
-   * fallback, and input-context availability share this single predicate.
-   */
+  /** Admission can stack Steer intents while provider dispatch is still blocked. */
   hasSteerBlockingInput(scope: RequestScope, applicationThreadId: string): boolean {
-    return prepareCached(this.database,
-        `
-          SELECT 1
-          FROM queued_inputs
-          WHERE tenant_id = ? AND owner_principal_id = ?
-            AND application_thread_id = ?
-            AND (
-              state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
-              OR (state = 'failed' AND failure_acknowledged_at IS NULL)
-            )
-            AND (
-              (state = 'failed' AND failure_acknowledged_at IS NULL)
-              OR (
-                resolved_delivery_mode <> 'steer'
-                AND coalesce(delivery_mode, '') <> 'steer'
-              )
-            )
-          LIMIT 1
-        `,
-      )
-      .get(scope.tenantId, scope.principalId, applicationThreadId) !== undefined;
+    return this.#dispatchOrder(scope, applicationThreadId).blocksAdmission;
+  }
+
+  /**
+   * Read only ordering facts for the bounded active queue. Sequence remains
+   * admission order, including for a Steer that later falls back to Queue.
+   */
+  #dispatchOrder(scope: RequestScope, applicationThreadId: string) {
+    const rows = prepareCached(this.database, `
+      SELECT q.id, q.state, q.resolved_delivery_mode AS resolvedDeliveryMode,
+        q.delivery_mode AS deliveryMode, q.is_user_input AS isUserInput,
+        q.failure_reason AS failureReason, q.next_attempt_at AS nextAttemptAt,
+        json_extract(q.input_origin_json, '$.kind') AS originKind,
+        (q.immediate_submit_only = 1 OR q.dispatch_started_at IS NOT NULL
+          OR q.delivery_mode IS NOT NULL OR q.retry_anchor IS NOT NULL
+          OR q.reconciliation_token IS NOT NULL) AS claimed,
+        CASE WHEN q.state = 'dispatching' AND q.delivery_mode = 'steer' THEN EXISTS (
+          SELECT 1 FROM mutation_receipts AS receipt
+          WHERE receipt.tenant_id = q.tenant_id AND receipt.principal_id = q.owner_principal_id
+            AND receipt.thread_id = q.application_thread_id AND receipt.mutation_id = q.reconciliation_token
+            AND receipt.operation_kind = 'conversation_steer' AND receipt.result_code = 'pending_materialization'
+            AND json_extract(receipt.result_json, '$.source') = 'queued_input'
+            AND json_extract(receipt.result_json, '$.queuedInputId') = q.id
+            AND json_extract(receipt.result_json, '$.applicationOperationId') = q.reconciliation_token
+            AND json_extract(receipt.result_json, '$.reconciliationToken') = q.reconciliation_token
+        ) ELSE 0 END AS awaitingMaterialization
+      FROM queued_inputs AS q INDEXED BY queued_inputs_application_summary
+      WHERE q.tenant_id = ? AND q.owner_principal_id = ? AND q.application_thread_id = ?
+        AND (q.state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
+          OR (q.state = 'failed' AND q.failure_acknowledged_at IS NULL))
+      ORDER BY q.sequence
+    `).all(scope.tenantId, scope.principalId, applicationThreadId) as QueueOrderRow[];
+
+    // Unresolved writes and failed corrections pause the whole queue, even
+    // when they follow the oldest waiting Submit.
+    const blocked = rows.find(row => row.state === "uncertain" ||
+      (row.state === "dispatching" && !row.awaitingMaterialization)) ??
+      rows.find(row => failedInputPausesAll(row, row.isUserInput === 1));
+    // A withdrawn automated Steer blocks only itself and later rows. Search
+    // for priority work up to the first failure, retry or outstanding claim.
+    const frontier = rows.find(row => !row.awaitingMaterialization &&
+      (isSteerRow(row) || blocksNewSteer(row)));
+    const steer = frontier?.state === "pending" && isResolvedSteer(frontier) ? frontier : undefined;
+    // Only another Steer can pass one already awaiting materialization.
+    const head = blocked ?? steer ?? rows.find(row => row.awaitingMaterialization) ?? rows[0];
+    return {
+      head,
+      blocksAdmission: rows.some(blocksNewSteer),
+      hasSteer: rows.some(isSteerRow),
+    };
   }
 
   /** Transfer the existing admission, including its frozen task contexts.
@@ -825,7 +857,7 @@ export class QueuedInputRepository {
       if ("resolvedDeliveryMode" in input.source && input.source.resolvedDeliveryMode === "steer") {
         if (this.hasSteerBlockingInput(scope, applicationThreadId)) {
           throw new SteerBlockedByEarlierInputError(
-            "Deliver, steer, or clear the existing queued input before adding another Steer.",
+            "Wait for the pending delivery or resolve the failed input before steering.",
           );
         }
       }
@@ -1021,7 +1053,7 @@ export class QueuedInputRepository {
       throw new Error("immediate_submit_requires_admission_transaction");
     }
     return this.database.transaction(() => {
-      const head = this.findActiveHead(scope, applicationThreadId);
+      const { head } = this.#dispatchOrder(scope, applicationThreadId);
       if (
         !head ||
         (head.state !== "pending" && head.state !== "retry_wait") ||
@@ -1071,7 +1103,7 @@ export class QueuedInputRepository {
     })();
   }
 
-  /** Reads the same ordering-relevant head that a Submit would claim. */
+  /** Oldest active input in admission order, irrespective of dispatch priority. */
   findActiveHead(scope: RequestScope, applicationThreadId: string): QueuedInputRecord | undefined {
     const row = prepareCached(this.database,
         `
@@ -1146,7 +1178,9 @@ export class QueuedInputRepository {
         );
       }
       this.#touchThread(scope, applicationThreadId, input.acceptedAt, true);
-      return this.get(scope, applicationThreadId, id);
+      const accepted = this.get(scope, applicationThreadId, id);
+      resetModelFailureRetryOnAcceptance(this.database, scope, applicationThreadId, accepted);
+      return accepted;
     })();
   }
 
@@ -1356,6 +1390,12 @@ export class QueuedInputRepository {
           "The thread changed before the queued input could be cancelled.",
         );
       }
+      if (!isManualUserInput(this.get(scope, applicationThreadId, id))) {
+        throw new DomainError(
+          "invalid_transition",
+          "Only browser-origin user queued input can be cancelled.",
+        );
+      }
       const changed = prepareCached(this.database,
           `
             UPDATE queued_inputs
@@ -1364,7 +1404,7 @@ export class QueuedInputRepository {
               cancellation_request_fingerprint = ?
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
-              AND trigger_kind = 'user'
+              AND is_user_input = 1
               AND state IN ('pending', 'retry_wait', 'failed')
               AND (state <> 'failed' OR failure_acknowledged_at IS NULL)
           `,
@@ -1379,13 +1419,6 @@ export class QueuedInputRepository {
           id,
         );
       if (changed.changes !== 1) {
-        const current = this.get(scope, applicationThreadId, id);
-        if (current.triggerKind !== "user") {
-          throw new DomainError(
-            "invalid_transition",
-            "Automation queued input cannot be cancelled by a user.",
-          );
-        }
         throw new DomainError(
           "invalid_transition",
           "Only pending, retry-scheduled, or unacknowledged failed queued input can be cancelled.",
@@ -1503,12 +1536,7 @@ export class QueuedInputRepository {
         if (item.inputOrigin?.kind === "automatic_retry" || item.inputOrigin?.kind === "thread_notification") {
           throw new DomainError("invalid_transition", "This application-generated input cannot replace the composer draft.");
         }
-        if (
-          item.triggerKind !== "user" ||
-          item.initiatingAgentThreadId !== null ||
-          item.initiatingToolClientId !== null ||
-          item.completionCallbackId !== null
-        ) {
+        if (!isManualUserInput(item)) {
           throw new DomainError(
             "invalid_transition",
             "Only browser-origin user queued input can be restored.",
@@ -1598,8 +1626,7 @@ export class QueuedInputRepository {
               diagnostic = 'Restored to composer.'
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
-              AND trigger_kind = 'user'
-              AND initiating_agent_thread_id IS NULL
+              AND is_user_input = 1
               AND state IN ('pending', 'retry_wait', 'failed')
               AND (state <> 'failed' OR failure_acknowledged_at IS NULL)
           `,
@@ -1687,6 +1714,8 @@ export class QueuedInputRepository {
     id: string,
     input: {
       readonly steerOperationId: string;
+      /** Present only when dispatching a previously resolved Steer. */
+      readonly target?: SteerTarget;
       readonly expectedThreadRevision: number;
       readonly now: number;
     },
@@ -1702,26 +1731,27 @@ export class QueuedInputRepository {
         );
       }
       const current = this.get(scope, applicationThreadId, id);
-      if (current.inputOrigin?.kind === "automatic_retry" ||
-          (current.inputOrigin?.kind === "thread_notification" &&
-            (current.resolvedDeliveryMode !== "steer" || input.steerOperationId !== current.mutationId))) {
-        throw new DomainError("invalid_transition", "This application-generated input cannot be steered manually.");
-      }
-      if ((current.initiatingAgentThreadId !== null || current.initiatingToolClientId !== null) &&
-          (current.resolvedDeliveryMode !== "steer" || input.steerOperationId !== current.mutationId)) {
-        throw new DomainError("invalid_transition", "Server-chosen thread sends retain their admitted delivery intent.");
-      }
       if (current.inputOrigin?.kind === "page_response") {
         throw new DomainError("invalid_transition", "Page responses cannot be steered. They remain queued until the conversation is idle.");
       }
-      if (
-        current.triggerKind !== "user" ||
-        (current.state !== "pending" && current.state !== "retry_wait")
-      ) {
+      const resolved = isResolvedSteer(current);
+      if (resolved) {
+        if (input.steerOperationId !== current.mutationId || !input.target ||
+            !isDeepStrictEqual(input.target, current.resolvedSteerTarget)) {
+          throw new DomainError("invalid_transition", "The Steer operation or target differs from the admitted input.");
+        }
+      } else if (input.target !== undefined || !isManualUserInput(current)) {
+        throw new DomainError("invalid_transition", "This queued input cannot be steered manually.");
+      }
+      if (current.state !== "pending" && (resolved || current.state !== "retry_wait")) {
         throw new DomainError(
           "invalid_transition",
-          "Only pending user queued input can be steered.",
+          "Only pending queued input or a retry-scheduled user input can be steered.",
         );
+      }
+      const order = this.#dispatchOrder(scope, applicationThreadId);
+      if (order.head?.id !== id || (!resolved && order.hasSteer)) {
+        throw new SteerBlockedByEarlierInputError("Another queued input must be resolved before steering this input.");
       }
       const changed = prepareCached(this.database,
           `
@@ -1732,22 +1762,6 @@ export class QueuedInputRepository {
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ? AND state = ?
               AND trigger_kind = 'user'
-              AND NOT EXISTS (
-                SELECT 1 FROM queued_inputs AS earlier
-                WHERE earlier.tenant_id = queued_inputs.tenant_id
-                  AND earlier.owner_principal_id = queued_inputs.owner_principal_id
-                  AND earlier.application_thread_id = queued_inputs.application_thread_id
-                  AND earlier.sequence < queued_inputs.sequence
-                  AND (
-                    earlier.state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
-                    OR (earlier.state = 'failed'
-                      AND earlier.failure_acknowledged_at IS NULL)
-                  )
-                  AND (
-                    queued_inputs.resolved_delivery_mode <> 'steer'
-                    OR NOT ${awaitingSteerMaterialization("earlier")}
-                  )
-              )
           `,
         )
         .run(
@@ -1761,9 +1775,7 @@ export class QueuedInputRepository {
           current.state,
         );
       if (changed.changes !== 1) {
-        throw new SteerBlockedByEarlierInputError(
-          "Only the current queued-input head, or a resolved Steer behind Steers awaiting materialization, can be steered.",
-        );
+        throw new DomainError("invalid_transition", "The queued input changed before it could be steered.");
       }
       this.#touchThread(scope, applicationThreadId, input.now, false);
       return {
@@ -1875,11 +1887,13 @@ export class QueuedInputRepository {
           `
             UPDATE queued_inputs
             SET state = 'failed', resolved_at = ?, next_attempt_at = NULL,
-              diagnostic = ?
+              diagnostic = ?, failure_reason = 'not_sent'
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
               AND state IN ('pending', 'retry_wait')
               AND resolved_delivery_mode = 'steer'
+              AND dispatch_started_at IS NULL AND delivery_mode IS NULL
+              AND reconciliation_token IS NULL
           `,
         )
         .run(
@@ -2137,7 +2151,9 @@ export class QueuedInputRepository {
       // The dispatcher records the sole completion anchor under the Steer
       // operation ID. Deliberately do not call #completion here.
       this.#touchThread(scope, applicationThreadId, input.acceptedAt, true);
-      return this.get(scope, applicationThreadId, id);
+      const accepted = this.get(scope, applicationThreadId, id);
+      resetModelFailureRetryOnAcceptance(this.database, scope, applicationThreadId, accepted);
+      return accepted;
     })();
   }
 
@@ -2365,7 +2381,7 @@ export class QueuedInputRepository {
   }
 
   /**
-   * The thread's presented queue in delivery order: active rows and
+   * The thread's presented queue in admission order, with active rows and
    * unacknowledged failures, bounded by the active capacity. Accepted,
    * cancelled, and acknowledged rows are retained history; a projection read
    * never selects or hydrates them, so its cost does not grow with thread age.
@@ -2520,8 +2536,8 @@ export class QueuedInputRepository {
   }
 
   /**
-   * Returns the one ordering-relevant active head for every thread in scope.
-   * Accepted, cancelled, and acknowledged failures no longer block ordering.
+   * Enumerates threads by their oldest active input. Recovery reads each
+   * thread's current dispatch priority separately.
    */
   listActiveHeads(scope: RequestScope): QueuedInputRecord[] {
     const rows = prepareCached(this.database,
@@ -2561,34 +2577,15 @@ export class QueuedInputRepository {
     return this.#hydrateMany(scope, rows);
   }
 
-  /**
-   * The first ordering-relevant row of one thread that is not a Steer awaiting
-   * materialization. When it is a pending resolved Steer, it may be delivered
-   * now even though earlier Steers are still unconfirmed; any other row keeps
-   * its ordinary head semantics.
-   */
-  findSteerDispatchFrontier(
+  /** The next dispatch candidate, or the active row holding dispatch up. */
+  findDispatchHead(
     scope: RequestScope,
     applicationThreadId: string,
   ): QueuedInputRecord | undefined {
-    const row = prepareCached(this.database,
-        `
-          SELECT ${qualifiedColumns}
-          FROM queued_inputs AS q
-          WHERE q.tenant_id = ? AND q.owner_principal_id = ?
-            AND q.application_thread_id = ?
-            AND (
-              q.state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
-              OR (q.state = 'failed' AND q.failure_acknowledged_at IS NULL)
-            )
-            AND NOT ${awaitingSteerMaterialization("q")}
-          ORDER BY q.sequence
-          LIMIT 1
-        `,
-      )
-      .get(scope.tenantId, scope.principalId, applicationThreadId) as
-      QueuedInputRow | undefined;
-    return row ? this.#hydrate(scope, row) : undefined;
+    return this.database.transaction(() => {
+      const { head } = this.#dispatchOrder(scope, applicationThreadId);
+      return head && this.get(scope, applicationThreadId, head.id);
+    })();
   }
 
   /** Queued Steers awaiting an outcome, including writes still held by their owner. */

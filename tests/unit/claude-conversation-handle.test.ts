@@ -4946,6 +4946,40 @@ describe("Claude conversation-scoped native next delivery", () => {
     return { ...created, provider, events, input, turnId };
   }
 
+  it("can dispatch an admitted conversation Steer after the previous turn has settled", async () => {
+    const { handle, provider, input } = await startedTurn();
+    provider.messages.push(result([OPERATION_ID]));
+    await vi.waitFor(async () => expect((await snapshot(handle)).runState).toBe("idle"));
+    expect(handle.supportsSettledConversationSteer).toBe(true);
+    await expect(handle.steer(steerInput)).resolves.toMatchObject({ status: "pending_materialization" });
+    expect((await input.next()).value).toMatchObject({ uuid: steerId, priority: "next" });
+    provider.messages.push(nativeFrames.lifecycle(steerId, "started"));
+    await vi.waitFor(async () => {
+      const next = await snapshot(handle);
+      expect(next.orderedBackendTurnIds).toHaveLength(2);
+      expect(next.turnsById[next.activeBackendTurnId!]!.completionCorrelations).toEqual([steerId]);
+    });
+    await handle.close();
+  });
+
+  it("refuses a Steer before registration when all local submission records remain unconfirmed", async () => {
+    const provider = fixture();
+    const { handle, settings } = createHandle(provider);
+    await snapshot(handle);
+    const input = provider.prompt()[Symbol.asyncIterator]();
+    for (let index = 0; index < 1_024; index++) {
+      const id = crypto.randomUUID();
+      await handle.steer({ ...steerInput, applicationOperationId: id, mutationId: id, reconciliationToken: id });
+      expect((await input.next()).value.uuid).toBe(id);
+    }
+    await expect(handle.steer(steerInput)).rejects.toMatchObject({
+      crossedSubmissionBoundary: false, delivery: "not_sent", steerRejectionReason: "queue_fallback_available",
+    });
+    expect(handle.hasUnconfirmedSubmission(steerId)).toBe(false);
+    expect(settings.listSteerOperations(scope, BINDING.applicationThreadId).has(steerId)).toBe(false);
+    await handle.close();
+  });
+
   it("ignores explicitly child-owned output without requesting a parent resnapshot or accepting a queued steer", async () => {
     const provider = fixture();
     const { handle, settings } = createHandle(provider, vi.fn(), { initialMessages: [initialUser], claudeRunning: true });

@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { ConversationBinding } from "./contracts.js";
 import { PrincipalApplicationPreferenceRepository } from "../db/repositories/principal-application-preference-repository.js";
+import { currentModelRetryBinding, modelRetryBindingFingerprint } from "../db/repositories/model-failure-retry-state.js";
 import { prepareCached } from "../db/prepared-statements.js";
 
 export const MODEL_FAILURE_RETRY_DELAY_MS = 10_000;
@@ -13,8 +13,8 @@ export interface ModelFailureRetryPolicy {
   claim(failedTurnId: string): boolean;
   /** Newly observed successful model response, never replayed history. */
   reset(successIdentity: string): void;
-  /** Returns true only for a newly accepted non-retry input. */
-  resetForInput(sequence: number): boolean;
+  /** A claim lapses when new input is accepted or the binding changes. */
+  isClaimed(failedTurnId: string): boolean;
 }
 
 export function createModelFailureRetryPolicy(
@@ -23,56 +23,34 @@ export function createModelFailureRetryPolicy(
 ): ModelFailureRetryPolicy {
   const scope = { tenantId: binding.tenantId, principalId: binding.ownerPrincipalId };
   const keys = [binding.tenantId, binding.ownerPrincipalId, binding.applicationThreadId] as const;
-  const fingerprint = createHash("sha256").update(JSON.stringify([
-    binding.backendInstanceId, binding.connectionProfileId,
-    binding.executionEnvironmentId, binding.backendConversationId, binding.createdAt,
-  ])).digest("hex");
+  const fingerprint = modelRetryBindingFingerprint(binding);
   const preferences = new PrincipalApplicationPreferenceRepository(database);
-  const current = () => prepareCached(database, `
-    SELECT 1 FROM conversation_bindings AS binding
-    JOIN application_threads AS thread
-      ON thread.tenant_id = binding.tenant_id
-      AND thread.owner_principal_id = binding.owner_principal_id
-      AND thread.id = binding.application_thread_id
-    JOIN thread_principal_state AS state
-      ON state.tenant_id = binding.tenant_id
-      AND state.principal_id = binding.owner_principal_id
-      AND state.thread_id = binding.application_thread_id
-    WHERE binding.tenant_id = ? AND binding.owner_principal_id = ?
-      AND binding.application_thread_id = ? AND binding.backend_instance_id = ?
-      AND binding.connection_profile_id = ? AND binding.execution_environment_id = ?
-      AND binding.backend_conversation_id = ? AND binding.created_at = ?
-      AND thread.backing_state IN ('creating', 'bound') AND thread.availability = 'available'
-      AND state.inventory_state NOT IN ('archived', 'snoozed')
-  `).get(...keys, binding.backendInstanceId, binding.connectionProfileId,
-    binding.executionEnvironmentId, binding.backendConversationId, Date.parse(binding.createdAt)) !== undefined;
-
+  const current = () => currentModelRetryBinding(database, scope, binding.applicationThreadId) === fingerprint;
   const enabled = () => current() && preferences.read(scope).autoRetryModelFailures;
-  const acceptedInputSequence = () => (prepareCached(database, `
-    SELECT coalesce(max(sequence), 0) AS sequence FROM queued_inputs
-    WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
-      AND accepted_at IS NOT NULL
-  `).get(...keys) as { sequence: number }).sequence;
   return {
     enabled,
+    isClaimed: failedTurnId => current() && prepareCached(database, `
+      SELECT 1 FROM model_failure_retry_state
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+        AND binding_fingerprint = ? AND retry_used = 1 AND last_failure_identity = ?
+    `).get(...keys, fingerprint, failedTurnId) !== undefined,
     claim: database.transaction((failedTurnId: string) => {
       if (!failedTurnId || !enabled()) return false;
       const result = prepareCached(database, `
         INSERT INTO model_failure_retry_state (
           tenant_id, owner_principal_id, application_thread_id,
-          binding_fingerprint, retry_used, last_failure_identity, last_success_identity, last_input_sequence
-        ) VALUES (?, ?, ?, ?, 1, ?, NULL, ?)
+          binding_fingerprint, retry_used, last_failure_identity, last_success_identity
+        ) VALUES (?, ?, ?, ?, 1, ?, NULL)
         ON CONFLICT (tenant_id, owner_principal_id, application_thread_id)
         DO UPDATE SET binding_fingerprint = excluded.binding_fingerprint,
           retry_used = 1, last_failure_identity = excluded.last_failure_identity,
-          last_input_sequence = max(model_failure_retry_state.last_input_sequence, excluded.last_input_sequence),
           last_success_identity = CASE
             WHEN model_failure_retry_state.binding_fingerprint = excluded.binding_fingerprint
               THEN model_failure_retry_state.last_success_identity ELSE NULL END
         WHERE model_failure_retry_state.binding_fingerprint <> excluded.binding_fingerprint
           OR (model_failure_retry_state.retry_used = 0
             AND model_failure_retry_state.last_failure_identity IS NOT excluded.last_failure_identity)
-      `).run(...keys, fingerprint, failedTurnId, acceptedInputSequence());
+      `).run(...keys, fingerprint, failedTurnId);
       return result.changes === 1;
     }),
     reset: database.transaction((successIdentity: string) => {
@@ -80,8 +58,8 @@ export function createModelFailureRetryPolicy(
       prepareCached(database, `
         INSERT INTO model_failure_retry_state (
           tenant_id, owner_principal_id, application_thread_id,
-          binding_fingerprint, retry_used, last_failure_identity, last_success_identity, last_input_sequence
-        ) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)
+          binding_fingerprint, retry_used, last_failure_identity, last_success_identity
+        ) VALUES (?, ?, ?, ?, 0, NULL, ?)
         ON CONFLICT (tenant_id, owner_principal_id, application_thread_id)
         DO UPDATE SET binding_fingerprint = excluded.binding_fingerprint,
           retry_used = 0, last_success_identity = excluded.last_success_identity,
@@ -90,28 +68,7 @@ export function createModelFailureRetryPolicy(
               THEN model_failure_retry_state.last_failure_identity ELSE NULL END
         WHERE model_failure_retry_state.binding_fingerprint <> excluded.binding_fingerprint
           OR model_failure_retry_state.last_success_identity IS NOT excluded.last_success_identity
-      `).run(...keys, fingerprint, successIdentity, acceptedInputSequence());
-    }),
-    resetForInput: database.transaction((sequence: number) => {
-      if (!Number.isSafeInteger(sequence) || sequence <= 0 || !current()) return false;
-      const result = prepareCached(database, `
-        INSERT INTO model_failure_retry_state (
-          tenant_id, owner_principal_id, application_thread_id,
-          binding_fingerprint, retry_used, last_failure_identity, last_success_identity, last_input_sequence
-        ) VALUES (?, ?, ?, ?, 0, NULL, NULL, ?)
-        ON CONFLICT (tenant_id, owner_principal_id, application_thread_id)
-        DO UPDATE SET binding_fingerprint = excluded.binding_fingerprint,
-          retry_used = 0, last_input_sequence = excluded.last_input_sequence,
-          last_failure_identity = CASE
-            WHEN model_failure_retry_state.binding_fingerprint = excluded.binding_fingerprint
-              THEN model_failure_retry_state.last_failure_identity ELSE NULL END,
-          last_success_identity = CASE
-            WHEN model_failure_retry_state.binding_fingerprint = excluded.binding_fingerprint
-              THEN model_failure_retry_state.last_success_identity ELSE NULL END
-        WHERE model_failure_retry_state.binding_fingerprint <> excluded.binding_fingerprint
-          OR model_failure_retry_state.last_input_sequence < excluded.last_input_sequence
-      `).run(...keys, fingerprint, sequence);
-      return result.changes === 1;
+      `).run(...keys, fingerprint, successIdentity);
     }),
   };
 }

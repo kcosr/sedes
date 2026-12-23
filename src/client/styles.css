@@ -9061,16 +9061,28 @@ tr.diff-hunk td {
   opacity: 0.5;
 }
 
+.pending-input-review {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pending-input-list {
-  display: grid;
   max-height: min(142px, 30dvh);
-  gap: 0;
-  margin: 0;
-  padding: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+}
+
+.pending-input-list > ol {
+  padding: 0;
+  margin: 0;
   list-style: none;
+}
+
+.pending-input-list > ol + ol {
+  border-top: 2px solid var(--border);
 }
 
 .pending-input-row {
@@ -9086,8 +9098,12 @@ tr.diff-hunk td {
   background: color-mix(in oklch, var(--secondary) 84%, var(--card));
 }
 
-.pending-input-row:first-child {
+.pending-input-list > ol:first-child > .pending-input-row:first-child {
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.pending-input-row[data-pauses-queue] {
+  box-shadow: inset 3px 0 var(--primary);
 }
 
 .pending-input-row + .pending-input-row {

@@ -135,9 +135,11 @@ history and binding.
 
 Send, conversation-scoped Steer, Sedes Queue, Stop, rename, model/effort changes,
 saved Agents, skills, manual compaction, and expressible native permissions/forms
-are supported. Queue
-stays in Sedes until the preceding work settles. Stop preserves that queue and
-attempts to withdraw each still-pending Sedes input from the native inbox.
+are supported. A Steer can pass waiting next-turn work. If the conversation
+settles before OpenCode takes the Steer, it can start the next turn. Sedes
+holds the queued work until the Steer resolves and the conversation settles.
+Stop preserves that queue and attempts to withdraw each still-pending Sedes
+input from the native inbox.
 An input already consumed by OpenCode is not returned as unsent.
 
 Permission prompts offer **Allow once** and **Deny and stop**. Native rejection

@@ -94,11 +94,6 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   const durableQueueRow = page
     .getByRole("region", { name: "Pending inputs" })
     .locator(`[data-delivery-operation-id="${queueOperationId}"]`);
-  await durableQueueRow
-    .getByRole("button", { name: `Delete queued input: ${queueText}` })
-    .click();
-  await expect(durableQueueRow).toHaveCount(0);
-
   await selectDeliveryMode(page, "Steer");
   await expect(delivery).toHaveText("Steer");
   const steerText = "Keep exactly one unconfirmed Steer after response loss";
@@ -114,7 +109,8 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   let steerRow!: Locator;
   browserDiagnostics.allowNetworkFailures = true;
   try {
-    await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Send as Steer", exact: true })).toBeEnabled();
+    await composer.press("Enter");
     ({ mutationId: steerOperationId } = await droppedSteer.entered);
     steerRow = page
       .getByRole("region", { name: "Pending inputs" })
@@ -128,6 +124,8 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
     // Codex admitted it; its durable card stays pending until its exact item
     // appears, whether or not this browser saw the response.
     await expect(steerRow).toContainText(/Steering|Steer unconfirmed/);
+    await expect(durableQueueRow).toContainText(queueText);
+    await expect(durableQueueRow.getByRole("button", { name: /^Steer queued input:/ })).toBeDisabled();
     await expect(composer).toHaveText("");
     await expect(
       page
@@ -158,6 +156,7 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   // Codex admitted it, but it stays unconfirmed until its exact item appears.
   await expect(steerRow).toContainText(/Pending steer|Steering|Steer unconfirmed/);
   await expect(steerRow.getByRole("button")).toHaveCount(0);
+  await expect(durableQueueRow).toContainText(queueText);
 
   // Removing a pending Steer row preserves the menu's gap from its button.
   await delivery.click();
@@ -172,6 +171,9 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toBeHidden();
   await expect(composer).toHaveText(postClearDraft);
+  await expect(durableQueueRow.getByRole("button", { name: /^Steer queued input:/ })).toBeEnabled();
+  await durableQueueRow.getByRole("button", { name: `Delete queued input: ${queueText}` }).click();
+  await expect(durableQueueRow).toHaveCount(0);
   await expect(
     page.locator(
       `[data-item-kind="user_message"][data-delivery-operation-id="${steerOperationId}"]`,

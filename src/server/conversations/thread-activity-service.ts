@@ -4,6 +4,7 @@ import { prepareCached } from "../db/prepared-statements.js";
 import type { ClientOrigin, ThreadInputContext } from "../../shared/protocol/thread-input.js";
 import { DirectInputRepository } from "../db/repositories/direct-input-repository.js";
 import { MAXIMUM_ACTIVE_QUEUED_INPUTS, QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
+import { runningSteerTarget } from "./steer-target.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import type { ConversationInputRuntimeObservation, ConversationActorManager } from "./conversation-actor-manager.js";
 import type { ThreadApplicationPresentationReader } from "./thread-application-service.js";
@@ -213,13 +214,11 @@ export class ThreadActivityService {
     const authority = stored.backingState === "unbound" ? "unbound"
       : stored.backingState === "bound" && observation?.authoritative ? "current" : "unavailable";
     const steerSupported = observation?.backendCapabilities.deliveryModes.includes("steer") === true;
-    const steerKind = observation?.backendCapabilities.steerTarget;
     // Admission queues a Steer behind this same predicate, so never advertise one it would not admit.
     const operationBlocksSteer = stored.preparing !== 0 || stored.manualRecovery !== 0;
     const steerTarget = authority === "current" && targetAvailable && !operationBlocksSteer &&
-      observation?.runState === "running" && steerSupported && !this.#queue.hasSteerBlockingInput(scope, threadId)
-      ? steerKind === "conversation" ? { kind: "conversation" as const }
-        : steerKind === "turn" && observation.activeTurnId ? { kind: "turn" as const, turnId: observation.activeTurnId } : undefined
+      observation && stored.pending < MAXIMUM_ACTIVE_QUEUED_INPUTS && !this.#queue.hasSteerBlockingInput(scope, threadId)
+      ? runningSteerTarget(observation)
       : undefined;
     // A dormant thread can be attached by ordinary input admission. Its cached
     // presentation supplies local permission to attempt input, not live provider

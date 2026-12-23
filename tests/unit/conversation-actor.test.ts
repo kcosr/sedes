@@ -4620,6 +4620,45 @@ describe("ConversationActorManager", () => {
     expect(resolvedIds[1]).toBe(resolvedIds[0]);
   });
 
+  it.each([
+    ["running", "turn", "runtime_transition"],
+    ["approval", "turn", "interaction_pending"],
+    ["replacement approval", "turn", "target_no_longer_active"],
+    ["approval", "conversation", "interaction_pending"],
+    ["idle", "conversation", "target_no_longer_active"],
+  ] as const)("rechecks %s before attempting a %s Steer in the mailbox", async (state, kind, reason) => {
+    const { driver, handle, manager } = fixture();
+    const capabilities = await handle.backendCapabilities();
+    handle.backendCapabilities.mockResolvedValue({ ...capabilities, steerTarget: kind });
+    if (state.endsWith("approval")) handle.establishmentSnapshots.splice(0, 1, snapshot("running"));
+    const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });
+    try {
+      if (state.endsWith("approval")) {
+        handle.emit(0, { type: "interaction_opened", interaction: {
+          backendInteractionId: "pending-input", kind: "confirmation", sourceLabel: { text: "Provider" },
+          title: { text: "Proceed?" }, message: { text: "Confirm the operation." },
+          openedAt: "2026-10-03T00:00:00.000Z", secret: false, destructive: false, cancellable: true,
+        } }, 0);
+        await acquired.actor.captureSnapshotState();
+        expect(acquired.actor.hasPendingInteraction).toBe(true);
+      } else if (state === "running") {
+        handle.emit(0, { type: "run_state_changed", state }, 0);
+        await acquired.actor.captureSnapshotState();
+        expect(acquired.actor.timeline.runState).toBe(state);
+        expect(acquired.actor.timeline.activeTurnId).toBeUndefined();
+      }
+      await expect(acquired.actor.steer({
+        applicationOperationId: "paused-steer", mutationId: "paused-steer", reconciliationToken: "paused-steer",
+        target: kind === "turn" ? { kind, turnId: state === "approval" ? acquired.actor.timeline.activeTurnId! : "original-turn" } : { kind },
+        text: "Change direction", contextExcerpts: [], attachments: [], taskContexts: [],
+      })).rejects.toMatchObject({ crossedSubmissionBoundary: false, steerRejectionReason: reason });
+      expect(handle.steer).not.toHaveBeenCalled();
+    } finally {
+      acquired.release();
+      await manager.close();
+    }
+  });
+
   it("reports a stale Steer target when the turn changes before the actor mailbox executes it", async () => {
     const { driver, handle, manager } = fixture();
     handle.establishmentSnapshots.splice(0, 1, snapshot("running"));
@@ -4653,14 +4692,25 @@ describe("ConversationActorManager", () => {
     await manager.close();
   });
 
-  it("admits conversation steering after the observed turn ends without inventing a turn identity", async () => {
+  it.each([false, true])("admits conversation steering after the observed turn ends with a background approval=%s", async approval => {
     const { driver, handle, manager } = fixture();
+    Object.assign(handle, { supportsSettledConversationSteer: true });
     const capabilities = await handle.backendCapabilities();
     handle.backendCapabilities.mockResolvedValue({ ...capabilities, steerTarget: "conversation" });
     handle.steer.mockResolvedValueOnce({ status: "pending_materialization", reconciliationToken: "conversation-steer",
       completionCorrelation: "conversation-steer" });
     const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });
     expect(acquired.actor.timeline.activeTurnId).toBeUndefined();
+    if (approval) {
+      handle.emit(0, { type: "interaction_opened", interaction: {
+        backendInteractionId: "background-approval", kind: "confirmation", sourceLabel: { text: "Provider" },
+        title: { text: "Proceed?" }, message: { text: "Confirm background work." },
+        openedAt: "2026-10-03T00:00:00.000Z", secret: false, destructive: false, cancellable: true,
+      } }, 0);
+      await acquired.actor.captureSnapshotState();
+      expect(acquired.actor.hasPendingInteraction).toBe(true);
+      expect(acquired.actor.authoritativelySettled).toBe(true);
+    }
     await expect(acquired.actor.steer({ applicationOperationId: "conversation-steer", mutationId: "conversation-steer",
       reconciliationToken: "conversation-steer", target: { kind: "conversation" }, text: "Apply next",
       contextExcerpts: [], attachments: [], taskContexts: [] })).resolves.toEqual({

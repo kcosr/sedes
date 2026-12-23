@@ -1985,17 +1985,7 @@ export class CodexConversationHandle implements ConversationHandle {
         }
         return previous.result;
       }
-      const thread = this.#assertMutableProjection();
-      const turnId = activeNativeTurnId(thread);
-      if (
-        !turnId ||
-        codexBackendTurnId(thread.id, turnId) !== expectedBackendTurnId
-      ) {
-        throw codexSteerTargetUnavailable(
-          "The active Codex turn changed before steering.",
-          "codex_steer_target_changed",
-        );
-      }
+      const turnId = this.#steerTurnId(expectedBackendTurnId);
       try {
         if (!this.#model?.reasoningEffort) {
           throw codexError(
@@ -2037,10 +2027,12 @@ export class CodexConversationHandle implements ConversationHandle {
           applicationOperationId: input.applicationOperationId,
           reconciliationToken: input.reconciliationToken,
         });
+        // An approval or a turn change can arrive during skill or model lookup.
+        this.#steerTurnId(expectedBackendTurnId);
         const response = await this.#client.requestWithReceipt(
           codexTurnSteerMethod,
           {
-            threadId: thread.id,
+            threadId: this.binding.backendConversationId,
             clientUserMessageId,
             input: [
               ...(selectedSkill
@@ -2155,6 +2147,30 @@ export class CodexConversationHandle implements ConversationHandle {
         throw mapCodexMutationError(error, "steer");
       }
     });
+  }
+
+  #steerTurnId(expectedBackendTurnId: string): string {
+    const recovering = this.#establishing || this.#projectionInvalidated ||
+      this.#intakeInvalidated?.generation === this.#establishedGeneration ||
+      this.#inflightHeadRecoveryCount > 0 || this.#pendingUnobservedCompletions.size > 0;
+    const thread = recovering ? undefined : this.#assertMutableProjection();
+    const turnId = thread && activeNativeTurnId(thread);
+    // A known replacement's approval cannot hold a Steer for an ended turn.
+    const replaced = thread && turnId && codexBackendTurnId(thread.id, turnId) !== expectedBackendTurnId;
+    const paused = thread && !replaced && this.#interactions.pendingCount() > 0;
+    if (!thread || paused || (!turnId && thread.status.type === "active")) {
+      throw new BackendError({
+        category: "invalid_state",
+        retryable: true,
+        crossedSubmissionBoundary: false,
+        steerRejectionReason: paused ? "interaction_pending" : "runtime_transition",
+        safeMessage: paused ? "Codex is waiting for a response." : "Codex is still identifying the active turn.",
+      });
+    }
+    if (!turnId || replaced) {
+      throw codexSteerTargetUnavailable("The active Codex turn changed before steering.", "codex_steer_target_changed");
+    }
+    return turnId;
   }
 
   /** Exact authenticated userMessage evidence in the installed projection. */

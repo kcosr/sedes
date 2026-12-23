@@ -3,6 +3,10 @@ import { settleArchiveSnapshot } from "../../src/server/conversations/archive-sn
 import { QuestionRequestRepository } from "../../src/server/db/repositories/question-request-repository.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import Database from "better-sqlite3";
+import { piNativePersistenceMigration } from "../../src/server/db/migrations/160-pi-native-persistence.js";
+import { PiNativeThreadRepository } from "../../src/server/backends/pi/native/pi-native-thread-repository.js";
+import { nativeSubmissionRequestHash } from "../../src/server/backends/pi/native/submission-identity.js";
 import { PiNativeConversationDriver, serializePiNativeBindingDetail, type PiNativeDriverOptions, type PiNativeOperations } from "../../src/server/backends/pi/native/driver/driver.js";
 import { PiNativeAgentToolService } from "../../src/server/backends/pi/native/agent-tools.js";
 import { PiNativeError, type PiNativeAttachment, type PiNativeCatalog, type PiNativeHistory, type PiNativeOutcome, type PiNativePort } from "../../src/server/backends/pi/native/port.js";
@@ -155,6 +159,22 @@ class NativeFixture {
   };
 }
 const drivers: PiNativeConversationDriver[] = [];
+const databases: Database.Database[] = [];
+function submissionJournal() {
+  const database = new Database(":memory:");
+  databases.push(database);
+  database.exec(`
+    CREATE TABLE application_threads(tenant_id, owner_principal_id, id, backend_instance_id,
+      PRIMARY KEY(tenant_id, owner_principal_id, id));
+    CREATE TABLE agent_backend_instances(tenant_id, id, kind);
+    INSERT INTO application_threads VALUES ('tenant', 'principal', 'thread', 'pi-native');
+    INSERT INTO agent_backend_instances VALUES ('tenant', 'pi-native', 'pi_native');
+  `);
+  database.exec(piNativePersistenceMigration.sql);
+  const operations = new PiNativeThreadRepository(database);
+  operations.initializeSettings(conversation.scope, "thread", { toolMode: "full" });
+  return operations;
+}
 async function subscribeProjection(handle: ConversationHandle, listener: (event: BackendConversationEvent) => void) {
   const projection = await handle.establishProjection({ signal: new AbortController().signal });
   return projection.subscribeFromNext(({ event }) => listener(event));
@@ -169,7 +189,10 @@ function setup(extra: Partial<PiNativeDriverOptions> = {}) {
 }
 afterEach(async () => {
   try { for (const driver of drivers.splice(0)) await driver.close(); }
-  finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+  finally {
+    for (const database of databases.splice(0)) database.close();
+    vi.restoreAllMocks(); vi.unstubAllEnvs();
+  }
 });
 
 describe("native Pi driver", () => {
@@ -1510,6 +1533,146 @@ describe("native Pi driver", () => {
     await expect(handle.interrupt(input)).rejects.toMatchObject({ crossedSubmissionBoundary: true, backendCode: "clear_refused" });
     expect(operations.getOperation(conversation.scope, "thread", input.applicationOperationId)).toMatchObject({ state: "sent", receiptJson: null });
     expect(await handle.reconcileInterrupt(input)).toEqual({ outcome: "unknown" });
+  });
+  it("waits for a native Pi turn and any interaction before reserving a Steer", async () => {
+    const operations = submissionJournal();
+    const { driver, fixture } = setup({ operations });
+    fixture.state = { ...fixture.state, isIdle: false };
+    const handle = await driver.attach(conversation);
+    const { source: _source, ...input } = submission("followup");
+    const steer = { ...input, target: { kind: "turn" as const, turnId: "active" } };
+    await expect(handle.steer(steer)).rejects.toMatchObject({ crossedSubmissionBoundary: false, steerRejectionReason: "runtime_transition" });
+    const events: BackendConversationEvent[] = [];
+    handle.subscribe(event => events.push(event));
+    fixture.push({ kind: "rpc", payload: { type: "extension_ui_request", id: "question", method: "confirm", title: "Continue?" } });
+    await vi.waitFor(() => expect(events.some(event => event.type === "interaction_opened")).toBe(true));
+    await expect(handle.steer(steer)).rejects.toMatchObject({ crossedSubmissionBoundary: false, steerRejectionReason: "interaction_pending" });
+    fixture.state = { ...fixture.state, entries: [user("active", null)], leafId: "active" };
+    await expect(handle.steer(steer)).rejects.toMatchObject({ crossedSubmissionBoundary: false, steerRejectionReason: "interaction_pending" });
+    expect(operations.getOperation(conversation.scope, "thread", "followup")).toBeUndefined();
+    const { source: _previous, ...previous } = submission("earlier");
+    await expect(handle.steer({ ...previous, target: { kind: "turn", turnId: "previous-turn" } }))
+      .rejects.toMatchObject({ crossedSubmissionBoundary: false, steerRejectionReason: "target_no_longer_active" });
+    expect(operations.getOperation(conversation.scope, "thread", "earlier")).toBeUndefined();
+    await handle.respond({ applicationOperationId: "response", interactionId: "question", kind: "confirmation", confirmed: true });
+    await expect(handle.steer(steer)).resolves.toMatchObject({ status: "pending_materialization" });
+    expect(fixture.commands.filter(command => command.type === "steer")).toHaveLength(1);
+  });
+  it.each(["fresh", "prepared", "prepared-replaced", "companion", "closed"] as const)(
+    "keeps the original operation usable for exactly one Submit after a stale %s Steer", async phase => {
+      const operations = submissionJournal();
+      const { driver, fixture } = setup({ operations });
+      const submit = submission("followup");
+      const { source: _source, ...input } = submit;
+      const steer = { ...input, target: { kind: "turn" as const, turnId: "active" } };
+      const failedId = "followup:prepare:0";
+      const prepared = phase === "prepared" || phase === "prepared-replaced";
+      const request = fixture.port.request;
+      const acknowledge = fixture.port.acknowledgeOperation;
+      if (phase !== "fresh") fixture.state = { ...fixture.state, entries: [user("active", null)], leafId: "active", isIdle: false };
+      const handle = await driver.attach(conversation);
+      fixture.port.request = async (value, signal) => {
+        if (value.operationId !== failedId || phase === "fresh") return request(value, signal);
+        if (prepared) throw new PiNativeError("temporarily_unavailable", "not_sent");
+        const outcome = { status: "failed" as const, failure: { code: "pi_native_steer_target_stale", delivery: "rejected" as const } };
+        fixture.outcomes.set(failedId, outcome);
+        return outcome;
+      };
+      fixture.port.acknowledgeOperation = async (value, signal) => {
+        if (value.operationId === failedId && (phase === "companion" || phase === "closed")) throw new PiNativeError("ack_lost");
+        return acknowledge(value, signal);
+      };
+      if (prepared) {
+        await expect(handle.steer(steer)).rejects.toMatchObject({ crossedSubmissionBoundary: false, retryable: true });
+        if (phase === "prepared-replaced") {
+          fixture.state = { ...fixture.state, entries: [user("replacement", null)], leafId: "replacement" };
+          const events: BackendConversationEvent[] = [];
+          handle.subscribe(event => events.push(event));
+          fixture.push({ kind: "rpc", payload: { type: "extension_ui_request", id: "question", method: "confirm", title: "Continue?" } });
+          await vi.waitFor(() => expect(events.some(event => event.type === "interaction_opened")).toBe(true));
+        } else fixture.state = { ...fixture.state, isIdle: true };
+      }
+      await expect(handle.steer(steer)).rejects.toMatchObject({
+        crossedSubmissionBoundary: false, steerRejectionReason: "target_no_longer_active",
+      });
+      const read = () => operations.getOperation(conversation.scope, "thread", "followup");
+      if (phase === "fresh") expect(read()).toBeUndefined();
+      else {
+        expect(read()).toMatchObject({ state: "completed", dispatchStarted: false });
+        expect(JSON.parse(read()!.receiptJson!)).toMatchObject({
+          outcome: "not_applied", reason: "target_no_longer_active", submitRequestHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
+        // Only the same immutable input can consume this authorization.
+        await expect(handle.submit({ ...submit, text: "different" })).rejects.toMatchObject({ code: "conflict" });
+        await expect(handle.submit({ ...submit, reconciliationToken: "other" })).rejects.toMatchObject({ code: "conflict" });
+        await expect(handle.steer({ ...steer, target: { kind: "turn", turnId: "replacement" } })).rejects.toMatchObject({ code: "conflict" });
+        await expect(handle.steer(steer)).rejects.toMatchObject({ backendCode: "pi_native_operation_not_applied" });
+      }
+      await handle.close();
+      fixture.state = { ...fixture.state, isIdle: true };
+      if (phase === "closed") {
+        // Crash after reserving Submit. Retiring the previous host must
+        // acknowledge the refused Steer without settling the new attempt.
+        operations.prepareOperation(conversation.scope, "thread", {
+          operationId: "followup", kind: "submission", requestHash: nativeSubmissionRequestHash(submit, "submit"),
+        });
+        expect(fixture.outcomes.has(failedId)).toBe(true);
+        fixture.port.acknowledgeOperation = acknowledge;
+        fixture.port.attachForDrain = async () => ({ ...attachment, closed: true, observationGap: false, retainedOperationIds: [failedId] });
+        fixture.port.retireSession = async () => fixture.outcomes.has(failedId) ? "undelivered" : "retired";
+        await expect(driver.releaseConversationResidency(conversation)).resolves.toBe("released");
+        expect(read()).toMatchObject({ state: "prepared", prepareAttempt: 1, receiptJson: null });
+      }
+      await driver.close();
+      const resumed = setup({ port: fixture.port, operations: new PiNativeThreadRepository(operations.database) }).driver;
+      const replacement = await resumed.attach(conversation);
+      const result = await replacement.submit(submit);
+      expect(result).toMatchObject({ accepted: true, completionCorrelation: "followup" });
+      await expect(replacement.submit(submit)).resolves.toEqual(result);
+      const prepareAttempt = phase === "fresh" ? 0 : prepared ? 2 : 1;
+      expect(read()).toMatchObject({ state: "completed", dispatchStarted: true, prepareAttempt });
+      expect(fixture.commands.filter(command => command.type === "prepare_submission").map(command => command.id))
+        .toEqual([`followup:prepare:${prepareAttempt}`]);
+      expect(fixture.commands.filter(command => command.type === "prompt")).toHaveLength(1);
+      expect(fixture.commands.filter(command => command.type === "steer")).toHaveLength(0);
+      await expect(replacement.steer(steer)).rejects.toMatchObject({ code: "conflict" });
+    },
+  );
+  it.each(["refused", "lost_reply", "withdrawn"] as const)("never changes a %s Steer into Submit", async phase => {
+    const operations = submissionJournal();
+    const { driver, fixture } = setup({ operations });
+    fixture.state = { ...fixture.state, entries: [user("active", null)], leafId: "active", isIdle: false };
+    const handle = await driver.attach(conversation);
+    const submit = submission("followup");
+    const { source: _source, ...input } = submit;
+    const steer = { ...input, target: { kind: "turn" as const, turnId: "active" } };
+    const request = fixture.port.request;
+    if (phase === "withdrawn") {
+      await expect(handle.steer(steer)).resolves.toMatchObject({ status: "pending_materialization" });
+      await handle.interrupt({ applicationOperationId: "stop", deadlineAt: Date.now() + 10_000 });
+      await expect(driver.reconcileSubmission({ ...conversation, applicationOperationId: "followup" }))
+        .resolves.toMatchObject({ status: "not_accepted", retryable: false });
+    } else {
+      fixture.port.request = async (value, signal) => {
+        if (value.operationId !== "followup:prepare:0") return request(value, signal);
+        if (phase === "refused") throw new PiNativeError("pi_managed_admission_closed", "rejected");
+        fixture.outcomes.set(value.operationId, { status: "failed", failure: { code: "pi_native_steer_target_stale", delivery: "rejected" } });
+        throw new PiNativeError("prepare_reply_lost", "sent_outcome_unknown");
+      };
+      await expect(handle.steer(steer)).rejects.toMatchObject({ crossedSubmissionBoundary: phase === "lost_reply" });
+    }
+    await expect(handle.submit(submit)).rejects.toMatchObject({ code: "conflict" });
+    if (phase === "lost_reply") {
+      await handle.close();
+      fixture.state = { ...fixture.state, isIdle: true };
+      fixture.port.attachForDrain = async () => ({ ...attachment, closed: true, observationGap: false, retainedOperationIds: ["followup:prepare:0"] });
+      fixture.port.retireSession = async () => fixture.outcomes.has("followup:prepare:0") ? "undelivered" : "retired";
+      await expect(driver.releaseConversationResidency(conversation)).resolves.toBe("released");
+      expect(operations.getOperation(conversation.scope, "thread", "followup")?.receiptJson).toBe(JSON.stringify({ outcome: "not_applied" }));
+      const resumed = await driver.attach(conversation);
+      await expect(resumed.submit(submit)).rejects.toMatchObject({ code: "conflict" });
+    }
+    expect(fixture.commands.some(command => command.type === "prompt")).toBe(false);
   });
   it("keeps each queued Steer unresolved until Stop proves it was lost", async () => {
     const { driver, fixture } = setup(); const handle = await driver.attach(conversation); await handle.submit(submission());

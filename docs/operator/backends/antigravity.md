@@ -145,6 +145,22 @@ Either parent execution can finish with a final reply that requests no tools.
 Stop and Send can then recover when all other work has settled. Pending work and undelivered
 outcomes block ordinary runtime retirement. A disconnected runtime is not evidence that work stopped.
 
+**Steer** and returning agent results can reach a running conversation while
+next-turn work remains in Sedes Queue. A pending permission pauses steering.
+If the host cannot confirm native activity before accepting a Steer, Sedes
+keeps it pending and rechecks the target when the activity becomes clear.
+If the host confirms that foreground work ended before it accepted the
+request, Sedes keeps the input at its original queue position. Antigravity
+can still consume an admitted input in a later turn. At the limit of 32
+active prompts, a server-chosen Steer can return to Queue when the host
+confirms it refused the input before admission. An explicit Steer reports
+that refusal for review.
+
+Update remote sidecars with the server for these steering changes. Earlier
+sidecars with the same runtime capability can report a single refusal for
+both an open permission and a finished turn. Sedes then shows **Not sent**
+because it cannot safely choose between waiting and moving the input to Queue.
+
 When Antigravity records that a timer was canceled before its first firing,
 Stop can finish without waiting for a notification from that timer. If the
 notification already arrived, Stop waits for the thread to finish handling it.

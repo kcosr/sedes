@@ -1004,7 +1004,7 @@ ${inputMode === "pending" ? "# Exercise undrained pending inputs explicitly; 0.1
           ...boundInput,
           applicationOperationId: input.applicationOperationId,
           reconciliationToken: input.reconciliationToken,
-          steerTarget: input.target,
+          steerTarget: { kind: "turn", matchesBackendTurnId: id => id === input.target.turnId },
         });
       // Stop, then read the settled turn from a fresh projection, as the
       // actor does after Codex's ambiguous interrupted summary.
@@ -2684,7 +2684,7 @@ plugins = false
               ...boundInput,
               applicationOperationId: steer.applicationOperationId,
               reconciliationToken: steer.reconciliationToken,
-              steerTarget: steer.target,
+              steerTarget: { kind: "turn", matchesBackendTurnId: id => id === steer.target.turnId },
             });
             expect(reconciliation).toMatchObject(drained
               ? { status: "accepted" }

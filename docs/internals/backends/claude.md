@@ -850,11 +850,17 @@ send (`claude_turn_already_active`), and the application's queue sends the
 next steer only after the previous one returned from Claude's enqueue. Each
 unstarted steer is tracked by its own input identity, both in the handle's
 submission map and in the persistent owner's pending inputs, and is accepted
-or withdrawn only by its own lifecycle frame. An ordinary send never waits
-behind them inside Claude: the application admits it as queue work and
-dispatches it only after every earlier steer is resolved and the conversation
-has settled, because a steer Claude dequeues after a result starts the next
-turn itself.
+or withdrawn only by its own lifecycle frame. An admitted conversation Steer
+can pass unclaimed ordinary queue work and reach Claude after the original turn
+settles. It can then start a new turn. Sedes holds that ordinary work until all
+in-flight Steers resolve and the conversation settles.
+
+If the handle has no free submission record, it refuses a new Steer before
+registering its identity. The persistent owner also checks its input byte and
+operation limits before reserving the native input ID. Only those explicit
+capacity refusals permit a server-chosen Steer to fall back to ordinary Queue
+with the same operation ID. Generic worker errors and lost replies cannot
+authorize that transition.
 
 Claude Code writes a folded steer as an answered queued-command attachment at
 the fold, which the reader converts to a user row with the steer's own

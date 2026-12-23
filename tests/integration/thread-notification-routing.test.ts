@@ -339,6 +339,54 @@ it.each([
   30_000,
 );
 
+it("returns an agent result to the running caller while its user's next message stays queued", async () => {
+  const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
+  const { scope, mutations, queueRepository } = h;
+  let release: (() => void) | undefined;
+  const stage = vi.spyOn(h.driver, "deliverScriptedAssistantStage").mockImplementation((text, stage, deliver) => {
+    if (stage === "settled" && text === "Check the change") release = deliver;
+    else deliver();
+  });
+  try {
+    const create = async (title: string) => (await h.lifecycle.createServerDraft(scope, {
+      workspaceId: h.workspaceRecord.id, connectionProfileId: h.connection.id, title, initialText: "",
+    })).applicationThreadId;
+    const caller = await create("Caller");
+    const reviewer = await create("Reviewer");
+    const request = (text: string) => ({
+      mutationId: randomUUID(), text, origin: { clientId: randomUUID() }, runningPolicy: { mode: "queue" as const },
+    });
+    await mutations.admitInput(scope, caller, request("Check the change"));
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"), { timeout: 10_000 });
+    const turn = h.actors.observeInputRuntime(scope, caller)!.activeTurnId;
+    h.inventoryRepository.setDeliveryPreference(scope, caller, { mode: "queue", expectedRevision: 0 });
+    const later = request("Run release checks afterwards");
+    await expect(mutations.admitInput(scope, caller, later)).resolves.toMatchObject({ admittedMode: "queue" });
+    const mutationId = randomUUID();
+    const send = () => mutations.sendDirect(scope, {
+      initiator: { kind: "thread_agent", sourceThreadId: caller, sourceWorkspaceId: h.workspaceRecord.id },
+      targetThreadId: reviewer, message: "Review the change", mutationId, callback: true,
+    });
+    const delegated = await send();
+    if (delegated.status !== "delivery_accepted" || !delegated.callbackId) throw new Error("Missing completion callback");
+    const id = delegated.callbackId;
+    await vi.waitFor(() => expect(queueRepository.get(scope, caller, id)).toMatchObject({
+      completionCallbackId: id, state: "accepted", resolvedDeliveryMode: "steer",
+      resolvedSteerTarget: { kind: "turn", turnId: turn },
+      inputOrigin: { kind: "agent_result", sourceThreadId: reviewer },
+    }), { timeout: 10_000 });
+    expect(await send()).toEqual(delegated);
+    expect(queueRepository.list(scope, caller)).toMatchObject([
+      { mutationId: later.mutationId, text: later.text, state: "pending", resolvedDeliveryMode: "queue" },
+      { id, state: "accepted" },
+    ]);
+  } finally {
+    stage.mockRestore();
+    release?.();
+    await h.close();
+  }
+}, 30_000);
+
 it("steers the busy recipient under its saved preference and reserves queue room after eight progress notices", async () => {
   const h = await createInMemoryThreadRuntimeHarness({
     retentionMilliseconds: 60_000,
@@ -437,6 +485,15 @@ it("steers the busy recipient under its saved preference and reserves queue room
       h.scope,
       recipient,
     )?.activeTurnId;
+    const send = (mutationId: string) => h.mutations.sendDirect(h.scope, {
+      initiator: { kind: "thread_agent", sourceThreadId: source, sourceWorkspaceId: h.workspaceRecord.id },
+      targetThreadId: recipient, message: "Please review this.", mutationId, callback: false,
+    });
+    h.inventoryRepository.setDeliveryPreference(h.scope, recipient, { mode: "queue", expectedRevision: 0 });
+    const followUp = randomUUID();
+    await expect(send(followUp)).resolves.toMatchObject({ deliveryMode: "queue" });
+    h.inventoryRepository.setDeliveryPreference(h.scope, recipient, { mode: "steer", expectedRevision: 1 });
+    await expect(send(followUp)).resolves.toMatchObject({ deliveryMode: "queue" });
     await progress(0);
     const first = h.database
       .prepare(
@@ -460,9 +517,15 @@ it("steers the busy recipient under its saved preference and reserves queue room
         active,
       ),
     ).toEqual({ routed: true, quiet: active.activeTurnId !== humanTurnId });
+    const correction = randomUUID();
+    await expect(send(correction)).resolves.toMatchObject({ deliveryMode: "steer" });
+    await vi.waitFor(() => expect(h.queueRepository.findByMutationId(h.scope, recipient, correction))
+      .toMatchObject({ state: "accepted", inputOrigin: {kind: "agent_message", sourceThreadId: source} }));
+    expect(h.queueRepository.findByMutationId(h.scope, recipient, followUp))
+      .toMatchObject({ state: "pending", resolvedDeliveryMode: "queue" });
     h.inventoryRepository.setDeliveryPreference(h.scope, recipient, {
       mode: "queue",
-      expectedRevision: 0,
+      expectedRevision: 2,
     });
     const outstanding = () =>
       (

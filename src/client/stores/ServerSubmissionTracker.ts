@@ -58,7 +58,7 @@ type SubmissionSnapshot = Pick<NormalizedThreadSnapshot,
 
 export function isOrdinaryPendingSubmission(input: QueuedInputSummary): boolean {
   return input.origin === "user" && input.inputOrigin === undefined &&
-    input.resolvedDeliveryMode === "submit" &&
+    input.resolvedDeliveryMode === "submit" && input.deliveryMode !== "steer" &&
     (input.state === "pending" || input.state === "dispatching");
 }
 

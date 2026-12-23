@@ -56,6 +56,18 @@ type InterruptRecord = {
   failureDiagnostic?: string;
 };
 
+function deliveryActors(mode: "submit" | "steer" | "queue") {
+  return { observeInputRuntime: () => ({
+    authoritative: true, settled: mode === "submit", blockingInteractionIds: [],
+    runState: mode === "submit" ? "idle" : "running",
+    ...(mode === "steer" ? { activeTurnId: "turn-1" } : {}),
+    backendCapabilities: {
+      deliveryModes: mode === "steer" ? ["submit", "steer"] : ["submit"],
+      steerTarget: mode === "steer" ? "turn" : null,
+    },
+  }) } as never;
+}
+
 function deliveryHub(
   mode: "submit" | "queue" | "steer",
   available: boolean,
@@ -131,7 +143,7 @@ function fixture(input?: {
     | { readonly status: "recovery_required"; readonly retryable: boolean }
   >;
   deliveryPreference?: "steer" | "queue";
-  activeQueuedInput?: boolean;
+  activeQueuedInput?: "pending" | "failed";
   uncertainQueuedInput?: boolean;
   reconciledQueueState?: "uncertain" | "accepted";
   deliveryMode?: "submit" | "queue" | "steer";
@@ -163,6 +175,10 @@ function fixture(input?: {
   const database = {
     transaction: (work: () => unknown) => work,
     prepare: vi.fn((sql: string) => ({
+      all: vi.fn(() => input?.activeQueuedInput
+        ? [{ id: "earlier", state: input.activeQueuedInput,
+            resolvedDeliveryMode: "queue", deliveryMode: null, claimed: 0 }]
+        : []),
       get: vi.fn(() => sql.includes("SELECT id FROM queued_inputs")
         ? input?.uncertainQueuedInput ? { id: "uncertain-head" } : undefined
         : input?.activeQueuedInput && /SELECT 1(?: AS present)?\s+FROM queued_inputs/.test(sql) ? { present: 1 as const } : undefined),
@@ -844,7 +860,7 @@ describe("ThreadMutationGateway direct agent control", () => {
   });
 
   it("queues when Steer is unsupported and behind earlier idle work", async () => {
-    for (const options of [{runState: "running" as const, deliveryMode: "queue" as const}, {runState: "idle" as const, activeQueuedInput: true}]) {
+    for (const options of [{runState: "running" as const, deliveryMode: "queue" as const}, {runState: "idle" as const, activeQueuedInput: "pending" as const}]) {
       const subject = fixture(options);
       await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted", deliveryMode: "queue"});
       expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", expect.objectContaining({
@@ -1752,7 +1768,7 @@ describe("ThreadMutationGateway delivery readiness", () => {
     const getDraft = vi.fn();
     const release = vi.fn();
     const gateway = new ThreadMutationGateway({
-      actors: {} as never,
+      actors: deliveryActors("submit"),
       bindings: {
         database,
         getTarget: vi.fn(() => ({ backingState: "bound" })),
@@ -1866,7 +1882,7 @@ describe("ThreadMutationGateway delivery readiness", () => {
     const getDraft = vi.fn();
     const release = vi.fn();
     const gateway = new ThreadMutationGateway({
-      actors: {} as never,
+      actors: deliveryActors("queue"),
       bindings: {
         database,
         getTarget: vi.fn(() => ({ backingState: "bound" })),
@@ -2198,7 +2214,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       throw new Error("delivery must not read presentation");
     });
     const gateway = new ThreadMutationGateway({
-      actors: {} as never,
+      actors: deliveryActors("submit"),
       bindings: {
         database,
         getTarget: vi.fn(() => ({ backingState: "bound" })),
@@ -2439,7 +2455,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       },
     }));
     const gateway = new ThreadMutationGateway({
-      actors: {} as never,
+      actors: deliveryActors("submit"),
       bindings: {
         database,
         getTarget: vi.fn(() => ({ backingState: "bound" })),
@@ -2565,7 +2581,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       },
     }));
     const gateway = new ThreadMutationGateway({
-      actors: {} as never,
+      actors: deliveryActors("submit"),
       bindings: {
         database,
         getTarget: vi.fn(() => ({ backingState: "bound" })),
@@ -2684,7 +2700,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       },
     }));
     const gateway = new ThreadMutationGateway({
-      actors: {} as never,
+      actors: deliveryActors("submit"),
       bindings: {
         database,
         getTarget: vi.fn(() => ({ backingState: "bound" })),
@@ -2834,7 +2850,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       replayAuthoritativeCompletions: vi.fn(async () => undefined),
     };
     const gateway = new ThreadMutationGateway({
-      actors: {} as never,
+      actors: deliveryActors("steer"),
       bindings: {
         database,
         getTarget: vi.fn(() => ({ backingState: "bound" })),
@@ -3000,7 +3016,7 @@ describe("ThreadMutationGateway incremental publication", () => {
   });
 
   it.each(["turn", "conversation"] as const)(
-    "queues an observed %s Steer when the descriptor disappears before admission",
+    "uses the live %s target even when the retained descriptor lags behind",
     async (kind) => {
       const subject = fixture({ runState: "running", deliveryMode: "steer", steerTargetKind: kind });
       const runtime = await subject.acquireRuntime();
@@ -3010,9 +3026,9 @@ describe("ThreadMutationGateway incremental publication", () => {
       await expect(subject.gateway.mutate(scope, "thread-1", {
         kind: "deliver", mode: "steer", mutationId: "lost-steer-capability",
         expectedThreadRevision: 7, expectedDraftRevision: 2, steerTarget,
-      })).resolves.toMatchObject({ resolvedDeliveryMode: "queue" });
+      })).resolves.toMatchObject({ resolvedDeliveryMode: "steer" });
       expect(subject.enqueue).toHaveBeenCalledWith(scope, "thread-1", expect.objectContaining({
-        source: expect.objectContaining({ requestedDeliveryMode: "steer", requestedSteerTarget: steerTarget, resolvedDeliveryMode: "queue" }),
+        source: expect.objectContaining({ requestedDeliveryMode: "steer", requestedSteerTarget: steerTarget, resolvedDeliveryMode: "steer", resolvedSteerTarget: steerTarget }),
       }));
     },
   );
@@ -3082,6 +3098,19 @@ describe("ThreadMutationGateway incremental publication", () => {
       source: expect.objectContaining({ requestedDeliveryMode: mode, resolvedDeliveryMode: "steer", resolvedSteerTarget: { kind: "conversation" } }),
     }));
   });
+
+  it.each([["pending", "steer"], ["failed", "queue"]] as const)(
+    "resolves an idle Send racing a new turn with earlier work (%s) as %s", async (activeQueuedInput, mode) => {
+      const subject = fixture({ runState: "running", deliveryMode: "steer", activeQueuedInput });
+      await expect(subject.gateway.mutate(scope, "thread-1", {
+        kind: "deliver", mode: "submit", mutationId: "racing-send",
+        expectedThreadRevision: 7, expectedDraftRevision: 2,
+      })).resolves.toMatchObject({ status: "delivery_queued", resolvedDeliveryMode: mode });
+      expect(subject.enqueue).toHaveBeenCalledWith(scope, "thread-1", expect.objectContaining({
+        source: expect.objectContaining({ requestedDeliveryMode: "submit", resolvedDeliveryMode: mode }),
+      }));
+    },
+  );
 
   it("resolves Send against the active server turn without client retargeting", async () => {
     const subject = fixture({
@@ -3236,7 +3265,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       release: vi.fn(),
     }));
     const gateway = new ThreadMutationGateway({
-      actors: {} as never,
+      actors: deliveryActors("steer"),
       bindings: {
         database,
         getTarget: vi.fn(() => ({ backingState: "bound" })),
@@ -3458,7 +3487,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       },
     }));
     const gateway = new ThreadMutationGateway({
-      actors: {} as never,
+      actors: deliveryActors("steer"),
       bindings: {
         database,
         getTarget: vi.fn(() => ({ backingState: "bound" })),
@@ -5920,7 +5949,7 @@ describe("ThreadMutationGateway Speed receipt replay", () => {
 describe("ThreadMutationGateway provider controls preserve ordinary automatic retry", () => {
   it("changing Codex Speed leaves an ordinary pending continuation retry scheduled", async () => {
     const retry = new AutomaticModelRetryService({
-      resolvePolicy: () => ({ enabled: () => true, claim: () => true, reset: () => {}, resetForInput: () => false }),
+      resolvePolicy: () => ({ enabled: () => true, claim: () => true, reset: () => {}, isClaimed: () => true }),
       enqueue: vi.fn(),
     });
     retry.onCompletion(scope, "thread-1", {

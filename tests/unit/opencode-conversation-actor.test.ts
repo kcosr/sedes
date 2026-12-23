@@ -212,7 +212,10 @@ describe("OpenCode driver through the shared conversation actor", () => {
         // These are the admission gates used by automatic Queue and Steer.
         expect(conversation.authoritativelySettled).toBe(false);
         expect(await conversation.steerTarget!()).toBeNull();
-        expect(await conversation.steerTarget!({ allowSettledConversation: true })).toBeNull();
+        await expect(conversation.steerTarget!({ admittedTarget: { kind: "conversation" } })).rejects.toMatchObject({
+          crossedSubmissionBoundary: false,
+          steerRejectionReason: "runtime_transition",
+        });
         await expect(conversation.captureSubmissionRetryAnchor()).rejects.toMatchObject({ backendCode: "opencode_retry_anchor_requires_settled" });
       });
       const raw: BackendConversationEvent[] = [];

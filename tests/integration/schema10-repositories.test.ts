@@ -32,6 +32,10 @@ import { OverlayRepository } from "../support/schema9/overlay-repository.js";
 import { PiConversationRepository } from "../../src/server/backends/pi/pi-conversation-repository.js";
 import {
   QueuedInputRepository,
+  SteerBlockedByEarlierInputError,
+  DEFAULT_QUEUE_RETRY_POLICY,
+  MAXIMUM_ACTIVE_QUEUED_INPUTS,
+  type QueuedInputRecord,
   type QueueRetryPolicy,
 } from "../../src/server/db/repositories/queued-input-repository.js";
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
@@ -230,6 +234,12 @@ describe("thread completion callback persistence", () => {
         completionIdentity: "callback-completion-identity",
       });
       expect(callbacks.listReadyForMaterialization(fixture.scope)).toEqual([]);
+      expect(() => queue.cancelIdempotently(fixture.scope, fixture.secondThreadId, materialized.item.id, {
+        mutationId: "cancel-callback-input", expectedThreadRevision: callerRevision + 1, now: 640,
+      })).toThrow(/browser-origin user queued input/i);
+      expect(() => queue.reserveHeadForSteer(fixture.scope, fixture.secondThreadId, materialized.item.id, {
+        steerOperationId: "convert-callback-input", expectedThreadRevision: callerRevision + 1, now: 640,
+      })).toThrow(/cannot be steered manually/i);
       expect(() =>
         queue.restoreIdempotently(
           fixture.scope,
@@ -1484,6 +1494,198 @@ function threadRevision(fixture: Fixture): number {
       ) as { revision: number }
   ).revision;
 }
+
+describe("queue dispatch priority", () => {
+  const target = { kind: "turn", turnId: "active-turn-1" } as const;
+
+  function setup(fixture: Fixture) {
+    bindDiscovered(fixture);
+    const { database, scope, threadId } = fixture;
+    const queue = new QueuedInputRepository(database);
+    const operations = new ConversationOperationRepository(database);
+    const head = () => queue.findDispatchHead(scope, threadId);
+    const claim = () => queue.claimHead(scope, threadId, "ordinary-anchor", 660);
+    const enqueue = (
+      id: string,
+      resolvedDeliveryMode: "submit" | "queue" | "steer",
+      source: "direct_input" | "agent_control" | "question_response" = "direct_input",
+    ) => queue.enqueue(scope, threadId, {
+      id, mutationId: `operation-${id}`, text: id, contextExcerpts: [], attachmentIds: [], taskReferences: [], now: 600,
+      source: {
+        ...(source === "agent_control" ? { kind: source, initiatingAgentThreadId: fixture.secondThreadId } :
+          source === "question_response" ? {
+            kind: source, inputOrigin: {
+              kind: "question_response" as const, requestId: "request-1", sourceItemId: "question-1",
+              answers: [{ questionIndex: 0, question: "Which color?", answer: "Blue" }],
+            },
+          } : { kind: source }),
+        expectedThreadRevision: threadRevision(fixture), resolvedDeliveryMode,
+        ...(resolvedDeliveryMode === "steer" ? { resolvedSteerTarget: target } : {}),
+      },
+    }).item;
+    const reserve = (item: QueuedInputRecord) => queue.reserveHeadForSteer(scope, threadId, item.id, {
+      expectedThreadRevision: threadRevision(fixture), steerOperationId: item.mutationId, target, now: 610,
+    });
+    return { queue, operations, head, claim, enqueue, reserve };
+  }
+
+  it("selects and reserves the same Steer across pending Queue, Submit and proven materialization waits", () => {
+    const fixture = createFixture();
+    const { database, scope, threadId } = fixture;
+    try {
+      const { queue, operations, head, claim, enqueue, reserve } = setup(fixture);
+      const first = enqueue("first", "queue");
+      enqueue("idle-send", "submit");
+      expect(head()?.id).toBe(first.id);
+      const correction = enqueue("correction", "steer");
+      enqueue("answer", "submit", "question_response");
+      const result = enqueue("result", "steer", "agent_control");
+      expect(queue.findDispatchHead({ ...scope, principalId: "other" }, threadId)).toBeUndefined();
+      expect(queue.findDispatchHead({ ...scope, tenantId: "other" }, threadId)).toBeUndefined();
+      expect(head()?.id).toBe(correction.id);
+      expect(claim()).toBeUndefined();
+      const expectedThreadRevision = threadRevision(fixture);
+      expect(() => queue.reserveHeadForSteer(scope, threadId, first.id, {
+        steerOperationId: "manual-promotion", expectedThreadRevision, now: 610,
+      })).toThrow(SteerBlockedByEarlierInputError);
+      for (const request of [
+        { steerOperationId: correction.mutationId },
+        { steerOperationId: "different-operation", target },
+        { steerOperationId: correction.mutationId, target: { kind: "conversation" as const } },
+        { steerOperationId: correction.mutationId, target: { kind: "turn" as const, turnId: "replacement" } },
+      ]) {
+        expect(() => queue.reserveHeadForSteer(scope, threadId, correction.id, {
+          ...request, expectedThreadRevision, now: 610,
+        })).toThrow(/operation or target/);
+      }
+      expect(() => reserve(result)).toThrow(SteerBlockedByEarlierInputError);
+      const reservation = reserve(correction);
+      operations.prepareQueuedInputSteer(scope, threadId, {
+        mutationId: correction.mutationId, queuedInputId: correction.id,
+        text: correction.text, contextExcerpts: [], attachmentIds: [], taskContexts: [],
+        expectedThreadRevision, priorQueueState: reservation.priorState,
+        priorNextAttemptAt: null, priorDiagnostic: null, now: 610,
+      });
+      expect(head()?.id).toBe(correction.id);
+      expect(() => reserve(result)).toThrow(SteerBlockedByEarlierInputError);
+      operations.markSteerSubmissionStarted(scope, correction.mutationId, target);
+      operations.markSteerInFlight(scope, correction.mutationId, 620, "dispatched");
+      expect(head()?.id).toBe(correction.id);
+      expect(() => reserve(result)).toThrow(SteerBlockedByEarlierInputError);
+      operations.markSteerInFlight(scope, correction.mutationId, 625, "pending_materialization");
+      const associateReceipt = database.prepare(`
+        UPDATE mutation_receipts SET result_json = json_set(result_json, '$.queuedInputId', ?)
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id = ? AND mutation_id = ?
+      `);
+      associateReceipt.run(result.id, scope.tenantId, scope.principalId, threadId, correction.mutationId);
+      expect(head()?.id).toBe(correction.id);
+      expect(() => reserve(result)).toThrow(SteerBlockedByEarlierInputError);
+      associateReceipt.run(correction.id, scope.tenantId, scope.principalId, threadId, correction.mutationId);
+      expect(head()?.id).toBe(result.id);
+      expect(reserve(result).item).toMatchObject({ id: result.id, state: "dispatching", isUserInput: 0 });
+      queue.acceptSteered(scope, threadId, result.id, {
+        expectedState: "dispatching", steerOperationId: result.mutationId, acceptedAt: 630,
+      });
+      expect(head()?.id).toBe(correction.id);
+      expect(claim()).toBeUndefined();
+      operations.acceptSteer(scope, correction.mutationId, 640);
+      queue.acceptSteered(scope, threadId, correction.id, {
+        expectedState: "dispatching", steerOperationId: correction.mutationId, acceptedAt: 640,
+      });
+      expect(claim()?.id).toBe(first.id);
+    } finally {
+      database.close();
+    }
+  });
+
+  it.each([
+    ["direct_input", "not_sent", true],
+    ["question_response", "not_sent", true],
+    ["agent_control", "unknown", true],
+    ["agent_control", "not_sent", false],
+  ] as const)("applies the review pause for %s with outcome %s", (source, outcome, pausesAll) => {
+    const fixture = createFixture();
+    const { database, scope, threadId } = fixture;
+    try {
+      const { queue, head, claim, enqueue, reserve } = setup(fixture);
+      const earlier = enqueue("earlier", "queue");
+      const steer = enqueue("steer", "steer", source);
+      reserve(steer);
+      queue.markSteerUncertain(scope, threadId, steer.id, {
+        steerOperationId: steer.mutationId, diagnostic: "No confirmation", now: 620,
+      });
+      const later = enqueue("later", "steer");
+      expect(head()).toMatchObject({ id: steer.id, state: "uncertain" });
+      expect(() => reserve(later)).toThrow(SteerBlockedByEarlierInputError);
+      expect(claim()).toBeUndefined();
+      const failure = { expectedState: "uncertain" as const, steerOperationId: steer.mutationId, diagnostic: outcome, now: 630 };
+      if (outcome === "unknown") queue.failSteerUnknown(scope, threadId, steer.id, failure);
+      else queue.failSteerNotSent(scope, threadId, steer.id, failure);
+      expect(() => enqueue("new", "steer")).toThrow(SteerBlockedByEarlierInputError);
+      expect(() => reserve(later)).toThrow(SteerBlockedByEarlierInputError);
+      if (pausesAll) {
+        expect(claim()).toBeUndefined();
+      } else {
+        expect(head()?.id).toBe(earlier.id);
+        expect(() => queue.reserveHeadForSteer(scope, threadId, earlier.id, {
+          steerOperationId: "manual-promotion", expectedThreadRevision: threadRevision(fixture), now: 650,
+        })).toThrow(SteerBlockedByEarlierInputError);
+        expect(claim()?.id).toBe(earlier.id);
+        queue.markAccepted(scope, threadId, earlier.id, { expectedState: "dispatching", acceptedAt: 670 });
+      }
+      expect(head()).toMatchObject({ id: steer.id, state: "failed" });
+      queue.acknowledgeFailure(scope, threadId, steer.id, 680);
+      expect(head()?.id).toBe(later.id);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("keeps automatic retries and unresolved ordinary claims ahead of new Steer intents", () => {
+    const fixture = createFixture();
+    const { database, scope, threadId } = fixture;
+    try {
+      const { queue, enqueue, claim } = setup(fixture);
+      const retry = queue.enqueue(scope, threadId, {
+        mutationId: "auto-retry", text: "Continue", contextExcerpts: [], attachmentIds: [], taskReferences: [], now: 600,
+        source: {
+          kind: "automatic_retry", sourceFailureIdentity: "failed-turn", executionSource: { kind: "user" },
+          expectedThreadRevision: threadRevision(fixture),
+        },
+      }).item;
+      expect(() => queue.cancelIdempotently(scope, threadId, retry.id, {
+        mutationId: "cancel-retry", expectedThreadRevision: threadRevision(fixture), now: 605,
+      })).toThrow(/browser-origin user queued input/i);
+      expect(() => enqueue("correction", "steer")).toThrow(SteerBlockedByEarlierInputError);
+      expect(claim()?.id).toBe(retry.id);
+      queue.markAccepted(scope, threadId, retry.id, { expectedState: "dispatching", acceptedAt: 670 });
+      const ordinary = enqueue("ordinary", "submit");
+      expect(claim()?.id).toBe(ordinary.id);
+      queue.markUncertain(scope, threadId, ordinary.id, { diagnostic: "Unknown result", now: 680 });
+      expect(() => enqueue("correction", "steer")).toThrow(SteerBlockedByEarlierInputError);
+      expect(claim()).toBeUndefined();
+    } finally {
+      database.close();
+    }
+  });
+
+  it("allows a user to promote the head of a full queue without admitting an extra Steer", () => {
+    const fixture = createFixture();
+    const { database, scope, threadId } = fixture;
+    try {
+      const { queue, enqueue } = setup(fixture);
+      const first = enqueue("first", "queue");
+      for (let i = 1; i < MAXIMUM_ACTIVE_QUEUED_INPUTS; i++) enqueue(`later-${i}`, "queue");
+      expect(() => enqueue("too-many", "steer")).toThrow("active-item limit");
+      expect(queue.reserveHeadForSteer(scope, threadId, first.id, {
+        steerOperationId: "promote-first", expectedThreadRevision: threadRevision(fixture), now: 610,
+      }).item).toMatchObject({ id: first.id, state: "dispatching", deliveryMode: "steer" });
+      expect(queue.listActive(scope, threadId)).toHaveLength(MAXIMUM_ACTIVE_QUEUED_INPUTS);
+    } finally {
+      database.close();
+    }
+  });
+});
 
 function inventoryGeneration(fixture: Fixture): number {
   return (
@@ -3255,14 +3457,14 @@ describe("inactive schema-10 repositories", () => {
     }
   });
 
-  it("rejects a target-bound Steer behind ordinary queued work", () => {
+  it("preserves a blocked Steer draft until the ordinary Submit releases its claim", () => {
     const fixture = createFixture();
     try {
       bindDiscovered(fixture);
       const drafts = new ConversationDraftRepository(fixture.database);
       const queue = new QueuedInputRepository(fixture.database);
       const firstDraft = drafts.get(fixture.scope, fixture.threadId);
-      queue.enqueue(fixture.scope, fixture.threadId, {
+      const ordinary = queue.enqueue(fixture.scope, fixture.threadId, {
         mutationId: "ordinary-queue-before-steer",
         text: firstDraft.text,
         contextExcerpts: firstDraft.contextExcerpts,
@@ -3276,10 +3478,12 @@ describe("inactive schema-10 repositories", () => {
           expectedDraftRevision: firstDraft.revision,
         },
         now: 590,
-      });
+      }).item;
+      expect(queue.hasSteerBlockingInput(fixture.scope, fixture.threadId)).toBe(false);
+      queue.claimHead(fixture.scope, fixture.threadId, "claimed", 590);
       const emptyDraft = drafts.get(fixture.scope, fixture.threadId);
       const steerDraft = new InventoryRepository(fixture.database).saveDraft(fixture.scope, fixture.threadId, {
-        text: "Do not admit this behind ordinary queued work",
+        text: "Apply this correction now",
         contextExcerpts: [],
         attachmentIds: [],
         taskReferenceIds: [],
@@ -3287,29 +3491,47 @@ describe("inactive schema-10 repositories", () => {
         now: 591,
       });
 
-      expect(() =>
-        queue.enqueue(fixture.scope, fixture.threadId, {
-          mutationId: "blocked-steer-behind-queue",
-          text: steerDraft.text,
-          contextExcerpts: steerDraft.contextExcerpts,
-          attachmentIds: steerDraft.attachments.map(({ id }) => id),
-          taskReferences: steerDraft.taskReferences,
-          source: {
-            kind: "composer",
-            requestedDeliveryMode: "steer",
-            resolvedDeliveryMode: "steer",
-            requestedSteerTarget: { kind: "turn" as const, turnId: "active-turn-1" },
-            resolvedSteerTarget: { kind: "turn" as const, turnId: "active-turn-1" },
-            expectedThreadRevision: threadRevision(fixture),
-            expectedDraftRevision: steerDraft.revision,
-          },
-          now: 592,
-        }),
-      ).toThrow(/existing queued input/i);
+      const admit = () => queue.enqueue(fixture.scope, fixture.threadId, {
+        mutationId: "steer-behind-queue",
+        text: steerDraft.text,
+        contextExcerpts: steerDraft.contextExcerpts,
+        attachmentIds: steerDraft.attachments.map(({ id }) => id),
+        taskReferences: steerDraft.taskReferences,
+        source: {
+          kind: "composer",
+          requestedDeliveryMode: "steer",
+          resolvedDeliveryMode: "steer",
+          requestedSteerTarget: { kind: "turn", turnId: "active-turn-1" },
+          resolvedSteerTarget: { kind: "turn", turnId: "active-turn-1" },
+          expectedThreadRevision: threadRevision(fixture),
+          expectedDraftRevision: steerDraft.revision,
+        },
+        now: 592,
+      });
+      expect(admit).toThrow(SteerBlockedByEarlierInputError);
       expect(drafts.get(fixture.scope, fixture.threadId)).toEqual(steerDraft);
+      expect(queue.handleInvalidState(fixture.scope, fixture.threadId, ordinary.id, {
+        now: 592, diagnostic: "Still running", retryPolicy: DEFAULT_QUEUE_RETRY_POLICY,
+      })).toMatchObject({
+        state: "pending", deliveryMode: null, reconciliationToken: null, retryAnchor: null,
+        dispatchStartedAt: null, invalidStateRequeues: 1,
+      });
+      const steer = admit().item;
+      expect(drafts.get(fixture.scope, fixture.threadId)).toMatchObject({ text: "", revision: steerDraft.revision + 1 });
+      expect(queue.findActiveHead(fixture.scope, fixture.threadId)?.id).toBe(ordinary.id);
+      expect(queue.findDispatchHead(fixture.scope, fixture.threadId)?.id).toBe(steer.id);
+      expect(queue.claimHead(fixture.scope, fixture.threadId, "must-yield", 593)).toBeUndefined();
+      queue.demotePendingRequestedSteer(fixture.scope, fixture.threadId, steer.id, { now: 594 });
       expect(queue.list(fixture.scope, fixture.threadId)).toMatchObject([
-        { mutationId: "ordinary-queue-before-steer" },
+        { id: ordinary.id, sequence: 1, state: "pending", text: firstDraft.text },
+        { id: steer.id, sequence: 2, state: "pending", text: steerDraft.text, resolvedDeliveryMode: "queue",
+          requestedSteerTarget: { kind: "turn", turnId: "active-turn-1" } },
       ]);
+      expect(queue.claimHead(fixture.scope, fixture.threadId, "fallback", 595)?.id).toBe(ordinary.id);
+      expect(queue.handleInvalidState(fixture.scope, fixture.threadId, ordinary.id, {
+        now: 596, diagnostic: "Still running", retryPolicy: DEFAULT_QUEUE_RETRY_POLICY,
+      })).toMatchObject({ state: "retry_wait" });
+      expect(queue.hasSteerBlockingInput(fixture.scope, fixture.threadId)).toBe(true);
     } finally {
       fixture.database.close();
     }

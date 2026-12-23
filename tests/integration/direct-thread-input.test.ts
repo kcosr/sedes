@@ -73,11 +73,10 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
         retries?.onInputChanged(scope, threadId, item);
       },
     });
-    let acceptedSequence = 1;
     const cancelTimer = vi.fn();
     retries = new AutomaticModelRetryService({
       resolvePolicy: () => ({ enabled: () => true, claim: () => true, reset: () => undefined,
-        resetForInput(sequence) { if (sequence <= acceptedSequence) return false; acceptedSequence = sequence; return true; } }),
+        isClaimed: () => true }),
       enqueue: async () => { throw new Error("The delayed retry must not dispatch in this test."); },
       scheduler: { schedule: () => ({}), cancel: cancelTimer },
     });
@@ -516,7 +515,7 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
     } finally { activity?.close(); await h.close(); }
   });
 
-  it("queues a valid Steer behind blocking queue work and reports Steer unavailable meanwhile", async () => {
+  it("offers Steer past waiting work, retaining direct Queue fallback behind an unresolved failure", async () => {
     const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
     const held: (() => void)[] = [];
     try {
@@ -532,8 +531,24 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       const target = active.steer.target;
       vi.spyOn(h.queueDispatcher, "dispatchAdmitted").mockResolvedValue();
       const steer = (text: string): DirectInputRequest => ({ ...request(text), runningPolicy: { mode: "steer", target, onUnavailable: "queue" } });
+      const runtime = await h.runtimes.acquire(h.scope, id);
+      const controls = runtime.hub.retainedControls!;
+      const retained = vi.spyOn(runtime.hub, "retainedControls", "get");
+      try {
+        retained.mockReturnValue({ ...controls, capabilities: { ...controls.capabilities, interactionMode: "read_only" } });
+        expect(await h.mutations.admitInput(h.scope, id, steer("Read only")).catch(projectApiError))
+          .toMatchObject({ status: 400, body: { error: { code: "invalid_transition", retryable: false } } });
+        retained.mockReturnValue(undefined);
+        expect(await h.mutations.admitInput(h.scope, id, steer("Controls loading")).catch(projectApiError))
+          .toMatchObject({ status: 503, body: { error: { code: "runtime_unavailable", retryable: true } } });
+      } finally {
+        retained.mockRestore();
+        runtime.release();
+      }
       const cancelPending = async () => {
-        for (const row of h.database.prepare("SELECT id FROM queued_inputs WHERE application_thread_id = ? AND state = 'pending'").all(id) as { id: string }[]) {
+        // Cancel the priority input first. Removing a follow-up can itself
+        // schedule a waiting Steer and advance the thread revision.
+        for (const row of h.database.prepare("SELECT id FROM queued_inputs WHERE application_thread_id = ? AND state = 'pending' ORDER BY sequence DESC").all(id) as { id: string }[]) {
           await h.mutations.mutate(h.scope, id, { kind: "cancel_queued_input", queuedInputId: row.id,
             mutationId: randomUUID(), expectedThreadRevision: h.inventoryRepository.getThread(h.scope, id).thread.revision });
         }
@@ -541,9 +556,9 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
 
       // A pending non-Steer row.
       await expect(h.mutations.admitInput(h.scope, id, request("Queued before the Steer"))).resolves.toMatchObject({ admittedMode: "queue" });
-      expect((await h.mutations.inputContext(h.scope, id)).steer).toEqual({ availability: "unavailable" });
+      expect((await h.mutations.inputContext(h.scope, id)).steer).toEqual({ availability: "available", target });
       await expect(h.mutations.admitInput(h.scope, id, steer("Steer behind pending input")))
-        .resolves.toMatchObject({ admittedMode: "queue", currentMode: "queue", status: "queued" });
+        .resolves.toMatchObject({ admittedMode: "steer", currentMode: "steer", status: "queued" });
       await cancelPending();
       expect((await h.mutations.inputContext(h.scope, id)).steer).toEqual({ availability: "available", target });
 

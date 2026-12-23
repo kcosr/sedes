@@ -571,6 +571,10 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
+- While a turn runs, you can [queue a follow-up and still send a Steer](docs/user/conversations.md#work-with-queued-input).
+  Steers go first in the order they arrive. Queued messages keep their order
+  for later turns.
+
 - On Android and Electron, the microphone dot now appears when the device first
   detects speech and stays visible through pauses in that recording.
   ([#248](https://github.com/kcosr/sedes/pull/248))
@@ -795,9 +799,8 @@ User-facing changes are collected here before release. See the
   ([#246](https://github.com/kcosr/sedes/pull/246))
 
 - Overlapping [agent callbacks](docs/internals/agent-tools.md#durable-callback-lifecycle)
-  can now reach a running thread in order while an earlier Steer is still in
-  flight. Queued messages keep their place. If the target turn ends before
-  dispatch, Sedes queues the callback for a later turn.
+  can reach a running thread in order even when messages are queued or a
+  Steer is in flight. Results try to steer even when the caller prefers Queue.
   ([#245](https://github.com/kcosr/sedes/pull/245))
 
 - OpenCode locks now distinguish installations with the same configured IDs.

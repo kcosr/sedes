@@ -1007,7 +1007,73 @@ describe("Antigravity execution host", () => {
     await f.host.request({ handleId, operationId: "cancel", command: { type: "cancel" } });
     expect(await settled(f.host, handleId, "first")).toMatchObject({ status: "completed", result: { stopReason: "cancelled" } });
     await settled(f.host, handleId, "cancel");
-    await expect(f.host.request({ handleId, operationId: "late", command: { type: "steer", prompt: [{ type: "text", text: "late" }] } })).rejects.toMatchObject({ code: "antigravity_steering_target_unavailable" });
+    const late = { handleId, operationId: "late", command: { type: "steer" as const, prompt: [{ type: "text" as const, text: "late" }] } };
+    await expect(f.host.request(late)).rejects.toMatchObject({ code: "antigravity_steering_foreground_ended", delivery: "not_sent" });
+    await f.host.request({ ...late, command: { ...late.command, type: "prompt" } });
+    expect(await settled(f.host, handleId, "late")).toMatchObject({ status: "completed" });
+  });
+  it("pauses a new Steer for permission without reserving it or refusing a concurrent replay", async () => {
+    const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" });
+    const { handleId } = await f.host.attach(identity);
+    const prompt = vi.spyOn(AntigravityAcpConnection.prototype, "prompt");
+    await f.host.request({ handleId, operationId: "first", command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
+    const steer = { handleId, operationId: "steer", command: { type: "steer" as const, prompt: [{ type: "text" as const, text: "hello" }] } };
+    let finishRead!: (value: AntigravityHistory) => void;
+    f.readHistory.mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
+    const replay = f.host.request(steer);
+    await f.host.request(steer);
+    const outcome = await settled(f.host, handleId, "steer");
+    const decision = f.permission({ sessionId: identity.sessionId, toolCall: { toolCallId: "tool" },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });
+    finishRead({ ...identity, native: { steps: [], executions: [], revision: "a".repeat(64) } });
+    expect(await replay).toEqual(outcome);
+    const paused = { ...steer, operationId: "paused" };
+    await expect(f.host.request(paused)).rejects.toMatchObject({ code: "antigravity_steering_permission_pending", delivery: "not_sent" });
+    const attached = await f.host.attachExisting(identity);
+    expect(attached?.retainedOperationIds).not.toContain("paused");
+    expect(prompt).toHaveBeenCalledTimes(2);
+    await f.host.request({ handleId, operationId: "decision", command: { type: "permission",
+      requestId: attached!.pendingPermissions[0]!.requestId, response: { outcome: { outcome: "selected", optionId: "allow" } } } });
+    await decision;
+    await f.host.request(paused);
+    expect(await settled(f.host, handleId, "paused")).toMatchObject({ status: "completed" });
+    expect(prompt).toHaveBeenCalledTimes(3);
+  });
+  it("leaves the operation reusable for Submit when the active prompt limit refuses Steer", async () => {
+    const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" });
+    const { handleId } = await f.host.attach(identity);
+    const finish: (() => void)[] = [];
+    const prompt = vi.spyOn(AntigravityAcpConnection.prototype, "prompt").mockImplementation(async (_session, _prompt, settle) =>
+      new Promise(resolve => finish.push(() => {
+        const result = { stopReason: "end_turn" as const };
+        settle(result); resolve(result);
+      })));
+    const command = { type: "steer" as const, prompt: [{ type: "text" as const, text: "review" }] };
+    for (let index = 0; index < 32; index++) {
+      await f.host.request({ handleId, operationId: `work-${index}`, command: { ...command, type: index ? "steer" : "prompt" } });
+    }
+    const input = { handleId, operationId: "callback", command };
+    await expect(f.host.request(input)).rejects.toMatchObject({ code: "antigravity_steering_capacity", delivery: "not_sent" });
+    expect(prompt).toHaveBeenCalledTimes(32);
+    for (const done of finish.splice(0)) done();
+    await f.host.request({ ...input, command: { ...command, type: "prompt" } });
+    finish[0]!();
+    expect(await settled(f.host, handleId, "callback")).toMatchObject({ status: "completed" });
+    expect(prompt).toHaveBeenCalledTimes(33);
+  });
+  it("leaves a Steer unreserved until the native store is readable and foreground activity is known", async () => {
+    const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" });
+    const { handleId } = await f.host.attach(identity);
+    const steer = { handleId, operationId: "check", command: { type: "steer" as const, prompt: [{ type: "text" as const, text: "hello" }] } };
+    f.readHistory.mockRejectedValueOnce(new Error("store unavailable"));
+    await expect(f.host.request(steer)).rejects.toMatchObject({ code: "antigravity_native_state_unavailable", delivery: "not_sent" });
+    f.readHistory.mockResolvedValueOnce({ ...identity, native: { revision: "b".repeat(64), executions: [],
+      steps: [{ index: 0, type: 15, status: 0, hasSubtrajectory: false }] } });
+    await expect(f.host.request(steer)).rejects.toMatchObject({ code: "antigravity_native_state_unavailable", delivery: "not_sent" });
+    expect((await f.host.attachExisting(identity))?.retainedOperationIds).not.toContain("check");
+    await f.host.request({ handleId, operationId: "primary", command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
+    await f.host.request(steer);
+    expect(await settled(f.host, handleId, "check")).toMatchObject({ status: "completed" });
   });
   it("fences admission while Stop drains every captured steer and retains each exact cancellation outcome", async () => {
     const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" }); const { handleId } = await f.host.attach(identity);

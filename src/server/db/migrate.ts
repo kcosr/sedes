@@ -1,3 +1,4 @@
+import { retryOnInputAcceptanceMigration } from "./migrations/207-retry-on-input-acceptance.js";
 import { realtimeConversationalToneMigration } from "./migrations/206-realtime-conversational-tone.js";
 import { realtimeIntelligentDelegationMigration } from "./migrations/205-realtime-intelligent-delegation.js";
 import { realtimeCallVoiceMigration } from "./migrations/204-realtime-call-voice.js";
@@ -427,6 +428,7 @@ export const backendNormalizedMigrations = [
   realtimeCallVoiceMigration,
   realtimeIntelligentDelegationMigration,
   realtimeConversationalToneMigration,
+  retryOnInputAcceptanceMigration,
 ] as const;
 
 export type DatabaseMigration = {

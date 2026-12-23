@@ -490,10 +490,15 @@ source. Ordinary queue and Steer reconciliation match the exact operation.
 Publication work is deferred outside observer callbacks to avoid actor/mailbox
 cycles. Pi, Codex, Claude and Grok retain their projected-item correlation paths.
 
-The native prompt has `queue` or conversation-level `steer` delivery. Its
-private receipt never manufactures a native turn ID. History groups busy
-periods using actual native records; private consumed-user correlations supply
-delivery/completion provenance even when several steers enter one period.
+The native prompt has `queue` or conversation-level `steer` delivery. Sedes
+can dispatch a previously admitted Steer after the conversation settles.
+It uses the same inbox identity and `resume: true`, so it can start the
+next turn ahead of ordinary work still in Sedes Queue. Settings and environment
+checks still apply. A refusal does not authorize automatic conversion to a
+new native Submit. The private receipt never manufactures a native turn ID.
+History groups busy periods using actual native records. Private consumed-user
+correlations supply delivery/completion provenance even when several Steers
+enter one period.
 
 Stop uses one original absolute deadline for native interruption and pending
 input withdrawal. Its accepted acknowledgment proves only interruption command

@@ -107,6 +107,7 @@ import {
   CodexRpcRemoteError,
 } from "../../src/server/backends/codex/rpc/errors.js";
 import { ConversationProjector } from "../../src/server/conversations/conversation-projector.js";
+import { RuntimeBackedQueuedInputConversationGateway } from "../../src/server/conversations/queued-input-conversation-gateway.js";
 import { ConversationActor } from "../../src/server/conversations/conversation-actor.js";
 import type { ComposerAttachmentDeliveryService } from "../../src/server/composer-attachments/composer-attachment-delivery-service.js";
 import type { OutputArtifactPublisher } from "../../src/server/output-artifacts/contracts.js";
@@ -4731,7 +4732,7 @@ describe("CodexConversationBackendDriver", () => {
       workspace,
       applicationOperationId: "steer-operation",
       reconciliationToken: "steer-token",
-      steerTarget: { kind: "turn" as const, turnId: steerTurnId },
+      steerTarget: { kind: "turn" as const, matchesBackendTurnId: (id: string) => id === steerTurnId },
     };
     const clientId = codexClientUserMessageId({
       toolProvenanceKey,
@@ -4836,18 +4837,26 @@ describe("CodexConversationBackendDriver", () => {
     });
   });
 
-  it("reconciles several Steers of one stopped turn individually by their own client identity", async () => {
+  it("reconciles the projected Steer target of a stopped legacy fork under its own binding", async () => {
     const harness = new RpcHarness();
     const target = driver(harness);
-    const steerTurnId = codexBackendTurnId("thread-1", "turn-1");
+    const child = { ...binding(connection, "child"), applicationThreadId: "application-child" };
+    const opaqueBindingDetail = serializeCodexBindingDetail({
+      threadId: "child", sessionId: null, correlationAncestorThreadIds: ["parent"],
+      nativeAncestry: { forkedFromThreadId: "parent", sourceTurnId: "turn-0" },
+    });
+    const gateway = new RuntimeBackedQueuedInputConversationGateway({
+      targets: { resolve: async () => ({ scope, binding: child, opaqueBindingDetail, workspace, driver: target }) },
+      runtimes: { acquire: async () => { throw new Error("detached"); } },
+    });
+    const steerTurnId = codexBackendTurnId("child", "turn-1");
+    const projected = (threadId: string) => new ConversationProjector({
+      backendInstanceId: child.backendInstanceId, bindingIdentity: threadId,
+    }).durableTurnId(steerTurnId);
     const steers = ["drained", "unused-1", "unused-2"].map((label) => ({
-      scope,
-      binding: binding(),
-      opaqueBindingDetail: attachInput().opaqueBindingDetail,
-      workspace,
       applicationOperationId: `steer-${label}`,
       reconciliationToken: `steer-${label}-token`,
-      steerTarget: { kind: "turn" as const, turnId: steerTurnId },
+      steerTarget: { kind: "turn" as const, turnId: projected(child.applicationThreadId) },
     }));
     const clientId = (input: (typeof steers)[number]) =>
       codexClientUserMessageId({
@@ -4855,13 +4864,14 @@ describe("CodexConversationBackendDriver", () => {
         tenantId: scope.tenantId,
         principalId: scope.principalId,
         backendInstanceId: instance.id,
-        nativeThreadId: "thread-1",
-        correlationAncestorThreadIds: [],
+        nativeThreadId: "child",
+        correlationAncestorThreadIds: ["parent"],
         applicationOperationId: input.applicationOperationId,
         reconciliationToken: input.reconciliationToken,
       });
     // Codex drained only the first before Stop cleared the turn's pending input.
     const stoppedThread = nativeThread({
+      id: "child", forkedFromId: "parent",
       turns: [
         nativeTurn(0),
         {
@@ -4874,13 +4884,19 @@ describe("CodexConversationBackendDriver", () => {
         },
       ],
     });
-    for (const _input of steers) enqueueCompleteLegacyRead(harness, stoppedThread);
-    await expect(target.reconcileSubmission(steers[0]!)).resolves.toMatchObject({
+    const reconcile = (input: (typeof steers)[number]) => {
+      enqueueCompleteLegacyRead(harness, stoppedThread);
+      return gateway.reconcileSubmission(scope, child.applicationThreadId, input);
+    };
+    await expect(reconcile(steers[0]!)).resolves.toMatchObject({
       status: "accepted",
       backendTurn: { backendTurnId: steerTurnId, status: "interrupted" },
     });
+    await expect(reconcile({
+      ...steers[1]!, steerTarget: { kind: "turn", turnId: projected("application-parent") },
+    })).resolves.toMatchObject({ status: "unresolved" });
     for (const input of steers.slice(1)) {
-      await expect(target.reconcileSubmission(input)).resolves.toMatchObject({
+      await expect(reconcile(input)).resolves.toMatchObject({
         status: "not_accepted",
         retryable: false,
       });
@@ -4897,7 +4913,7 @@ describe("CodexConversationBackendDriver", () => {
       reconciliationToken: "paginated-steer-token",
       steerTarget: {
         kind: "turn" as const,
-        turnId: codexBackendTurnId("thread-1", "turn-0"),
+        matchesBackendTurnId: (id: string) => id === codexBackendTurnId("thread-1", "turn-0"),
       },
     };
     const settledTurns = {
@@ -18293,6 +18309,13 @@ describe("CodexConversationHandle", () => {
       { type: "run_state_changed", state: "reconciling" },
       { type: "resnapshot_required", reason: "contradictory_state" },
     ]);
+    // The cached active ID may belong to an older projection. A mismatch
+    // cannot authorize falling back to Submit until recovery establishes it.
+    await expect(handle.steer({
+      applicationOperationId: "stale-projection", mutationId: "stale-projection", reconciliationToken: "stale-projection",
+      target: { kind: "turn", turnId: codexBackendTurnId("thread-1", "another-turn") },
+      text: "Wait.", attachments: [], taskContexts: [], contextExcerpts: [],
+    })).rejects.toMatchObject({ crossedSubmissionBoundary: false, steerRejectionReason: "runtime_transition" });
     await expect(handle.interrupt(input)).resolves.toBeUndefined();
     await expect(handle.reconcileInterrupt(input)).resolves.toEqual({
       outcome: "accepted",
@@ -18852,6 +18875,49 @@ describe("CodexConversationHandle", () => {
       expect((generic as BackendError).steerRejectionReason).toBeUndefined();
     }
 
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it("waits for a unique active Codex turn before deciding that a Steer is stale", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    await establish(harness, handle, nativeThread({ status: { type: "active", activeFlags: [] }, turns: [] }));
+    await expect(handle.steer({
+      applicationOperationId: "transition", mutationId: "transition", reconciliationToken: "transition",
+      text: "Wait.", attachments: [], taskContexts: [], contextExcerpts: [],
+      target: { kind: "turn", turnId: codexBackendTurnId("thread-1", "turn-1") },
+    })).rejects.toMatchObject({ crossedSubmissionBoundary: false, steerRejectionReason: "runtime_transition" });
+    expect(harness.calls.some(call => call.method === "turn/steer")).toBe(false);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it("permits Queue fallback after the exact native Steer overload refusal, preserving the operation", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    await establish(harness, handle);
+    await startSubagentParentTurn(harness, handle);
+    const input = {
+      applicationOperationId: "overload", mutationId: "overload", reconciliationToken: "overload",
+      contextExcerpts: [], taskContexts: [], attachments: [], text: "A review is ready.",
+    };
+    const target = { kind: "turn" as const, turnId: codexBackendTurnId("thread-1", "turn-1") };
+    for (const method of ["turn/start", "turn/steer"]) {
+      harness.enqueue("turn/steer", new CodexRpcRemoteError({ method, generation: 1, code: -32001, message: "Busy" }));
+      const failure = await handle.steer({ ...input, target }).catch((error: unknown) => error);
+      expect(failure).toMatchObject({ category: "overloaded", crossedSubmissionBoundary: false });
+      expect((failure as BackendError).steerRejectionReason).toBe(method === "turn/steer" ? "queue_fallback_available" : undefined);
+    }
+    harness.notify("turn/completed", { threadId: "thread-1", turn: nativeTurn(1) });
+    harness.notify("thread/status/changed", { threadId: "thread-1", status: { type: "idle" } });
+    harness.enqueue("turn/start", { turn: { ...nativeTurn(2), items: [], itemsView: "notLoaded",
+      status: "inProgress", completedAt: null } });
+    const submit = { ...input, source: { kind: "user" as const } };
+    const accepted = await handle.submit(submit);
+    expect(accepted).toMatchObject({ accepted: true, completionCorrelation: input.applicationOperationId });
+    await expect(handle.submit(submit)).resolves.toEqual(accepted);
+    expect(harness.calls.filter(call => call.method === "turn/start")).toHaveLength(2);
     harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
     await handle.close();
   });
@@ -19956,6 +20022,15 @@ describe("CodexConversationHandle", () => {
     if (opened?.type !== "interaction_opened") {
       throw new Error("codex interaction did not open");
     }
+    for (const [turn, reason] of [[activeTurn.id, "interaction_pending"], ["previous-turn", "target_no_longer_active"]] as const) {
+      const id = `approval-steer-${turn}`;
+      await expect(handle.steer({
+        applicationOperationId: id, mutationId: id, reconciliationToken: id,
+        target: { kind: "turn", turnId: codexBackendTurnId("thread-1", turn) },
+        text: "Wait.", attachments: [], taskContexts: [], contextExcerpts: [],
+      })).rejects.toMatchObject({ crossedSubmissionBoundary: false, steerRejectionReason: reason });
+    }
+    expect(harness.calls.some(call => call.method === "turn/steer")).toBe(false);
     const response = {
       applicationOperationId: "approval-operation",
       interactionId: opened.interaction.backendInteractionId,

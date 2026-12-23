@@ -343,7 +343,28 @@ readable and the affected child state is unknown. Each delivered child message
 still requires evidence that the parent processed it. A successfully
 completed child still requires its own completion message.
 
-Conversation-scoped steering uses concurrent ACP prompt requests. A native user
+Conversation-scoped steering uses concurrent ACP prompt requests. A new Steer
+requires an active prompt or native foreground work. This handle cannot dispatch
+a new Steer after settlement. The host checks the operation ID again after
+refreshing native activity, before refusing a new input or reserving it. This
+keeps a racing replay bound to its existing result.
+
+Before reservation, a pending permission pauses the Steer. Loading or
+cancellation can defer it while the runtime changes state. Confirmed loss of
+the foreground target returns the same input to its ordinary queue position.
+The 32-active-prompt limit permits that fallback only for a server-chosen
+Steer. The adapter requires the specific host refusal and proof that nothing
+was sent. Transport loss, policy denial and retained operation outcomes do
+not grant permission to reuse an identity.
+
+If the host directly refuses a Steer before reservation because native
+activity is unreadable or inconclusive, the input waits with its original
+target. On the next healthy history read that establishes foreground activity
+or its absence, the handle signals the exact waiting operation once. An
+unchanged revision counts as a fresh read. These signals share the receipt
+poll interval. The dispatcher checks the target again before sending.
+
+An admitted Steer can still be consumed in a later turn. A native user
 row can be staged without consumption. Sedes requires native execution/start
 evidence before publishing it, and carries each signed operation correlation
 when several consumed inputs share one response. A later ordinary input owns

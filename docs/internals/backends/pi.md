@@ -400,10 +400,11 @@ reconciles when the user opens it.
 
 ## Steer and fork invariants
 
-Sedes durably admits multiple exact-target Steer intents and invokes Pi
-serially: it sends the next Steer once Pi has accepted the previous one,
-without waiting for that one to materialize. Each conversation handle holds an
-ordered set of the Steers Pi accepted but has not yet materialized, keyed by
+Sedes can steer an eligible Pi run while ordinary work waits for a later
+turn. It invokes Pi serially and sends the next exact-target Steer once
+Pi accepts the previous one, even if its user entry is still pending.
+Each conversation handle holds an ordered set of the Steers Pi accepted
+but has not yet materialized, keyed by
 application operation. Pi queues each accepted Steer and persists one user
 entry per queued Steer, in queue order, in either of its steering modes.
 Authenticated submission markers therefore correlate Pi's user entries to the
@@ -439,8 +440,8 @@ active, the Steer fails closed as uncertain instead.
 
 Reconciliation is per operation. It reports a materialized Steer accepted and
 a `lost` one `not_accepted` without retry permission and with a not-sent
-diagnostic, so the queue returns it to the user to restore or dismiss and never
-resends it, as the backend-neutral
+diagnostic. The user can restore or dismiss a manual input. Automated inputs
+retain their failure. Neither is resent automatically, as the backend-neutral
 [Stop rule](../backend-integration-contract-rules.md#interactions-input-and-interruption)
 requires. Absence of a user entry is never the evidence on its own: a Steer
 stays unresolved while the live handle that admitted it is still admitting it,
@@ -453,10 +454,12 @@ order.
 
 When Pi proves before that boundary that the exact target is no longer active,
 the adapter returns normalized stale-target evidence and Sedes preserves the
-same durable input as ordinary next-turn queue work. The handle rechecks the
-target synchronously after preparing the input and before recording intent,
-because Pi starts a new run from steering input once nothing is streaming; a
-run that settles or a handle that closes during preparation therefore leaves
+same durable input, sequence and operation ID as ordinary next-turn queue
+work. A blocking interaction or a running session whose active user entry
+is still unknown keeps the Steer pending. The handle rechecks the target
+synchronously after preparing the input and before recording intent,
+because Pi starts a new run from steering input once nothing is streaming.
+A run that settles or a handle that closes during preparation therefore leaves
 the input as Sedes's own work instead of starting a turn from it. A `rejected` marker, written when Pi refuses input before accepting it,
 also reconciles `not_accepted` with retry permission. Every other rejection
 and every uncertain or crossed-boundary outcome fails closed.

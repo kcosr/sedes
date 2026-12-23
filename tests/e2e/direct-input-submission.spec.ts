@@ -61,7 +61,7 @@ async function createBoundCodexThread(
 }
 
 test.afterEach(async ({ request }) => {
-  for (const gate of ["submit-materialization", "steer-materialization"]) {
+  for (const gate of ["submit-materialization", "steer-materialization", "turn-completion"]) {
     expect((await request.post(`/__e2e/codex/${gate}/reset`)).status()).toBe(204);
   }
 });
@@ -106,6 +106,7 @@ test("idle direct input becomes one complete transcript message while active que
   expect(
     (await page.request.post("/__e2e/codex/submit-materialization/arm")).status(),
   ).toBe(204);
+  expect((await page.request.post("/__e2e/codex/turn-completion/arm")).status()).toBe(204);
 
   // Long enough to cross the queue's preview limit: the browser must load the
   // complete normalized content without ever borrowing the separate draft.
@@ -219,9 +220,6 @@ test("idle direct input becomes one complete transcript message while active que
   await expect(composer).toHaveText(retainedDraft);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "direct-input-active-queue-mobile.png");
-  // An ordinary queued input ahead would correctly make Steer unavailable.
-  await queuedRow.getByRole("button", { name: /^Delete queued input:/ }).click();
-  await expect(queuedRow).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
 
   expect(
@@ -236,6 +234,8 @@ test("idle direct input becomes one complete transcript message while active que
   expect(steered.admittedMode).toBe("steer");
   const steerRow = strip.locator(`[data-queued-input-id="${steered.queuedInputId}"]`);
   await expect(steerRow).toContainText(steerText);
+  await expect(strip.getByRole("listitem").first()).toHaveAttribute("data-queued-input-id", steered.queuedInputId!);
+  await expect(queuedRow.getByRole("button", { name: /^Steer queued input:/ })).toBeDisabled();
   await expect.poll(async () => {
     const response = await page.request.get("/__e2e/codex/steer-materialization/state");
     return (await response.json()).heldCount;
@@ -256,6 +256,11 @@ test("idle direct input becomes one complete transcript message while active que
   ).toBe(204);
   await expect(steerRow).toHaveCount(0);
   await expect(messages.locator(`[data-delivery-operation-id="${steered.operationId}"]`)).toHaveCount(1);
+  await expect(queuedRow.getByRole("button", { name: /^Steer queued input:/ })).toBeEnabled();
+  await expect(queuedRow).toContainText("Recording transcript:");
+  await queuedRow.getByRole("button", { name: /^Delete queued input:/ }).click();
+  await expect(queuedRow).toHaveCount(0);
+  expect((await page.request.post("/__e2e/codex/turn-completion/release")).status()).toBe(204);
   await expect.poll(async () => (await inputContext()).runState).toBe("idle");
   await expect(message).toHaveCount(1);
   await expect(messages.locator('[data-client-provisional="true"]')).toHaveCount(0);

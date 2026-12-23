@@ -1,5 +1,5 @@
 import { BackendError } from "../contracts.js";
-import { AntigravityError, type AntigravityFailure } from "./port.js";
+import { AntigravityError, type AntigravityCommand, type AntigravityFailure } from "./port.js";
 
 const runtimeFailureMessages = new Map([
   ["antigravity_configuration_restart_required", "Restart the Antigravity backend to apply its saved launch settings."],
@@ -35,8 +35,37 @@ export function antigravityFailureError(failure: AntigravityFailure): BackendErr
       : runtimeFailureMessages.get(failure.code) ?? "Antigravity could not accept the requested operation.", backendCode: failure.code });
 }
 
-export function antigravityTransportError(error: unknown): unknown {
-  return error instanceof AntigravityError ? antigravityFailureError(error) : error;
+const steerRefusals = new Map<string, Pick<BackendError, "steerRejectionReason" | "safeMessage">>([
+  ["antigravity_steering_permission_pending", {
+    steerRejectionReason: "interaction_pending", safeMessage: "Antigravity is waiting for a permission decision.",
+  }],
+  ["antigravity_session_loading", {
+    steerRejectionReason: "runtime_transition", safeMessage: "Antigravity is loading this session.",
+  }],
+  ["antigravity_cancel_in_progress", {
+    steerRejectionReason: "runtime_transition", safeMessage: "Antigravity is stopping the current execution.",
+  }],
+  ["antigravity_native_state_unavailable", {
+    steerRejectionReason: "runtime_transition", safeMessage: "Antigravity cannot yet confirm native activity.",
+  }],
+  ["antigravity_steering_foreground_ended", {
+    steerRejectionReason: "target_no_longer_active", safeMessage: "Antigravity has no active foreground work to steer.",
+  }],
+  ["antigravity_steering_capacity", {
+    steerRejectionReason: "queue_fallback_available", safeMessage: "Antigravity has reached its active prompt limit.",
+  }],
+]);
+
+export function antigravityTransportError(error: unknown, command?: AntigravityCommand): unknown {
+  if (!(error instanceof AntigravityError)) return error;
+  // Only a direct refusal before the host reserved the operation leaves the
+  // identity reusable. A retained failed outcome may already own that ID.
+  if (command?.type === "steer" && error.delivery === "not_sent") {
+    const refusal = steerRefusals.get(error.code);
+    if (refusal) return new BackendError({ category: "rejected", retryable: true, crossedSubmissionBoundary: false,
+      delivery: "not_sent", backendCode: error.code, ...refusal });
+  }
+  return antigravityFailureError(error);
 }
 
 /** Read/attachment failures never authorize a new submission or expose native

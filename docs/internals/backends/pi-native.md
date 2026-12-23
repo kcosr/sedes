@@ -131,8 +131,11 @@ verifies thinking level after switching models, and obtains a new token.
 If the live catalog changes during confirmation, main verifies once more from
 a fresh snapshot. Continued drift leaves the attachment observable and Send
 retryable. Only a proven mismatch before intent creation permits another
-preparation attempt in the same Send. Steer verifies its target against the
-active turn.
+preparation attempt in the same Send. Steer can pass ordinary work waiting
+in Sedes's next-turn queue. It verifies its exact target against the active
+turn before creating a new operation reservation. A replay checks the saved
+operation first, even if a different turn is active. A blocking interaction
+or a running session without an identified turn keeps the Steer pending.
 
 An interactive model change verifies the requested provider, model and
 thinking level together. If the model setter resets the chosen level, Sedes
@@ -188,6 +191,17 @@ their host receipts are acknowledged, including during closed-session drain.
 Retries and reconciliation use that local proof without inventing signed native
 input. Existing-operation conflicts and unexpected preparation errors remain
 uncertain until native history establishes their outcome.
+
+If a fresh Steer has already lost its target, it leaves no reservation.
+If the companion explicitly refuses that target before creating an intent,
+the driver records the live refusal, original request hash, preparation
+attempt and hash of the same payload as Submit in the local receipt. A
+matching reservation left in `prepared` can also record a locally verified
+stale target. Only this proof with `dispatchStarted` false allows the same
+scoped operation to change to Submit. The journal consumes it atomically and
+increments the attempt so late preparation receipts cannot settle the new
+request. A lost reply, a refusal recovered from a closed host, a generic
+rejection or a withdrawal after Stop never grants that permission.
 
 The journal sets `dispatchStarted` immediately before the native prompt or Steer
 request. If preparation loses its reply and this marker remains false, an exact

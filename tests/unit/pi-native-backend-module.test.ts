@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PiNativeBackendModule, PI_NATIVE_PROTOCOL_RELEASE, type PiNativeModuleDependencies } from "../../src/server/backends/pi/native/pi-native-backend-module.js";
 import { PiNativeThreadRepository } from "../../src/server/backends/pi/native/pi-native-thread-repository.js";
+import { staleSteerReceipt } from "../../src/server/backends/pi/native/submission-identity.js";
 import { PiNativeAgentToolService } from "../../src/server/backends/pi/native/agent-tools.js";
 import { PiNativeError, type PiNativePort, type PiNativeInspection } from "../../src/server/backends/pi/native/port.js";
 import { BackendRuntimeControlRejectedError } from "../../src/server/backends/runtime-control.js";
@@ -475,6 +476,43 @@ describe("native Pi scoped persistence", () => {
     const sdkThread = target.createThread("sdk-operation", target.sdkConnection);
     expect(() => target.repository.prepareOperation(target.scope, sdkThread, input)).toThrow();
     expect(target.repository.getOperation(target.scope, thread, input.operationId)).toMatchObject(receipt);
+  });
+
+  it("requires an exact pre-dispatch stale proof to change a Steer reservation into Submit", () => {
+    const target = fixture(); const thread = target.createThread("stale-steer");
+    const { repository, scope } = target;
+    repository.initializeSettings(scope, thread, { toolMode: "full" });
+    for (const operationId of ["dispatched", "unknown", "wrong-hash", "wrong-attempt", "stale"]) {
+      const steer = { operationId, kind: "submission" as const, requestHash: "a".repeat(64) };
+      const submit = { ...steer, requestHash: "b".repeat(64) };
+      const original = repository.prepareOperation(scope, thread, steer);
+      repository.completeOperation(scope, thread, operationId, { state: "sent" });
+      if (operationId === "dispatched") repository.markSubmissionDispatched(scope, thread, operationId, steer.requestHash, 0);
+      const proof = staleSteerReceipt(original, submit.requestHash);
+      const receipt = repository.completeOperation(scope, thread, operationId, {
+        state: operationId === "unknown" ? "unknown" : "completed",
+        receiptJson: JSON.stringify({
+          ...proof, ...(operationId === "wrong-hash" ? { steerRequestHash: "c".repeat(64) } : {}),
+          ...(operationId === "wrong-attempt" ? { prepareAttempt: 1 } : {}),
+        }),
+      });
+      if (operationId !== "stale") {
+        expect(() => repository.prepareOperation(scope, thread, submit)).toThrow();
+        expect(repository.getOperation(scope, thread, operationId)).toEqual(receipt);
+        continue;
+      }
+      expect(() => repository.prepareOperation(scope, thread, { ...submit, kind: "action" })).toThrow();
+      expect(() => repository.prepareOperation({ ...scope, principalId: "other" }, thread, submit)).toThrow();
+      expect(() => repository.prepareOperation({ ...scope, tenantId: "other" }, thread, submit)).toThrow();
+      const reserved = repository.prepareOperation(scope, thread, submit);
+      expect(reserved).toMatchObject({ requestHash: submit.requestHash, state: "prepared", receiptJson: null, prepareAttempt: 1 });
+      expect(repository.prepareOperation(scope, thread, submit)).toEqual(reserved);
+      expect(() => repository.prepareOperation(scope, thread, steer)).toThrow();
+      repository.completeOperation(scope, thread, operationId, { state: "sent" });
+      expect(() => repository.markSubmissionDispatched(scope, thread, operationId, steer.requestHash, 0)).toThrow();
+      expect(() => repository.markSubmissionDispatched(scope, thread, operationId, submit.requestHash, 0)).toThrow();
+      expect(() => repository.resetUnsentOperation(scope, thread, operationId, steer.requestHash, 0)).toThrow();
+    }
   });
 
   it("resets only the exact sent submission with positive non-dispatch evidence", () => {

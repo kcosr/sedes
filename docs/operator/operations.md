@@ -707,6 +707,11 @@ for new GPT and default thread calls. Upgrade server and clients together.
 Migration 206 selects Direct for existing accounts and preserves saved
 settings and revisions.
 
+Migration 207 preserves spent automatic model retries and removes the queue
+sequence marker. [Steering with queued input](../user/conversations.md#work-with-queued-input)
+allows a later message to be accepted first. New work resets the retry
+allowance on acceptance. The client protocol is unchanged.
+
 The **Quota** tool group requires version 9 of the local Sedes agent-tool
 protocol and `agent_tools_cli@9` on remote execution hosts. The OpenCode MCP
 bridge uses handshake version 6. Upgrade the server, sidecars and separately

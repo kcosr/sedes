@@ -5036,7 +5036,11 @@ async function main(): Promise<void> {
   queue = new QueuedInputDispatcher({
     repository: queueRepository,
     gateway: queueGateway,
-    onDurableQueueChanged: (eventScope, threadId) => notifications.checkEarlyReplyFreshness(eventScope, threadId),
+    onDurableQueueChanged: (eventScope, threadId) => {
+      completionCallbackDispatcher.onInputStateChanged(eventScope, threadId);
+      automaticModelRetries?.onQueueChanged(eventScope, threadId);
+      notifications.checkEarlyReplyFreshness(eventScope, threadId);
+    },
     onDurableInputChanged: (eventScope, applicationThreadId, item) => {
       if (item.initiatingAgentThreadId && (item.state === "cancelled" || item.state === "failed")) {
         scheduleSettleRefresh(eventScope, item.initiatingAgentThreadId);
@@ -5132,6 +5136,10 @@ async function main(): Promise<void> {
     repository: queueRepository,
     gateway: queueGateway,
     queue,
+  });
+  const unsubscribeDeliveryActivity = actors.subscribeInputActivity((eventScope, threadId) => {
+    completionCallbackDispatcher.onInputStateChanged(eventScope, threadId);
+    queue.onInputStateChanged(eventScope, threadId);
   });
   const authoritativeCompletionFollowUp = new DeferredProductionOperations(
     (error) => {
@@ -6616,6 +6624,7 @@ async function main(): Promise<void> {
       });
       await automationDispatcher.dispose();
       unsubscribeAutomaticRetryActivity();
+      unsubscribeDeliveryActivity();
       await automaticModelRetries?.close();
       await authoritativeCompletionFollowUp.close();
       await completionCallbackDispatcher.close();

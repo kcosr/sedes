@@ -268,6 +268,7 @@ export interface ClaudeConversationHandleInput {
 
 /** One attached Sedes conversation over one warm official Agent SDK query. */
 export class ClaudeConversationHandle implements ConversationHandle {
+  readonly supportsSettledConversationSteer = true;
   readonly supportsProviderStartedReplies = true;
   readonly #backgroundReplies: ClaudeBackgroundReplies;
   #replyObservationGeneration = 0;
@@ -1264,7 +1265,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
           throw mapClaudePreSubmissionError(error, "skill");
         }
       }
-      this.#makeSubmissionRoom();
+      this.#makeSubmissionRoom(steering);
       if (steering) {
         try { this.#settings.recordSteerOperation(this.#scope, this.binding.applicationThreadId, input.applicationOperationId); }
         catch (error) { throw mapClaudePreSubmissionError(error, "steer"); }
@@ -3267,19 +3268,20 @@ export class ClaudeConversationHandle implements ConversationHandle {
     );
   }
 
-  #makeSubmissionRoom(): void {
+  #makeSubmissionRoom(steering: boolean): void {
     if (this.#submissions.size < MAXIMUM_REPLAY_RECORDS) return;
     for (const [operationId, submission] of this.#submissions) {
       if (!submission.accepted && !submission.observationEnded) continue;
       this.#submissions.delete(operationId);
       return;
     }
-    throw claudeError(
-      "overloaded",
-      "Too many Claude submissions are awaiting acknowledgement.",
-      "claude_submission_tracking_full",
-      true,
-    );
+    // No native input or Steer identity has been registered for this call.
+    throw new BackendError({
+      category: "overloaded", retryable: true, crossedSubmissionBoundary: false,
+      backendCode: "claude_submission_tracking_full",
+      safeMessage: "Too many Claude submissions are awaiting acknowledgement.",
+      ...(steering ? { delivery: "not_sent" as const, steerRejectionReason: "queue_fallback_available" as const } : {}),
+    });
   }
 
   #desiredSettings() {

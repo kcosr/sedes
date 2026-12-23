@@ -232,16 +232,8 @@ export class QuestionRequestService {
       const { text, inputOrigin } = validateAdmission(inventory);
       if (
         plan.resolvedDeliveryMode === "steer" &&
-        projectQueuedInputSummaries(
-          this.input.queue.listActive(scope, threadId),
-        ).some(
-          (item) =>
-            item.state === "failed" ||
-            (item.resolvedDeliveryMode !== "steer" &&
-              item.deliveryMode !== "steer"),
-        )
+        this.input.queue.hasSteerBlockingInput(scope, threadId)
       ) {
-        // Preserve the same queue ordering that normal composer steering honors.
         plan = { resolvedDeliveryMode: "queue" };
       }
       const queued = this.input.queue.enqueue(scope, threadId, {

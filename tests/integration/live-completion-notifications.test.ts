@@ -7,7 +7,6 @@ import { describe, expect, it, vi } from "vitest";
 import { DatabaseApplicationThreadSummaryReader } from "../../src/server/application/database-application-summary-reader.js";
 import type { ConversationActorEvent } from "../../src/server/conversations/conversation-actor.js";
 import { notificationTurnPolicy } from "../../src/server/db/repositories/notification-turn-policy.js";
-import { ThreadCompletionCallbackDispatcher } from "../../src/server/conversations/thread-completion-callback-dispatcher.js";
 import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
 import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import {
@@ -164,12 +163,15 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
     const { harness: h, notifications, executor, completions } = current;
     const { scope, database } = h;
     const callbacks = new ThreadCompletionCallbackRepository(database);
-    const dispatcher = new ThreadCompletionCallbackDispatcher({
-      callbacks, inventory: h.inventoryRepository, repository: h.queueRepository,
-      gateway: h.mutations.input.queueGateway, queue: h.queueDispatcher,
-    });
+    const materialize = deferred();
     try {
       const caller = await current.send();
+      const dispatcher = h.completionCallbackDispatcher;
+      const deliver = dispatcher.deliverReady.bind(dispatcher);
+      vi.spyOn(dispatcher, "deliverReady").mockImplementationOnce(async scope => {
+        await materialize.promise;
+        await deliver(scope);
+      });
       const target = (await h.lifecycle.createServerDraft(scope, {
         workspaceId: h.workspaceRecord.id, connectionProfileId: h.connection.id, title: "Reviewer", initialText: "",
       })).applicationThreadId;
@@ -190,7 +192,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
       expect(notificationTurnPolicy(database, scope, target, turn)).toMatchObject({ callbackBound: true, routed: false });
       expect(executor.mock.calls.some(([call]) => call.payload.turn?.id === turn)).toBe(true);
       expect(voiceFrames(frames)).toEqual([]);
-      await dispatcher.deliverReady(scope);
+      materialize.resolve();
       await vi.waitFor(() => expect(voiceFrames(frames)).toMatchObject([{ payload: { thread: { id: caller } } }]));
       expect(callbacks.get(scope, delegated.callbackId).state).toBe("materialized");
       expect(notificationTurnPolicy(database, scope, target, turn).callbackBound).toBe(true);
@@ -200,7 +202,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         expect(voiceFrames(frames)[1]!.payload.turn?.id).toBe(completions.get(scope, target, handoff.operationId).applicationTurnId);
       });
     } finally {
-      await dispatcher.close();
+      materialize.resolve();
       await current.close();
     }
   });

@@ -1283,11 +1283,12 @@ one report, including when the turn fails or is interrupted. If a backend reopen
 a completed turn and produces a different terminal reply, that completion can
 produce a new report. Each other caller
 that requested a callback receives its own report. The report prioritizes final
-answer text over progress updates. If the caller has an active turn and its
-backend supports exact-target Steer, Sedes steers the report into that turn. A
-stale target demotes to durable Queue. When Steer is unavailable, or no turn is
-active, the result is durably queued and starts a new turn as soon as the
-thread is idle. The model sees ordinary user-role content, while authenticated
+answer text over progress updates. Results prefer Steer into an eligible
+running caller even when its saved preference is Queue. The target can be an
+exact turn or the conversation, according to backend capabilities. Ordinary
+sends honor the recipient's preference. If the caller is idle, a new result
+follows waiting work. Sedes does not hold the queue open for outstanding
+requests. The model sees ordinary user-role content, while authenticated
 inter-agent provenance lets the transcript render collapsed Activity-style
 disclosures with `Agent message · <source thread>` for the original send and
 `Agent result · <source thread>` for its callback. Each disclosure retains a
@@ -1335,11 +1336,20 @@ callback materialized in `thread_completion_callbacks`, whose rows are
 `registered`, `materialized`, or `cancelled`. Materialization is deterministic
 and idempotent across all sends from one caller consumed by the same
 target turn, including replay after a process restart. A running caller can
-receive callbacks as ordered Steers behind earlier Steers. Ordinary queued
-input and unacknowledged failures still block Steer admission. If admission
-races with another input, later callbacks for that caller wait for the retry.
-If an earlier Steer blocks dispatch again during reconciliation, the waiting
-callback stays pending.
+receive callbacks as ordered Steers behind earlier Steers and ahead of
+unclaimed ordinary work. A retry, uncertainty on an ordinary submission or
+an unacknowledged failure prevents new Steer admission. A result already
+admitted as Queue keeps that mode.
+
+While Submit is in flight, the result stays registered. The dispatcher
+rechecks the caller on queue and actor activity. After acceptance it waits
+up to ten seconds from that receipt for the same runtime owner to expose
+the new turn. Settlement, timeout or lost authority ends that wait. A
+Steer-capable caller waiting for approval or input keeps the registration
+until it resumes or settles. These waits preserve result order for that
+caller and let other callers proceed. A revision race retries admission.
+An unavailable or unsupported runtime uses ordinary delivery.
+
 The existing queued-input dispatcher then owns Steer, stale-turn demotion, retry,
 delivery uncertainty, idle submission, and restart recovery. Callback queue
 rows carry immutable `agent_result` provenance distinct from composer or

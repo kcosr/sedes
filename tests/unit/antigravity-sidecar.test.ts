@@ -81,6 +81,41 @@ function proxy(f: Awaited<ReturnType<typeof fixture>>, getLease: () => SidecarRu
   const port = new AntigravityRemotePort({ configuration: f.configuration, sidecarRuntime: runtime }); cleanup.push(() => port.close()); return { port, runtime };
 }
 describe("Antigravity persistent sidecar", () => {
+  it("keeps the same Steer reusable across an unreadable native store and carrier replacement", async () => {
+    const f = await fixture(), first = await attachment(f), initial = proxy(f, () => first.lease);
+    const identity = await initial.port.create({ cwd: f.cwd, operationId: "create" });
+    const { handleId } = await initial.port.attach(identity);
+    await initial.port.request({ handleId, operationId: "send", command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
+    const steer = { handleId, operationId: "callback", command: { type: "steer" as const, prompt: [{ type: "text" as const, text: "result" }] } };
+    f.readHistory.mockRejectedValueOnce(new Error("store unavailable"));
+    await expect(initial.port.request(steer)).rejects.toMatchObject({ code: "antigravity_native_state_unavailable", delivery: "not_sent" });
+    await initial.port.close(); await first.disconnect();
+    const second = await attachment(f), resumed = proxy(f, () => second.lease);
+    expect((await resumed.port.attachExisting(identity))?.retainedOperationIds).not.toContain("callback");
+    await resumed.port.request(steer);
+    await vi.waitFor(async () => expect(await resumed.port.outcome({ handleId, operationId: "callback" })).toMatchObject({ status: "completed" }));
+    expect(f.launched).toHaveBeenCalledOnce();
+  });
+  it("distinguishes permission wait from lost foreground work across carrier replacement", async () => {
+    const f = await fixture(), first = await attachment(f), initial = proxy(f, () => first.lease);
+    const identity = await initial.port.create({ cwd: f.cwd, operationId: "create" });
+    const { handleId } = await initial.port.attach(identity);
+    await initial.port.request({ handleId, operationId: "send", command: { type: "prompt", prompt: [{ type: "text", text: "permission" }] } });
+    await vi.waitFor(async () => expect((await initial.port.attachExisting(identity))?.pendingPermissions).toHaveLength(1));
+    const steer = { handleId, operationId: "callback", command: { type: "steer" as const, prompt: [{ type: "text" as const, text: "result" }] } };
+    await expect(initial.port.request(steer)).rejects.toMatchObject({ code: "antigravity_steering_permission_pending", delivery: "not_sent" });
+    await initial.port.close(); await first.disconnect();
+    const second = await attachment(f), resumed = proxy(f, () => second.lease);
+    const retained = await resumed.port.attachExisting(identity);
+    expect(retained?.retainedOperationIds).not.toContain("callback");
+    await resumed.port.request({ handleId, operationId: "answer", command: { type: "permission",
+      requestId: retained!.pendingPermissions[0]!.requestId, response: { outcome: { outcome: "selected", optionId: "allow" } } } });
+    await vi.waitFor(async () => expect(await resumed.port.outcome({ handleId, operationId: "send" })).toMatchObject({ status: "completed" }));
+    await expect(resumed.port.request(steer)).rejects.toMatchObject({ code: "antigravity_steering_foreground_ended", delivery: "not_sent" });
+    await resumed.port.request({ ...steer, command: { ...steer.command, type: "prompt" } });
+    await vi.waitFor(async () => expect(await resumed.port.outcome({ handleId, operationId: "callback" })).toMatchObject({ status: "completed" }));
+    expect(f.launched).toHaveBeenCalledOnce();
+  });
   it("applies the per-thread permission launch choice on the execution host", async () => {
     const f = await fixture(), carrier = await attachment(f);
     const { port } = proxy(f, () => carrier.lease);

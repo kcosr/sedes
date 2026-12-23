@@ -16,6 +16,7 @@ import { DirectInputRepository } from "../db/repositories/direct-input-repositor
 import { PageRepository } from "../db/repositories/page-repository.js";
 import { queuedSendDisposition, QueuedInputRepository, type QueuedInputRecord } from "../db/repositories/queued-input-repository.js";
 import { ThreadActivityService } from "./thread-activity-service.js";
+import { runningSteerTarget } from "./steer-target.js";
 import { directInputRuntimeReady, initialThreadSettingsReady, queueableRunState } from "./thread-input-readiness.js";
 import type {
   ThreadDeliveryMutationResult,
@@ -567,7 +568,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             throw new DomainError("invalid_transition", "The Realtime call has ended.");
           }
           this.#validateRealtimeInputTarget(scope, threadId);
-          if (queue.findActiveHead(scope, threadId)?.state === "failed") {
+          const next = queue.findDispatchHead(scope, threadId);
+          if (next?.state === "failed" || next?.state === "uncertain") {
             throw new DomainError("operation_outcome_uncertain", "Resolve the pending input before sending a new request.");
           }
           const now = this.#now();
@@ -702,19 +704,21 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           if (!generation || observed?.generation !== generation || !observed.authoritative) {
             throw transientAdmission("The input target's runtime authority changed.");
           }
-          const timeline = runtime.actor.timeline;
+          const { runState, backendCapabilities } = observed;
           const settled = runtime.actor.authoritativelySettled;
-          if (!directInputRuntimeReady({ settled, runState: timeline.runState })) throw transientAdmission("Input cannot be delivered while the runtime is transitional.");
-          const modes = runtime.hub.retainedControls?.capabilities.deliveryModes ?? [];
-          const steer = modes.find(mode => mode.id === "steer");
+          if (!directInputRuntimeReady({ settled, runState })) throw transientAdmission("Input cannot be delivered while the runtime is transitional.");
+          const controls = runtime.hub.retainedControls;
+          const modes = controls?.capabilities.deliveryModes ?? [];
           // A backend without Steer has no valid target shape; fail closed rather than queue.
-          if (request.runningPolicy.mode === "steer" && (!steer || request.runningPolicy.target.kind !== steer.steerTarget)) {
+          if (request.runningPolicy.mode === "steer" && (!backendCapabilities.deliveryModes.includes("steer") ||
+              request.runningPolicy.target.kind !== backendCapabilities.steerTarget)) {
             throw new DomainError("invalid_transition", "The requested steering target is not supported by this backend.");
           }
-          const steerTarget: SteerTarget | undefined = timeline.runState === "running" && steer?.available
-            ? steer.steerTarget === "conversation" ? { kind: "conversation" }
-              : steer.steerTarget === "turn" && timeline.activeTurnId ? { kind: "turn", turnId: timeline.activeTurnId } : undefined
-            : undefined;
+          if (!controls) throw transientAdmission("The requested input cannot currently be admitted.");
+          if (controls.capabilities.interactionMode !== "interactive") {
+            throw new DomainError("invalid_transition", "This thread does not accept new input.");
+          }
+          const steerTarget = !controls.recovery ? runningSteerTarget(observed) : undefined;
           const queue = new QueuedInputRepository(database);
           let mode: "submit" | "queue" | "steer" = settled ? "submit" : "queue";
           // Blocking queue work makes the exact target unavailable for now; the
@@ -725,8 +729,15 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           // An absent mode is unsupported by this thread; an unavailable one is
           // a capability projection that has not caught up with the runtime yet.
           const delivery = modes.find(candidate => candidate.id === mode);
-          if (!delivery) throw new DomainError("invalid_transition", "This thread does not accept new input.");
-          if (!delivery.available) throw transientAdmission("The requested input cannot currently be admitted.");
+          if (mode === "steer") {
+            if (!initialThreadSettingsReady({ settingDescriptors: controls.capabilities.settings, settings: controls.settings }) ||
+                this.input.operations.hasPendingMaterializationDraftSteer(scope, applicationThreadId)) {
+              throw transientAdmission("The requested input cannot currently be admitted.");
+            }
+          } else {
+            if (!delivery) throw new DomainError("invalid_transition", "This thread does not accept new input.");
+            if (!delivery.available) throw transientAdmission("The requested input cannot currently be admitted.");
+          }
           const queued = queue.enqueue(scope, applicationThreadId, {
             mutationId: request.mutationId, text: request.text, origin: request.origin,
             contextExcerpts: [], attachmentIds: [], taskReferences: [],
@@ -914,7 +925,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             if (!ownerGeneration || observed?.ownerGeneration !== ownerGeneration || !observed.authoritative) {
               throw transientAdmission("The recipient runtime authority changed.");
             }
-            const { runState, settled, activeTurnId } = observed;
+            const { runState, settled } = observed;
             // A previous recipient Submit may already be dispatching while the authoritative
             // timeline still shows the previous settled state. Queue behind that exact admission.
             const startingSubmit = runtime.actor.startingRecipientSubmitId;
@@ -933,13 +944,10 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             }
             const backend = observed.backendCapabilities;
             const preferred = this.input.inventory.getDeliveryPreference(scope, threadId);
-            let resolvedSteerTarget: SteerTarget | undefined;
-            if (runState === "running" && preferred.mode === "steer" && backend.deliveryModes.includes("steer") &&
-                !controls.recovery && observed.blockingInteractionIds.length === 0 &&
-                !new QueuedInputRepository(this.input.bindings.database).hasSteerBlockingInput(scope, threadId)) {
-              if (backend.steerTarget === "conversation") resolvedSteerTarget = {kind: "conversation"};
-              else if (backend.steerTarget === "turn" && activeTurnId) resolvedSteerTarget = {kind: "turn", turnId: activeTurnId};
-            }
+            const resolvedSteerTarget = runState === "running" && preferred.mode === "steer" && !controls.recovery &&
+                !new QueuedInputRepository(this.input.bindings.database).hasSteerBlockingInput(scope, threadId)
+              ? runningSteerTarget(observed)
+              : undefined;
             if (!resolvedSteerTarget && !backend.deliveryModes.includes("submit")) {
               throw new DomainError("invalid_transition", "This recipient does not support queued or new-turn input.");
             }
@@ -1539,18 +1547,14 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       applicationThreadId,
     );
     try {
-      const steer = runtime.hub.retainedControls?.capabilities.deliveryModes.find(
-        ({ id }) => id === "steer",
-      );
-      if (
-        !steer?.available ||
-        runtime.actor.timeline.runState !== "running" ||
-        (steer.steerTarget === "turn" && !runtime.actor.timeline.activeTurnId)
-      ) {
+      const observed = this.input.actors.observeInputRuntime(scope, applicationThreadId);
+      const controls = runtime.hub.retainedControls;
+      if (!controls || controls.capabilities.interactionMode !== "interactive" || controls.recovery ||
+          !initialThreadSettingsReady({ settingDescriptors: controls.capabilities.settings, settings: controls.settings }) ||
+          !observed?.authoritative || !runningSteerTarget(observed)) {
         throw new DomainError(
           "invalid_transition",
-          steer?.unavailableReason?.text ??
-            "The active backend turn cannot be steered.",
+          "The active backend turn cannot be steered.",
         );
       }
     } finally {
@@ -2045,40 +2049,27 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       : undefined;
     debugDelivery?.("runtimes.acquire", deliverStart);
     try {
-      const timeline = runtime.actor.timeline;
-      const authoritativelySettled = runtime.actor.authoritativelySettled;
-      const authoritativelyActive =
-        timeline.runState === "running" ||
-        timeline.runState === "waiting_for_approval" ||
-        timeline.runState === "waiting_for_input";
-      if (!authoritativelySettled && !authoritativelyActive) {
+      const observed = this.input.actors.observeInputRuntime(scope, applicationThreadId);
+      if (!observed?.authoritative || !directInputRuntimeReady(observed)) {
         throw new DomainError(
           "invalid_transition",
           "Input cannot be delivered while the thread state is transitional or uncertain.",
         );
       }
-      const steer = runtime.hub.retainedControls?.capabilities.deliveryModes.find(
-        ({ id }) => id === "steer",
-      );
-      const currentSteerTarget: SteerTarget | undefined =
-        timeline.runState === "running" && steer?.available
-          ? steer.steerTarget === "conversation"
-            ? { kind: "conversation" }
-            : steer.steerTarget === "turn" && timeline.activeTurnId
-              ? { kind: "turn", turnId: timeline.activeTurnId }
-              : undefined
-          : undefined;
+      const controls = runtime.hub.retainedControls;
+      const backend = observed.backendCapabilities;
+      const currentSteerTarget = runningSteerTarget(observed);
       if (
         operation.mode === "steer" &&
-        steer !== undefined &&
-        operation.steerTarget?.kind !== steer?.steerTarget
+        backend.deliveryModes.includes("steer") &&
+        operation.steerTarget?.kind !== backend.steerTarget
       ) {
         throw new DomainError(
           "invalid_transition",
           "The requested steering target is not supported by this backend.",
         );
       }
-      if (authoritativelySettled) {
+      if (observed.settled) {
         resolvedDeliveryMode = "submit";
       } else if (operation.mode === "queue") {
         resolvedDeliveryMode = "queue";
@@ -2089,7 +2080,10 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         // A turn-targeted Steer may fall back to ordinary queue work, but
         // must never drift into a replacement turn.
         resolvedDeliveryMode = "queue";
-      } else if (currentSteerTarget) {
+      } else if (currentSteerTarget && (operation.mode === "steer" ||
+          !new QueuedInputRepository(this.input.bindings.database).hasSteerBlockingInput(scope, applicationThreadId))) {
+        // A Send racing a turn start can choose Queue here. An explicit Steer
+        // must still reach transactional validation and keep its draft on refusal.
         resolvedDeliveryMode = "steer";
         resolvedSteerTarget = currentSteerTarget;
       } else {
@@ -2110,11 +2104,14 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           "Wait for the previous steering input to appear before delivering more input.",
         );
       }
-      const projectedDelivery =
-        runtime.hub.retainedControls?.capabilities.deliveryModes.find(
-          ({ id }) => id === resolvedDeliveryMode,
-        );
-      if (!projectedDelivery?.available) {
+      // The actor owns the live target. Controls can still describe the
+      // previous idle turn. Mutation admission already checked recovery.
+      const projectedDelivery = controls?.capabilities.deliveryModes.find(({ id }) => id === resolvedDeliveryMode);
+      const inputReady = resolvedDeliveryMode === "steer"
+        ? controls?.capabilities.interactionMode === "interactive" &&
+          initialThreadSettingsReady({ settingDescriptors: controls.capabilities.settings, settings: controls.settings })
+        : projectedDelivery?.available;
+      if (!inputReady) {
         throw new DomainError(
           "invalid_transition",
           projectedDelivery?.unavailableReason?.text ??

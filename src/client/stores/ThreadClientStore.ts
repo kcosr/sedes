@@ -63,6 +63,7 @@ import {
 } from "./NormalizedThreadStore.js";
 import { ServerSubmissionTracker } from "./ServerSubmissionTracker.js";
 import { SteerAbandonmentLookup } from "./SteerAbandonmentLookup.js";
+import { submitWaitsForQueue } from "./queued-delivery.js";
 import type { NativeVoiceInputSubmitted } from "../voice/native-voice-plugin.js";
 export type { PendingServerSubmission } from "./ServerSubmissionTracker.js";
 
@@ -153,6 +154,7 @@ export interface PendingQueuedSteer {
   /** Original queued input identity, retained after the separate Steer receipt is gone. */
   readonly sourceOperationId: string;
   readonly queuedInputId: string;
+  readonly inputOrigin?: QueuedInputSummary["inputOrigin"];
   readonly preview: string;
   readonly attachmentCount: number;
   readonly taskCount: number;
@@ -772,7 +774,7 @@ export class ThreadClientStore {
         : {}),
       acceptanceEvidence: "none",
       presentation:
-        mode === "submit"
+        mode === "submit" && snapshot.queue.length === 0
           ? "transcript"
           : mode === "steer"
             ? "pending_steer"
@@ -1416,6 +1418,7 @@ export class ThreadClientStore {
           operationId: mutationId,
           sourceOperationId: stagedItem.deliveryOperationId,
           queuedInputId,
+          inputOrigin: stagedItem.inputOrigin,
           preview: stagedItem.preview.text,
           attachmentCount: stagedItem.attachmentCount,
           taskCount: stagedItem.taskCount,
@@ -3339,7 +3342,7 @@ export class ThreadClientStore {
       transfers = transfers.map((transfer) => {
         if (
           transfer.operationId !== materializing.operationId &&
-          transfer.presentation === "transcript" &&
+          transfer.mode === "submit" &&
           transfer.authorityState === "client_only" &&
           transfer.presentationSequence > materializing.presentationSequence &&
           transfer.baselineTailItemId === materializing.baselineTailItemId
@@ -3410,6 +3413,7 @@ export class ThreadClientStore {
         return [];
       } else if (queued && currentMode === "submit") {
         if (
+          submitWaitsForQueue(queued, snapshot.queue, snapshot.runState) ||
           queued.state === "retry_wait" ||
           queued.state === "uncertain" ||
           queued.state === "failed"
@@ -3508,32 +3512,31 @@ export class ThreadClientStore {
     const queueByOperationId = new Map(
       queue.map((item) => [item.deliveryOperationId, item]),
     );
-    const transfers = this.#state.pendingComposerTransfers.filter(
+    const previous = this.#state.pendingComposerTransfers;
+    const transfers = previous.flatMap(
       (transfer) => {
         const item = queueByOperationId.get(transfer.operationId);
         if (
           !item ||
           (transfer.authorityState !== "client_only" && transfer.authorityState !== "queue_owned") ||
           transfer.lateMaterializationRequiresComposerReconciliation
-        ) return true;
+        ) return [transfer];
         const currentMode = item.resolvedDeliveryMode;
-        if (currentMode === "queue") return false;
-        if (
-          currentMode === "submit" &&
-          (item.state === "retry_wait" ||
-            item.state === "uncertain" ||
-            item.state === "failed")
-        ) {
-          return false;
+        if (currentMode === "queue" || item.state === "failed" || item.state === "uncertain") return [];
+        if (currentMode === "submit") {
+          if (item.state === "retry_wait" || submitWaitsForQueue(item, queue, this.normalized.state.snapshot?.runState)) {
+            return [];
+          }
+          // An earlier Steer can clear before the first Submit projection. Keep
+          // the exact Submit in the transcript even if its row leaves this frame.
+          if (transfer.mode === "submit" && transfer.presentation === "pending_queue") {
+            return [{ ...this.#withResolvedDeliveryMode(transfer, currentMode), queuedInputId: item.id }];
+          }
         }
-        if (
-          currentMode === "steer" &&
-          (item.state === "failed" || item.state === "uncertain")
-        ) return false;
-        return true;
+        return [transfer];
       },
     );
-    if (transfers.length !== this.#state.pendingComposerTransfers.length) {
+    if (transfers.length !== previous.length || transfers.some((transfer, index) => transfer !== previous[index])) {
       this.#setPendingComposerTransfers(transfers);
     }
   }
@@ -3745,6 +3748,12 @@ export class ThreadClientStore {
   ): void {
     const transfer = this.#composerTransfer(operationId);
     if (!transfer) return;
+    // A receipt can precede its queue event. Keep an idle Send staged behind
+    // other work on the strip until the exact row shows it can start.
+    if (resolvedDeliveryMode === "submit" && transfer.mode === "submit" && transfer.presentation === "pending_queue") {
+      this.#updateComposerTransfer(operationId, { resolvedDeliveryMode });
+      return;
+    }
     this.#updateComposerTransfer(
       operationId,
       this.#withResolvedDeliveryMode(transfer, resolvedDeliveryMode),

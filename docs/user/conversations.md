@@ -540,7 +540,8 @@ keeps its saved preference.
 Use the Steer/Queue selector while idle or during a turn. Choosing a mode saves
 the preference on the server for this thread
 without submitting the draft. Other clients, incoming thread notifications,
-and ordinary agent sends use the same preference. While a turn accepts
+and ordinary agent sends use the same preference. It defaults to **Steer**.
+While a turn accepts
 follow-up input, the send arrow uses the selected mode.
 During a run, the send arrow appears once you add draft content such as text,
 attachments, or references. **Stop** stays at the right edge.
@@ -562,9 +563,10 @@ immediately. You can switch threads while Sedes saves and sends the message.
 Typed and dictated messages keep their original destination. New typing after
 the clear is a new draft.
 
-- Idle Send appears immediately as a normal user message while provider
-  history catches up, and the activity bar above the composer starts at once
-  rather than waiting for the provider's first output.
+- An idle Send that can start immediately appears as a normal user message
+  while provider history catches up. The activity bar above the composer
+  starts at once. If the message has to wait for another delivery, it stays
+  in the pending list until it can start.
 - Steer and Queue appear as pending-input rows above the composer.
 - If a clean failure proves the input was not delivered, Sedes restores or
   reconciles it instead of leaving a failed chat bubble.
@@ -575,8 +577,8 @@ The immediate Send bubble is only a responsive local presentation until the
 matching provider history arrives. During that interval it is not searchable,
 bookmarkable, forkable, or eligible for context capture.
 
-A voice submission to an idle thread also appears as a normal chat message
-once Sedes admits it. Voice honors **Seek on send** on the device where you
+A voice submission that can start immediately in an idle thread also appears
+as a normal chat message. Voice honors **Seek on send** on the device where you
 spoke. [Native submissions outside the composer](#speak-to-a-thread-on-android)
 leave any typed draft intact. Routine sending labels stay hidden for both typed and
 spoken messages. Local voice supplies the complete recognized text for the first
@@ -591,7 +593,19 @@ failed or uncertain deliveries that need attention.
 
 ### Work with queued input
 
-Queued entries are shown in order. An entry that has not crossed the provider
+To save work for later while an agent is running, select **Queue** and send
+the follow-up. You can then select **Steer** and send a correction. The
+follow-up stays queued. You do not need to move it back into the composer.
+The pending list groups Steers above next-turn work and keeps each group in
+the order it arrived. Continuing to steer can delay queued work.
+
+Results from another agent and answers to nonblocking questions also try to
+steer a running turn, even when the preference is **Queue**. They take their
+place after earlier Steers. Ordinary incoming messages and notifications use
+the receiving thread's preference. Scheduled runs stay in Queue. If a result
+arrives while the caller is idle or cannot steer, it follows any waiting work.
+
+An entry that has not crossed the provider
 boundary can be deleted or restored to an empty composer. Once delivery is
 dispatching or uncertain, Sedes cannot safely retract it and does not offer a
 cosmetic dismiss action. A failed or not-sent entry offers **Restore**, which
@@ -603,10 +617,9 @@ text** preserves the complete text, including failed or not-sent input, without
 changing the queued entry or current composer. Copy it before dismissing the
 entry if you want to keep it.
 
-When Steer is supported, you can convert the user-created queue head to
-**Steer** without changing the current draft. An ordinary Queue entry already
-ahead of the composer must be delivered, removed, or converted before a later
-direct Steer can be admitted.
+You can also convert the first queued message to **Steer** without changing
+the current draft if it is yours, the turn accepts Steer, and no other Steer
+is outstanding. This uses the existing slot even if the queue is full.
 
 ### Send more than one Steer
 
@@ -629,11 +642,11 @@ On Claude, the message appears as soon as Claude takes it, at that point in
 the running turn rather than after Claude's final answer, and it stays there
 after a reload.
 
-If the turn ends while Steers are still waiting (on Claude, a Steer that
-arrives after the final answer starts the next turn itself), **Send** is
-available again. Your new message waits in the queue behind those Steers and
-is sent only after each of them has appeared or been returned to you, so it
-never runs ahead of them.
+If the turn ends while Steers are still waiting, **Send** is available again.
+Your new message waits behind those Steers and any earlier queued work.
+On Claude and OpenCode a Steer can start the next turn itself. A correction
+that loses its exact turn before reaching the provider returns to its
+original place in the queue.
 
 ### Stop a turn
 
@@ -644,12 +657,14 @@ the displayed recovery action rather than repeating Stop.
 
 Stop preserves these input distinctions:
 
-- Sedes's own Queue is untouched: queued entries keep their order and run
-  after the stopped turn. A Steer card Sedes has not yet sent to the provider
-  is also still Sedes's own work.
-- A Steer the provider proves it withdrew shows **Not sent**. Restore it to
-  the composer or dismiss it; later queued entries wait for those choices.
-  Sedes never resends it. OpenCode can leave an input unconfirmed when native
+- Queued entries keep their order. A Steer that Sedes has yet to send also
+  stays in the pending list.
+- A Steer the provider proves it withdrew shows **Not sent**. Sedes never
+  resends it. A failed correction from you pauses even earlier queued work
+  until you restore or dismiss it. For a confirmed unused automated Steer,
+  earlier work can run and later entries wait for your decision.
+- An unknown outcome pauses delivery until it is resolved. OpenCode can
+  leave an input unconfirmed when native
   withdrawal fails or exceeds the Stop deadline; that pending input may still run.
 - A Steer the provider already used stays with the stopped turn.
 

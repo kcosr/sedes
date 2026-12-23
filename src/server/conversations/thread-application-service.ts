@@ -1099,7 +1099,9 @@ function composeCapabilities(input: {
     "waiting_for_approval",
     "waiting_for_input",
   ]).has(input.actualRunState);
+  const initialSettingsReady = initialThreadSettingsReady(input.presentation);
   const steerAvailable =
+    initialSettingsReady &&
     interactive &&
     available &&
     !archived &&
@@ -1109,7 +1111,6 @@ function composeCapabilities(input: {
     input.recovery === undefined &&
     !input.exclusivePendingSteer &&
     input.backendCapabilities.deliveryModes.includes("steer");
-  const initialSettingsReady = initialThreadSettingsReady(input.presentation);
   const inputDelivery = threadInputDeliveryAvailability({
     backingState: input.inventory.thread.backingState,
     inventoryState: input.inventory.thread.inventoryState,

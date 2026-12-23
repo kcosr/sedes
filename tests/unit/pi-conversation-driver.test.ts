@@ -902,7 +902,7 @@ async function activeSteerConversation(
       binding: target,
       applicationOperationId: input.applicationOperationId,
       reconciliationToken: input.reconciliationToken,
-      steerTarget: input.target,
+      steerTarget: { kind: "turn", matchesBackendTurnId: id => id === input.target.turnId },
     });
   const phases = async (input: ReturnType<typeof steerInput>) =>
     (await new PiSessionStore({
@@ -6492,7 +6492,7 @@ describe("Pi conversation backend driver", () => {
     await handle.close();
   });
 
-  it("classifies an idle Pi Steer as a proven stale target", async () => {
+  it("allows a proven stale Pi Steer to submit under the original operation ID", async () => {
     const fixture = await workspace();
     const driver = new PiConversationBackendDriver({
       instance,
@@ -6519,27 +6519,29 @@ describe("Pi conversation backend driver", () => {
       opaqueBindingDetail: created.opaqueBindingDetail,
     });
 
+    const input = {
+      applicationOperationId: "idle-steer-operation",
+      mutationId: "idle-steer-mutation",
+      reconciliationToken: "idle-steer-token",
+      contextExcerpts: [],
+      attachments: [],
+      taskContexts: [],
+      text: "Deliver this next.",
+    };
     await expect(
-      handle.steer({
-        applicationOperationId: "idle-steer-operation",
-        mutationId: "idle-steer-mutation",
-        reconciliationToken: "idle-steer-token",
-        target: { kind: "turn", turnId: "no-active-turn" },
-        contextExcerpts: [],
-        attachments: [],
-        taskContexts: [],
-        text: "Deliver this next.",
-      }),
+      handle.steer({ ...input, target: { kind: "turn", turnId: "no-active-turn" } }),
     ).rejects.toMatchObject({
       category: "invalid_state",
       crossedSubmissionBoundary: false,
       backendCode: "pi_steer_requires_active_run",
       steerRejectionReason: "target_no_longer_active",
     });
+    await expect(handle.submit({ ...input, source: { kind: "user" } }))
+      .resolves.toMatchObject({ accepted: true, completionCorrelation: input.applicationOperationId });
     await handle.close();
   });
 
-  it("classifies a changed active Pi Steer target as proven stale", async () => {
+  it.each([false, true])("requires a known replacement before calling a running Pi target stale (identified %s)", async identified => {
     const fixture = await workspace();
     const driver = new PiConversationBackendDriver({
       instance,
@@ -6568,7 +6570,7 @@ describe("Pi conversation backend driver", () => {
     const manager = await new PiSessionStore({
       sessionDirectory: fixture.sessions,
     }).openPersisted(fixture.workspace, created.backendConversationId);
-    manager!.appendMessage({
+    if (identified) manager!.appendMessage({
       role: "user",
       content: [{ type: "text", text: "Current active work" }],
       timestamp: Date.now(),
@@ -6593,10 +6595,10 @@ describe("Pi conversation backend driver", () => {
       }),
     ).rejects.toMatchObject({
       category: "invalid_state",
-      retryable: false,
+      retryable: !identified,
       crossedSubmissionBoundary: false,
-      backendCode: "pi_steer_target_changed",
-      steerRejectionReason: "target_no_longer_active",
+      ...(identified ? { backendCode: "pi_steer_target_changed" } : {}),
+      steerRejectionReason: identified ? "target_no_longer_active" : "runtime_transition",
     });
     await handle.close();
   });
@@ -6675,6 +6677,14 @@ describe("Pi conversation backend driver", () => {
     const events: BackendConversationEvent[] = [];
     handle.subscribe((event) => events.push(event));
 
+    for (const [turnId, reason] of [[activeTurnId, "interaction_pending"], ["previous-turn", "target_no_longer_active"]] as const) {
+      const id = `approval-steer-${turnId}`;
+      await expect(handle.steer({
+        applicationOperationId: id, mutationId: id, reconciliationToken: id,
+        target: { kind: "turn", turnId },
+        text: "Wait.", attachments: [], taskContexts: [], contextExcerpts: [],
+      })).rejects.toMatchObject({ crossedSubmissionBoundary: false, steerRejectionReason: reason });
+    }
     await expect(
       handle.interrupt({
         applicationOperationId: "interrupt-pending-approval",
