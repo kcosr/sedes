@@ -658,7 +658,7 @@ async function readSseFramesUntil(
   return frames;
 }
 
-const migratedDatabase = databaseSnapshotFixture(() => {
+const migratedDatabase = databaseSnapshotFixture((through: number = Number.POSITIVE_INFINITY) => {
   const database = openOverlayDatabase(":memory:");
   const seededIdentity = new SingleUserIdentityProvider(database);
   const owner = seededIdentity.getScope();
@@ -669,7 +669,7 @@ const migratedDatabase = databaseSnapshotFixture(() => {
     quiescentCutoverConfirmed: true,
     appliedAt: Date.now(),
   });
-  applyDatabaseMigrations(database, backendNormalizedMigrations);
+  applyDatabaseMigrations(database, backendNormalizedMigrations.filter(migration => migration.version <= through));
   return { database, data: { owner, legacyEnvironment: { id: legacyEnvironment.id } } };
 });
 
@@ -3862,6 +3862,33 @@ describe("normalized HTTP application contract", () => {
     }
   });
 
+  it("upgrades saved color-only rules in order without changing their revision or enabled state", () => {
+    const { database, data: { owner } } = migratedDatabase(208);
+    try {
+      const rules = [
+        { enabled: false, color: "violet", terms: ["review needed", "PAY-*"] },
+        { enabled: true, color: "green", terms: ["Opus", "café"] },
+      ];
+      database.prepare(`
+        INSERT INTO principal_text_highlights (tenant_id, owner_principal_id, enabled, rules_json, revision)
+        VALUES (?, ?, 0, ?, 7)
+      `).run(owner.tenantId, owner.principalId, JSON.stringify(rules));
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      const repository = new PrincipalApplicationPreferenceRepository(database);
+      const upgraded = repository.readTextHighlights(owner);
+      expect(upgraded).toEqual({ enabled: false, revision: 7, rules: rules.map(rule => ({ ...rule, bold: false })) });
+      const edited = repository.updateTextHighlights(owner, {
+        expectedRevision: upgraded.revision, enabled: true,
+        rules: upgraded.rules.map((rule, index) => ({ ...rule, bold: index === 1 })),
+      });
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      expect(repository.readTextHighlights(owner)).toEqual(edited);
+      expect(edited.revision).toBe(8);
+    } finally {
+      database.close();
+    }
+  });
+
   it("saves text highlights independently and only notifies the owner's clients of committed revisions", async () => {
     const current = await fixture();
     const api = request(current.app);
@@ -3870,8 +3897,8 @@ describe("normalized HTTP application contract", () => {
     const put = () => current.mutate(api.put(route));
     const defaults = { revision: 0, enabled: true, rules: [] };
     const rules = [
-      { enabled: true, color: "blue", terms: ["staging", "PAY-*"] },
-      { enabled: false, color: "amber", terms: ["needs attention"] },
+      { enabled: true, color: "blue", bold: true, terms: ["staging", "PAY-*"] },
+      { enabled: false, color: "amber", bold: false, terms: ["needs attention"] },
     ];
     const first = { enabled: true, rules, expectedRevision: 0 };
     const sent: string[] = [];
@@ -3882,6 +3909,8 @@ describe("normalized HTTP application contract", () => {
       await put().send({ ...first, principalId: "other" }).expect(400);
       await put().send({ ...first, tenantId: "other" }).expect(400);
       await put().send({ ...first, rules: [{ ...rules[0], color: "#ee3344" }] }).expect(400);
+      await put().send({ ...first, rules: [{ ...rules[0], bold: "false" }] }).expect(400);
+      await put().send({ ...first, rules: [{ enabled: true, color: "blue", terms: ["staging"] }] }).expect(400);
       await put().send({ ...first, rules: [{ ...rules[0], terms: ["*"] }] }).expect(400);
       await put().send({ ...first, expectedRevision: 1 }).expect(409);
 

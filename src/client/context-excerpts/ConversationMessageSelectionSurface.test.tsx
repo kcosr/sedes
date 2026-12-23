@@ -51,7 +51,7 @@ describe("ConversationMessageSelectionSurface", () => {
     }
     const highlights = compileTextHighlights({
       enabled: true,
-      rules: [{ enabled: true, color: "violet", terms: ["region"] }],
+      rules: [{ enabled: true, color: "violet", bold: true, terms: ["region"] }],
     });
     const body = (revision: number, ending: string) => (
       <ComposerDraftProvider threadId={source.threadId}>

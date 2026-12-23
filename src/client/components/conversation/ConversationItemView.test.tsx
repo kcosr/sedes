@@ -800,7 +800,7 @@ describe("normalized conversation renderers", () => {
 
   it("colors only completed reply prose and keeps text searchable across colored spans", () => {
     const matcher = compileTextHighlights({
-      enabled: true, rules: [{ enabled: true, color: "blue", terms: ["draft"] }],
+      enabled: true, rules: [{ enabled: true, color: "blue", bold: false, terms: ["draft"] }],
     });
     const text = "The draft looks good.";
     const view = (value = matcher) => (
@@ -822,7 +822,7 @@ describe("normalized conversation renderers", () => {
       .map(range => range.toString())).toEqual([text, text, text, text, text]);
 
     rerender(view(compileTextHighlights({
-      enabled: true, rules: [{ enabled: true, color: "green", terms: ["looks good"] }],
+      enabled: true, rules: [{ enabled: true, color: "green", bold: true, terms: ["looks good"] }],
     })));
     expect(reply.querySelector("[data-text-highlight]")).toHaveTextContent("looks good");
   });

@@ -974,9 +974,10 @@ Pi SDK, native Pi, Codex, Claude, Grok, OpenCode v2 and Antigravity all use
 the same existing thread input, tools and result paths. The tone stays out
 of thread prompts, Responses backend instructions and relay messages.
 
-Client protocol 220 adds principal-owned text highlights. Pi SDK, native Pi,
-Codex, Claude, Grok, OpenCode v2 and Antigravity share the same completed
-reply and summary renderer. Apply keyword colors after question detection,
+Client protocol 220 adds principal-owned text highlights. Protocol 221 adds
+per-rule bold. Pi SDK, native Pi, Codex, Claude, Grok, OpenCode v2 and Antigravity
+share the same completed reply and summary renderer. Apply each matching
+rule's color and optional bold weight after question detection,
 once streaming and animation finish. Keep this decoration out of message
 content, provider contracts, tool output, and quoted text.
 

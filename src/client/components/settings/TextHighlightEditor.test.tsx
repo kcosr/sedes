@@ -19,7 +19,7 @@ function fixture() {
   const store = new TextHighlightStore(api);
   render(<TextHighlightEditor store={store} />);
   const changeElsewhere = async (terms: string[]) => {
-    saved = { ...saved, revision: saved.revision + 1, rules: [{ enabled: true, color: "cyan", terms }] };
+    saved = { ...saved, revision: saved.revision + 1, rules: [{ enabled: true, color: "cyan", bold: false, terms }] };
     await act(() => store.refresh());
   };
   return { store, api, changeElsewhere };
@@ -39,12 +39,15 @@ describe("TextHighlightEditor", () => {
     await act(() => store.refresh());
     fireEvent.click(button("Add rule"));
     type("Terms for rule 1", "  ready, ABC-* ");
+    expect(button("Bold for rule 1")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(button("Bold for rule 1"));
     fireEvent.change(screen.getByRole("combobox", { name: "Color for rule 1" }), { target: { value: "amber" } });
     fireEvent.click(button("Add rule"));
     type("Terms for rule 2", "ready for review");
     fireEvent.click(button("Move rule 2 up"));
     expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("ready for review");
     expect(screen.getByLabelText("Color for rule 2")).toHaveValue("amber");
+    expect(button("Bold for rule 2")).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByRole("switch", { name: "Enable rule 2" }));
     expect(store.getSnapshot().settings?.rules).toEqual([]);
     expect(api.updateTextHighlights).not.toHaveBeenCalled();
@@ -54,8 +57,8 @@ describe("TextHighlightEditor", () => {
       expectedRevision: 3,
       enabled: true,
       rules: [
-        { color: "blue", enabled: true, terms: ["ready for review"] },
-        { color: "amber", enabled: false, terms: ["ready", "ABC-*"] },
+        { color: "blue", enabled: true, bold: false, terms: ["ready for review"] },
+        { color: "amber", enabled: false, bold: true, terms: ["ready", "ABC-*"] },
       ],
     });
     fireEvent.click(screen.getByRole("switch", { name: "Text highlights" }));
@@ -64,6 +67,26 @@ describe("TextHighlightEditor", () => {
     fireEvent.click(button("Cancel"));
     expect(screen.getByRole("switch", { name: "Text highlights" })).toBeChecked();
     expect(screen.getByLabelText("Terms for rule 2")).toHaveValue("ready, ABC-*");
+  });
+
+  it("saves and cancels a change to just the weight of one rule", async () => {
+    const { api, changeElsewhere } = fixture();
+    await changeElsewhere(["ready"]);
+    fireEvent.click(button("Bold for rule 1"));
+    expect(button("Save highlights")).toBeEnabled();
+    fireEvent.click(button("Cancel"));
+    expect(button("Bold for rule 1")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(button("Bold for rule 1"));
+    fireEvent.click(button("Save highlights"));
+    await screen.findByText("Saved");
+    expect(api.updateTextHighlights).toHaveBeenCalledWith({
+      expectedRevision: 4, enabled: true, rules: [{ enabled: true, color: "cyan", bold: true, terms: ["ready"] }],
+    });
+    expect(button("Bold for rule 1")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(button("Bold for rule 1"));
+    fireEvent.click(button("Save highlights"));
+    await screen.findByText("Saved");
+    expect(button("Bold for rule 1")).toHaveAttribute("aria-pressed", "false");
   });
 
   it("marks invalid terms and blocks saving until they are fixed", async () => {
@@ -149,7 +172,7 @@ describe("TextHighlightEditor", () => {
     fireEvent.click(button("Save highlights"));
     await screen.findByText("Saved");
     expect(api.updateTextHighlights).toHaveBeenLastCalledWith({
-      expectedRevision: 5, enabled: true, rules: [{ enabled: true, color: "cyan", terms: ["one", "two", "three"] }],
+      expectedRevision: 5, enabled: true, rules: [{ enabled: true, color: "cyan", bold: false, terms: ["one", "two", "three"] }],
     });
   });
 

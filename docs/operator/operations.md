@@ -712,9 +712,11 @@ sequence marker. [Steering with queued input](../user/conversations.md#work-with
 allows a later message to be accepted first. New work resets the retry
 allowance on acceptance. The client protocol is unchanged.
 
-Client protocol 220 adds [text highlights](../user/settings.md#chat-formatting).
-Upgrade the server and clients together. Migration 208 creates an empty
-per-user rule library. Existing question highlighting stays on each client.
+Client protocol 220 adds [text highlights](../user/settings.md#chat-formatting)
+and 221 adds a bold setting per rule. Upgrade the server and clients together.
+Migration 208 creates a per-user rule library. Migration 209 sets bold to off
+on existing rules, preserving their order and revisions. Question highlighting
+stays on each client.
 
 The **Quota** tool group requires version 9 of the local Sedes agent-tool
 protocol and `agent_tools_cli@9` on remote execution hosts. The OpenCode MCP

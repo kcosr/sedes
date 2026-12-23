@@ -571,15 +571,17 @@ effects even when their toggles are on.
 **Text highlights** colors words and phrases in completed agent replies and
 published summaries, including earlier conversations. To try it, choose
 **Add rule**, pick a color and enter a comma-separated list such as
-`blocked, needs attention`. **Save highlights** applies the rules across your
-devices. You can turn off a rule or all highlights without deleting them.
+`blocked, needs attention`. Select **B** beside a color to make matches for
+that rule bold. Bold starts off. **Save highlights** applies the rules across
+your devices. You can turn off a rule or all highlights without deleting them.
 
 - Matching ignores case and respects word boundaries. For example, `stage`
   does not match `staging`. Punctuation separates words.
 - Use one `*` within a term to match up to 64 letters, numbers, underscores,
   or internal dots and hyphens. For example, `PAY-*` matches `PAY-482`.
-- Move a rule up to give it priority where matches overlap. Within one rule,
-  the first match wins, with the longest match preferred at the same position.
+- Move a rule up to give its color and bold setting priority where matches
+  overlap. Within one rule, the first match wins, with the longest match
+  preferred at the same position.
 - You can save up to 20 rules with 100 terms in total, each up to 64 characters.
   A phrase must stay within one run of Markdown text. Short inline code and
   link labels can match. Code blocks, your messages, and tool output are

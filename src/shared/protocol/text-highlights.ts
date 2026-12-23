@@ -19,6 +19,7 @@ const termSchema = z.string().trim()
 const ruleSchema = z.strictObject({
   enabled: z.boolean(),
   color: z.enum(textHighlightColors),
+  bold: z.boolean(),
   terms: z.array(termSchema).min(1, "Enter a word or phrase.").max(MAX_TEXT_HIGHLIGHT_TERMS, tooManyTerms),
 });
 export type TextHighlightRule = z.infer<typeof ruleSchema>;

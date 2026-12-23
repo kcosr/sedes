@@ -4,7 +4,7 @@ import {
   updateTextHighlightsRequestSchema,
 } from "../../src/shared/protocol/text-highlights.js";
 
-const rule = { enabled: true, color: "blue", terms: ["tests passed", "PAY-*", "gpt-*-codex"] };
+const rule = { enabled: true, color: "blue", bold: true, terms: ["tests passed", "PAY-*", "gpt-*-codex"] };
 const change = { enabled: true, rules: [rule], expectedRevision: 0 };
 
 describe("text highlight settings", () => {

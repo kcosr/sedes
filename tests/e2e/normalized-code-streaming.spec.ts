@@ -337,6 +337,10 @@ test.describe("turn summary text", () => {
     await addRule.click();
     await settings.getByRole("textbox", { name: "Terms for rule 1" })
       .fill("worksp*, browser suite, region, shortcut");
+    const bold = settings.getByRole("button", { name: "Bold for rule 1" });
+    await expect(bold).toHaveAttribute("aria-pressed", "false");
+    await bold.click();
+    await expect(bold).toHaveAttribute("aria-pressed", "true");
     await addRule.click();
     await settings.getByRole("textbox", { name: "Terms for rule 2" }).fill("fallback");
     const saveHighlights = settings.getByRole("button", { name: "Save highlights" });
@@ -350,12 +354,17 @@ test.describe("turn summary text", () => {
     await saveHighlights.scrollIntoViewIfNeeded();
     await expectNoPageOverflow(page);
     await capture(page, testInfo, "text-highlight-settings-mobile.png");
+    await page.setViewportSize({ width: 320, height: 720 });
+    await bold.scrollIntoViewIfNeeded();
+    await expectNoPageOverflow(page);
+    await capture(page, testInfo, "text-highlight-settings-narrow.png");
     await page.setViewportSize(desktop);
     await page.emulateMedia({ colorScheme: "light" });
     const saved = page.waitForResponse(response => response.ok() &&
       response.request().method() === "PUT" && new URL(response.url()).pathname === highlightsPath);
     await saveHighlights.click();
-    const { revision } = textHighlightSettingsSchema.parse(await (await saved).json());
+    const { revision, rules } = textHighlightSettingsSchema.parse(await (await saved).json());
+    expect(rules.map(rule => rule.bold)).toEqual([true, false]);
     await expect(settings.getByText("Saved", { exact: true })).toBeVisible();
     await returnFromSettings(page);
 
@@ -400,8 +409,11 @@ test.describe("turn summary text", () => {
     const highlighted = body.locator("[data-assistant-question-text]");
     await expect(highlighted).toHaveCount(0);
     await expect(body.locator(blue)).toHaveText("region");
+    await expect(body.locator(blue)).toHaveCSS("font-weight", "700");
     await expect(body.locator(green)).toHaveText("fallback");
+    await expect(body.locator(green)).toHaveCSS("font-weight", "400");
     await openSettingsPage(page, "appearance");
+    await expect(bold).toHaveAttribute("aria-pressed", "true");
     await page.getByRole("switch", { name: "Highlight questions in agent replies" }).click();
     await returnFromSettings(page);
     await expect(turn.getByRole("button", { name: /^Show (summary|full reply)$/u })).toBeVisible();
@@ -420,6 +432,7 @@ test.describe("turn summary text", () => {
     const region = highlighted.first().locator(blue);
     await expect(region).toHaveText("region");
     await expect(region).toHaveCSS("color", "rgb(43, 79, 206)");
+    await expect(region).toHaveCSS("font-weight", "700");
     const emphasis = summary.locator("strong").filter({ hasText: "both" });
     await expect(emphasis).toBeVisible();
     await expect(highlighted.nth(1).locator(`code ${green}`)).toHaveText("fallback");
@@ -507,6 +520,15 @@ test.describe("turn summary text", () => {
     expect(selectionQuote.excerpt).toBe(ordinary);
     expect(selectionQuote.source).toEqual(source);
 
+    // A weight-only edit from another client updates the mounted question in place.
+    const unbold = await page.request.put(highlightsPath, {
+      headers, data: { expectedRevision: revision, enabled: true, rules: rules.map(rule => ({ ...rule, bold: false })) },
+    });
+    await expect(unbold).toBeOK();
+    const updated = textHighlightSettingsSchema.parse(await unbold.json());
+    await expect(region).toHaveCSS("font-weight", "400");
+    await expectDottedQuestion(highlighted.first());
+
     await turn.getByRole("button", { name: "Show full reply", exact: true }).click();
     await expect(summary).toHaveCount(0);
     const full = turn.locator('[data-item-kind="assistant_message"][data-item-status="completed"]').last();
@@ -522,7 +544,7 @@ test.describe("turn summary text", () => {
     // A separate client's save updates the mounted reply without changing this browser's question setting.
     await expect(outgoing.locator(blue)).toHaveText("browser suite");
     await expect(await page.request.put(highlightsPath, {
-      headers, data: { expectedRevision: revision, enabled: true, rules: [] },
+      headers, data: { expectedRevision: updated.revision, enabled: true, rules: [] },
     })).toBeOK();
     await expect(outgoing.locator(blue)).toHaveCount(0);
     await expect(outgoing).toHaveText(fullQuestion);

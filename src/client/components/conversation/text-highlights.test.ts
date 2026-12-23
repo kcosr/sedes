@@ -4,7 +4,7 @@ import type { TextHighlightRule } from "../../../shared/protocol/text-highlights
 import { compileTextHighlights, rehypeTextHighlights } from "./text-highlights.js";
 
 function rule(color: TextHighlightRule["color"], ...terms: string[]): TextHighlightRule {
-  return { color, terms, enabled: true };
+  return { color, terms, enabled: true, bold: false };
 }
 
 function matches(text: string, ...rules: TextHighlightRule[]) {

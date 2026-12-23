@@ -20,6 +20,7 @@ type CompiledTerm = {
 
 export type TextHighlightMatcher = readonly {
   readonly color: TextHighlightColor;
+  readonly bold: boolean;
   readonly terms: readonly CompiledTerm[];
 }[];
 
@@ -62,6 +63,7 @@ export function compileTextHighlights(
   if (!settings.enabled) return undefined;
   const matcher = settings.rules.filter(rule => rule.enabled).map(rule => ({
     color: rule.color,
+    bold: rule.bold,
     terms: rule.terms.map(compileTerm),
   }));
   return matcher.length ? matcher : undefined;
@@ -71,6 +73,7 @@ interface Range {
   start: number;
   end: number;
   color: TextHighlightColor;
+  bold: boolean;
 }
 
 interface Budget {
@@ -89,7 +92,7 @@ function ranges(text: string, matcher: TextHighlightMatcher, budget: Budget): Ra
   budget.nodes--;
   let claimed: Uint8Array | undefined;
   const hits: Range[] = [];
-  for (const { color, terms } of matcher) {
+  for (const { color, bold, terms } of matcher) {
     const candidates: Range[] = [];
     for (const { literal, before, after } of terms) {
       literal.lastIndex = 0;
@@ -113,7 +116,7 @@ function ranges(text: string, matcher: TextHighlightMatcher, budget: Budget): Ra
         }
         // The scan limit is not evidence of a word boundary.
         if (to === input.length && source.length < text.length) continue;
-        candidates.push({ start: from, end: to, color });
+        candidates.push({ start: from, end: to, color, bold });
       }
     }
     // Earlier rules claim ranges first. Within each rule, prefer the
@@ -161,12 +164,12 @@ export function rehypeTextHighlights(matcher: TextHighlightMatcher): () => (tree
         if (!matches.length) return child;
         const result: ElementContent[] = [];
         let previous = 0;
-        for (const { start, end, color } of matches) {
+        for (const { start, end, color, bold } of matches) {
           if (previous < start) result.push({ type: "text", value: text.slice(previous, start) });
           result.push({
             type: "element",
             tagName: "span",
-            properties: { "data-text-highlight": color },
+            properties: { "data-text-highlight": color, ...(bold && { "data-text-highlight-bold": "true" }) },
             children: [{ type: "text", value: text.slice(start, end) }],
           });
           previous = end;

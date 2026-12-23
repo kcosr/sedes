@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Bold, Plus, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   MAX_TEXT_HIGHLIGHT_RULES,
@@ -25,6 +25,7 @@ interface RuleDraft {
   id: number;
   enabled: boolean;
   color: TextHighlightColor;
+  bold: boolean;
   terms: string;
 }
 
@@ -45,7 +46,8 @@ function draftFrom(base: TextHighlightSettings): Draft {
 function changed({ base, enabled, rules }: Draft): boolean {
   return enabled !== base.enabled || rules.length !== base.rules.length || rules.some((rule, index) => {
     const saved = base.rules[index]!;
-    return rule.enabled !== saved.enabled || rule.color !== saved.color || rule.terms !== saved.terms.join(", ");
+    return rule.enabled !== saved.enabled || rule.color !== saved.color ||
+      rule.bold !== saved.bold || rule.terms !== saved.terms.join(", ");
   });
 }
 
@@ -57,8 +59,8 @@ function validate(draft: Draft) {
   const request = {
     expectedRevision: draft.base.revision,
     enabled: draft.enabled,
-    rules: draft.rules.map(({ enabled, color, terms }) => ({
-      enabled, color, terms: terms.split(",").map(term => term.trim()).filter(Boolean),
+    rules: draft.rules.map(({ enabled, color, bold, terms }) => ({
+      enabled, color, bold, terms: terms.split(",").map(term => term.trim()).filter(Boolean),
     })),
   };
   const parsed = updateTextHighlightsRequestSchema.safeParse(request);
@@ -122,7 +124,7 @@ export function TextHighlightEditor({ store }: { readonly store: TextHighlightSt
     edit({ ...current, rules: rules.map((rule, i) => i === index ? { ...rule, ...patch } : rule) });
   const add = () => {
     const color = textHighlightColors.find(option => !rules.some(rule => rule.color === option)) ?? textHighlightColors[0];
-    edit({ ...current, rules: [...rules, { id: nextId.current++, enabled: true, color, terms: "" }] });
+    edit({ ...current, rules: [...rules, { id: nextId.current++, enabled: true, color, bold: false, terms: "" }] });
   };
   const move = (index: number, offset: -1 | 1) => {
     const next = [...rules];
@@ -166,6 +168,11 @@ export function TextHighlightEditor({ store }: { readonly store: TextHighlightSt
             </NativeSelect>
             <span aria-hidden="true" style={{ backgroundColor: `var(--text-highlight-${rule.color})` }} />
           </div>
+          <Button type="button" variant={rule.bold ? "default" : "outline"} size="icon"
+            aria-label={`Bold for rule ${index + 1}`} aria-pressed={rule.bold} title="Bold"
+            disabled={saving} onClick={() => update(index, { bold: !rule.bold })}>
+            <Bold aria-hidden="true" />
+          </Button>
           <Input aria-label={`Terms for rule ${index + 1}`} aria-describedby={hint}
             aria-invalid={checked.invalidRule === index || undefined}
             placeholder="Words or phrases" value={rule.terms} disabled={saving} spellCheck={false}

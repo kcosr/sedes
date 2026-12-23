@@ -70,7 +70,11 @@ afterEach(() => {
 describe("ProgressiveMarkdown", () => {
   it("applies keyword colors only after the streaming fade without fragmenting questions", () => {
     const matcher = compileTextHighlights({
-      enabled: true, rules: [{ enabled: true, color: "blue", terms: ["PAY-*", "staging"] }],
+      enabled: true,
+      rules: [
+        { enabled: true, color: "blue", bold: true, terms: ["PAY-*"] },
+        { enabled: true, color: "blue", bold: false, terms: ["PAY-12", "staging"] },
+      ],
     });
     const question = "Should I test PAY-12 on staging?";
     const view = (streaming: boolean) => (
@@ -87,6 +91,8 @@ describe("ProgressiveMarkdown", () => {
     expect(sentence).toHaveTextContent(question);
     expect([...sentence.querySelectorAll("[data-text-highlight]")].map(span => span.textContent))
       .toEqual(["PAY-12", "staging"]);
+    expect([...sentence.querySelectorAll("[data-text-highlight-bold]")].map(span => span.textContent))
+      .toEqual(["PAY-12"]);
     const note = screen.getByRole("button", { name: `Add note to question “${question}”` });
     expect(note.querySelector("[data-text-highlight]")).toBeNull();
   });
@@ -114,7 +120,7 @@ describe("ProgressiveMarkdown", () => {
     ].join("\n");
     const matcher = compileTextHighlights({
       enabled: true,
-      rules: [{ enabled: true, color: "amber", terms: ["apple", "pear", "plum", "lime", "peach", "cherry", "1"] }],
+      rules: [{ enabled: true, color: "amber", bold: true, terms: ["apple", "pear", "plum", "lime", "peach", "cherry", "1"] }],
     });
     const { container, rerender } = render(<ProgressiveMarkdown textHighlights={matcher} streaming>{source}</ProgressiveMarkdown>);
     expect(container.querySelector("[data-text-highlight]")).toBeNull();

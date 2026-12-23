@@ -6580,13 +6580,14 @@ textarea:disabled {
   text-underline-offset: 0.2em;
 }
 
-/* Color only the ink. The enclosing question or link draws its own underline. */
+/* Leave the enclosing question or link in charge of its underline. */
 .markdown [data-text-highlight="blue"] { color: var(--text-highlight-blue); }
 .markdown [data-text-highlight="green"] { color: var(--text-highlight-green); }
 .markdown [data-text-highlight="amber"] { color: var(--text-highlight-amber); }
 .markdown [data-text-highlight="violet"] { color: var(--text-highlight-violet); }
 .markdown [data-text-highlight="rose"] { color: var(--text-highlight-rose); }
 .markdown [data-text-highlight="cyan"] { color: var(--text-highlight-cyan); }
+.markdown [data-text-highlight-bold] { font-weight: var(--weight-bold); }
 
 /* Refresh the whole question's painted area when switching reply views. */
 .markdown:has([data-assistant-question-text]) {
