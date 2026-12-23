@@ -105,6 +105,8 @@ export const test = base.extend<{
                   /^\/api\/workspaces\/[^/]+\/file-roots$/u.test(new URL(request.url()).pathname))) ||
               (request.method() === "POST" &&
                 /^\/api\/threads\/[^/]+\/question-statuses$/u.test(new URL(request.url()).pathname)) ||
+              // A replacement snapshot or reconnect cancels the previous rules read.
+              (request.method() === "GET" && new URL(request.url()).pathname === "/api/application/text-highlights") ||
               // Settings and variable previews explicitly abort stale reads
               // on close/selection change; mutation failures remain visible.
               (request.method() === "GET" &&

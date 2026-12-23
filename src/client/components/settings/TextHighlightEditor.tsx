@@ -7,6 +7,7 @@ import {
   textHighlightColors,
   type TextHighlightColor,
   type TextHighlightSettings,
+  type UpdateTextHighlightsRequest,
   updateTextHighlightsRequestSchema,
 } from "../../../shared/protocol/text-highlights.js";
 import { useDirtyNavigationGuard } from "../../app/use-dirty-navigation-guard.js";
@@ -51,6 +52,10 @@ function changed({ base, enabled, rules }: Draft): boolean {
   });
 }
 
+function matchesRequest(settings: TextHighlightSettings, request: UpdateTextHighlightsRequest) {
+  return settings.enabled === request.enabled && JSON.stringify(settings.rules) === JSON.stringify(request.rules);
+}
+
 function validate(draft: Draft) {
   const request = {
     expectedRevision: draft.base.revision,
@@ -79,10 +84,12 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
   readonly store: TextHighlightStore;
   readonly highlightQuestions: boolean;
 }) {
-  const { settings, error, saving } = useTextHighlights(store);
+  const { settings, error, saving: storeSaving } = useTextHighlights(store);
   const [draft, setDraft] = useState<Draft>();
   const [savedAt, setSavedAt] = useState<number>();
-  const [saveError, setSaveError] = useState<string>();
+  const [submission, setSubmission] = useState<{ request: UpdateTextHighlightsRequest; pending: boolean }>();
+  // The store publishes its confirmed revision before this editor clears the draft.
+  const saving = storeSaving || submission?.pending === true;
   const nextId = useRef(MAX_TEXT_HIGHLIGHT_RULES);
   const hint = useId();
   const guard = useDirtyNavigationGuard(Boolean(draft));
@@ -90,19 +97,25 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
   const checked = useMemo(() => current && validate(current), [current]);
   function saved() {
     setDraft(undefined);
-    setSaveError(undefined);
+    setSubmission(undefined);
     setSavedAt(Date.now());
     // Resume a navigation requested during the save, unless the user canceled it.
     guard.discardAndContinue();
   }
   // A lost PUT response can be followed by the committed rules via a hint
   // or the recovery read. Compare the parsed rules, including their order.
-  const recovered = saveError && draft && settings && settings.revision > draft.base.revision &&
-    checked?.request && settings.enabled === checked.request.enabled &&
-    JSON.stringify(settings.rules) === JSON.stringify(checked.request.rules);
+  const recovered = !saving && submission && settings && settings.revision > submission.request.expectedRevision &&
+    matchesRequest(settings, submission.request);
   useEffect(() => {
-    if (recovered) saved();
-  }, [recovered]);
+    if (!recovered || !draft || !settings) return;
+    if (checked?.request && matchesRequest(settings, checked.request)) {
+      saved();
+    } else {
+      // Keep edits made after the failed response on top of the recovered revision.
+      setDraft({ ...draft, base: settings });
+      setSubmission(undefined);
+    }
+  }, [recovered, settings, draft, checked]);
   const loadError = error && (
     <Callout role="alert" tone="danger"
       action={<Button variant="outline" size="sm" onClick={() => void store.refresh()}>Retry</Button>}>
@@ -114,8 +127,8 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
   const { enabled, rules } = current;
   const conflict = !saving && !recovered && settings && current.base.revision !== settings.revision;
   function edit(next?: Draft) {
-    setSaveError(undefined);
-    setDraft(next && changed(next) ? next : undefined);
+    if (!next) setSubmission(undefined);
+    setDraft(next && (submission || changed(next)) ? next : undefined);
   }
   const update = (index: number, patch: Partial<RuleDraft>) =>
     edit({ ...current, rules: rules.map((rule, i) => i === index ? { ...rule, ...patch } : rule) });
@@ -129,13 +142,14 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
     edit({ ...current, rules: next });
   };
   const save = async () => {
-    if (!checked.request || !draft || saving || conflict) return;
-    setSaveError(undefined);
+    const { request } = checked;
+    if (!request || !draft || saving || conflict) return;
+    setSubmission({ request, pending: true });
     try {
-      await store.save(checked.request);
+      await store.save(request);
       saved();
     } catch {
-      setSaveError("Could not save text highlights. Your edits are still here.");
+      setSubmission({ request, pending: false });
     }
   };
 
@@ -190,7 +204,8 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
       <SaveBar placement="pane" dirty={Boolean(draft)} saving={saving} savedAt={savedAt}
         saveLabel="Save highlights" saveDisabled={!checked.request || conflict}
         cancelLabel={conflict ? "Discard and reload" : "Cancel"}
-        error={conflict ? "Highlights changed on another device. Copy any edits you want to keep before reloading." : saveError ?? checked.error}
+        error={conflict ? "Highlights changed on another device. Copy any edits you want to keep before reloading." :
+          checked.error ?? (submission && !saving && !recovered ? "Could not save text highlights. Your edits are still here." : undefined)}
         onCancel={() => edit()} onSave={() => void save()} />
       <DiscardChangesDialog open={Boolean(guard.pendingRoute)} confirmDisabled={saving}
         onOpenChange={open => { if (!open) guard.cancel(); }}

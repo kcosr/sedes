@@ -104,6 +104,32 @@ describe("TextHighlightEditor", () => {
     expect(button("Save highlights")).toBeDisabled();
   });
 
+  it("never announces a conflict during a successful save", async () => {
+    const { changeElsewhere } = fixture();
+    await changeElsewhere(["old"]);
+    type("Terms for rule 1", "one,two");
+    const alerts: string[] = [];
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (record.oldValue === "alert" || (record.target as Element).getAttribute("role") === "alert") {
+          alerts.push(record.target.textContent!);
+        }
+      }
+    });
+    observer.observe(screen.getByText("Unsaved changes").parentElement!, {
+      attributes: true, attributeFilter: ["role"], attributeOldValue: true, subtree: true,
+    });
+    try {
+      // Observe intermediate DOM updates without batching the whole save in act().
+      const saved = screen.findByText("Saved");
+      button("Save highlights").click();
+      await saved;
+      expect(alerts).toEqual([]);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it("recognizes a committed save after a lost response even if comma spacing differs", async () => {
     const { api, changeElsewhere } = fixture();
     await changeElsewhere(["old"]);
@@ -116,6 +142,23 @@ describe("TextHighlightEditor", () => {
     expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("one, two");
     expect(button("Save highlights")).toBeDisabled();
     expect(api.updateTextHighlights).toHaveBeenCalledOnce();
+  });
+
+  it("keeps new edits on top of the revision recovered after a lost save response", async () => {
+    const { api, changeElsewhere } = fixture();
+    await changeElsewhere(["old"]);
+    type("Terms for rule 1", "one,two");
+    api.updateTextHighlights.mockRejectedValueOnce(new Error("response lost"));
+    fireEvent.click(button("Save highlights"));
+    await screen.findByRole("alert");
+    type("Terms for rule 1", "one,two,three");
+    await changeElsewhere(["one", "two"]);
+    expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("one,two,three");
+    fireEvent.click(button("Save highlights"));
+    await screen.findByText("Saved");
+    expect(api.updateTextHighlights).toHaveBeenLastCalledWith({
+      expectedRevision: 5, enabled: true, rules: [{ enabled: true, color: "cyan", terms: ["one", "two", "three"] }],
+    });
   });
 
   it("protects edits through a pending save and resumes navigation only after a successful retry", async () => {

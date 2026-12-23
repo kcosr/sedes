@@ -25,8 +25,9 @@ export type TextHighlightMatcher = readonly {
 
 export const TextHighlightContext = createContext<TextHighlightMatcher | undefined>(undefined);
 
-const word = String.raw`[\p{L}\p{M}\p{N}_]`;
-const token = String.raw`[\p{L}\p{M}\p{N}_.-]`;
+// Combining marks belong to their word, except emoji presentation and keycap marks.
+const word = String.raw`(?:[\p{L}\p{N}_]|(?![\uFE00-\uFE0F\u20E3])\p{M})`;
+const token = `(?:${word}|[.-])`;
 const leftBoundary = `(?<!${word})`;
 const rightBoundary = `(?!${word})`;
 
