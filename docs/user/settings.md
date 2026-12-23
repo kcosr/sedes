@@ -571,9 +571,8 @@ effects even when their toggles are on.
 **Text highlights** colors words and phrases in completed agent replies and
 published summaries, including earlier conversations. To try it, choose
 **Add rule**, pick a color and enter a comma-separated list such as
-`blocked, needs attention`. Use **Edit sample** to try your own text.
-**Save highlights** applies the rules across your devices. The sample stays
-in the editor. You can turn off a rule or all highlights without deleting them.
+`blocked, needs attention`. **Save highlights** applies the rules across your
+devices. You can turn off a rule or all highlights without deleting them.
 
 - Matching ignores case and respects word boundaries. For example, `stage`
   does not match `staging`. Punctuation separates words.

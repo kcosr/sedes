@@ -143,7 +143,7 @@ export function AppearanceSettingsPage({ textHighlights }: {
         />
       </SettingsSection>
       <SettingsSection title="Chat formatting" card>
-        {textHighlights && <TextHighlightEditor store={textHighlights} highlightQuestions={highlightQuestions} />}
+        {textHighlights && <TextHighlightEditor store={textHighlights} />}
         <SwitchField
           id="setting-highlight-questions"
           label="Highlight questions in agent replies"

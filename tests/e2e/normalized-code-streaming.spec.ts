@@ -336,26 +336,25 @@ test.describe("turn summary text", () => {
     const addRule = settings.getByRole("button", { name: "Add rule" });
     await addRule.click();
     await settings.getByRole("textbox", { name: "Terms for rule 1" })
-      .fill("workspace, browser suite, region, shortcut, stag*");
+      .fill("worksp*, browser suite, region, shortcut");
     await addRule.click();
-    await settings.getByRole("textbox", { name: "Terms for rule 2" }).fill("tests passed, fallback");
-    const preview = settings.getByRole("group", { name: "Live preview" });
-    await expect(preview.locator(blue).first()).toHaveText("staging");
-    await expect(preview.locator(green)).toHaveText("tests passed");
-    await preview.scrollIntoViewIfNeeded();
+    await settings.getByRole("textbox", { name: "Terms for rule 2" }).fill("fallback");
+    const saveHighlights = settings.getByRole("button", { name: "Save highlights" });
+    await expect(saveHighlights).toBeEnabled();
+    await saveHighlights.scrollIntoViewIfNeeded();
     await capture(page, testInfo, "text-highlight-settings.png");
     const desktop = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: "dark" });
-    await expect(preview.locator(blue).first()).toHaveCSS("color", "rgb(140, 163, 255)");
-    await preview.scrollIntoViewIfNeeded();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await saveHighlights.scrollIntoViewIfNeeded();
     await expectNoPageOverflow(page);
     await capture(page, testInfo, "text-highlight-settings-mobile.png");
     await page.setViewportSize(desktop);
     await page.emulateMedia({ colorScheme: "light" });
     const saved = page.waitForResponse(response => response.ok() &&
       response.request().method() === "PUT" && new URL(response.url()).pathname === highlightsPath);
-    await settings.getByRole("button", { name: "Save highlights" }).click();
+    await saveHighlights.click();
     const { revision } = textHighlightSettingsSchema.parse(await (await saved).json());
     await expect(settings.getByText("Saved", { exact: true })).toBeVisible();
     await returnFromSettings(page);
@@ -370,6 +369,9 @@ test.describe("turn summary text", () => {
     await expect(turn).toHaveCount(1, { timeout: 15_000 });
     await expect(turn.locator('[data-item-kind="user_message"]')).toContainText("shortcut");
     await expect(turn.locator(blue)).toHaveText(["Workspace", "shortcut", "browser suite"]);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(turn.locator(blue).first()).toHaveCSS("color", "rgb(140, 163, 255)");
+    await page.emulateMedia({ colorScheme: "light" });
     const turnId = (await turn.getAttribute("data-turn-id"))!;
     const fullQuestion = "Should I run the full browser suite?";
     const questions = ["Which region should go first?", "Should we keep fallback enabled?"];

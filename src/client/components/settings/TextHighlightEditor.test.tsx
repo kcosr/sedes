@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TextHighlightSettings, UpdateTextHighlightsRequest } from "../../../shared/protocol/text-highlights.js";
 import { navigate } from "../../app/router.js";
@@ -17,7 +17,7 @@ function fixture() {
     }),
   };
   const store = new TextHighlightStore(api);
-  render(<TextHighlightEditor store={store} highlightQuestions />);
+  render(<TextHighlightEditor store={store} />);
   const changeElsewhere = async (terms: string[]) => {
     saved = { ...saved, revision: saved.revision + 1, rules: [{ enabled: true, color: "cyan", terms }] };
     await act(() => store.refresh());
@@ -34,24 +34,17 @@ afterEach(() => {
 });
 
 describe("TextHighlightEditor", () => {
-  it("previews the ordered draft without changing saved settings or submitting sample text", async () => {
+  it("edits, reorders and toggles rules locally until Save and restores them on Cancel", async () => {
     const { api, store } = fixture();
     await act(() => store.refresh());
-    const preview = screen.getByRole("group", { name: "Live preview" });
-    fireEvent.click(button("Edit sample"));
-    type("Sample reply", "Ready for review. Should I retest ABC-23?");
-    fireEvent.click(button("Done"));
     fireEvent.click(button("Add rule"));
     type("Terms for rule 1", "  ready, ABC-* ");
     fireEvent.change(screen.getByRole("combobox", { name: "Color for rule 1" }), { target: { value: "amber" } });
-    expect(within(preview).getByText("Ready")).toHaveAttribute("data-text-highlight", "amber");
-    expect(within(preview).getByText("ABC-23").closest("[data-assistant-question-text]"))
-      .toHaveTextContent("Should I retest ABC-23?");
     fireEvent.click(button("Add rule"));
-    expect(within(preview).getByText("Ready")).toHaveAttribute("data-text-highlight", "amber");
     type("Terms for rule 2", "ready for review");
     fireEvent.click(button("Move rule 2 up"));
-    expect(within(preview).getByText("Ready for review")).toHaveAttribute("data-text-highlight", "blue");
+    expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("ready for review");
+    expect(screen.getByLabelText("Color for rule 2")).toHaveValue("amber");
     fireEvent.click(screen.getByRole("switch", { name: "Enable rule 2" }));
     expect(store.getSnapshot().settings?.rules).toEqual([]);
     expect(api.updateTextHighlights).not.toHaveBeenCalled();
@@ -66,8 +59,7 @@ describe("TextHighlightEditor", () => {
       ],
     });
     fireEvent.click(screen.getByRole("switch", { name: "Text highlights" }));
-    expect(preview.querySelector("[data-text-highlight]")).toBeNull();
-    expect(preview.querySelector("[data-assistant-question-text]")).toHaveTextContent("Should I retest ABC-23?");
+    expect(screen.getByRole("switch", { name: "Text highlights" })).not.toBeChecked();
     fireEvent.click(button("Remove rule 2"));
     fireEvent.click(button("Cancel"));
     expect(screen.getByRole("switch", { name: "Text highlights" })).toBeChecked();

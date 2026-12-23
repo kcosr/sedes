@@ -12,15 +12,12 @@ import {
 } from "../../../shared/protocol/text-highlights.js";
 import { useDirtyNavigationGuard } from "../../app/use-dirty-navigation-guard.js";
 import { type TextHighlightStore, useTextHighlights } from "../../stores/TextHighlightStore.js";
-import { ProgressiveMarkdown } from "../conversation/ProgressiveMarkdown.js";
-import { compileTextHighlights, type TextHighlightMatcher } from "../conversation/text-highlights.js";
 import { Button } from "@client/components/ui/button";
 import { Callout } from "@client/components/ui/callout";
 import { DiscardChangesDialog } from "@client/components/ui/discard-changes-dialog";
 import { Input } from "@client/components/ui/input";
 import { NativeSelect } from "@client/components/ui/native-select";
 import { Switch } from "@client/components/ui/switch";
-import { Textarea } from "@client/components/ui/textarea";
 import { SaveBar } from "./SaveBar.js";
 import { SwitchField } from "./SettingsField.js";
 
@@ -67,23 +64,14 @@ function validate(draft: Draft) {
   const parsed = updateTextHighlightsRequestSchema.safeParse(request);
   const issue = parsed.error?.issues[0];
   const index = issue?.path[1];
-  // Adding a blank rule should leave the other colors visible in the sample.
-  const preview = parsed.data ?? updateTextHighlightsRequestSchema.safeParse({
-    ...request,
-    rules: request.rules.filter((_, i) => !parsed.error?.issues.some(error => error.path[1] === i)),
-  }).data;
   return {
     request: parsed.data,
-    matcher: preview && compileTextHighlights(preview),
     invalidRule: index,
     error: typeof index === "number" ? `Rule ${index + 1}. ${issue?.message}` : issue?.message,
   };
 }
 
-export function TextHighlightEditor({ store, highlightQuestions }: {
-  readonly store: TextHighlightStore;
-  readonly highlightQuestions: boolean;
-}) {
+export function TextHighlightEditor({ store }: { readonly store: TextHighlightStore }) {
   const { settings, error, saving: storeSaving } = useTextHighlights(store);
   const [draft, setDraft] = useState<Draft>();
   const [savedAt, setSavedAt] = useState<number>();
@@ -158,7 +146,6 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
       description="Color words and phrases in agent replies and summaries. Saved rules apply across your devices."
       onCheckedChange={value => edit({ ...current, enabled: value })}>
       {loadError}
-      <HighlightPreview matcher={checked.matcher} highlightQuestions={highlightQuestions} />
       <div className="settings-highlight-heading">
         <h3>Highlight rules</h3>
         <Button variant="ghost" size="sm" onClick={add} disabled={saving || rules.length >= MAX_TEXT_HIGHLIGHT_RULES}>
@@ -166,7 +153,7 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
         </Button>
       </div>
       <p className="settings-inline-status" id={hint}>
-        Separate words or phrases with commas. Use * within a word, as in PAY-*. Earlier rules take priority.
+        Separate terms with commas. Use * as a wildcard, as in PAY-*. If matches overlap, the higher rule wins.
       </p>
       {rules.map((rule, index) => (
         <div className="settings-highlight-rule" key={rule.id}>
@@ -213,34 +200,5 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
         description={saving ? "You’ll leave this page when the save finishes." : "Your text highlight changes have not been saved."}
         discardLabel="Discard and leave" onDiscard={guard.discardAndContinue} />
     </SwitchField>
-  );
-}
-
-const defaultSample = `The code review is complete. All tests passed on staging.
-
-The rollout to production is blocked until the team resolves PAY-482.
-
-Should I retest PAY-482 on staging?`;
-
-function HighlightPreview({ matcher, highlightQuestions }: {
-  readonly matcher?: TextHighlightMatcher;
-  readonly highlightQuestions: boolean;
-}) {
-  const [sample, setSample] = useState(defaultSample);
-  const [editing, setEditing] = useState(false);
-  return (
-    <div className="settings-highlight-preview" role="group" aria-label="Live preview">
-      <div className="settings-highlight-heading">
-        <span>Live preview</span>
-        <Button variant="ghost" size="sm" aria-expanded={editing} onClick={() => setEditing(!editing)}>
-          {editing ? "Done" : "Edit sample"}
-        </Button>
-      </div>
-      <ProgressiveMarkdown streaming={false} highlightQuestions={highlightQuestions} textHighlights={matcher}>
-        {sample}
-      </ProgressiveMarkdown>
-      {editing && <Textarea aria-label="Sample reply" autoFocus maxLength={2000} value={sample}
-        onChange={event => setSample(event.currentTarget.value)} />}
-    </div>
   );
 }
