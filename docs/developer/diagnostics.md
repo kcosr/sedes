@@ -32,6 +32,13 @@ and arbitrary exception properties are not serialized. Remote errors already
 sanitized by the connector or daemon cannot reveal more detail than that peer
 sent. Collect both main and connector logs when the reported cause is remote.
 
+For an Antigravity session release failure, the lifecycle report identifies
+the release stage and includes any recognized machine codes from the error
+chain. The release report omits raw exception text and native session details.
+When the command and local cleanup both fail, check both causes in the
+lifecycle report. A later applied host receipt settles the remote action
+independently of local cleanup.
+
 ## Native archive synchronization
 
 Ordinary main-server logs include `[native-archive]` records for supported native

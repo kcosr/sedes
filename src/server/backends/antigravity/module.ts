@@ -219,6 +219,12 @@ function createRuntime(
     unresolvedSubmissionRecovery: "attach",
     agentToolRuntimeAvailability: input => agentTools.availability(input),
     administration: antigravityAdministration(context, executionEnvironmentId, threadPersistence, port),
+    get boundServiceIncarnation() { return port instanceof AntigravityRemotePort ? port.boundServiceIncarnation : undefined; },
+    async stopBeforeConversationCleanup(retiredServiceIncarnation) {
+      if (port instanceof AntigravityRemotePort && retiredServiceIncarnation !== undefined) {
+        port.confirmServiceRetired(retiredServiceIncarnation);
+      }
+    },
     async start(signal) {
       signal?.throwIfAborted();
       if (closed) throw new Error("antigravity_runtime_closed");

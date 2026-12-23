@@ -1080,6 +1080,8 @@ export class AntigravityHost implements AntigravityPort {
     session.cleanupUnproven = purpose === "replace" && (await session.peer.binding.closed).continuations === "unsettled";
     if (session.cleanupUnproven) throw new AntigravityError("antigravity_cleanup_unproven", "sent_outcome_unknown");
   }
+  /** Includes ordinary releases whose replies may have been lost before Stop. */
+  retiredHandleIds(): ReadonlySet<string> { return new Set(this.#released); }
   #forgetHandle(session: Session) {
     if (!this.#sessions.delete(session.handleId)) return;
     this.#released.add(session.handleId); while (this.#released.size > 4096) this.#released.delete(this.#released.values().next().value!); this.#revision++;

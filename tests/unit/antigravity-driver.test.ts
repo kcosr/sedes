@@ -568,6 +568,30 @@ describe("Antigravity driver authority and projection", () => {
     expect(f.port.release).toHaveBeenCalled(); expect(f.driver.handles.size).toBe(0);
     expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
   });
+  it("retries only the failed release after Stop without acknowledging a pending outcome", async () => {
+    const f = fixture();
+    vi.mocked(f.port.attach).mockResolvedValue({ ...f.attachment, retainedOperationIds: ["pending"] });
+    const handle = await f.driver.attach(f.attached);
+    Object.assign(f.driver.input, { isOperationAbandoned: () => true });
+    const release = vi.mocked(f.port.release);
+    release.mockRejectedValueOnce(new AntigravityError("antigravity_sidecar_unavailable", "sent_outcome_unknown", {
+      cause: new Error("sidecar_intentionally_disconnected", { cause: new Error("private provider details /home/user") }),
+    }))
+      .mockRejectedValueOnce(new AntigravityError("antigravity_cleanup_unproven", "sent_outcome_unknown"));
+    await expect(handle.close()).rejects.toMatchObject({ backendCode: "antigravity_sidecar_unavailable",
+      cause: new Error("antigravity_sidecar_unavailable / sidecar_intentionally_disconnected") });
+    expect(f.driver.handles.has(handle)).toBe(true);
+    vi.mocked(f.port.outcome).mockClear();
+    await expect(handle.retryCloseAfterStop()).rejects.toMatchObject({ backendCode: "antigravity_cleanup_unproven" });
+    expect(f.driver.handles.has(handle)).toBe(true);
+    await Promise.all([handle.retryCloseAfterStop(), handle.close()]);
+    await handle.retryCloseAfterStop();
+    expect(release.mock.calls).toEqual(Array(3).fill([{ handleId: f.attachment.handleId }]));
+    expect(f.port.outcome).not.toHaveBeenCalled();
+    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+    expect(f.port.request).not.toHaveBeenCalled();
+    expect(f.driver.handles.size).toBe(0);
+  });
   it("throttles pending abandoned outcomes across streaming chunks and normalizes projection read failures", async () => {
     const f = fixture();
     Object.assign(f.driver.input, { isOperationAbandoned: () => true });

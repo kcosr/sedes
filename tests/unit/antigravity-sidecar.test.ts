@@ -520,6 +520,7 @@ describe("Antigravity persistent sidecar", () => {
     await port.request({ handleId: original.handleId, operationId: "send", command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
     await first.disconnect();
     const second = await attachment(f); current = second.lease;
+    await port.release({ handleId: original.handleId });
     const restored = await port.attachExisting(identity);
     expect(restored).toMatchObject({ handleId: original.handleId, generation: original.generation }); expect(f.launched).toHaveBeenCalledOnce();
     expect(await port.outcome({ handleId: original.handleId, operationId: "send" })).toEqual({ status: "pending" });
@@ -577,6 +578,51 @@ describe("Antigravity persistent sidecar", () => {
     runtime.acquireExisting.mockRejectedValue(new Error("sidecar_unavailable"));
     await expect(port.release({ handleId })).resolves.toBeUndefined();
     await expect(port.release({ handleId: "unknown-handle" })).rejects.toMatchObject({ code: "antigravity_runtime_incarnation_changed" });
+    expect(f.createHost).toHaveBeenCalledOnce();
+  });
+  it("accepts only the pinned service's confirmed retirement for a handle owned by this port", async () => {
+    const f = await fixture(), first = await attachment(f), { port, runtime } = proxy(f, () => first.lease);
+    const identity = await port.create({ cwd: f.cwd, operationId: "create" });
+    const { handleId } = await port.attach(identity);
+    await first.disconnect();
+    runtime.acquireExisting.mockRejectedValue(new Error("sidecar_intentionally_disconnected"));
+    port.confirmServiceRetired("another-service");
+    await expect(port.release({ handleId })).rejects.toThrow("sidecar_intentionally_disconnected");
+    expect(port.serviceReplaced).toBe(false);
+    const status = f.services.status();
+    await f.services.stop({ expectedServiceIncarnation: status.serviceIncarnation, controllerEpoch: status.controllerEpoch,
+      expectedConfiguration: status.desiredConfiguration, expectedResourcesFingerprint: status.resourcesFingerprint, force: true, reason: "upgrade" });
+    port.confirmServiceRetired(status.serviceIncarnation);
+    await expect(port.release({ handleId })).resolves.toBeUndefined();
+    await expect(port.release({ handleId: "foreign" })).rejects.toMatchObject({ code: "antigravity_runtime_incarnation_changed" });
+    expect(runtime.acquireExisting).toHaveBeenCalledOnce();
+    await expect(port.probeArchiveOwner(identity)).rejects.toThrow("sidecar_intentionally_disconnected");
+    expect(runtime.acquire).toHaveBeenCalledOnce();
+  });
+  it.each(["lost release", "host stopped"] as const)("recovers exact handle release across a carrier change on the same service (%s)", async scenario => {
+    const f = await fixture(), first = await attachment(f), { port, runtime } = proxy(f, () => first.lease);
+    const identity = await port.create({ cwd: f.cwd, operationId: "create" });
+    const { handleId } = await port.attach(identity);
+    await port.acknowledgeCreation({ ...identity, operationId: "create" });
+    if (scenario === "lost release") {
+      const call = first.channel.call.bind(first.channel);
+      vi.spyOn(first.channel, "call").mockImplementationOnce(async (...args) => { await call(...args); throw new Error("reply lost"); });
+      await expect(port.release({ handleId })).rejects.toMatchObject({ delivery: "sent_outcome_unknown" });
+      expect((await port.inspect()).retainedSessions).toEqual([]);
+    }
+    const administration = proxy(f, () => first.lease).port;
+    await administration.stop({ expectedRevision: (await administration.inspect()).revision, force: true });
+    await first.disconnect();
+    runtime.acquireExisting.mockRejectedValueOnce(new Error("carrier unavailable"));
+    await expect(port.release({ handleId })).rejects.toThrow("carrier unavailable");
+    expect(port.serviceReplaced).toBe(false);
+    const next = await attachment(f, "recovery");
+    runtime.acquireExisting.mockResolvedValue(next.lease);
+    await expect(port.release({ handleId })).resolves.toBeUndefined();
+    expect(next.release).toHaveBeenCalledOnce();
+    await expect(port.release({ handleId: "foreign" })).rejects.toMatchObject({ code: "antigravity_session_unknown" });
+    expect(port.serviceReplaced).toBe(false);
+    expect(runtime.acquire).toHaveBeenCalledOnce();
     expect(f.createHost).toHaveBeenCalledOnce();
   });
   it("reacquires normal service authority before promoting a retained recovery carrier", async () => {

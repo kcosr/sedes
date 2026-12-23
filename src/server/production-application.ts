@@ -3575,11 +3575,19 @@ export async function startProductionApplication(
       backendStartups.delete(id); clearBackendPreparationFailure(id); backendStartupBackoff.delete(id);
       appliedBackendFingerprints.delete(id); appliedBackendRevisions.delete(id); backendIncarnations.delete(id); observedBackends.delete(id);
     };
+    class BackendStopCleanupError extends AggregateError {
+      constructor(readonly commandError: unknown, failures: readonly unknown[]) {
+        super([commandError, ...failures], "Backend command and runtime cleanup failed.");
+      }
+    }
     // Explicit Stop fences every selected backend before closing actors. Remote
     // shutdown completes before handle detachment, so an outstanding provider
     // call cannot make its own shutdown wait forever for a borrowed connection.
-    const stopBackends = async <Result>(ids: readonly string[], effect: () => Promise<Result>): Promise<Result> => {
+    const stopBackends = async (ids: readonly string[], effect: () => Promise<{
+      environmentId: string; status: SidecarServiceStatus | undefined;
+    } | void>): Promise<SidecarServiceStatus | undefined> => {
       const selected = [...new Set(ids)];
+      if (!selected.length) return (await effect())?.status;
       for (const id of selected) cancelBackendStartup(id);
       // Cancel independent reads before actor shutdown or a remote Stop can
       // yield; a later transport close must not leave its poll timer running.
@@ -3587,32 +3595,54 @@ export async function startProductionApplication(
       const admissions = selected.map(id => registry.suspend(scope, id));
       executionTargets.invalidateHealth();
       try {
-        const threadIds = selected.flatMap(id => (database!.prepare(`SELECT id FROM application_threads
-          WHERE tenant_id = ? AND owner_principal_id = ? AND backend_instance_id = ? ORDER BY id`)
-          .all(scope.tenantId, scope.principalId, id) as {id: string}[]).map(row => row.id));
-        for (const threadId of threadIds) { viewedImageCapture.cancelThread(scope, threadId); images.cancelThread(scope, threadId); }
-        let value!: Result;
+        const groups = selected.map(id => {
+          const runtime = moduleRuntimes.get(id);
+          return {id, threadIds: backendThreadIds(id), runtime, environmentId: runtimeModules.executionEnvironmentId(id),
+            incarnation: runtime?.boundServiceIncarnation};
+        });
+        for (const {threadIds} of groups) for (const threadId of threadIds) {
+          viewedImageCapture.cancelThread(scope, threadId); images.cancelThread(scope, threadId);
+        }
+        // Run the command once after every backend has fenced its actors. Keep
+        // separate maintenance promises so one unproved close cannot poison
+        // unrelated threads or prevent retirement of a stopped sibling module.
+        let remaining = groups.length;
+        let begin!: () => void;
+        let cancel!: (reason: unknown) => void;
+        const ready = new Promise<void>((resolve, reject) => { begin = resolve; cancel = reject; });
         let effectSucceeded = false;
-        return await runtimes!.runWithRuntimesStopped(scope, threadIds, async () => {
-          let effectFailed = false;
-          try { value = await effect(); effectSucceeded = true; }
-          catch (error) { effectFailed = true; throw error; }
-          finally {
+        const command = ready.then(async () => {
+          let confirmed: Awaited<ReturnType<typeof effect>> = undefined;
+          try {
+            confirmed = await effect();
+            effectSucceeded = true;
+            return confirmed?.status;
+          } finally {
             // Actor cleanup also runs after a rejected host command. Retire
             // provider connections first so it cannot emit late responses on
             // an external server which the command deliberately left running.
-            const results = await Promise.allSettled(selected.map(async id =>
-              moduleRuntimes.get(id)?.stopBeforeConversationCleanup?.()));
+            // A fresh absence or successor proves the pinned service gone.
+            // Only attest the exact binding fenced before this command.
+            const results = await Promise.allSettled(groups.map(async group => {
+              const runtime = moduleRuntimes.get(group.id);
+              const retired = confirmed && confirmed.environmentId === group.environmentId &&
+                runtime === group.runtime && confirmed.status?.serviceIncarnation !== group.incarnation;
+              await runtime?.stopBeforeConversationCleanup?.(retired ? group.incarnation : undefined);
+            }));
             const failures = results.flatMap((result, index) => {
               if (result.status !== "rejected") return [];
               reportBackgroundError(`Backend ${selected[index]} connection retirement`)(result.reason);
               return [result.reason];
             });
-            if (!effectFailed && failures.length) throw new AggregateError(failures, "Backend connection retirement failed");
+            if (effectSucceeded && failures.length) throw new AggregateError(failures, "Backend connection retirement failed");
           }
-        }, async () => {
-          await Promise.all(admissions.map(admission => admission.drained));
-          for (const id of selected) {
+        });
+        const retirements = groups.map(({id, threadIds}, index) =>
+          runtimes!.runWithRuntimesStopped(scope, threadIds, async () => {
+            if (--remaining === 0) begin();
+            await command;
+          }, async () => {
+            await admissions[index]!.drained;
             await runtimeModules.remove(id, {run: (_runtime, change) => change()});
             backendStartups.delete(id); clearBackendPreparationFailure(id);
             appliedBackendFingerprints.delete(id); appliedBackendRevisions.delete(id);
@@ -3622,9 +3652,19 @@ export async function startProductionApplication(
               backendStartupBackoff.delete(id);
               backendIncarnations.delete(id); observedBackends.delete(id); backendPresence.set(id, false);
             }
-          }
-          return value;
-        });
+          }).catch(error => {
+            // Shutdown can reject a fence before it joins the command.
+            cancel(error);
+            throw error;
+          }));
+        const [result, ...settled] = await Promise.allSettled([command, ...retirements] as const);
+        const failures = settled.flatMap(outcome => outcome.status === "rejected" &&
+          (result.status === "fulfilled" || outcome.reason !== result.reason) ? [outcome.reason] : []);
+        if (result.status === "rejected" && failures.length) throw new BackendStopCleanupError(result.reason, failures);
+        if (failures.length === 1) throw failures[0];
+        if (failures.length) throw new AggregateError(failures, "Backend runtime cleanup failed.");
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
       } finally { for (const admission of admissions) admission.release(); executionTargets.invalidateHealth(); }
     };
     const environmentBackendIds = (environmentId: string): string[] => [...new Set(
@@ -3921,63 +3961,66 @@ export async function startProductionApplication(
               effectConfirmed = true;
             } else {
               const service = evidence.service;
-              if (!service) {
-                await stopBackends(environmentBackendIds(id), async () => undefined);
-                confirmHostRetirement(id);
-                if (request.action !== "stop") {
-                  await reconcileHost(id);
-                  const attached = await attach();
-                  if (attached.refused) return result(attached.refused, attached.runtime);
-                } else observedServices.set(id, null);
-                effectConfirmed = true;
-              } else {
-                try {
-                  const status = await owner.controlService({operation: request.action as "stop" | "restart" | "upgrade", mutationId: request.mutationId,
+              try {
+                const status = service
+                  ? await owner.controlService({operation: request.action as "stop" | "restart" | "upgrade", mutationId: request.mutationId,
                     expectedServiceIncarnation: service.serviceIncarnation, controllerEpoch: service.controllerEpoch,
                     expectedConfiguration: service.desiredConfiguration, expectedResourcesFingerprint: service.resourcesFingerprint,
                     force: true}, lifecycleSignal(), async effect => {
                       await terminalService.detachEnvironment(scope, id);
-                      return stopBackends(environmentBackendIds(id), effect);
+                      return stopBackends(environmentBackendIds(id), async () => ({ environmentId: id, status: await effect() }));
+                    })
+                  : await stopBackends(environmentBackendIds(id), async () => {
+                      // The impact observation predates the admission fence.
+                      const current = await owner.inspectService(managementSignal());
+                      if (current) throw new SidecarServiceManagementError("sidecar_service_confirmation_stale", current, "rejected");
+                      return { environmentId: id, status: undefined };
                     });
-                  observedServices.set(id, status ?? null);
-                  attachmentBlocks.delete(id);
-                } catch (error) {
-                  if (error instanceof SidecarServiceStagingError) {
-                    return result("unavailable", {...evidence.runtime, lastError:
-                      "The new sidecar could not be staged. No shutdown command was sent; the existing service was left in place. Retry the upgrade after checking the remote installation."});
-                  }
-                  let status = error instanceof SidecarServiceManagementError ? error.status : undefined;
-                  if (!status) {
-                    try { status = await owner.inspectService(managementSignal()); }
-                    catch {
-                      if (!(error instanceof SidecarServiceManagementError && error.outcome === "rejected")) throw error;
-                    }
-                  }
-                  observedServices.set(id, status ?? null);
-                  if (error instanceof SidecarServiceManagementError && error.code === "sidecar_service_confirmation_stale") {
-                    return result("rejected", {...evidence.runtime, lastError: "Resource state changed during confirmation. Local conversation connections were closed; remote work may still be running. Refresh the current impact before trying again."});
-                  }
-                  if (status?.state === "handoff_pending") {
-                    try { await terminalService.reconcileRemote(scope, id, {recoveryOnly: true}); }
-                    catch { return result("rejected", {...evidence.runtime, lastError: "Final history or operation outcomes could not be recovered. Recover retained work, then retry the lifecycle action."}); }
-                    return result("rejected", {...evidence.runtime, lastError: "Final terminal history was recovered. Inspect retained operation outcomes and confirm a new lifecycle action."});
-                  }
-                  if (error instanceof SidecarServiceManagementError && error.outcome === "rejected") {
-                    return result("rejected", {...evidence.runtime, lastError:
-                      status?.state === "cleanup_unproven" ? "The sidecar could not finish stopping its owned resources. Cleanup remains unconfirmed." :
-                      `The sidecar rejected the ${request.action} operation (${error.code}). Local conversation connections were closed; refresh the host status before retrying.`});
-                  }
-                  throw error;
+                observedServices.set(id, status ?? null);
+                attachmentBlocks.delete(id);
+              } catch (failure) {
+                const error = failure instanceof BackendStopCleanupError ? failure.commandError : failure;
+                const cleanup = failure instanceof BackendStopCleanupError ? "Local cleanup remains unconfirmed." : "Local conversation connections were closed.";
+                if (error instanceof SidecarServiceStagingError) {
+                  return result("unavailable", {...evidence.runtime, lastError:
+                    "The new sidecar could not be staged. No shutdown command was sent; the existing service was left in place. Retry the upgrade after checking the remote installation."});
                 }
-                effectConfirmed = true;
-                confirmHostRetirement(id);
-                if (request.action !== "stop") {
-                  // The old service is gone, so a pending saved revision can now
-                  // replace the owner before the replacement service attaches.
-                  await reconcileHost(id);
-                  const attached = await attach();
-                  if (attached.refused) return result("applied", attached.runtime);
+                let status = error instanceof SidecarServiceManagementError ? error.status : undefined;
+                if (!status) {
+                  try { status = await owner.inspectService(managementSignal()); }
+                  catch {
+                    if (!(error instanceof SidecarServiceManagementError && error.outcome === "rejected")) throw failure;
+                  }
                 }
+                observedServices.set(id, status ?? null);
+                // A returned refusal bypasses the outer lifecycle reporter.
+                const rejected = (lastError: string) => {
+                  if (failure instanceof BackendStopCleanupError) reportBackgroundError(`Execution environment ${id} lifecycle ${request.action}`)(failure);
+                  return result("rejected", {...evidence.runtime, lastError});
+                };
+                if (error instanceof SidecarServiceManagementError && error.code === "sidecar_service_confirmation_stale") {
+                  return rejected(`Resource state changed during confirmation. ${cleanup} Remote work may still be running. Refresh the current impact before trying again.`);
+                }
+                if (status?.state === "handoff_pending") {
+                  const note = failure instanceof BackendStopCleanupError ? ` ${cleanup}` : "";
+                  try { await terminalService.reconcileRemote(scope, id, {recoveryOnly: true}); }
+                  catch { return rejected(`Final history or operation outcomes could not be recovered.${note} Recover retained work, then retry the lifecycle action.`); }
+                  return rejected(`Final terminal history was recovered.${note} Inspect retained operation outcomes and confirm a new lifecycle action.`);
+                }
+                if (error instanceof SidecarServiceManagementError && error.outcome === "rejected") {
+                  return rejected(status?.state === "cleanup_unproven" ? "The sidecar could not finish stopping its owned resources. Cleanup remains unconfirmed." :
+                    `The sidecar rejected the ${request.action} operation (${error.code}). ${cleanup} Refresh the host status before retrying.`);
+                }
+                throw failure;
+              }
+              effectConfirmed = true;
+              confirmHostRetirement(id);
+              if (request.action !== "stop") {
+                // The old service is gone, so a pending saved revision can now
+                // replace the owner before the replacement service attaches.
+                await reconcileHost(id);
+                const attached = await attach();
+                if (attached.refused) return result(service ? "applied" : attached.refused, attached.runtime);
               }
             }
           } else {
@@ -3987,11 +4030,18 @@ export async function startProductionApplication(
                 await stopBackends([id], async () => {
                   if (evidence.administration && evidence.backendObservation) {
                     await evidence.administration.stop({expectedRevision: evidence.backendObservation.revision, force: true});
+                  } else if (evidence.remoteBackendAbsenceConfirmed) {
+                    // A missing provider alone cannot prove service retirement.
+                    // Check the host even if automatic attachment is disabled.
+                    const host = resourceHost(request);
+                    const owner = environmentRuntimes.get(host)?.sidecarRuntime;
+                    if (owner) return { environmentId: host, status: await owner.inspectService(managementSignal()) };
                   }
                 });
-              } catch (error) {
-                if (!(error instanceof BackendRuntimeControlRejectedError)) throw error;
-                reportBackgroundError(`Backend ${id} lifecycle ${request.action}`)(error);
+              } catch (failure) {
+                const error = failure instanceof BackendStopCleanupError ? failure.commandError : failure;
+                if (!(error instanceof BackendRuntimeControlRejectedError)) throw failure;
+                reportBackgroundError(`Backend ${id} lifecycle ${request.action}`)(failure);
                 const after = await captureAdministrativeResource(admitted(), false, false);
                 const reason = error.reason === "confirmation_stale"
                   ? "Resource state changed during confirmation."
@@ -3999,7 +4049,7 @@ export async function startProductionApplication(
                     ? "The provider could not confirm cleanup of its owned resources."
                     : "The provider refused shutdown because retained work still blocks it.";
                 return result("rejected", {...after.runtime, lastError:
-                  `${reason} Local conversation connections were closed; remote work may still be running. Refresh the current impact and retry Stop.`});
+                  `${reason} ${failure instanceof BackendStopCleanupError ? "Local cleanup remains unconfirmed." : "Local conversation connections were closed."} Remote work may still be running. Refresh the current impact and retry Stop.`});
               }
               backendPresence.set(id, false);
             }
