@@ -6,7 +6,6 @@ import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
-import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.SystemClock;
 import java.util.Collections;
@@ -44,8 +43,9 @@ final class NativeRealtimeMedia {
     private final boolean offerVideo;
     private final AudioManager manager;
     private final NativeRealtimeCallCues cues;
-    private final AudioAttributes callAudio = new AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+    private final AudioAttributes callAudio;
+    private final NativeRealtimePhoneMic phoneMic;
+    private NativeRealtimeAudio audio;
     private final AudioManager.OnAudioFocusChangeListener focusListener = this::focusChanged;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> new Thread(task, "sedes-realtime-media"));
     /** Serializes immediate device mute with changes to the audio module and media authorization. */
@@ -68,32 +68,39 @@ final class NativeRealtimeMedia {
     private boolean audioFocus, communicationMode;
     private volatile NativeVoiceFocus focus = NativeVoiceFocus.NORMAL;
     private volatile boolean routeInterrupted;
-    private boolean remoteDucked;
+    private double appliedVolume = -1;
     private boolean setLocal, gathered, offered, answered, connected, reportedConnected;
 
-    NativeRealtimeMedia(Context context, int cueGain, boolean offerVideo, Listener listener) {
+    NativeRealtimeMedia(Context context, NativeRealtimeAudio audio, boolean offerVideo, Listener listener) {
         this.context = context;
+        this.audio = audio;
         this.offerVideo = offerVideo;
         this.listener = listener;
         manager = context.getSystemService(AudioManager.class);
-        cues = new NativeRealtimeCallCues(cueGain, this::playCue);
+        cues = new NativeRealtimeCallCues(audio.cueGain(), this::playCue);
+        callAudio = new AudioAttributes.Builder().setUsage(audio.usage()).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+        phoneMic = audio.phoneMic() ? new NativeRealtimePhoneMic(context, manager, this::run, this::phoneMicResult,
+            () -> fail("realtime_output_disconnected")) : null;
     }
 
     void start() { run(this::open); }
 
     private void open() {
         if (!requestFocus()) { fail("audio_focus_unavailable"); return; }
-        audioRoute = new NativeRealtimeAudioRoute(context, manager, this::run, () -> !routeInterrupted);
-        manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-        communicationMode = true;
+        if (phoneMic == null) {
+            audioRoute = new NativeRealtimeAudioRoute(context, manager, this::run, () -> !routeInterrupted);
+            manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            communicationMode = true;
+        }
         initialize(context);
         synchronized (sound) {
             if (stopped) return;
-            device = JavaAudioDeviceModule.builder(context)
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            var builder = JavaAudioDeviceModule.builder(context)
+                .setAudioSource(audio.source())
                 .setAudioAttributes(callAudio)
-                .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
-                .setUseHardwareNoiseSuppressor(JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported())
+                // Keep WebRTC's software echo canceller for media playback on a separate device.
+                .setUseHardwareAcousticEchoCanceler(phoneMic == null && JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
+                .setUseHardwareNoiseSuppressor(phoneMic == null && JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported())
                 .setAudioRecordErrorCallback(new JavaAudioDeviceModule.AudioRecordErrorCallback() {
                     @Override public void onWebRtcAudioRecordInitError(String error) { fail("realtime_audio_failed"); }
                     @Override public void onWebRtcAudioRecordStartError(JavaAudioDeviceModule.AudioRecordStartErrorCode code, String error) {
@@ -107,11 +114,13 @@ final class NativeRealtimeMedia {
                         fail("realtime_audio_failed");
                     }
                     @Override public void onWebRtcAudioTrackError(String error) { fail("realtime_audio_failed"); }
-                })
-                .createAudioDeviceModule();
+                });
+            if (phoneMic != null) builder.setAudioRecordStateCallback(phoneMic);
+            device = builder.createAudioDeviceModule();
             device.setMicrophoneMute(true);
             device.setSpeakerMute(true);
         }
+        if (phoneMic != null && !phoneMic.open(device)) { fail("realtime_phone_mic_unavailable"); return; }
         openPeer(offerVideo && NativeRealtimeCamera.supported(context));
     }
 
@@ -231,8 +240,8 @@ final class NativeRealtimeMedia {
         run(() -> {
             if (!soundAuthorized()) return;
             // Start the route deadline with authorized audio, after WebRTC negotiation.
-            boolean waitForRoute = cues.enabled() && focus.allowsOutput();
-            audioRoute.start(waitForRoute ? this::startSound : null);
+            boolean waitForRoute = audioRoute != null && cues.enabled() && focus.allowsOutput();
+            if (audioRoute != null) audioRoute.start(waitForRoute ? this::startSound : null);
             if (!waitForRoute) startSound();
         });
     }
@@ -243,6 +252,13 @@ final class NativeRealtimeMedia {
             setMutedLocked(muted);
         }
         run(() -> { if (cues.started()) applySound(); });
+    }
+
+    void setGain(int percent) {
+        run(() -> {
+            audio = audio.withGain(percent);
+            if (cues.started() && soundAuthorized()) applyVolume(focus);
+        });
     }
 
     private void setMutedLocked(boolean muted) {
@@ -273,7 +289,7 @@ final class NativeRealtimeMedia {
                 if (resume) routeInterrupted = false;
                 if (!soundAuthorized()) return;
             }
-            if (resume) audioRoute.resume(this::applySound);
+            if (resume && audioRoute != null) audioRoute.resume(this::applySound);
             else if (cues.started()) applySound();
         });
     }
@@ -284,27 +300,48 @@ final class NativeRealtimeMedia {
 
     private void startSound() { cues.start(this::soundAuthorized, this::applySound); }
 
+    private void applyVolume(NativeVoiceFocus current) {
+        double volume = audio.volume(current);
+        if (appliedVolume == volume) return;
+        for (var receiver : peer.getReceivers()) {
+            if (receiver.track() instanceof org.webrtc.AudioTrack track) {
+                track.setVolume(volume);
+                appliedVolume = volume;
+            }
+        }
+    }
+
+    private void phoneMicResult(NativeRealtimePhoneMic.Result result) {
+        synchronized (sound) {
+            if (device == null || stopped) return;
+            boolean wanted = authorized && !routeInterrupted && focus.callCapture(muted) &&
+                SystemClock.elapsedRealtime() < leaseDeadline;
+            device.setMicrophoneMute(!wanted || result != NativeRealtimePhoneMic.Result.VERIFIED);
+            if (!wanted) return;
+        }
+        switch (result) {
+            case INVALID -> fail("realtime_phone_mic_unavailable");
+            case SILENCED -> fail("microphone_silenced");
+        }
+    }
+
     private void applySound() {
         final NativeVoiceFocus current;
         final boolean capture;
         synchronized (sound) {
             if (!soundAuthorized() || SystemClock.elapsedRealtime() >= leaseDeadline) return;
-            current = routeInterrupted || audioRoute.waitingForRoute() ? NativeVoiceFocus.PAUSED : focus;
+            current = routeInterrupted || audioRoute != null && audioRoute.waitingForRoute() ? NativeVoiceFocus.PAUSED : focus;
             capture = current.callCapture(muted);
         }
-        if (remoteDucked != (current == NativeVoiceFocus.DUCKED)) {
-            for (var receiver : peer.getReceivers()) {
-                if (receiver.track() instanceof org.webrtc.AudioTrack audio) audio.setVolume(current.volume());
-            }
-            remoteDucked = current == NativeVoiceFocus.DUCKED;
-        }
+        applyVolume(current);
         peer.setAudioPlayout(current.allowsOutput());
+        if (phoneMic != null) phoneMic.request(capture);
         microphone.setEnabled(capture);
         peer.setAudioRecording(capture);
         synchronized (sound) {
             if (!soundAuthorized() || SystemClock.elapsedRealtime() >= leaseDeadline) return;
             device.setSpeakerMute(!current.allowsOutput() || routeInterrupted);
-            device.setMicrophoneMute(!capture || routeInterrupted || muted);
+            if (phoneMic == null) device.setMicrophoneMute(!capture || routeInterrupted || muted);
         }
     }
 
@@ -357,6 +394,7 @@ final class NativeRealtimeMedia {
     }
 
     private void releaseCallAudio() {
+        if (phoneMic != null) release(phoneMic::close);
         if (audioRoute != null) release(audioRoute::close);
         release(this::releaseAudioMode);
         release(this::releaseFocus);
@@ -406,7 +444,8 @@ final class NativeRealtimeMedia {
                 .setAudioAttributes(callAudio).setOnAudioFocusChangeListener(focusListener).build();
             audioFocus = manager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
         } else {
-            audioFocus = manager.requestAudioFocus(focusListener, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            audioFocus = manager.requestAudioFocus(focusListener, phoneMic == null ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
         }
         return audioFocus;
@@ -484,6 +523,12 @@ final class NativeRealtimeMedia {
         @Override public void onIceCandidate(IceCandidate candidate) {}
         @Override public void onIceCandidatesRemoved(IceCandidate[] candidates) {}
         @Override public void onAddStream(MediaStream stream) {}
+        @Override public void onTrack(RtpTransceiver transceiver) {
+            post(() -> {
+                appliedVolume = -1;
+                if (cues.started() && soundAuthorized()) applyVolume(focus);
+            });
+        }
         @Override public void onRemoveStream(MediaStream stream) {}
         @Override public void onDataChannel(DataChannel channel) { channel.dispose(); }
         @Override public void onRenegotiationNeeded() {}

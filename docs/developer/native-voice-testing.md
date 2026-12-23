@@ -382,6 +382,21 @@ separately. Confirm the next queued reply survives both actions.
 
 ## Android voice interruption checks
 
+For an offline WebRTC check on a disposable Android device, grant
+`RECORD_AUDIO` and run `NativeRealtimeVideoDeviceTest` with
+`-e sedesPhoneMic true`. The local peer plays silent audio. Verify the
+gain, duck, mute and resume assertions and the built-in input check.
+This cannot measure acoustic echo.
+
+On a physical phone, test both call targets with **Automatic**, then choose
+**Media output + phone mic** and use a Bluetooth media speaker,
+a headset with a call profile, and wired or USB headphones. Confirm the phone
+mic stays active, even after muting and unmuting. Check privacy on unplug,
+screen lock and focus changes. Compare 0%, 100% and 200% during a reply,
+starting at low system volume. Check for echo, clipping and false interruptions.
+Verify the same gain changes on Electron. Confirm tones and ordinary Speak
+volume stay unchanged on both clients.
+
 Try a notification, navigation prompt, alarm and incoming phone call during
 Realtime, spoken replies and recording. Check both Android 10–11 and Android
 12 or newer where available. The requesting app determines the type of loss.

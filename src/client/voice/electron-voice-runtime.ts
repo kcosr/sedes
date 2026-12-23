@@ -533,6 +533,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       this.#realtime.end(undefined, "The default thread changed. Start another Realtime call to use it.");
     }
     this.#syncRealtime();
+    if (old.realtimeGain !== next.realtimeGain) this.#realtime.setGain(next.realtimeGain);
     this.#connection?.earlyReplyInterest(this.#earlyEnabled());
     for (const reply of this.#early.values()) {
       if (!reply.retired && !this.#earlyEligible(reply)) this.#releaseEarly(reply);
@@ -713,7 +714,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     if (input.video !== undefined || input.keepSharingWithScreenOff !== undefined)
       throw new Error("Camera sharing is only available on Android.");
     if (input.expectedSettingsRevision !== this.#state.settingsRevision) throw new Error("Voice settings changed. Try the action again.");
-    const { audioMode, voiceThreadId, voiceThreadTitle, inputDevice } = this.#state.settings;
+    const { audioMode, voiceThreadId, voiceThreadTitle, inputDevice, realtimeGain } = this.#state.settings;
     if (audioMode !== "realtime" || this.#active) throw new Error("Select Realtime before starting a call.");
     if (!this.#windowState.visible) throw new Error("Open the Sedes window before starting a call.");
     const kind = z.enum(["thread", "responses"]).parse(input.target);
@@ -725,7 +726,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       throw new Error("Voice settings or window visibility changed. Try the action again.");
     const target: NativeRealtimeVoiceTarget = kind === "thread"
       ? { kind, threadId: z.uuid().parse(voiceThreadId), threadTitle: voiceThreadTitle } : { kind };
-    this.#realtime.start(target, inputDevice && "deviceId" in inputDevice ? inputDevice.deviceId : undefined);
+    this.#realtime.start(target, realtimeGain, inputDevice && "deviceId" in inputDevice ? inputDevice.deviceId : undefined);
     return this.#snapshot();
   }
   async openRealtimeCamera(input: Parameters<NativeVoicePlugin["openRealtimeCamera"]>[0]): Promise<NativeVoiceState> {

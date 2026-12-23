@@ -46,7 +46,14 @@ function fixture() {
   let standby = false;
   const input = microphone();
   const remote = microphone();
-  const output = { srcObject: null, play: vi.fn(async () => {}), pause: vi.fn() };
+  const output = { srcObject: null, muted: false, play: vi.fn(async () => {}), pause: vi.fn() };
+  const gain = { gain: { value: 1, cancelScheduledValues: vi.fn(), setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() },
+    connect: vi.fn(), disconnect: vi.fn() };
+  const context = Object.assign(new EventTarget(), {
+    state: "running", currentTime: 2, destination: {},
+    resume: vi.fn(async () => {}), close: vi.fn(async () => {}),
+    createGain: vi.fn(() => gain), createMediaStreamSource: vi.fn((_stream: MediaStream) => ({ connect: vi.fn(), disconnect: vi.fn() })),
+  });
   const events = Object.assign(new EventTarget(), { close: vi.fn() });
   const peer = Object.assign(new EventTarget(), {
     iceGatheringState: "complete", connectionState: "new", localDescription: { sdp: "gathered-offer" },
@@ -60,6 +67,7 @@ function fixture() {
   const media: ElectronRealtimeMedia = {
     available: vi.fn(() => true), openMicrophone: vi.fn(async () => input.stream),
     createPeer: vi.fn(() => peer as unknown as RTCPeerConnection),
+    createAudioContext: vi.fn(() => context as unknown as AudioContext),
     createOutput: vi.fn(() => output as unknown as HTMLAudioElement), createStream: vi.fn(() => remote.stream),
   };
   const request = vi.fn(async (path: string, _init?: RequestInit) => {
@@ -72,9 +80,10 @@ function fixture() {
   const prepareRealtimeEnd = vi.fn((_callId: string) => endRequest);
   const setAudioActive = vi.fn(async () => {});
   const voice = new ElectronRealtimeVoice({ changed: vi.fn(), setAudioActive, uuid: () => callId, media, now: Date.now });
-  voice.bind({ registration, request, prepareRealtimeEnd });
+  const connection = { registration: registration as typeof registration | null, request, prepareRealtimeEnd };
+  voice.bind(connection);
   return {
-    voice, request, media, input, output, events, peer, setAudioActive, endRequest, prepareRealtimeEnd,
+    voice, connection, request, media, input, output, context, gain, remote, events, peer, setAudioActive, endRequest, prepareRealtimeEnd,
     setStandby(value: boolean) { standby = value; },
     connectPeer() {
       peer.connectionState = "connected";
@@ -83,9 +92,9 @@ function fixture() {
     deliverTrack() {
       peer.dispatchEvent(Object.assign(new Event("track"), { track: remote.track }));
     },
-    async start(target: NativeRealtimeVoiceTarget = threadTarget) {
+    async start(target: NativeRealtimeVoiceTarget = threadTarget, gainPercent = 100) {
       await vi.advanceTimersByTimeAsync(0);
-      voice.start(target, "usb-mic");
+      voice.start(target, gainPercent, "usb-mic");
       await vi.advanceTimersByTimeAsync(0);
     },
   };
@@ -98,7 +107,7 @@ describe("Electron Realtime audio", () => {
     const h = fixture();
     await h.start(target);
     expect(h.voice.state).toMatchObject({ phase: "connecting", target });
-    expect(() => h.voice.start(target.kind === "thread" ? responsesTarget : threadTarget)).toThrow("already in progress");
+    expect(() => h.voice.start(target.kind === "thread" ? responsesTarget : threadTarget, 100)).toThrow("already in progress");
     expect(h.media.openMicrophone).toHaveBeenCalledOnce();
     expect(h.media.openMicrophone).toHaveBeenCalledWith({ video: false, audio: expect.objectContaining({ deviceId: { exact: "usb-mic" }, echoCancellation: true }) });
     expect(h.peer.createDataChannel).toHaveBeenCalledWith("oai-events");
@@ -113,6 +122,7 @@ describe("Electron Realtime audio", () => {
     h.request.mockImplementationOnce(async () => pending.promise);
     h.connectPeer();
     expect(h.input.track.enabled).toBe(false);
+    expect(h.context.createMediaStreamSource).not.toHaveBeenCalled();
     const renew = h.request.mock.calls.at(-1)!;
     expect(renew[0]).toBe(`/api/realtime-voice/calls/${callId}/heartbeat`);
     expect(JSON.parse(String(renew[1]?.body))).toEqual({ mediaConnected: true });
@@ -121,6 +131,13 @@ describe("Electron Realtime audio", () => {
     expect(h.voice.state).toMatchObject({ phase: "active", target });
     expect(h.input.track.enabled).toBe(true);
     expect(h.output.play).toHaveBeenCalledOnce();
+    expect(h.output.muted).toBe(true);
+    expect(h.output.srcObject).toBe(h.remote.stream);
+    expect(h.context.createMediaStreamSource).toHaveBeenCalledExactlyOnceWith(h.remote.stream);
+    const source = h.context.createMediaStreamSource.mock.results[0]!.value;
+    expect(source.connect).toHaveBeenCalledExactlyOnceWith(h.gain);
+    expect(h.gain.connect).toHaveBeenCalledExactlyOnceWith(h.context.destination);
+    expect(h.gain.gain.value).toBe(1);
 
     const generation = h.voice.state.generation;
     h.voice.setMuted(generation, true);
@@ -135,11 +152,119 @@ describe("Electron Realtime audio", () => {
     expect(h.peer.close).toHaveBeenCalledOnce();
     expect(h.output.pause).toHaveBeenCalledOnce();
     expect(h.output.srcObject).toBeNull();
+    expect(source.disconnect).toHaveBeenCalledOnce();
+    expect(h.gain.disconnect).toHaveBeenCalledOnce();
+    expect(h.context.close).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(0);
     expect(h.prepareRealtimeEnd).toHaveBeenCalledExactlyOnceWith(callId);
     expect(h.endRequest).toHaveBeenCalledOnce();
     expect(h.setAudioActive.mock.calls).toEqual([[true], [false]]);
     expect(h.voice.state).toMatchObject({ phase: "idle", target: null, endedForInactivity: false, error: null });
+    h.voice.bind(undefined);
+  });
+
+  it.each(callTargets)("uses saved and live gain only for incoming $target.kind audio, including silence", async ({ target }) => {
+    const h = fixture();
+    await h.start(target, 185);
+    expect(h.gain.gain.value).toBe(1.85);
+    h.voice.setGain(0);
+    h.connectPeer();
+    await vi.advanceTimersByTimeAsync(0);
+    h.deliverTrack();
+    expect(h.output.play).toHaveBeenCalledOnce();
+    expect(h.gain.gain.value).toBe(0);
+    expect(h.input.track.enabled).toBe(true);
+    const generation = h.voice.state.generation;
+    h.voice.setMuted(generation, true);
+    h.voice.setGain(200);
+    expect(h.gain.gain.cancelScheduledValues).toHaveBeenCalledWith(2);
+    expect(h.gain.gain.setValueAtTime).toHaveBeenCalledWith(0, 2);
+    expect(h.gain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(2, 2.01);
+    expect(h.input.track.enabled).toBe(false);
+    h.voice.setMuted(generation, false);
+    h.voice.setGain(0);
+    expect(h.gain.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, 2.01);
+    expect(h.input.track.enabled).toBe(true);
+    expect(h.voice.state.phase).toBe("active");
+    expect(h.context.createGain).toHaveBeenCalledOnce();
+    expect(h.media.openMicrophone).toHaveBeenCalledOnce();
+    h.voice.end();
+    h.voice.setGain(45);
+    expect(h.gain.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(2);
+    h.voice.bind(undefined);
+  });
+
+  it("uses the latest gain while opening audio and disconnects the old source on track replacement", async () => {
+    const h = fixture();
+    const resume = deferred<void>();
+    h.context.resume.mockReturnValueOnce(resume.promise);
+    await h.start();
+    h.voice.setGain(150);
+    resume.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.gain.gain.value).toBe(1.5);
+    h.connectPeer();
+    await vi.advanceTimersByTimeAsync(0);
+    h.output.play.mockRejectedValueOnce(new DOMException("Replaced", "AbortError"));
+    h.deliverTrack();
+    h.deliverTrack();
+    await vi.advanceTimersByTimeAsync(0);
+    const [first, second] = h.context.createMediaStreamSource.mock.results;
+    expect(first!.value.disconnect).toHaveBeenCalledOnce();
+    expect(second!.value.connect).toHaveBeenCalledExactlyOnceWith(h.gain);
+    expect(h.context.createGain).toHaveBeenCalledOnce();
+    expect(h.voice.state.phase).toBe("active");
+    h.voice.bind(undefined);
+    expect(second!.value.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("closes a pending output on cancellation without opening a peer when resume resolves", async () => {
+    const h = fixture();
+    const resume = deferred<void>();
+    h.context.resume.mockReturnValueOnce(resume.promise);
+    await h.start();
+    h.voice.end();
+    expect(h.context.close).toHaveBeenCalledOnce();
+    expect(h.input.track.stop).toHaveBeenCalledOnce();
+    resume.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.media.createPeer).not.toHaveBeenCalled();
+    h.voice.bind(undefined);
+  });
+
+  it("reports a lost registration during audio startup as a call setup failure", async () => {
+    const h = fixture();
+    const resume = deferred<void>();
+    h.context.resume.mockReturnValueOnce(resume.promise);
+    await h.start();
+    h.connection.registration = null;
+    resume.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.voice.state).toMatchObject({ phase: "idle", error: "Could not start the Realtime call." });
+    expect(h.context.close).toHaveBeenCalledOnce();
+    expect(h.media.createPeer).not.toHaveBeenCalled();
+    h.voice.bind(undefined);
+  });
+
+  it.each(["resume", "suspend", "play"])("stops the call on output failure during %s", async failure => {
+    const h = fixture();
+    if (failure === "resume") h.context.resume.mockRejectedValueOnce(new Error("Unavailable"));
+    await h.start();
+    if (failure !== "resume") {
+      h.connectPeer();
+      await vi.advanceTimersByTimeAsync(0);
+      if (failure === "play") h.output.play.mockRejectedValueOnce(new Error("Unavailable"));
+      h.deliverTrack();
+      if (failure === "suspend") {
+        h.context.state = "suspended";
+        h.context.dispatchEvent(new Event("statechange"));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(h.voice.state).toMatchObject({ phase: "idle", error: "Could not play Realtime audio on this device." });
+    expect(h.input.track.stop).toHaveBeenCalledOnce();
+    expect(h.context.close).toHaveBeenCalledOnce();
+    expect(h.endRequest).toHaveBeenCalledTimes(failure === "resume" ? 0 : 1);
     h.voice.bind(undefined);
   });
 
@@ -263,7 +388,7 @@ describe("Electron Realtime audio", () => {
     end.resolve({ reason: "inactivity" });
     await vi.advanceTimersByTimeAsync(0);
     expect(h.voice.state).toMatchObject({ phase: "idle", availability: "available", error: null, endedForInactivity: true });
-    h.voice.start(threadTarget);
+    h.voice.start(threadTarget, 100);
     expect(h.voice.state.endedForInactivity).toBe(false);
     h.voice.bind(undefined);
   });
@@ -323,8 +448,8 @@ describe("Electron Realtime audio", () => {
     h.voice.bind({ registration, request: h.request, prepareRealtimeEnd: h.prepareRealtimeEnd });
     await vi.advanceTimersByTimeAsync(0);
     expect(h.voice.state.otherCall).toEqual({ phase: "active", standby: true, deviceName: "Android" });
-    expect(() => h.voice.start(threadTarget)).toThrow("already in progress");
-    expect(() => h.voice.start(responsesTarget)).toThrow("already in progress");
+    expect(() => h.voice.start(threadTarget, 100)).toThrow("already in progress");
+    expect(() => h.voice.start(responsesTarget, 100)).toThrow("already in progress");
     expect(h.media.openMicrophone).not.toHaveBeenCalled();
     h.voice.bind(undefined);
   });

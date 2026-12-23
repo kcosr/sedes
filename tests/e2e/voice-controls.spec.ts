@@ -1191,4 +1191,16 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await casualQuestions.click();
   expect(applicationPreferencesSchema.parse(await (await casualQuestionsDisabled).json()).realtimeAnswerCasualQuestions)
     .toBe(false);
+  const gain = voiceSettings.getByRole("spinbutton", { name: "Realtime gain (%)" });
+  await expect(gain).toHaveValue("100");
+  await gain.fill("125");
+  await voiceSettings.getByRole("button", { name: "Save Realtime gain (%)" }).click();
+  const routing = voiceSettings.getByRole("combobox", { name: "Realtime audio routing" });
+  await expect(routing).toHaveValue("automatic");
+  await routing.selectOption({ label: "Media output + phone mic" });
+  await expect.poll(() => page.evaluate(() => window.__voiceFixture.state.settings))
+    .toMatchObject({ realtimeGain: 125, realtimeAudioRouting: "media_phone_mic", ttsGain: 100, cueGain: 100 });
+  await routing.scrollIntoViewIfNeeded();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-realtime-audio-narrow.png");
 });

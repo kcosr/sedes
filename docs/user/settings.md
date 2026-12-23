@@ -742,6 +742,14 @@ app does not wait for voice.
   per-account setting applies to new calls on both clients.
   Realtime pauses regular dictation, automatic listening, and speech playback
   while selected. [GPT-Live setup](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
+- Under **Audio and timing**, set **Realtime gain (%)** to 0–200 and save
+  to adjust incoming speech, including during a call. The default is 100%.
+  At 0% the call continues and the microphone can still hear you.
+  **Speech gain** and **Cue gain** are independent.
+- Android's **Realtime audio routing** starts on **Automatic**. To hear
+  replies through a Bluetooth speaker, select it as Android's media output
+  and choose **Media output + phone mic** under **Audio and timing**
+  before calling. See [call routing and disconnections](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
 - **Video support** starts off on Android and applies to new Realtime calls
   on this device. Tap **Camera** during a supported call for a private preview.
   Use the camera switch icon to change lenses and tap **Share camera**.

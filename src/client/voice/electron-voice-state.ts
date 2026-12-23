@@ -10,11 +10,14 @@ const EARLY_KEY = "sedes.electron.voice.early-reply.v1";
 const earlyPreferenceSchema = z.strictObject({ version: z.literal(1), mode: nativeEarlyReplyPlaybackModeSchema,
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) });
 const selectionSchema = z.strictObject({ scope: z.string(), threadId: z.string().nullable(), threadTitle: z.string().nullable() });
-const preferencesSchema = z.strictObject({ version: z.literal(5), revision: z.number().int().nonnegative(),
+const preferencesSchema = z.strictObject({ version: z.literal(6), revision: z.number().int().nonnegative(),
   settings: nativeVoiceSettingsSchema, selections: z.array(selectionSchema).max(256) });
 
-const v4PreferencesSchema = preferencesSchema.extend({
-  version: z.literal(4), settings: nativeVoiceSettingsSchema.omit({ waitForFirstUpdate: true }),
+const v5PreferencesSchema = preferencesSchema.extend({
+  version: z.literal(5), settings: nativeVoiceSettingsSchema.omit({ realtimeGain: true, realtimeAudioRouting: true }),
+});
+const v4PreferencesSchema = v5PreferencesSchema.extend({
+  version: z.literal(4), settings: v5PreferencesSchema.shape.settings.omit({ waitForFirstUpdate: true }),
 });
 const v3PreferencesSchema = v4PreferencesSchema.extend({
   version: z.literal(3), settings: v4PreferencesSchema.shape.settings.extend({ readRecipientDirectReplies: z.boolean() }),
@@ -26,7 +29,24 @@ const v1PreferencesSchema = v2PreferencesSchema.extend({
     .extend({ speechContent: z.enum(["announcements", "messages", "both"]) }),
 });
 
-const storedPreferencesSchema = z.discriminatedUnion("version", [v1PreferencesSchema, v2PreferencesSchema, v3PreferencesSchema, v4PreferencesSchema, preferencesSchema]);
+const storedPreferencesSchema = z.discriminatedUnion("version", [
+  v1PreferencesSchema, v2PreferencesSchema, v3PreferencesSchema, v4PreferencesSchema, v5PreferencesSchema, preferencesSchema,
+]);
+
+function upgradeSettings(stored: z.infer<typeof storedPreferencesSchema>): NativeVoiceSettings {
+  if (stored.version === 6) return stored.settings;
+  const defaults = { realtimeGain: 100, waitForFirstUpdate: false };
+  if (stored.version === 1) {
+    const { speechContent, ...preserved } = stored.settings;
+    return { ...defaults, ...preserved, announceEvents: speechContent !== "messages",
+      readAloud: speechContent === "announcements" ? "none" : "messages" };
+  }
+  if (stored.version === 3) {
+    const { readRecipientDirectReplies: _retired, ...preserved } = stored.settings;
+    return { ...defaults, ...preserved };
+  }
+  return { ...defaults, ...stored.settings };
+}
 
 export function electronVoiceDefaults(): NativeVoiceSettings {
   return {
@@ -38,14 +58,15 @@ export function electronVoiceDefaults(): NativeVoiceSettings {
     recognitionStartTimeoutMs: 30_000, recognitionCompletionTimeoutMs: 60_000,
     recognitionResultTimeoutMs: 60_000, longDictationTimeoutMs: 3_600_000,
     recognitionEndSilenceMs: 1200, recognizeStopCommand: true, recognitionCues: true,
-    cueGain: 100, startupPreRollMs: 0, ttsGain: 100, headsetControls: false,
+    cueGain: 100, startupPreRollMs: 0, ttsGain: 100, realtimeGain: 100, headsetControls: false,
   };
 }
 
 /** Validate desktop preferences without accepting Android-only hardware or lifecycle options. */
 export function desktopVoiceSettings(value: unknown): NativeVoiceSettings {
   const settings = nativeVoiceSettingsSchema.parse(value);
-  if (settings.interruptByVoice !== undefined || settings.headsetControls || settings.announceRecordingThread || settings.startupPreRollMs !== 0)
+  if (settings.realtimeAudioRouting !== undefined || settings.interruptByVoice !== undefined ||
+      settings.headsetControls || settings.announceRecordingThread || settings.startupPreRollMs !== 0)
     throw new Error("This voice option is not supported by the desktop client.");
   if (settings.inputDevice && (!("platform" in settings.inputDevice) || settings.inputDevice.platform !== "electron"))
     throw new Error("Choose a desktop microphone.");
@@ -75,7 +96,7 @@ export function desktopVoiceSettings(value: unknown): NativeVoiceSettings {
 
 /** Only preferences are persisted. Audio, transcripts, pending sends and connection tokens never enter this record. */
 export class ElectronVoicePreferences {
-  #record: z.infer<typeof preferencesSchema> = { version: 5, revision: 0, settings: electronVoiceDefaults(), selections: [] };
+  #record: z.infer<typeof preferencesSchema> = { version: 6, revision: 0, settings: electronVoiceDefaults(), selections: [] };
   #early: z.infer<typeof earlyPreferenceSchema> = { version: 1, mode: "off", revision: 0 };
   readonly reset: boolean;
   constructor(readonly storage?: VoicePreferenceStorage) {
@@ -84,17 +105,8 @@ export class ElectronVoicePreferences {
     if (raw) {
       try {
         const stored = storedPreferencesSchema.parse(JSON.parse(raw));
-        let settings: NativeVoiceSettings;
-        if (stored.version === 1) {
-          const { speechContent, ...preserved } = stored.settings;
-          settings = { ...preserved, waitForFirstUpdate: false, announceEvents: speechContent !== "messages",
-            readAloud: speechContent === "announcements" ? "none" : "messages" };
-        } else if (stored.version === 3) {
-          const { readRecipientDirectReplies: _retired, ...preserved } = stored.settings;
-          settings = { ...preserved, waitForFirstUpdate: false };
-        } else settings = stored.version === 5 ? stored.settings : { ...stored.settings, waitForFirstUpdate: false };
-        this.#record = { ...stored, version: 5, settings: desktopVoiceSettings(settings) };
-        if (stored.version !== 5) {
+        this.#record = { ...stored, version: 6, settings: desktopVoiceSettings(upgradeSettings(stored)) };
+        if (stored.version !== 6) {
           try { storage?.setItem(SETTINGS_KEY, JSON.stringify(this.#record)); }
           catch { /* Keep the mapped preferences in memory. A later save or startup retries persistence. */ }
         }
@@ -126,7 +138,7 @@ export class ElectronVoicePreferences {
     const selections = this.#record.selections.filter(item => item.scope !== scope);
     selections.push({ scope, threadId: validated.voiceThreadId, threadTitle: validated.voiceThreadTitle });
     if (selections.length > 256) throw new Error("Too many saved voice connections.");
-    const record = { version: 5 as const, revision: this.#record.revision + 1,
+    const record = { version: 6 as const, revision: this.#record.revision + 1,
       settings: { ...validated, voiceThreadId: null, voiceThreadTitle: null }, selections };
     this.storage?.setItem(SETTINGS_KEY, JSON.stringify(record));
     this.#record = record;

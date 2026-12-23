@@ -6974,19 +6974,22 @@ public class NativeVoiceRuntimeTest {
                     set(f.runtime, "active", null);
                 });
                 f.runtime.nativeVisibility(true);
-                f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", thread ? f.target : null));
+                f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", thread ? f.target : null,
+                    "realtimeAudioRouting", "media_phone_mic", "realtimeGain", 125, "recognitionCues", true, "cueGain", 70));
                 JSONObject request = NativeVoiceJson.object("expectedSettingsRevision", f.runtime.snapshot().getLong("settingsRevision"),
                     "target", kind);
                 if (mode != NativeRealtimeVoice.CameraMode.OFF) NativeVoiceJson.put(request, "video", true);
                 if (mode == NativeRealtimeVoice.CameraMode.KEEP_WITH_SCREEN_OFF) NativeVoiceJson.put(request, "keepSharingWithScreenOff", true);
                 assertNull(f.command("startRealtimeCall", request));
 
+                f.settings(NativeVoiceJson.object("realtimeAudioRouting", "automatic", "realtimeGain", 165, "cueGain", 10));
                 JSONObject connecting = f.runtime.snapshot().getJSONObject("realtime");
                 assertEquals("connecting", connecting.getString("phase"));
                 assertFalse(connecting.getBoolean("videoAvailable"));
                 assertFalse(connecting.getBoolean("videoSharing"));
                 f.onOwner(() -> {
                     NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
+                    assertEquals(new NativeRealtimeAudio(70, 165, true), field(field(realtime, "session"), "audio"));
                     assertEquals(mode != NativeRealtimeVoice.CameraMode.OFF, field(field(realtime, "session"), "camera") != null);
                     assertEquals(mode == NativeRealtimeVoice.CameraMode.KEEP_WITH_SCREEN_OFF,
                         realtime.keepSharingWithScreenOff(connecting.getLong("generation")));
@@ -7035,7 +7038,7 @@ public class NativeVoiceRuntimeTest {
             long connection = f.runtime.snapshot().getLong("connectionGeneration");
             f.onOwner(() -> {
                 realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"),
-                    NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject()), 0,
+                    NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject()), new NativeRealtimeAudio(0, 100, false),
                     NativeRealtimeVoice.CameraMode.VISIBLE_ONLY);
                 Object call = field(realtime, "session");
                 set(call, "phase", "active");
@@ -7092,11 +7095,11 @@ public class NativeVoiceRuntimeTest {
                         long connection = f.runtime.snapshot().getLong("connectionGeneration");
                         realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"),
                             NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", kind),
-                                NativeVoiceJson.object("voiceThreadId", f.target)), 0,
+                                NativeVoiceJson.object("voiceThreadId", f.target)), new NativeRealtimeAudio(0, 100, false),
                             NativeRealtimeVoice.CameraMode.OFF);
                         Object call = field(realtime, "session");
                         // Exercise the worker teardown without opening WebRTC or recording audio.
-                        set(call, "media", new NativeRealtimeMedia(f.context, 0, false, null));
+                        set(call, "media", new NativeRealtimeMedia(f.context, new NativeRealtimeAudio(0, 100, false), false, null));
                         set(call, "hasOffer", true);
                         if (manuallyEnded) realtime.end(1);
                         else realtime.stop("realtime_media_disconnected");
@@ -7124,7 +7127,7 @@ public class NativeVoiceRuntimeTest {
                 set(f.runtime, "active", null);
                 set(f.runtime, "settings", enabled);
                 realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"),
-                    NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), enabled.value), 0,
+                    NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), enabled.value), NativeRealtimeAudio.from(enabled),
                     NativeRealtimeVoice.CameraMode.OFF);
                 set(field(realtime, "session"), "standby", true);
                 f.invoke("publish", new Class<?>[0]);
@@ -7147,7 +7150,7 @@ public class NativeVoiceRuntimeTest {
                 f.invoke("publish", new Class<?>[0]);
                 assertTrue(f.runtime.snapshot().getJSONObject("realtime").getBoolean("standby"));
                 // Feed the real owner-thread heartbeat handler with provider status changes.
-                NativeRealtimeMedia media = new NativeRealtimeMedia(f.context, 0, false, null);
+                NativeRealtimeMedia media = new NativeRealtimeMedia(f.context, NativeRealtimeAudio.from(enabled), false, null);
                 set(call, "media", media);
                 long requestedAt = android.os.SystemClock.elapsedRealtime();
                 set(call, "leaseDeadline", requestedAt + 15000L);
@@ -8713,7 +8716,7 @@ public class NativeVoiceRuntimeTest {
                 SpeechJob announcement = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(announcement);
                 assertEquals("Replying to Current destination.", announcement.text);
                 JSONObject state = f.runtime.snapshot(), actions = state.getJSONObject("actions");
-                assertEquals("announcing", state.getString("phase")); assertEquals(33, state.getInt("version"));
+                assertEquals("announcing", state.getString("phase")); assertEquals(34, state.getInt("version"));
                 assertEquals("Current destination", state.getJSONObject("active").getString("recognitionThreadTitle"));
                 assertFalse(actions.getBoolean("canSkip")); assertFalse(actions.getBoolean("canRecordDuringPlayback")); assertTrue(actions.getBoolean("canStop"));
                 assertNull(field(field(f.runtime, "active"), "recordingId"));

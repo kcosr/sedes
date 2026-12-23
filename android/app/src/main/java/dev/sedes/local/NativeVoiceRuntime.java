@@ -896,6 +896,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (next.realtime() && !previous.realtime() && conventionalVoicePending())
             throw new IllegalStateException("realtime_recording_pending");
         store.settings(binding, next); settings = next; audio.configure(next);
+        if (next.realtime() && next.number("realtimeGain") != previous.number("realtimeGain"))
+            realtime.setGain(next.number("realtimeGain"));
         if (!next.mode().equals("speak") || !next.flag("interruptByVoice") || next.number("ttsGain") == 0 ||
             !Objects.equals(NativeVoiceInput.read(previous.value), NativeVoiceInput.read(next.value))) {
             audio.disableInterruption();
@@ -974,8 +976,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (!userInitiated || !nativeVisible) throw new IllegalStateException("realtime_visible_app_required");
         if (!audio.hasPermission()) throw new IllegalStateException("realtime_microphone_permission_required");
         NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(args, settings.value);
-        int cueGain = settings.flag("recognitionCues") ? settings.number("cueGain") : 0;
-        realtime.prepare(connectionGeneration, originId, target, cueGain, cameraMode);
+        realtime.prepare(connectionGeneration, originId, target, NativeRealtimeAudio.from(settings), cameraMode);
         scheduleSessionStart();
     }
     boolean canPromoteCamera(NativeVoiceRuntimeService candidate) {
@@ -4793,7 +4794,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 33, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 34, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready, "realtime", realtime.state(),
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,
@@ -4877,6 +4878,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             case "realtime_call_changed": return "The Realtime call has changed.";
             case "realtime_camera_unavailable": return "Camera sharing is unavailable for this call.";
             case "realtime_audio_failed": return "Android could not set up call audio.";
+            case "realtime_phone_mic_unavailable": return "Android could not confirm the phone microphone. Check Realtime audio routing and try again.";
+            case "realtime_output_disconnected": return "The media output disconnected. The call ended to keep it private.";
             case "realtime_start_failed": return "Sedes could not start the Realtime call.";
             case "realtime_responses_unavailable": return "The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model.";
             case "realtime_start_timeout": return "The Realtime call did not connect in time.";

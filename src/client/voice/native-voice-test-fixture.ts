@@ -12,7 +12,8 @@ export function voiceSettings(patch: Partial<NativeVoiceSettings> = {}): NativeV
     speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe",
     ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral", ttsSpeed: 1, speechTextLimit: 4096, voiceThreadId: null, voiceThreadTitle: null, pinDefaultVoiceThread: false, onlyVoiceThread: false, followComposerMode: false,
     inputDevice: null, recognitionStartTimeoutMs: 30000, recognitionCompletionTimeoutMs: 60000, recognitionEndSilenceMs: 1200, recognitionResultTimeoutMs: 60000, longDictationTimeoutMs: 3_600_000,
-    recognizeStopCommand: true, recognitionCues: true, cueGain: 100, startupPreRollMs: 512, ttsGain: 100, headsetControls: true, ...patch };
+    recognizeStopCommand: true, recognitionCues: true, cueGain: 100, startupPreRollMs: 512, ttsGain: 100,
+    realtimeGain: 100, realtimeAudioRouting: "automatic", headsetControls: true, ...patch };
 }
 export function voiceSnapshot(patch: Partial<Omit<NativeVoiceState, "speech" | "realtime">> & {
   speech?: Partial<NativeVoiceState["speech"]>;

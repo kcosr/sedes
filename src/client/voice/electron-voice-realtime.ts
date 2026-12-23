@@ -13,6 +13,7 @@ const controlTimeout = 5_000;
 const setupTimeout = 45_000;
 const setupRequestTimeout = 30_000;
 const statusError = "Could not check Realtime availability. Trying again.";
+const playbackError = "Could not play Realtime audio on this device.";
 const responsesUnavailableError = "The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model.";
 
 type Connection = Pick<ElectronVoiceConnectionLike, "registration" | "request" | "prepareRealtimeEnd">;
@@ -22,14 +23,16 @@ export interface ElectronRealtimeMedia {
   openMicrophone(options: MediaStreamConstraints): Promise<MediaStream>;
   createPeer(): RTCPeerConnection;
   createOutput(): HTMLAudioElement;
+  createAudioContext(): AudioContext;
   createStream(track: MediaStreamTrack): MediaStream;
 }
 
 const rendererMedia: ElectronRealtimeMedia = {
-  available: () => !!(globalThis.RTCPeerConnection && globalThis.Audio && globalThis.navigator?.mediaDevices?.getUserMedia),
+  available: () => !!(globalThis.RTCPeerConnection && globalThis.Audio && globalThis.AudioContext && globalThis.navigator?.mediaDevices?.getUserMedia),
   openMicrophone: options => navigator.mediaDevices.getUserMedia(options),
   createPeer: () => new RTCPeerConnection(),
   createOutput: () => new Audio(),
+  createAudioContext: () => new AudioContext({ latencyHint: "interactive" }),
   createStream: track => new MediaStream([track]),
 };
 
@@ -41,7 +44,9 @@ interface LiveCall {
   microphone?: MediaStream;
   peer?: RTCPeerConnection;
   events?: RTCDataChannel;
-  output?: HTMLAudioElement;
+  gainPercent: number;
+  context?: AudioContext;
+  output?: { element: HTMLAudioElement; gainNode: GainNode; track?: MediaStreamTrack; source?: MediaStreamAudioSourceNode };
   setup?: ReturnType<typeof setTimeout>;
   expiry?: ReturnType<typeof setTimeout>;
   renewal?: ReturnType<typeof setTimeout>;
@@ -186,14 +191,14 @@ export class ElectronRealtimeVoice {
     })();
   }
 
-  start(target: NativeRealtimeVoiceTarget, deviceId?: string): void {
+  start(target: NativeRealtimeVoiceTarget, gainPercent: number, deviceId?: string): void {
     const connection = this.#connection;
     if (!connection?.registration) throw new Error("The Sedes connection is unavailable.");
     if (this.#call || this.#state.otherCall) throw new Error("A Realtime call is already in progress.");
     if (!this.#media.available() || this.#state.availability !== "available") throw new Error("Realtime audio is unavailable.");
     this.#clearStatus();
     const call: LiveCall = {
-      id: this.options.uuid(), target, connection, abort: new AbortController(),
+      id: this.options.uuid(), target, connection, gainPercent, abort: new AbortController(),
       answerApplied: false, renewing: false,
       pageHidden: () => this.end(),
     };
@@ -229,12 +234,38 @@ export class ElectronRealtimeVoice {
     this.#assertCurrent(call);
     const tracks = microphone.getAudioTracks();
     if (!tracks.length || tracks.some(track => track.readyState !== "live")) throw new RealtimeSetupError("The microphone did not provide live audio.");
-    for (const track of tracks) track.enabled = false;
+    for (const track of tracks) {
+      track.enabled = false;
+      track.addEventListener("ended", () => this.#stop(call, "The microphone became unavailable."), { once: true });
+    }
+    let context: AudioContext;
+    try {
+      context = call.context = this.#media.createAudioContext();
+      await context.resume();
+    } catch {
+      throw new RealtimeSetupError(playbackError);
+    }
+    this.#assertCurrent(call);
+    try {
+      if (context.state !== "running") throw new Error();
+      context.addEventListener("statechange", () => {
+        if (context.state !== "running") this.#stop(call, playbackError);
+      }, { signal: call.abort.signal });
+      // Keep Chromium's remote media element playing. Only the Web Audio path is audible.
+      const element = this.#media.createOutput();
+      element.muted = true;
+      const gainNode = context.createGain();
+      gainNode.gain.value = call.gainPercent / 100;
+      gainNode.connect(context.destination);
+      call.output = { element, gainNode };
+    } catch {
+      throw new RealtimeSetupError(playbackError);
+    }
     const peer = call.peer = this.#media.createPeer();
-    const output = call.output = this.#media.createOutput();
+    const output = call.output;
     peer.addEventListener("track", event => {
       if (call.abort.signal.aborted || event.track.kind !== "audio") return;
-      output.srcObject = this.#media.createStream(event.track);
+      output.track = event.track;
       this.#playOutput(call);
     });
     peer.addEventListener("connectionstatechange", () => {
@@ -244,10 +275,7 @@ export class ElectronRealtimeVoice {
     });
     call.events = peer.createDataChannel("oai-events");
     call.events.addEventListener("close", () => this.#stop(call, "The Realtime audio connection ended."));
-    for (const track of tracks) {
-      track.addEventListener("ended", () => this.#stop(call, "The microphone became unavailable."), { once: true });
-      peer.addTrack(track, microphone);
-    }
+    for (const track of tracks) peer.addTrack(track, microphone);
     const offer = await peer.createOffer();
     this.#assertCurrent(call);
     await peer.setLocalDescription(offer);
@@ -278,9 +306,38 @@ export class ElectronRealtimeVoice {
   }
 
   #playOutput(call: LiveCall): void {
-    const output = call.output;
-    if (!call.abort.signal.aborted && this.#state.phase === "active" && output?.srcObject) {
-      void output.play().catch(() => this.#stop(call, "Could not play Realtime audio on this device."));
+    const { output, context } = call;
+    if (call.abort.signal.aborted || this.#state.phase !== "active" || !output?.track || !context) return;
+    if (call.deadline === undefined || this.#now() >= call.deadline) {
+      this.#stop(call, "The Sedes Realtime lease ended.");
+      return;
+    }
+    try {
+      output.source?.disconnect();
+      const stream = this.#media.createStream(output.track);
+      output.element.srcObject = stream;
+      const source = output.source = context.createMediaStreamSource(stream);
+      source.connect(output.gainNode);
+      void output.element.play().catch(() => {
+        // A replacement track interrupts the previous element play request.
+        if (output.source === source) this.#stop(call, playbackError);
+      });
+    } catch { this.#stop(call, playbackError); }
+  }
+
+  setGain(gainPercent: number): void {
+    const call = this.#call;
+    if (!call || call.abort.signal.aborted) return;
+    call.gainPercent = gainPercent;
+    if (!call.output || !call.context) return;
+    const gain = call.output.gainNode.gain;
+    if (!call.output.source) gain.value = gainPercent / 100;
+    else {
+      // A short ramp avoids clicks while still reaching silence at exactly 0%.
+      const now = call.context.currentTime, previous = gain.value;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(previous, now);
+      gain.linearRampToValueAtTime(gainPercent / 100, now + 0.01);
     }
   }
 
@@ -360,7 +417,13 @@ export class ElectronRealtimeVoice {
     call.microphone?.getTracks().forEach(track => { track.enabled = false; track.stop(); });
     call.events?.close();
     call.peer?.close();
-    if (call.output) { call.output.pause(); call.output.srcObject = null; }
+    if (call.output) {
+      call.output.source?.disconnect();
+      call.output.gainNode.disconnect();
+      call.output.element.pause();
+      call.output.element.srcObject = null;
+    }
+    if (call.context) void call.context.close().catch(() => undefined);
     void this.options.setAudioActive(false).catch(() => undefined);
     this.#change({ phase: "ending", error: error ?? null, standby: false, muted: false });
     void (async () => {

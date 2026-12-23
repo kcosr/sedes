@@ -291,7 +291,54 @@ describe("voice settings page", () => {
     store.dispose();
   });
   it.each([
-    { electron: false, label: "Dictation microphone", help: "Realtime calls use Android’s communication audio route." },
+    { client: "Android", gain: 200 },
+    { client: "Electron", gain: 0 },
+  ])("saves Realtime gain independently during an active call on $client", async ({ client, gain }) => {
+    platform.electron = client === "Electron";
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", ttsGain: 80, cueGain: 70 }),
+      realtime: { phase: "active", target: { kind: "responses" } } });
+    const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
+      stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, realtimeGain: gain } }));
+    const input = screen.getByRole("spinbutton", { name: "Realtime gain (%)" });
+    const save = screen.getByRole("button", { name: "Save Realtime gain (%)" });
+    expect(input).toBeEnabled();
+    expect(input).toHaveValue(100);
+    for (const value of ["-1", "201", "1.5"]) {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.click(save);
+      expect(input).toHaveAccessibleDescription(/Enter a whole number from 0 to 200\./);
+    }
+    expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: String(gain) } });
+    fireEvent.click(save);
+    await waitFor(() => expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
+      expectedRevision: 0, patch: { realtimeGain: gain } }));
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(save).toBeDisabled();
+    expect(input).toHaveValue(gain);
+    expect(screen.getByRole("spinbutton", { name: "Speech gain (%)" })).toHaveValue(80);
+    expect(screen.getByRole("spinbutton", { name: "Cue gain (%)" })).toHaveValue(70);
+    if (platform.electron) expect(screen.queryByRole("combobox", { name: "Realtime audio routing" })).toBeNull();
+    store.dispose();
+  });
+  it("lets Android save a different route for the next call while the current call is active", async () => {
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime" }),
+      realtime: { phase: "active", target: { kind: "thread", threadId: "named", threadTitle: "Release review" } } });
+    const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
+      stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, realtimeAudioRouting: "media_phone_mic" } }));
+    expect(screen.getByRole("combobox", { name: "Dictation microphone" })).toBeDisabled();
+    const route = screen.getByRole("combobox", { name: "Realtime audio routing" });
+    expect(route).toBeEnabled();
+    expect(route).toHaveDisplayValue("Automatic");
+    expect(route).toHaveAccessibleDescription(/next call/);
+    fireEvent.change(route, { target: { value: "media_phone_mic" } });
+    await waitFor(() => expect(route).toHaveDisplayValue("Media output + phone mic"));
+    expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
+      expectedRevision: 0, patch: { realtimeAudioRouting: "media_phone_mic" } });
+    store.dispose();
+  });
+  it.each([
+    { electron: false, label: "Dictation microphone", help: "Realtime audio routing controls the microphone for calls." },
     { electron: true, label: "Microphone input", help: "Uses the selected microphone while it is available." },
   ])("selects Realtime with $label and reports an unavailable server without requiring device speech", async ({ electron, label, help }) => {
     platform.electron = electron;
