@@ -573,7 +573,9 @@ User-facing changes are collected here before release. See the
 
 - While a turn runs, you can [queue a follow-up and still send a Steer](docs/user/conversations.md#work-with-queued-input).
   Steers go first in the order they arrive. Queued messages keep their order
-  for later turns.
+  for later turns. Update [remote Antigravity sidecars](docs/operator/backends/antigravity.md)
+  with the server so Sedes can distinguish pending permissions from finished turns.
+  ([#263](https://github.com/kcosr/sedes/pull/263))
 
 - On Android and Electron, the microphone dot now appears when the device first
   detects speech and stays visible through pauses in that recording.
@@ -801,7 +803,7 @@ User-facing changes are collected here before release. See the
 - Overlapping [agent callbacks](docs/internals/agent-tools.md#durable-callback-lifecycle)
   can reach a running thread in order even when messages are queued or a
   Steer is in flight. Results try to steer even when the caller prefers Queue.
-  ([#245](https://github.com/kcosr/sedes/pull/245))
+  ([#245](https://github.com/kcosr/sedes/pull/245), [#263](https://github.com/kcosr/sedes/pull/263))
 
 - OpenCode locks now distinguish installations with the same configured IDs.
   Unrelated SSH logins no longer block owned OpenCode shutdown. Unix backend
