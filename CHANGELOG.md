@@ -780,6 +780,7 @@ User-facing changes are collected here before release. See the
   no longer leaves other backends on that host blocked. After an interrupted
   upgrade, retry Antigravity Stop or Restart once the new service is verified.
   Update main and the sidecar together for recovery from lost release replies.
+  ([#264](https://github.com/kcosr/sedes/pull/264))
 
 - Claude progress updates now appear as assistant messages while Claude
   works and when you reopen a thread. Empty progress blocks stay hidden.
