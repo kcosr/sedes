@@ -1,6 +1,8 @@
 import type { SteerTarget } from "../../shared/protocol/conversation.js";
 import type { BoundedDisplayText } from "../../shared/protocol/payload.js";
 import type { InventoryRepository } from "../db/repositories/inventory-repository.js";
+import { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
+import { ConversationOperationRepository } from "../db/repositories/conversation-operation-repository.js";
 import {
   type QueuedInputRepository,
   SteerBlockedByEarlierInputError,
@@ -21,7 +23,26 @@ import type { QueuedInputConversationGateway } from "./queued-input-conversation
 
 type DeliveredResult = (scope: RequestScope, result: ReadyThreadCompletionCallback) => void;
 
-type CallbackQueue = Pick<QueuedInputDispatcher, "enqueue">;
+type CallbackQueue = Pick<QueuedInputDispatcher, "whenRecovered" | "enqueueAdmitted" | "dispatchAdmitted">;
+
+// Bound the gap between a durable Submit acceptance and its first live turn.
+// A provider waiting for an explicit answer has a separate event-driven wait.
+const SUBMIT_START_TIMEOUT_MS = 10_000;
+
+type CallbackWait = {
+  readonly callbackId: string;
+  wakePending: boolean;
+  startup?: {
+    readonly submitId: string;
+    readonly ownerGeneration: string;
+    readonly timer: unknown;
+    expired: boolean;
+  };
+};
+
+function waitKey(scope: RequestScope, threadId: string): string {
+  return `${scope.tenantId}\0${scope.principalId}\0${threadId}`;
+}
 
 const retryScheduler: QueueDispatchScheduler = {
   schedule(delayMilliseconds, callback) {
@@ -37,11 +58,7 @@ const retryScheduler: QueueDispatchScheduler = {
 type CallbackDeliveryPlan = {
   readonly expectedThreadRevision: number;
   readonly sourceThreadLabel: BoundedDisplayText;
-  readonly requestedDeliveryMode: "submit" | "queue" | "steer";
-  readonly requestedSteerTarget?: SteerTarget;
-  readonly resolvedDeliveryMode: "submit" | "queue" | "steer";
-  readonly resolvedSteerTarget?: SteerTarget;
-};
+} & ({ readonly mode: "submit" | "queue" } | { readonly mode: "steer"; readonly target: SteerTarget });
 
 /**
  * Converts finalized completion obligations into the existing durable input
@@ -51,6 +68,8 @@ export class ThreadCompletionCallbackDispatcher {
   readonly #callbacks: ThreadCompletionCallbackRepository;
   readonly #inventory: InventoryRepository;
   readonly #repository: QueuedInputRepository;
+  readonly #completions: SubmissionCompletionRepository;
+  readonly #operations: ConversationOperationRepository;
   readonly #gateway: QueuedInputConversationGateway;
   readonly #queue: CallbackQueue;
   readonly #now: () => number;
@@ -61,6 +80,7 @@ export class ThreadCompletionCallbackDispatcher {
   readonly #onRetryError: (error: unknown) => void;
   readonly #scopeTails = new Map<string, Promise<void>>();
   readonly #retryTimers = new Map<string, unknown>();
+  readonly #waiting = new Map<string, CallbackWait>();
   #closed = false;
 
   constructor(input: {
@@ -85,6 +105,8 @@ export class ThreadCompletionCallbackDispatcher {
     this.#callbacks = input.callbacks;
     this.#inventory = input.inventory;
     this.#repository = input.repository;
+    this.#completions = new SubmissionCompletionRepository(input.repository.database);
+    this.#operations = new ConversationOperationRepository(input.repository.database);
     this.#gateway = input.gateway;
     this.#queue = input.queue;
     this.#now = input.now ?? Date.now;
@@ -107,60 +129,111 @@ export class ThreadCompletionCallbackDispatcher {
     await this.#serializeScope(scope, () => this.#materializeReady(scope));
   }
 
+  /** The queue and actor signal changes without awaiting work on their own mailboxes. */
+  onInputStateChanged(scope: RequestScope, threadId: string): void {
+    const key = waitKey(scope, threadId);
+    const wait = this.#waiting.get(key);
+    if (this.#closed || !wait || wait.wakePending) return;
+    wait.wakePending = true;
+    void this.#serializeScope(scope, async () => {
+      if (this.#closed || this.#waiting.get(key) !== wait || !wait.wakePending) return;
+      wait.wakePending = false;
+      await this.#materializeReady(scope, threadId);
+    }).catch(this.#onRetryError);
+  }
+
+  #clearWait(key: string): void {
+    const startup = this.#waiting.get(key)?.startup;
+    if (startup) this.#retryScheduler.cancel(startup.timer);
+    this.#waiting.delete(key);
+  }
+
   async close(): Promise<void> {
     this.#closed = true;
     for (const handle of this.#retryTimers.values()) {
       this.#retryScheduler.cancel(handle);
     }
     this.#retryTimers.clear();
+    for (const key of this.#waiting.keys()) this.#clearWait(key);
     await Promise.allSettled(this.#scopeTails.values());
   }
 
-  async #materializeReady(scope: RequestScope): Promise<void> {
+  async #materializeReady(scope: RequestScope, callerId?: string): Promise<void> {
+    // Planning and materialization must both see the outcome of restart reconciliation.
+    await this.#queue.whenRecovered(scope);
+    if (this.#closed) return;
     const permanentFailures: unknown[] = [];
     const retryingCallers = new Set<string>();
-    for (const ready of this.#callbacks.listReadyForMaterialization(scope)) {
+    const results = this.#callbacks.listReadyForMaterialization(scope);
+    // Force Reset can cancel a registration while we wait for the caller.
+    const pending = new Set(results.map(row => row.callback.id));
+    for (const [key, wait] of this.#waiting) {
+      if (key.startsWith(waitKey(scope, "")) && !pending.has(wait.callbackId)) this.#clearWait(key);
+    }
+    for (const ready of results) {
+      if (this.#closed) return;
+      const threadId = ready.callback.callerThreadId;
+      if (callerId !== undefined && callerId !== threadId) continue;
       // Preserve this caller's ready order across a retry without delaying other callers.
-      if (retryingCallers.has(ready.callback.callerThreadId)) continue;
-      let plan: CallbackDeliveryPlan | undefined;
+      if (retryingCallers.has(threadId)) continue;
+      const key = waitKey(scope, threadId);
       try {
-        plan = await this.#plan(scope, ready);
+        // A sibling send may already have materialized this same turn report.
+        // Reuse that admission even if the caller now needs to wait.
+        const replay = this.#callbacks.database.transaction(() =>
+          this.#callbacks.reuseTurnDelivery(scope, threadId, ready.callback.id, ready.completionIdentity, this.#now())
+        )();
+        if (replay !== undefined) {
+          this.#clearWait(key);
+          continue;
+        }
+        const plan = await this.#plan(scope, ready);
+        // Force Reset can also cancel while the runtime is being acquired.
+        if (this.#closed || this.#callbacks.find(scope, ready.callback.id)?.state !== "registered") {
+          this.#clearWait(key);
+          continue;
+        }
+        if (plan === "deferred") {
+          retryingCallers.add(threadId);
+          continue;
+        }
+        this.#clearWait(key);
+        if (!plan) continue;
+        const current = this.#inventory.getThread(scope, threadId);
+        if (current.inventory.inventoryState === "archived" || current.inventory.inventoryState === "snoozed" ||
+            current.thread.backingState !== "bound") continue;
+        // Prior Steers can advance the revision as their evidence arrives.
+        // Enqueue rechecks all Steer blockers atomically, including new Submit
+        // claims. A non-Steer plan keeps the pre-read fence so a racing claim
+        // cannot strand the result behind the turn it could have steered.
+        const expectedThreadRevision = plan.mode === "steer" && current.thread.availability === "available"
+          ? current.thread.revision : plan.expectedThreadRevision;
+        this.#queue.enqueueAdmitted(scope, threadId, {
+          id: ready.callback.id,
+          mutationId: ready.callback.id,
+          text: completionCallbackText(plan.sourceThreadLabel, ready.outcome, ready.result),
+          contextExcerpts: [],
+          attachmentIds: [],
+          taskReferences: [],
+          source: {
+            kind: "completion_callback",
+            expectedThreadRevision,
+            callbackId: ready.callback.id,
+            completionIdentity: ready.completionIdentity,
+            sourceThreadLabel: plan.sourceThreadLabel,
+            requestedDeliveryMode: plan.mode,
+            resolvedDeliveryMode: plan.mode,
+            ...(plan.mode === "steer" ? { requestedSteerTarget: plan.target, resolvedSteerTarget: plan.target } : {}),
+          },
+          now: this.#now(),
+        });
+        const dispatch = this.#queue.dispatchAdmitted(scope, threadId);
+        // More results for this turn can be admitted while a Steer awaits
+        // its provider. The dispatcher owns publication and serial delivery.
+        if (plan.mode === "steer") void dispatch.catch(this.#onRetryError);
+        else await dispatch;
       } catch (error) {
-        permanentFailures.push(error);
-        continue;
-      }
-      if (!plan) continue;
-      const enqueue = {
-        id: ready.callback.id,
-        mutationId: ready.callback.id,
-        text: completionCallbackText(plan.sourceThreadLabel, ready.outcome, ready.result),
-        contextExcerpts: [],
-        attachmentIds: [],
-        taskReferences: [],
-        source: {
-          kind: "completion_callback" as const,
-          expectedThreadRevision: plan.expectedThreadRevision,
-          callbackId: ready.callback.id,
-          completionIdentity: ready.completionIdentity,
-          sourceThreadLabel: plan.sourceThreadLabel,
-          requestedDeliveryMode: plan.requestedDeliveryMode,
-          ...(plan.requestedSteerTarget === undefined
-            ? {}
-            : { requestedSteerTarget: plan.requestedSteerTarget }),
-          resolvedDeliveryMode: plan.resolvedDeliveryMode,
-          ...(plan.resolvedSteerTarget === undefined
-            ? {}
-            : { resolvedSteerTarget: plan.resolvedSteerTarget }),
-        },
-        now: this.#now(),
-      };
-      try {
-        await this.#queue.enqueue(
-          scope,
-          ready.callback.callerThreadId,
-          enqueue,
-        );
-      } catch (error) {
+        this.#clearWait(key);
         if (this.#isRetryableMaterializationRace(scope, ready, error)) {
           retryingCallers.add(ready.callback.callerThreadId);
           this.#scheduleRetry(scope);
@@ -199,7 +272,7 @@ export class ThreadCompletionCallbackDispatcher {
   async #plan(
     scope: RequestScope,
     ready: ReadyThreadCompletionCallback,
-  ): Promise<CallbackDeliveryPlan | undefined> {
+  ): Promise<CallbackDeliveryPlan | "deferred" | undefined> {
     const caller = this.#inventory.getThread(
       scope,
       ready.callback.callerThreadId,
@@ -228,67 +301,83 @@ export class ThreadCompletionCallbackDispatcher {
       scope,
       ready.callback.targetThreadId,
     );
-    const sourceThreadLabel = boundDisplayText(source.thread.title);
-    let requestedDeliveryMode: "submit" | "queue" | "steer" = "queue";
-    let requestedSteerTarget: SteerTarget | undefined;
-    let resolvedDeliveryMode: "submit" | "queue" | "steer" = "queue";
-    let resolvedSteerTarget: SteerTarget | undefined;
-    if (
-      caller.thread.availability !== "available" ||
-      this.#repository.hasSteerBlockingInput(scope, ready.callback.callerThreadId)
-    ) {
-      return {
-        expectedThreadRevision: caller.thread.revision,
-        sourceThreadLabel,
-        requestedDeliveryMode,
-        resolvedDeliveryMode,
-      };
-    }
+    const threadId = ready.callback.callerThreadId;
+    const base = {
+      expectedThreadRevision: caller.thread.revision,
+      sourceThreadLabel: boundDisplayText(source.thread.title),
+    };
+    const queued = { ...base, mode: "queue" } as const;
+    if (caller.thread.availability !== "available") return queued;
+
+    const key = waitKey(scope, threadId);
+    const prior = this.#waiting.get(key);
+    const wait: CallbackWait = prior?.callbackId === ready.callback.id
+      ? prior : { callbackId: ready.callback.id, wakePending: false };
+    if (prior !== wait) this.#clearWait(key);
+    // Arm first, then inspect both the durable claim and the live state. A
+    // signal during either read schedules another pass for this caller only.
+    this.#waiting.set(key, wait);
+    const head = this.#repository.findDispatchHead(scope, threadId);
+    if (head?.state === "dispatching" && head.deliveryMode === "submit") return "deferred";
+    if (this.#repository.hasSteerBlockingInput(scope, threadId) ||
+        this.#operations.hasUncertainNonSteerOperation(scope, threadId) ||
+        this.#operations.hasPendingMaterializationDraftSteer(scope, threadId)) return queued;
+
     try {
-      await this.#gateway.withConversation(
-        scope,
-        ready.callback.callerThreadId,
-        async (conversation) => {
-          const steerTarget = await conversation.steerTarget?.();
-          if (steerTarget) {
-            requestedDeliveryMode = "steer";
-            requestedSteerTarget = steerTarget;
-            resolvedDeliveryMode = "steer";
-            resolvedSteerTarget = steerTarget;
-            return;
+      return await this.#gateway.withConversation<CallbackDeliveryPlan | "deferred">(
+        scope, threadId, async conversation => {
+          // Acquiring a new actor can emit activity. The following snapshot
+          // covers it. Only changes during the read need a second pass.
+          wait.wakePending = false;
+          const state = await conversation.inputState?.();
+          if (state && !state.authoritative) return queued;
+          if (wait.startup && wait.startup.ownerGeneration !== state?.ownerGeneration) {
+            return queued;
           }
-          // Even an idle caller must wait for earlier Steers before a new Submit.
-          if (
-            conversation.authoritativelySettled &&
-            !this.#repository.findActiveHead(scope, ready.callback.callerThreadId)
-          ) {
-            requestedDeliveryMode = "submit";
-            resolvedDeliveryMode = "submit";
+          if (state?.steerSupported &&
+              (state.runState === "waiting_for_approval" || state.runState === "waiting_for_input")) {
+            // The accepted turn now exists. Its decision has no startup deadline.
+            if (wait.startup) {
+              this.#retryScheduler.cancel(wait.startup.timer);
+              delete wait.startup;
+            }
+            return "deferred";
           }
+          const target = !state || (state.steerSupported && state.runState === "running")
+            ? await conversation.steerTarget?.() : null;
+          if (wait.wakePending) return "deferred";
+          // A deadline wakes the planner. The same owner's turn may already
+          // have started by the time that wake reaches the mailbox.
+          if (target) return { ...base, mode: "steer", target };
+          if (wait.startup?.expired) return queued;
+          if (conversation.authoritativelySettled) {
+            return head ? queued : { ...base, mode: "submit" };
+          }
+          if (!state?.steerSupported || !state.startingSubmitId || this.#closed) return queued;
+
+          // A receipt alone cannot prove that the previous idle timeline is
+          // current. Wait only for this owner's exact, unfinished acceptance.
+          const { startingSubmitId: submitId, ownerGeneration } = state;
+          const receipt = this.#completions.find(scope, threadId, submitId);
+          if (!receipt || receipt.completionObservedAt !== null) return queued;
+          const remaining = SUBMIT_START_TIMEOUT_MS - Math.max(0, this.#now() - receipt.acceptedAt);
+          if (remaining <= 0 || (wait.startup && wait.startup.submitId !== submitId)) return queued;
+          if (!wait.startup) {
+            const timer = this.#retryScheduler.schedule(remaining, () => {
+              if (this.#waiting.get(key) !== wait || !wait.startup || wait.startup.timer !== timer) return;
+              wait.startup.expired = true;
+              this.onInputStateChanged(scope, threadId);
+            });
+            wait.startup = { submitId, ownerGeneration, timer, expired: false };
+          }
+          return "deferred";
         },
       );
     } catch {
       // Runtime acquisition is not an acceptance boundary. Materialize as a
       // queued result and let durable queue recovery retry it later.
+      return queued;
     }
-    const current = this.#inventory.getThread(
-      scope,
-      ready.callback.callerThreadId,
-    );
-    if (
-      current.inventory.inventoryState === "archived" ||
-      current.inventory.inventoryState === "snoozed"
-    ) {
-      return undefined;
-    }
-    return {
-      expectedThreadRevision: current.thread.revision,
-      sourceThreadLabel,
-      requestedDeliveryMode,
-      ...(requestedSteerTarget === undefined ? {} : { requestedSteerTarget }),
-      resolvedDeliveryMode,
-      ...(resolvedSteerTarget === undefined ? {} : { resolvedSteerTarget }),
-    };
   }
 
   #serializeScope<T>(

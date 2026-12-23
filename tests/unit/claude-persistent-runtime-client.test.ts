@@ -772,9 +772,21 @@ it.each(["claude_persistent_query_closed", "claude_persistent_input_capacity_exc
   const session = client.createSession({ ...options, onFailure }); await session.start();
   connectionState.instances[0]!.execute.mockResolvedValueOnce({ accepted: false, code });
   await expect(session.send({ operationId: PROBE_ID, content: "refused" })).rejects.toMatchObject({
-    category: "unavailable", crossedSubmissionBoundary: false, backendCode: code,
+    category: "unavailable", crossedSubmissionBoundary: false, backendCode: code, steerRejectionReason: undefined,
   });
   expect(onFailure).toHaveBeenCalledTimes(code === "claude_persistent_query_closed" ? 1 : 0);
+  await client.close();
+});
+
+it.each(["claude_persistent_query_closed", "claude_persistent_query_busy", "claude_persistent_input_capacity_exceeded",
+  "claude_persistent_operation_capacity_exceeded"])("only qualifies a pre-admission capacity refusal for a Steer (%s)", async code => {
+  const { client, options } = setup();
+  const session = client.createSession({ ...options, onFailure: vi.fn() }); await session.start();
+  connectionState.instances[0]!.execute.mockResolvedValueOnce({ accepted: false, code });
+  const capacity = code === "claude_persistent_input_capacity_exceeded" || code === "claude_persistent_operation_capacity_exceeded";
+  await expect(session.send({ operationId: PROBE_ID, content: "steer", priority: "next" })).rejects.toMatchObject({
+    crossedSubmissionBoundary: false, backendCode: code, steerRejectionReason: capacity ? "queue_fallback_available" : undefined,
+  });
   await client.close();
 });
 

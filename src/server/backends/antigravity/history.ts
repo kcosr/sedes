@@ -68,6 +68,7 @@ export interface AntigravityProjection {
   usage: UsageSnapshot;
   stepTurns: ReadonlyMap<number, string>;
   stagedSteers: ReadonlySet<string>;
+  steerTargetKnown: boolean;
   quiescent: boolean;
 }
 // A native step can acquire optional reasoning/text after later items have
@@ -214,7 +215,8 @@ export function projectAntigravityHistory(native: AntigravityNativeHistory, scop
   // each entity here; enforce the aggregate boundary on the requested page.
   for (const [id, item] of Object.entries(snapshot.itemsById)) snapshot.itemsById[id] = backendItemSchema.parse(item);
   for (const [id, value] of Object.entries(snapshot.turnsById)) snapshot.turnsById[id] = backendTurnSchema.parse(value);
-  return { snapshot, usage, stepTurns, stagedSteers, quiescent: !active.length && !activity.active && !activity.unknown };
+  return { snapshot, usage, stepTurns, stagedSteers, steerTargetKnown: activity.foregroundActive || !activity.unknown,
+    quiescent: !active.length && !activity.active && !activity.unknown };
 }
 
 /** Cursors identify a native turn boundary and are private to one acquisition. */

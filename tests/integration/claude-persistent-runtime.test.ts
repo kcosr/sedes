@@ -2082,6 +2082,28 @@ describe("Claude persistent runtime through framed replacement carriers", () => 
       .rejects.toThrow("claude_persistent_permission_not_found");
   });
 
+  it("preserves the same input ID for an ordinary send after a full journal refuses a Steer", async () => {
+    const f = await fixture({ maximumJournaledOperations: 1 });
+    await f.attach();
+    const sessionId = randomUUID(), first = randomUUID();
+    const input = { operationId: randomUUID(), content: "Review completed" };
+    const session = f.client().createSession(sessionOptions(sessionId));
+    await session.start();
+    await session.send({ operationId: first, content: "First" });
+    const native = f.sessions[0]!;
+    await expect(session.send({ ...input, priority: "next" })).rejects.toMatchObject({
+      backendCode: "claude_persistent_operation_capacity_exceeded", crossedSubmissionBoundary: false,
+      delivery: "not_sent", steerRejectionReason: "queue_fallback_available",
+    });
+    expect(native.send).toHaveBeenCalledOnce();
+    await native.emit(lifecycle(sessionId, first, "cancelled"));
+    await session.send(input);
+    await session.send(input);
+    expect(native.send).toHaveBeenCalledTimes(2);
+    expect(native.send).toHaveBeenLastCalledWith(expect.objectContaining(input));
+    expect(native.send.mock.calls[1]![0].priority).toBeUndefined();
+  });
+
   it("keeps admitting sends past the journal bound and stops proving non-admission once it forgets one", async () => {
     const f = await fixture({ maximumJournaledOperations: 2 });
     const attached = await f.attach();

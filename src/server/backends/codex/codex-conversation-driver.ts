@@ -2196,18 +2196,13 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
         // One complete rollout read. Codex persists every item of a turn
         // before its terminal event and reports a turn in progress while the
         // thread is active, so a terminal target turn is final.
-        const steerTurnId =
-          input.steerTarget?.kind === "turn"
-            ? input.steerTarget.turnId
-            : undefined;
+        const target = input.steerTarget;
         const steerTurn =
-          steerTurnId === undefined
-            ? undefined
-            : evidenceThread.turns.find(
-                (turn) =>
-                  codexBackendTurnId(evidenceThread.id, turn.id) ===
-                  steerTurnId,
-              );
+          target?.kind === "turn"
+            ? evidenceThread.turns.find((turn) =>
+                target.matchesBackendTurnId(codexBackendTurnId(evidenceThread.id, turn.id)),
+              )
+            : undefined;
         steerTargetEnded =
           steerTurn !== undefined && steerTurn.status !== "inProgress";
       } else if (metadata.historyMode === "paginated") {

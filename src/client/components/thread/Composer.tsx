@@ -1,5 +1,6 @@
 import { usePickerFocus } from "../../lib/use-picker-focus.js";
 import { initialThreadDeliveryPreference } from "../../../shared/protocol/conversation.js";
+import { composerDeliveryModes } from "../../stores/queued-delivery.js";
 import { useComposerSettingsFit } from "./use-composer-settings-fit.js";
 import { useNativeVoice } from "../../voice/VoiceProvider.js";
 import { VoiceComposerTargetContext } from "../../voice/voice-composer-target.js";
@@ -1500,10 +1501,12 @@ export function Composer({
   const showLiveActivityBar =
     (busy || submitInFlight) && state.connection === "connected" &&
     (state.authoritative || capabilitiesPending);
-  const supportedBusyDeliveryModes =
-    snapshot?.capabilities.deliveryModes.filter(
-      ({ id }) => id === "steer" || id === "queue",
-    ) ?? [];
+  const deliveryModes = useMemo(() => composerDeliveryModes(
+    snapshot?.capabilities.deliveryModes ?? [], snapshot?.queue ?? [],
+  ), [snapshot?.capabilities.deliveryModes, snapshot?.queue]);
+  const supportedBusyDeliveryModes = deliveryModes.filter(
+    ({ id }) => id === "steer" || id === "queue",
+  );
   // Presence means support; availability only describes the current turn.
   // A backend-specific effective choice must not overwrite the user's preference.
   const deliveryMode = supportedBusyDeliveryModes.some(
@@ -1511,9 +1514,7 @@ export function Composer({
   )
     ? preferredDeliveryMode
     : supportedBusyDeliveryModes.some(mode => mode.id === "queue") ? "queue" : preferredDeliveryMode;
-  const availableDeliveryModes =
-    snapshot?.capabilities.deliveryModes.filter(({ available }) => available) ??
-    [];
+  const availableDeliveryModes = deliveryModes.filter(({ available }) => available);
   // A retry delay can display activity while the settled backend accepts Send.
   const busyForDelivery = busy && !availableDeliveryModes.some(({ id }) => id === "submit");
   // Inventory-derived and memoized: the composer renders on every keystroke.
@@ -2454,7 +2455,7 @@ export function Composer({
       setAttachments([]);
       setTaskReferences([]);
       setDirty(false);
-      if (mode === "submit") onImmediateSend?.(operationId);
+      if (mode === "submit" && !snapshot?.queue.length) onImmediateSend?.(operationId);
       // Delivery needs a live snapshot after the draft save. Acquire the
       // reference before React can release the selection during this flush.
       return retainThreadForSend?.();
@@ -3168,6 +3169,7 @@ export function Composer({
   const sendActionLabel = promptDeliveryMode === "submit"
     ? DELIVERY_LABELS.submit
     : `Send as ${DELIVERY_LABELS[promptDeliveryMode]}`;
+  const sendActionTitle = deliveryModes.find(mode => mode.id === promptDeliveryMode)?.unavailableReason?.text ?? sendActionLabel;
   const showSend = snapshot.runState !== "stopping" && (!busy || hasDraftContent);
 
   const renderDeliveryMenu = () => (
@@ -4296,7 +4298,7 @@ export function Composer({
                           <button
                             className="send-button"
                             aria-label={sendActionLabel}
-                            title={sendActionLabel}
+                            title={sendActionTitle}
                             disabled={!canDeliver(promptDeliveryMode)}
                             onPointerDown={() => traceComposerInput("send_pointerdown")}
                             onClick={() => {

@@ -1,14 +1,19 @@
 import type { Page } from "@playwright/test";
+import { normalizedThreadSnapshotSchema } from "../../src/shared/index.js";
 import { test, expect } from "./fixtures";
+import { operationKind, registerPendingInputStripCleanup } from "./pending-input-strip-helpers";
 import {
   capture,
   fillAndPersistDraft,
   openSedesWorkspace,
   selectCustomNewThreadTarget,
+  selectDeliveryMode,
   sendCurrentDraft,
 } from "./helpers";
 
-async function createNamedPiThread(page: Page, title: string): Promise<string> {
+registerPendingInputStripCleanup();
+
+async function createNamedThread(page: Page, title: string, target: string): Promise<string> {
   const previousPath = new URL(page.url()).pathname;
   const created = page.waitForResponse(
     (response) =>
@@ -23,7 +28,7 @@ async function createNamedPiThread(page: Page, title: string): Promise<string> {
   const titleInput = page.getByRole("textbox", { name: "Thread name" });
   await expect(titleInput).toBeVisible();
   await titleInput.fill(title);
-  await selectCustomNewThreadTarget(page, "Pi SDK");
+  await selectCustomNewThreadTarget(page, target);
   await page.getByRole("button", { name: "Create thread" }).click();
   await created;
   await expect(page).toHaveURL(url =>
@@ -37,7 +42,7 @@ test("agent sends and callbacks render as collapsed attributed disclosures", asy
 }, testInfo) => {
   await openSedesWorkspace(page);
 
-  const callerPath = await createNamedPiThread(page, "Callback caller");
+  const callerPath = await createNamedThread(page, "Callback caller", "Pi SDK");
   const callerThreadId = callerPath.split("/").at(-1);
   expect(callerThreadId).toBeTruthy();
   await fillAndPersistDraft(page, "Bind and settle the callback caller.");
@@ -49,7 +54,7 @@ test("agent sends and callbacks render as collapsed attributed disclosures", asy
     timeout: 20_000,
   });
 
-  const targetPath = await createNamedPiThread(page, "Callback worker");
+  const targetPath = await createNamedThread(page, "Callback worker", "Pi SDK");
   const targetThreadId = targetPath.split("/").at(-1);
   expect(targetThreadId).toBeTruthy();
 
@@ -96,4 +101,77 @@ test("agent sends and callbacks render as collapsed attributed disclosures", asy
   });
   await callbackMessage.scrollIntoViewIfNeeded();
   await capture(page, testInfo, "agent-completion-callback-idle.png");
+});
+
+test("a returning result steers the active caller while its saved preference and follow-up stay queued", async ({
+  page,
+}, testInfo) => {
+  await openSedesWorkspace(page);
+  const target = "Codex TCP external · Codex TCP";
+  const workerId = (await createNamedThread(page, "Reviewer", target)).split("/").at(-1)!;
+  const callerId = (await createNamedThread(page, "Author", target)).split("/").at(-1)!;
+  const snapshot = async () => normalizedThreadSnapshotSchema.parse(
+    await (await page.request.get(`/api/threads/${callerId}?activityDetail=full`)).json(),
+  );
+  expect((await page.request.post("/__e2e/codex/turn-completion/arm")).status()).toBe(204);
+  await fillAndPersistDraft(page, "Prepare a release and ask for a review.", "Message Codex");
+  await sendCurrentDraft(page);
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+  await selectDeliveryMode(page, "Queue");
+  const followUp = "Run the release checks after the review.";
+  await fillAndPersistDraft(page, followUp, "Message Codex");
+  const admitted = page.waitForResponse(response => operationKind(response) === "deliver" && response.ok());
+  await page.getByRole("button", { name: "Send as Queue", exact: true }).click();
+  const { queuedInputId } = await (await admitted).json();
+  const strip = page.getByRole("region", { name: "Pending inputs" });
+  const waiting = strip.locator(`[data-queued-input-id="${queuedInputId}"]`);
+  await expect(waiting).toContainText(followUp);
+  const before = await snapshot();
+  expect(before.activeTurnId).toBeTruthy();
+  const draft = "My independent draft";
+  await fillAndPersistDraft(page, draft, "Message Codex");
+  expect((await page.request.post(`/__e2e/codex/steer-materialization/arm/${callerId}`)).status()).toBe(204);
+  const send = await page.request.post(`/__e2e/agent-completion-callbacks/send/${callerId}/${workerId}`);
+  expect(send.status()).toBe(202);
+  const { callbackId } = await send.json();
+  expect(callbackId).toEqual(expect.any(String));
+  const result = strip.locator('[data-input-origin="agent_result"]');
+  await expect(result).toContainText("Agent result · Reviewer", { timeout: 20_000 });
+  await expect(result).toContainText("Steering");
+  await expect.poll(async () => {
+    const response = await page.request.get("/__e2e/codex/steer-materialization/state");
+    return (await response.json()).heldCount;
+  }).toBe(1);
+  const pending = await snapshot();
+  expect(pending.activeTurnId).toBe(before.activeTurnId);
+  expect(pending.thread.deliveryPreference?.mode).toBe("queue");
+  expect(pending.queue).toMatchObject([
+    { id: queuedInputId, isHead: true, state: "pending", resolvedDeliveryMode: "queue" },
+    { resolvedDeliveryMode: "steer", deliveryMode: "steer", inputOrigin: { kind: "agent_result", callbackId } },
+  ]);
+  const [queued, steered] = pending.queue;
+  const composer = page.getByRole("textbox", { name: "Message Codex" });
+  const assertPending = async () => {
+    await expect(strip.getByRole("listitem")).toHaveCount(2);
+    await expect(strip.getByRole("listitem").first()).toHaveAttribute("data-delivery-operation-id", steered!.deliveryOperationId);
+    await expect(result.getByRole("button")).toHaveCount(0);
+    await expect(waiting.getByRole("button", { name: /^Steer queued input:/ })).toBeDisabled();
+    await expect(composer).toHaveText(draft);
+  };
+  await assertPending();
+  await page.reload();
+  await assertPending();
+  await capture(page, testInfo, "agent-completion-callback-while-queued.png");
+  expect((await page.request.post("/__e2e/codex/steer-materialization/release")).status()).toBe(204);
+  const userMessage = (operation: string) => page.locator(
+    `[data-item-kind="user_message"][data-delivery-operation-id="${operation}"]`,
+  );
+  await expect(userMessage(steered!.deliveryOperationId)).toHaveCount(1);
+  await expect(result).toHaveCount(0);
+  await expect(waiting).toContainText(followUp);
+  expect((await snapshot()).activeTurnId).toBe(before.activeTurnId);
+  expect((await page.request.post("/__e2e/codex/turn-completion/release")).status()).toBe(204);
+  await expect(userMessage(queued!.deliveryOperationId)).toContainText(followUp);
+  await expect(strip).toHaveCount(0);
+  await expect(composer).toHaveText(draft);
 });

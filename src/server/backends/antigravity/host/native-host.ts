@@ -667,8 +667,13 @@ export class AntigravityHost implements AntigravityPort {
     this.#current(authority, signal);
     const session = this.#get(input.handleId);
     const command = antigravityCommandSchema.parse(input.command); const fingerprint = digest(command);
-    const existing = session.operations.get(input.operationId) ?? session.tombstones.get(input.operationId);
-    if (existing) { if (existing.fingerprint !== fingerprint) throw new AntigravityError("antigravity_operation_conflict"); return existing.outcome; }
+    const replay = () => {
+      const existing = session.operations.get(input.operationId) ?? session.tombstones.get(input.operationId);
+      if (existing && existing.fingerprint !== fingerprint) throw new AntigravityError("antigravity_operation_conflict");
+      return existing?.outcome;
+    };
+    const existing = replay();
+    if (existing) return existing;
     // Retained cancel and deny controls can outlive the original policy, but a
     // fenced host shutdown must not admit a new operation during its final read.
     if (this.#frozen || this.#closed) throw new AntigravityError("antigravity_runtime_closed");
@@ -684,6 +689,11 @@ export class AntigravityHost implements AntigravityPort {
     if (command.type === "prompt" || command.type === "steer") {
       await this.#refreshNative(session);
       this.#admit(authority, signal, session.skipToolPermissions);
+      // Another request may have admitted this ID during the native read.
+      // Only a fresh, unreserved operation can take a pre-admission refusal.
+      const admitted = replay();
+      if (admitted) return admitted;
+      if (session.closed || this.#sessions.get(input.handleId) !== session) throw new AntigravityError("antigravity_session_closed");
     }
     const control = command.type === "cancel" || command.type === "permission";
     if (session.operations.size >= 512 + (control ? 128 : 0)) throw new AntigravityError("antigravity_operation_capacity");
@@ -692,8 +702,14 @@ export class AntigravityHost implements AntigravityPort {
     if ((command.type === "prompt" || command.type === "steer") && !session.nativeReadable) throw new AntigravityError("antigravity_native_state_unavailable");
     if ((command.type === "prompt" || command.type === "steer" || command.type === "set_config" || command.type === "set_mode") && session.canceling) throw new AntigravityError("antigravity_cancel_in_progress");
     if (command.type === "prompt" && (session.activePrompts.size || session.permissions.size || session.nativeForegroundActive)) throw new AntigravityError("antigravity_session_busy");
-    if (command.type === "steer" && ((!session.activePrompts.size && !session.nativeForegroundActive) || session.permissions.size)) throw new AntigravityError("antigravity_steering_target_unavailable");
-    if (command.type === "steer" && session.activePrompts.size >= 32) throw new AntigravityError("antigravity_steering_capacity");
+    if (command.type === "steer") {
+      if (session.permissions.size) throw new AntigravityError("antigravity_steering_permission_pending");
+      if (!session.activePrompts.size && !session.nativeForegroundActive) {
+        if (session.nativeUnknown) throw new AntigravityError("antigravity_native_state_unavailable");
+        throw new AntigravityError("antigravity_steering_foreground_ended");
+      }
+      if (session.activePrompts.size >= 32) throw new AntigravityError("antigravity_steering_capacity");
+    }
     if ((command.type === "set_config" || command.type === "set_mode") && (session.activePrompts.size || session.nativeForegroundActive || session.permissions.size)) throw new AntigravityError("antigravity_session_busy");
     // Concurrent Steers share the active prompt's original frontier. Native
     // cancellation may already be durable before its ACP callback arrives, so

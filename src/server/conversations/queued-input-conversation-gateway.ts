@@ -1,4 +1,6 @@
-import type { SteerTarget } from "../../shared/protocol/conversation.js";
+import type { SteerTarget, ThreadRunState } from "../../shared/protocol/conversation.js";
+import { BackendError } from "../backends/contracts.js";
+import { canSteerSettledConversation, checkSteerDispatch, runningSteerTarget } from "./steer-target.js";
 import type {
   SteerTurnInput,
   SteerTurnResult,
@@ -12,6 +14,7 @@ import type { ComposerAttachmentDeliveryService } from "../composer-attachments/
 import type { RequestScope } from "../identity/identity-provider.js";
 import { type AcquireConversationActorInput } from "./conversation-actor-manager.js";
 import type { ConversationActor } from "./conversation-actor.js";
+import { applicationTurnIdForBackendTurn } from "./conversation-projector.js";
 import type {
   ApplicationSteerTurnInput,
   ApplicationSubmitTurnInput,
@@ -20,6 +23,13 @@ import type {
 export interface QueuedInputConversation {
   readonly generation: string;
   readonly authoritativelySettled: boolean;
+  inputState?(): Promise<{
+    readonly authoritative: boolean;
+    readonly runState: ThreadRunState;
+    readonly steerSupported: boolean;
+    readonly startingSubmitId?: string;
+    readonly ownerGeneration: string;
+  }>;
   captureSubmissionRetryAnchor(): Promise<string>;
   materializeAttachments(
     attachments: readonly ComposerAttachmentDescriptor[],
@@ -28,11 +38,12 @@ export interface QueuedInputConversation {
   /**
    * Returns the backend's currently available normalized steering target, or
    * null when backend/runtime/shared run-state does not allow new Steer intent.
-   * Already-admitted conversation intent may also target a settled conversation
-   * while its backend still advertises steering support.
+   * Supplying options rechecks a dispatch. Temporary blocks then have distinct
+   * pre-admission errors, so the dispatcher can wait without losing the target.
    */
   steerTarget?(options?: {
-    readonly allowSettledConversation: boolean;
+    /** Manual promotion has no admitted target yet. */
+    readonly admittedTarget: SteerTarget | undefined;
   }): Promise<SteerTarget | null>;
   steer?(
     input: ApplicationSteerTurnInput,
@@ -119,6 +130,20 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
         get authoritativelySettled() {
           return acquired.actor.authoritativelySettled;
         },
+        inputState: async () => {
+          const observed = acquired.actor.peekInputRuntime();
+          if (!observed) throw new Error("conversation_input_state_unavailable");
+          const startingSubmitId = acquired.actor.startingSubmitId;
+          const blocked = observed.blockingInteractionIds.length > 0 &&
+            !canSteerSettledConversation(acquired.actor, observed.backendCapabilities.steerTarget);
+          return {
+            authoritative: observed.authoritative,
+            runState: blocked ? "waiting_for_input" : observed.runState,
+            steerSupported: observed.backendCapabilities.deliveryModes.includes("steer"),
+            ownerGeneration: acquired.actor.ownerGeneration,
+            ...(startingSubmitId ? { startingSubmitId } : {}),
+          };
+        },
         captureSubmissionRetryAnchor: () =>
           acquired.actor.captureSubmissionRetryAnchor(),
         materializeAttachments: (attachments) =>
@@ -127,22 +152,30 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
           ? acquired.actor.submit(input, canSubmitImmediately)
           : acquired.actor.submit(input),
         steerTarget: async (options) => {
-          const timeline = acquired.actor.timeline;
-          const allowSettledConversation =
-            options?.allowSettledConversation === true &&
-            acquired.actor.authoritativelySettled;
-          if (timeline.runState !== "running" && !allowSettledConversation) {
-            return null;
+          const actor = acquired.actor;
+          const observed = actor.peekInputRuntime();
+          if (!observed?.authoritative) {
+            if (!options) return null;
+            throw new BackendError({
+              category: "unavailable", crossedSubmissionBoundary: false, retryable: true,
+              steerRejectionReason: "runtime_transition",
+              safeMessage: "The current conversation state is unavailable.",
+            });
           }
-          const capabilities = await acquired.actor.backendCapabilities();
-          if (!capabilities.deliveryModes.includes("steer")) return null;
-          if (capabilities.steerTarget === "conversation") {
+          if (!options) return runningSteerTarget(observed) ?? null;
+          const backend = observed.backendCapabilities;
+          checkSteerDispatch(actor, backend.steerTarget, options.admittedTarget);
+          if (observed.settled && backend.deliveryModes.includes("steer") && backend.steerTarget === "conversation") {
             return { kind: "conversation" };
           }
-          return timeline.runState === "running" &&
-            capabilities.steerTarget === "turn" && timeline.activeTurnId
-            ? { kind: "turn", turnId: timeline.activeTurnId }
-            : null;
+          const target = runningSteerTarget(observed);
+          if (!target) {
+            throw new BackendError({
+              category: "invalid_state", crossedSubmissionBoundary: false, retryable: false,
+              safeMessage: "The backend cannot accept this steering target.",
+            });
+          }
+          return target;
         },
         steer: (input) => acquired.actor.steer(input),
         replayAuthoritativeCompletions: correlations =>
@@ -178,6 +211,7 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
     if (attachmentEvidence === undefined) {
       throw new Error("composer_attachment_reconciliation_unavailable");
     }
+    const steerTarget = input.steerTarget;
     const reconciliation = await target.driver.reconcileSubmission({
       scope,
       binding: target.binding,
@@ -189,7 +223,16 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
         : {}),
       ...(input.retryAnchor ? { retryAnchor: input.retryAnchor } : {}),
       ...(attachmentEvidence.length > 0 ? { attachmentEvidence } : {}),
-      ...(input.steerTarget ? { steerTarget: input.steerTarget } : {}),
+      ...(steerTarget ? {
+        steerTarget: steerTarget.kind === "conversation" ? steerTarget : {
+          kind: "turn",
+          matchesBackendTurnId: (backendTurnId: string) => applicationTurnIdForBackendTurn({
+            backendInstanceId: target.binding.backendInstanceId,
+            sourceApplicationThreadId: target.binding.applicationThreadId,
+            backendTurnId,
+          }) === steerTarget.turnId,
+        },
+      } : {}),
     });
     if (reconciliation.status === "not_accepted") {
       try {

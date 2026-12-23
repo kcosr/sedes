@@ -1,4 +1,5 @@
 import type { PiSessionReservation } from "./pi-session-claims.js";
+import { piSteerTargetActive } from "./pi-steer-readiness.js";
 import { ConversationInterruptLedger } from "../conversation-interrupt.js";
 import { PiUsageAccounting } from "./pi-usage-accounting.js";
 import { TurnThroughputRecorder } from "../turn-throughput.js";
@@ -3229,13 +3230,19 @@ class PiConversationHandle implements ConversationHandle {
       this.#rememberSteerResult(input.applicationOperationId, result);
       return result;
     }
-    if (this.#session.isIdle) {
-      throw piSteerTargetUnavailable(
-        "Pi can only steer an active conversation.",
-        "pi_steer_requires_active_run",
-      );
-    }
-    if (this.#activeTurnId !== expectedBackendTurnId) {
+    const targetActive = () => piSteerTargetActive({
+      interactionPending: this.#pendingInteractionEvents.size > 0,
+      isIdle: this.#session.isIdle,
+      activeTurnId: this.#activeTurnId,
+      expectedTurnId: expectedBackendTurnId,
+    });
+    if (!targetActive()) {
+      if (this.#session.isIdle) {
+        throw piSteerTargetUnavailable(
+          "Pi can only steer an active conversation.",
+          "pi_steer_requires_active_run",
+        );
+      }
       throw piSteerTargetUnavailable(
         "The active Pi turn changed before steering.",
         "pi_steer_target_changed",
@@ -3285,7 +3292,7 @@ class PiConversationHandle implements ConversationHandle {
     // handing it over, so input that never crossed this boundary stays
     // Sedes's own work.
     this.#assertOpen();
-    if (this.#session.isIdle || this.#activeTurnId !== expectedBackendTurnId) {
+    if (!targetActive()) {
       throw piSteerTargetUnavailable(
         "The active Pi turn ended before steering.",
         "pi_steer_target_changed",

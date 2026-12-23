@@ -56,6 +56,7 @@ export async function waitOpenCode<T>(work: Promise<T>, signal: AbortSignal): Pr
 
 /** One disposable projection/control client. The native owner outlives this handle. */
 export class OpenCodeConversationHandle implements ConversationHandle {
+  readonly supportsSettledConversationSteer = true;
   readonly automaticEviction = "client_detach";
   readonly binding: AttachConversationInput["binding"];
   readonly control: ConversationControl;

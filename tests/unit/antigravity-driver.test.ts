@@ -1052,6 +1052,96 @@ describe("Antigravity driver authority and projection", () => {
     expect(f.port.request).toHaveBeenCalledOnce(); expect(handle.retirementBlocked).toBe(true);
     expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
   });
+  it.each([
+    ["antigravity_steering_permission_pending", "interaction_pending"],
+    ["antigravity_cancel_in_progress", "runtime_transition"],
+    ["antigravity_session_loading", "runtime_transition"],
+    ["antigravity_native_state_unavailable", "runtime_transition"],
+    ["antigravity_steering_foreground_ended", "target_no_longer_active"],
+    ["antigravity_steering_capacity", "queue_fallback_available"],
+  ] as const)("releases the exact unsent Steer for %s", async (code, steerRejectionReason) => {
+    const f = fixture(), handle = await f.driver.attach(f.attached);
+    const steer = { ...submit, target: { kind: "conversation" as const } };
+    vi.mocked(f.port.request).mockRejectedValueOnce(new AntigravityError(code));
+    await expect(handle.steer(steer)).rejects.toMatchObject({ crossedSubmissionBoundary: false,
+      delivery: "not_sent", steerRejectionReason });
+    expect(handle.retirementBlocked).toBe(false);
+    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+    if (steerRejectionReason === "interaction_pending" || steerRejectionReason === "runtime_transition") {
+      vi.mocked(f.port.request).mockResolvedValueOnce({ status: "pending" });
+      expect(await handle.steer(steer)).toMatchObject({ status: "dispatched", completionCorrelation: submit.applicationOperationId });
+    } else {
+      expect(await handle.submit(submit)).toMatchObject({ accepted: true, completionCorrelation: submit.applicationOperationId });
+    }
+    expect(vi.mocked(f.port.request).mock.calls.map(([input]) => input.operationId)).toEqual([submit.applicationOperationId, submit.applicationOperationId]);
+  });
+  it("wakes an unsent Steer once on a healthy native read even when the revision stays unchanged", async () => {
+    const f = fixture(), changed = vi.fn();
+    let now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.mocked(f.port.attach).mockResolvedValue({ ...f.attachment, activePromptIds: ["original"] });
+    const handle = await f.driver.attach({ ...f.attached, onSteerStatusChanged: changed });
+    changed.mockClear();
+    const refresh = () => handle.establishProjection({ signal: new AbortController().signal });
+    const steer = { ...submit, target: { kind: "conversation" as const } };
+    vi.mocked(f.port.request).mockRejectedValue(new AntigravityError("antigravity_native_state_unavailable"));
+    let readStarted!: () => void, finishRead!: () => void;
+    const started = new Promise<void>(resolve => { readStarted = resolve; });
+    vi.mocked(f.port.readHistory).mockImplementationOnce(() => new Promise(resolve => {
+      finishRead = () => resolve(null); readStarted();
+    }));
+    const stale = refresh();
+    await started;
+    await expect(handle.steer(steer)).rejects.toMatchObject({ steerRejectionReason: "runtime_transition" });
+    finishRead();
+    await stale;
+    vi.mocked(f.port.readHistory).mockRejectedValueOnce(new Error("history still unavailable"));
+    await expect(refresh()).rejects.toMatchObject({ category: "unavailable" });
+    expect(changed).not.toHaveBeenCalled();
+    expect((await refresh()).snapshot.runState).toBe("running");
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ backendCorrelation: "send" });
+    changed.mockClear();
+    await expect(handle.steer(steer)).rejects.toMatchObject({ steerRejectionReason: "runtime_transition" });
+    for (let index = 0; index < 3; index++) await refresh();
+    expect(changed).not.toHaveBeenCalled();
+    now += 1_000;
+    await refresh();
+    now += 1_000;
+    await refresh();
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ backendCorrelation: "send" });
+    expect(f.port.request).toHaveBeenCalledTimes(2);
+    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+  });
+  it("waits through inconclusive native activity until the foreground target is known", async () => {
+    const f = fixture(), changed = vi.fn();
+    f.native.steps.push({ index: 0, type: 15, status: 0, hasSubtrajectory: false });
+    const handle = await f.driver.attach({ ...f.attached, onSteerStatusChanged: changed });
+    const refresh = () => handle.establishProjection({ signal: new AbortController().signal });
+    vi.mocked(f.port.request).mockRejectedValueOnce(new AntigravityError("antigravity_native_state_unavailable"));
+    await expect(handle.steer({ ...submit, target: { kind: "conversation" } })).rejects.toMatchObject({ steerRejectionReason: "runtime_transition" });
+    for (let index = 0; index < 3; index++) await refresh();
+    expect(changed).not.toHaveBeenCalled();
+    f.native.steps.push({ index: 1, type: 15, status: 2, hasSubtrajectory: false,
+      response: { text: "Active", thinking: "", stopReason: 0, toolCalls: [] } });
+    await refresh();
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ backendCorrelation: "send" });
+    expect(f.port.request).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ["read error", "antigravity_history_worker_backoff"],
+    ["policy", "antigravity_policy_denied"],
+    ...["antigravity_native_state_unavailable", "antigravity_steering_capacity"].flatMap(code =>
+      ["unknown", "retained", "rejected", "submit"].map(kind => [kind, code] as const)),
+  ] as const)(
+    "withholds steering fallback on a %s outcome for %s", async (kind, code) => {
+      const f = fixture(), handle = await f.driver.attach(f.attached);
+      if (kind === "retained") vi.mocked(f.port.request).mockResolvedValueOnce({ status: "failed", failure: { code, delivery: "not_sent" } });
+      else vi.mocked(f.port.request).mockRejectedValueOnce(new AntigravityError(code,
+        kind === "unknown" ? "sent_outcome_unknown" : kind === "rejected" ? "rejected" : "not_sent"));
+      const sent = kind === "submit" ? handle.submit(submit) : handle.steer({ ...submit, target: { kind: "conversation" } });
+      await expect(sent).rejects.toMatchObject({ crossedSubmissionBoundary: kind === "unknown", steerRejectionReason: undefined });
+      expect(f.port.request).toHaveBeenCalledOnce();
+    });
   it("does not hold a native permission behind an unmaterialized Steer or replay that Steer", async () => {
     const f = fixture();
     f.native.steps.push({ index: 0, type: 14, status: 3, hasSubtrajectory: false, user: { text: "Ongoing input" } },

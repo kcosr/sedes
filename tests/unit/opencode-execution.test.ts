@@ -870,6 +870,20 @@ describe("OpenCode exact input delivery", () => {
     expect(f.posts("/prompt")).toHaveLength(1);
   });
 
+  it("can dispatch an admitted conversation Steer while idle using its original input ID", async () => {
+    const f = fixture(), handle = await f.driver.attach(f.attach);
+    cleanup.push(() => handle.close());
+    const initial = await handle.establishProjection({ signal: new AbortController().signal });
+    expect(initial.snapshot.runState).toBe("idle");
+    expect(handle.supportsSettledConversationSteer).toBe(true);
+    const input = f.steer("steer-after-settlement");
+    await expect(handle.steer(input)).resolves.toMatchObject({ status: "pending_materialization",
+      completionCorrelation: input.applicationOperationId });
+    await handle.steer(input);
+    expect(f.posts("/prompt")).toHaveLength(1);
+    expect(f.posts("/prompt")[0]!.body).toMatchObject({ delivery: "steer", resume: true });
+  });
+
   it("admits several conversation steers without inventing native turn IDs", async () => {
     const f = fixture(); f.state.consume = false;
     for (const id of ["steer-one", "steer-two"]) {

@@ -525,6 +525,97 @@ describe("ThreadClientStore normalized operations", () => {
     });
   }
 
+  it.each(["existing", "overtaking"] as const)("hands a blocked Send to its queue card with an %s Steer", async order => {
+    const transport = new FakeTransport();
+    const operateThread = vi.fn(async () => ({
+      status: "delivery_queued", resolvedDeliveryMode: "submit", queuedInputId: "next-row", threadRevision: 8,
+      draft: { ...composerDraft(""), revision: 5, updatedAt: "2026-08-13T22:00:00.000Z" },
+    }));
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    const existing = order === "existing";
+    const steer: QueuedInputSummary = { ...serverQueueRow("dispatching"), id: "steer-row", deliveryOperationId: "steer",
+      sequence: existing ? 1 : 2, isHead: existing, resolvedDeliveryMode: "steer", deliveryMode: "steer" };
+    const send: QueuedInputSummary = { ...serverQueueRow(), id: "next-row", deliveryOperationId: "next",
+      sequence: existing ? 2 : 1, isHead: !existing };
+    await store.start();
+    const initial = snapshotWithDeliveryModes();
+    if (existing) {
+      initial.queue = [steer];
+      initial.thread.queuedInputCount = 1;
+    }
+    installSnapshot(transport, initial);
+    const draft = composerDraft("Next turn");
+    store.stageComposerTransfer("next", "submit", draft);
+    await store.deliver("submit", draft, "next");
+    expect(store.getSnapshot().pendingComposerTransfers[0]?.presentation).toBe(existing ? "pending_queue" : "transcript");
+    const rows = existing ? [steer, send] : [send, steer];
+    emitServerQueue(transport, 1, rows);
+    await vi.waitFor(() => expect(store.getSnapshot().snapshot?.queue).toEqual(rows));
+    expect(store.getSnapshot().pendingComposerTransfers).toEqual([]);
+    // Cancelling the waiting Send from a different device cannot expose a stale bubble.
+    emitServerQueue(transport, 2, [{ ...steer, isHead: true }]);
+    await vi.waitFor(() => expect(store.getSnapshot().snapshot?.queue).toHaveLength(1));
+    expect(store.getSnapshot().pendingServerSubmissions).toEqual([]);
+    expect(store.getSnapshot().pendingComposerTransfers).toEqual([]);
+  });
+
+  it.each([
+    { state: "pending", batched: false, lateReceipt: false },
+    { state: "pending", batched: true, lateReceipt: false },
+    { state: "dispatching", batched: false, lateReceipt: false },
+    { state: "dispatching", batched: true, lateReceipt: false },
+    { state: "dispatching", batched: true, lateReceipt: true },
+  ] as const)("moves a staged Send to the transcript after a Steer ($state, batched: $batched, late receipt: $lateReceipt)", async ({ state, batched, lateReceipt }) => {
+    const transport = new FakeTransport();
+    let sendReceipt!: () => void;
+    const operateThread = vi.fn(() => new Promise<ThreadApplicationMutationResult>(resolve => {
+      sendReceipt = () => resolve({
+        status: "delivery_queued", resolvedDeliveryMode: "submit", queuedInputId: "next-row", threadRevision: 8,
+        draft: { text: "", contextExcerpts: [], attachments: [], taskReferences: [],
+          revision: 5, updatedAt: "2026-08-13T22:00:00.000Z" },
+      });
+    }));
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    await store.start();
+    const initial = snapshotWithDeliveryModes();
+    initial.queue = [{ ...serverQueueRow("dispatching"), id: "steer-row", deliveryOperationId: "steer",
+      resolvedDeliveryMode: "steer", deliveryMode: "steer" }];
+    initial.thread.queuedInputCount = 1;
+    installSnapshot(transport, initial);
+    const draft = composerDraft("Next turn");
+    store.stageComposerTransfer("next", "submit", draft);
+    const delivery = store.deliver("submit", draft, "next");
+    await vi.waitFor(() => expect(operateThread).toHaveBeenCalledOnce());
+    if (!lateReceipt) {
+      sendReceipt();
+      await delivery;
+    }
+    expect(store.getSnapshot().pendingComposerTransfers[0]?.presentation).toBe("pending_queue");
+
+    // The Steer cleared before this client saw its Send. Acceptance can remove
+    // the new row in the same frame, before the history event arrives.
+    emitServerQueue(transport, 1, [{ ...serverQueueRow(state), id: "next-row", deliveryOperationId: "next", sequence: 2,
+      ...(state === "dispatching" ? { deliveryMode: "submit" as const } : {}) }]);
+    if (!batched) {
+      transport.thread!.onLive?.();
+      expect(store.getSnapshot().pendingComposerTransfers[0]?.presentation).toBe("transcript");
+    }
+    emitServerQueue(transport, 2, []);
+    transport.thread!.onLive?.();
+    if (lateReceipt) {
+      sendReceipt();
+      await delivery;
+    }
+    expect(store.getSnapshot().snapshot?.queue).toEqual([]);
+    expect(store.getSnapshot().pendingServerSubmissions).toEqual([]);
+    expect(store.getSnapshot().pendingComposerTransfers).toMatchObject([
+      { operationId: "next", presentation: "transcript", authorityState: "client_only" },
+    ]);
+    emitMaterializedSteer(transport, "next", 3);
+    transport.thread!.onLive?.();
+    expect(store.getSnapshot().pendingComposerTransfers).toEqual([]);
+  });
+
   it("shows the full local native receipt before queue traffic without touching the composer", async () => {
     const text = "Complete spoken café transcript. ".repeat(100);
     const readQueuedInput = vi.fn(() => new Promise(() => {}));

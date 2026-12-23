@@ -26,7 +26,6 @@ function input(state: QueuedInputRecord["state"], overrides: Partial<QueuedInput
 function fixture() {
   let enabled = true;
   let used = false;
-  let acceptedSequence = 1;
   let lastSuccess: string | undefined;
   const failureIdentities = new Set<string>();
   const policy: ModelFailureRetryPolicy = {
@@ -41,12 +40,7 @@ function fixture() {
       if (identity !== lastSuccess) used = false;
       lastSuccess = identity;
     }),
-    resetForInput: vi.fn(sequence => {
-      if (sequence <= acceptedSequence) return false;
-      acceptedSequence = sequence;
-      used = false;
-      return true;
-    }),
+    isClaimed: vi.fn(identity => used && failureIdentities.has(identity)),
   };
   const enqueue = vi.fn(async (_scope: RequestScope, _threadId: string, retry: AutomaticModelRetryInput) => {
     expect(retry.isCurrent()).toBe(true);
@@ -58,7 +52,7 @@ function fixture() {
   const create = () => new AutomaticModelRetryService({ resolvePolicy, enqueue, onPendingChanged, onError });
   const service = create();
   return { service, create, policy, enqueue, onPendingChanged, onError, resolvePolicy,
-    disable: () => { enabled = false; } };
+    disable: () => { enabled = false; }, acceptInput: () => { used = false; } };
 }
 
 describe("automatic model failure follow-up", () => {
@@ -140,7 +134,6 @@ describe("automatic model failure follow-up", () => {
     expect(f.service.isPending(scope, threadId)).toBe(false);
     expect(f.onPendingChanged.mock.calls.map(call => call[2])).toEqual([true, false]);
     expect(f.policy.reset).not.toHaveBeenCalled();
-    expect(f.policy.resetForInput).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
     expect(f.enqueue).not.toHaveBeenCalled();
     f.service.onCompletion(scope, threadId, { ...failure, nativeRecovery: true,
@@ -203,7 +196,8 @@ describe("automatic model failure follow-up", () => {
 
   it("skips an arbitrarily long retained accepted replay without resolving policy for every old row", () => {
     const f = fixture();
-    f.service.onInputChanged(scope, threadId, input("accepted", { sequence: 10_000, id: "latest" }));
+    f.service.onCompletion(scope, threadId, failure);
+    f.service.onQueueChanged(scope, threadId);
     f.resolvePolicy.mockClear();
     for (let sequence = 1; sequence <= 10_000; sequence += 1) {
       f.service.onInputChanged(scope, threadId, input("accepted", { sequence, id: sequence === 10_000 ? "latest" : `old-${sequence}` }));
@@ -211,7 +205,9 @@ describe("automatic model failure follow-up", () => {
     expect(f.resolvePolicy).not.toHaveBeenCalled();
     f.service.onInputChanged(scope, threadId, input("accepted", { sequence: 10_001, id: "new" }));
     f.service.onInputChanged(scope, threadId, input("accepted", { sequence: 10_001, id: "replacement-binding-row" }));
-    expect(f.resolvePolicy).toHaveBeenCalledTimes(2);
+    expect(f.resolvePolicy).not.toHaveBeenCalled();
+    expect(f.policy.isClaimed).toHaveBeenCalledExactlyOnceWith(failure.completionIdentity);
+    expect(f.service.isPending(scope, threadId)).toBe(true);
   });
 
   it("deduplicates repeated completion correlations before and after admission", async () => {
@@ -254,16 +250,16 @@ describe("automatic model failure follow-up", () => {
     f.service.onInputChanged(scope, threadId, input(state));
     await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
     expect(f.enqueue).not.toHaveBeenCalled();
-    expect(f.policy.resetForInput).not.toHaveBeenCalled();
     expect(f.service.isPending(scope, threadId)).toBe(false);
   });
 
-  it("ignores historical accepted replay and resets only newly accepted ordinary input", async () => {
+  it("ignores historical accepted replay and cancels once the durable allowance resets", async () => {
     const f = fixture();
     f.service.onCompletion(scope, threadId, failure);
     f.service.onInputChanged(scope, threadId, input("accepted", { sequence: 1 }));
     expect(f.service.isPending(scope, threadId)).toBe(true);
-    f.service.onInputChanged(scope, threadId, input("accepted", { sequence: 2 }));
+    f.acceptInput();
+    f.service.onQueueChanged(scope, threadId);
     expect(f.service.isPending(scope, threadId)).toBe(false);
     f.service.onCompletion(scope, threadId, { ...failure, completionIdentity: "new-input:failed" });
     await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
@@ -274,13 +270,21 @@ describe("automatic model failure follow-up", () => {
     expect(f.enqueue).toHaveBeenCalledTimes(1);
   });
 
+  it("rechecks the durable claim before dispatch if a queue event is missed", async () => {
+    const f = fixture();
+    f.service.onCompletion(scope, threadId, failure);
+    f.acceptInput();
+    await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
+    expect(f.enqueue).not.toHaveBeenCalled();
+    expect(f.service.isPending(scope, threadId)).toBe(false);
+  });
+
   it.each(["pending", "accepted"] as const)("does not cancel or reset from its own %s input", async state => {
     const f = fixture();
     f.service.onCompletion(scope, threadId, failure);
     f.service.onInputChanged(scope, threadId, input(state, {
       sequence: 2, inputOrigin: { kind: "automatic_retry" },
     }));
-    expect(f.policy.resetForInput).not.toHaveBeenCalled();
     expect(f.service.isPending(scope, threadId)).toBe(true);
     await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
     expect(f.enqueue).toHaveBeenCalledTimes(1);
@@ -328,7 +332,6 @@ describe("automatic model failure follow-up", () => {
     f.service.onInputChanged(scope, threadId, input("accepted", { sequence: 2, ownerPrincipalId: "other" }));
     f.service.onInputChanged(scope, threadId, input("pending", { tenantId: "other" }));
     f.service.onInputChanged(scope, threadId, input("pending", { applicationThreadId: "other" }));
-    expect(f.policy.resetForInput).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
     expect(f.enqueue).toHaveBeenCalledTimes(1);
   });
@@ -410,6 +413,5 @@ describe("automatic model failure follow-up", () => {
     expect(f.enqueue).not.toHaveBeenCalled();
     expect(f.policy.claim).toHaveBeenCalledTimes(1);
     expect(f.policy.reset).not.toHaveBeenCalled();
-    expect(f.policy.resetForInput).not.toHaveBeenCalled();
   });
 });

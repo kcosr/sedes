@@ -984,15 +984,15 @@ describe("PendingInputStrip", () => {
     expect(
       screen.getAllByRole("listitem").map((row) => row.textContent),
     ).toEqual([
+      expect.stringContaining("Prompt steering"),
+      expect.stringContaining("Prompt steer-unconfirmed"),
       expect.stringContaining("Prompt head"),
       expect.stringContaining("Prompt later"),
       expect.stringContaining("Prompt automation"),
       expect.stringContaining("Prompt agent"),
       expect.stringContaining("Prompt client"),
-      expect.stringContaining("Prompt steering"),
       expect.stringContaining("Prompt sending"),
       expect.stringContaining("Prompt unconfirmed"),
-      expect.stringContaining("Prompt steer-unconfirmed"),
       expect.stringContaining("Prompt failed"),
     ]);
     expect(screen.queryByText("Queued")).not.toBeInTheDocument();
@@ -1010,7 +1010,7 @@ describe("PendingInputStrip", () => {
       screen.getByRole("button", {
         name: "Steer queued input: Prompt head",
       }),
-    ).toBeEnabled();
+    ).toBeDisabled();
     expect(
       screen.queryByRole("button", {
         name: "Steer queued input: Prompt later",
@@ -1253,6 +1253,96 @@ describe("PendingInputStrip", () => {
     expect(
       screen.getByRole("button", { name: "Delete queued input: Prompt later" }),
     ).toHaveFocus();
+  });
+
+  it("keeps Steers together through optimistic admission, fallback and keyboard removal", async () => {
+    const first = queued("first", 1, "pending");
+    const steer = queued("correction", 2, "pending", { resolvedDeliveryMode: "steer" });
+    const next = queued("next", 3, "pending");
+    const later = queued("later", 4, "pending", { resolvedDeliveryMode: "steer" });
+    const queue = [first, steer, next];
+    const store = new FakeStripStore(snapshot(queue));
+    store.setTransfers([transfer(later.deliveryOperationId, "steer")]);
+    renderStrip(store);
+    const group = (name: string) => within(screen.getByRole("list", { name })).getAllByRole("listitem")
+      .map(row => row.dataset.queuedInputId ?? row.dataset.pendingSteerOperationId);
+    expect(group("Steers")).toEqual(["correction", later.deliveryOperationId]);
+    expect(group("Queued work")).toEqual(["first", "next"]);
+    expect(store.state.snapshot!.queue.map(item => item.id)).toEqual(["first", "correction", "next"]);
+    const promote = () => screen.getByRole("button", { name: "Steer queued input: Prompt first" });
+    expect(promote()).toBeDisabled();
+    act(() => store.replaceQueue([...queue, later]));
+    expect(group("Steers")).toEqual(["correction", "later"]);
+    act(() => store.replaceQueue([first, { ...steer, resolvedDeliveryMode: "queue" }, next, later]));
+    expect(group("Queued work")).toEqual(["first", "correction", "next"]);
+    act(() => store.setTransfers([]));
+    const remove = screen.getByRole("button", { name: "Delete queued input: Prompt later" });
+    remove.focus();
+    await act(async () => fireEvent.click(remove));
+    expect(screen.getByRole("button", { name: "Delete queued input: Prompt first" })).toHaveFocus();
+    expect(promote()).toBeEnabled();
+    act(() => store.setTransfers([transfer("optimistic", "steer")]));
+    expect(promote()).toBeDisabled();
+  });
+
+  it.each(["composer", "server"] as const)("keeps an overtaken %s Submit actionable while waiting", source => {
+    const send = queued("send", 1, "pending", { resolvedDeliveryMode: "submit" });
+    const steer = queued("steer", 2, "dispatching", { resolvedDeliveryMode: "steer", deliveryMode: "steer" });
+    const store = new FakeStripStore(snapshot([send, steer]));
+    if (source === "composer") store.setTransfers([transfer(send.deliveryOperationId, "submit")]);
+    else store.setServerSubmissions([serverSubmission(send)]);
+    renderStrip(store);
+    expect(screen.getByRole("button", { name: "Delete queued input: Prompt send" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Restore queued input to composer: Prompt send" })).toBeEnabled();
+    // The conversation accepted the Steer and started a turn. Send must wait for idle.
+    act(() => {
+      store.state = { ...store.state, snapshot: { ...store.state.snapshot!, runState: "running" } };
+      store.replaceQueue([send]);
+    });
+    expect(screen.getByRole("button", { name: "Steer queued input: Prompt send" })).toBeEnabled();
+    act(() => store.replaceQueue([{ ...send, state: "dispatching", deliveryMode: "submit" }]));
+    expect(screen.queryByTestId("pending-input-strip")).not.toBeInTheDocument();
+  });
+
+  it("lets a pending Send appear in the transcript ahead of a withdrawn result and a later blocked Steer", () => {
+    const send = queued("send", 1, "pending", { resolvedDeliveryMode: "submit" });
+    const result = queued("result", 2, "failed", {
+      resolvedDeliveryMode: "steer", origin: "agent_result", failureReason: "not_sent",
+    });
+    const later = queued("later", 3, "pending", { resolvedDeliveryMode: "steer" });
+    const store = new FakeStripStore({ ...snapshot([send, result, later]), runState: "idle" });
+    store.setServerSubmissions([serverSubmission(send)]);
+    renderStrip(store);
+    expect(screen.queryByText("Prompt send")).toBeNull();
+    expect(screen.queryByTestId("queue-paused")).toBeNull();
+    act(() => store.replaceQueue([send, { ...result, failureReason: undefined }, later]));
+    expect(screen.getByText("Prompt send")).toBeVisible();
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Prompt result");
+  });
+
+  it("distinguishes a withdrawn callback from a human correction or unknown result when showing a pause", () => {
+    const first = queued("first", 1, "pending");
+    const result = queued("report", 2, "failed", {
+      resolvedDeliveryMode: "steer", origin: "agent_result", failureReason: "not_sent",
+      inputOrigin: { kind: "agent_result", callbackId: "id", sourceThreadId: "agent", sourceThreadLabel: { text: "Worker" } },
+    });
+    const later = queued("later", 3, "pending", { resolvedDeliveryMode: "steer" });
+    const store = new FakeStripStore(snapshot([first, result, later]));
+    renderStrip(store);
+    expect(screen.queryByTestId("queue-paused")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dismiss not-sent input: Prompt report" })).toBeEnabled();
+    act(() => store.replaceQueue([{ ...result, isHead: true }, later]));
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Dismiss this input");
+    act(() => store.replaceQueue([first, { ...result, failureReason: undefined }, later]));
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Prompt report");
+    expect(screen.queryByRole("button", { name: /Restore.*report/ })).not.toBeInTheDocument();
+    const correction = queued("correction", 4, "failed", { resolvedDeliveryMode: "steer", failureReason: "not_sent" });
+    act(() => store.replaceQueue([first, result, later, correction]));
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Restore this input");
+    fireEvent.click(screen.getByRole("button", { name: /Review.*correction/ }));
+    expect(screen.getByText("Prompt correction").closest("li")).toHaveFocus();
+    act(() => store.replaceQueue([first, result, later]));
+    expect(screen.queryByTestId("queue-paused")).not.toBeInTheDocument();
   });
 
   it("shows several Steering cards in delivery order and clears each by its exact evidence", () => {

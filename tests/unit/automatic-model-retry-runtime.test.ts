@@ -21,7 +21,7 @@ import { NotificationService } from "../../src/server/domain/notification-servic
 import { captureProviderReplyInputPolicy, notificationTurnPolicy, providerReplyCanRoute } from "../../src/server/db/repositories/notification-turn-policy.js";
 import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
-import { QueuedInputRepository, type QueuedInputRecord } from "../../src/server/db/repositories/queued-input-repository.js";
+import { DEFAULT_QUEUE_RETRY_POLICY, QueuedInputRepository, type QueuedInputRecord } from "../../src/server/db/repositories/queued-input-repository.js";
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
 import { UserInputRevisionRepository } from "../../src/server/db/repositories/user-input-revision-repository.js";
 import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
@@ -554,16 +554,50 @@ describe("automatic retry runtime admission", () => {
     expect(f.dispatchAdmitted).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["newer_head", "queued_input", "interaction", "operation", "read_only"] as const)("refuses automatic admission with %s", async blocker => {
+  it("fences an older delay when an acceptance commits before its queue publication", async () => {
+    const f = fixture();
+    f.service.onCompletion(f.scope, f.threadId, f.completion);
+    const next = f.queue.enqueue(f.scope, f.threadId, {
+      mutationId: randomUUID(), text: "Newer input", contextExcerpts: [], attachmentIds: [], taskReferences: [],
+      source: { kind: "direct_input", expectedThreadRevision: f.revision(f.threadId), resolvedDeliveryMode: "submit" },
+      now: Date.now(),
+    }).item;
+    f.acceptQueued(f.threadId, next);
+    f.service.onQueueChanged({ ...f.scope, principalId: "foreign" }, f.threadId);
+    expect(f.service.isPending(f.scope, f.threadId)).toBe(true);
+    f.service.onQueueChanged(f.scope, f.threadId);
+    expect(f.service.isPending(f.scope, f.threadId)).toBe(false);
+    const nextFailure = f.failAccepted(f.threadId, next.mutationId);
+    f.service.onCompletion(f.scope, f.threadId, nextFailure);
+    f.service.onQueueChanged(f.scope, f.threadId);
+    for (const item of f.queue.list(f.scope, f.threadId)) f.service.onInputChanged(f.scope, f.threadId, item);
+    expect(f.service.isPending(f.scope, f.threadId)).toBe(true);
+    await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
+    const followUp = f.queue.list(f.scope, f.threadId).at(-1)!;
+    expect(followUp.sourceFailureIdentity).toBe(nextFailure.completionIdentity);
+    f.acceptQueued(f.threadId, followUp);
+    f.service.onCompletion(f.scope, f.threadId, f.failAccepted(f.threadId, followUp.mutationId));
+    expect(f.service.isPending(f.scope, f.threadId)).toBe(false);
+    expect(f.dispatchAdmitted).toHaveBeenCalledOnce();
+  });
+
+  it.each(["newer_head", "queued_input", "failed_input", "interaction", "operation", "read_only"] as const)("refuses automatic admission with %s", async blocker => {
     const f = fixture();
     f.service.onCompletion(f.scope, f.threadId, f.completion);
     if (blocker === "newer_head") {
       const state = f.states.get(f.threadId)!;
       state.timeline = { ...state.timeline, orderedTurnIds: [...state.timeline.orderedTurnIds, "newer-turn"],
         turnsById: { ...state.timeline.turnsById, "newer-turn": { id: "newer-turn", revision: 1, status: "failed", orderedItemIds: [] } } };
-    } else if (blocker === "queued_input") {
-      f.queue.enqueue(f.scope, f.threadId, { mutationId: randomUUID(), text: "Newer user work", contextExcerpts: [], attachmentIds: [], taskReferences: [],
+    } else if (blocker === "queued_input" || blocker === "failed_input") {
+      const { item } = f.queue.enqueue(f.scope, f.threadId, { mutationId: randomUUID(), text: "Newer user work", contextExcerpts: [], attachmentIds: [], taskReferences: [],
         source: { kind: "direct_input", expectedThreadRevision: f.revision(f.threadId), resolvedDeliveryMode: "submit" }, now: Date.now() });
+      if (blocker === "failed_input") {
+        f.queue.claimHead(f.scope, f.threadId, "anchor", Date.now());
+        f.queue.handleCleanFailure(f.scope, f.threadId, item.id, {
+          expectedState: "dispatching", retryable: false, diagnostic: "Pending review",
+          retryPolicy: DEFAULT_QUEUE_RETRY_POLICY, now: Date.now(),
+        });
+      }
     } else if (blocker === "interaction") f.listPending.mockReturnValue([{
       id: "approval", threadId: f.threadId, sourceLabel: { text: "Provider" }, openedAt: new Date().toISOString(),
       secret: false, destructive: false, cancellable: true, kind: "confirmation", title: { text: "Approve work?" }, message: { text: "An answer is required." },

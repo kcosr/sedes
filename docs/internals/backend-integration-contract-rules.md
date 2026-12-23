@@ -2031,6 +2031,11 @@ Capture that provenance from the canonical input on the exact response turn,
 before deferring its observer. Unknown input origin cannot authorize a reset.
 Partial streaming text, automatic follow-up admission, and history replay do
 not reset it. Newly accepted non-retry input starts independent work.
+Reset the allowance in the guarded acceptance transaction for Submit and
+Steer, including recovery. A later Steer can be accepted before an earlier
+Submit, so a sequence watermark cannot identify a new acceptance. Migration
+207 removes that watermark while preserving spent allowances. Cancel delayed
+retries after commit and recheck pending failures before dispatch.
 Codex may instead recover native autonomous work through its existing Goal
 resume operation. Keep live Goal participation and recovery eligibility
 backend-private and bounded to the current attached turn. A Goal must have
@@ -3462,12 +3467,15 @@ demoting its effective delivery to ordinary next-turn queue work. An adapter
 reports that proof through the normalized `target_no_longer_active` Steer
 rejection. Generic rejection, timeout, disconnect, malformed response, or any
 crossed-boundary outcome must not take this fallback.
-Application admission must reject a target-bound Steer behind ordinary active
-queue work instead of durably accepting a guaranteed-stale intent; existing
-target-bound Steers may stack in FIFO order. Direct input, whose Steer request
-carries an explicit Queue fallback, demotes to Queue under that same
-queue-owned predicate, and input-context advertises a Steer target only when
-admission would accept it. A direct-input Steer for an unbound thread or a
+New Steers require an eligible running target. Check current runtime authority,
+capabilities, settings and blocking interactions. Unclaimed ordinary Queue
+and Submit rows can wait while a new Steer is admitted. A pending automatic
+retry, retry delay, claimed or uncertain ordinary input, or unacknowledged
+failure blocks new Steers. Direct input carries an explicit Queue fallback
+for an ordering conflict. The composer rejects a blocked Steer and keeps
+the draft. Input context advertises the target only while admission is
+available, including space under the 500-entry limit.
+A direct-input Steer for an unbound thread or a
 backend without Steer fails closed. Direct-input admission reports a
 transitional state that can clear by itself, such as changed runtime authority,
 a starting or stopping runtime, an in-place replacement, creation in flight, a
@@ -3510,18 +3518,34 @@ that supports only a next-turn queue continues to omit Steer; Sedes's durable
 provider-neutral Queue may still be derived from ordinary Submit and dispatches
 only after the active turn settles.
 
-**Several unconfirmed Steers.** Each Steer keeps its own durable queue row in
-admission order. A backend may report a dispatched operation that its host
+**Steering with queued work.** Keep one queue per principal and thread.
+Preserve admission order in storage, snapshots and events. The dispatcher
+uses effective delivery mode to select work. A backend may report a dispatched operation that its host
 continues to track while the provider has yet to show staging or consumption.
 Steer and Queue stay available while a turn runs, and Send is available when it
 is idle.
 
-- Provider calls stay serial and FIFO. The next resolved Steer crosses its
-  provider boundary only after every earlier row is a Steer awaiting
-  materialization (`pending_materialization`). A prepared, dispatched or
-  uncertain earlier Steer, a failed entry awaiting the user's decision, or
-  ordinary queue work blocks it. Uncertainty blocks provider dispatch, not durable admission: the later
-  intent stays bound to its exact target and waits behind the earlier row.
+- Choose the earliest pending Steer, skipping unclaimed ordinary inputs
+  and Steers with matching `pending_materialization` receipts. Provider
+  calls stay serial. A prepared, merely dispatched or uncertain Steer
+  prevents further calls. Later Steers may still be admitted. A confirmed
+  invalid-state requeue becomes ordinary work once the claim is cleared.
+- Recheck selection and the stored operation and target when reserving a
+  Steer. Manual promotion requires an eligible user-created first row and
+  no outstanding Steer. Promotion consumes no new slot. Before claiming
+  ordinary work, recheck priority and authoritative settlement inside the
+  transaction, including after asynchronous retry-anchor acquisition.
+- Keep a paused Steer bound to its target through blocking interactions
+  and runtime transitions. A known replacement turn makes the original
+  exact target stale even if the replacement is waiting for approval.
+  Only a backend that advertises
+  `supportsSettledConversationSteer` may start the next turn with an
+  admitted conversation Steer. For these backends a background approval
+  can outlive the main turn without blocking delivery after settlement.
+  A server-selected automated Steer can
+  return to its original queue position on `queue_fallback_available`
+  when the adapter proves a capacity refusal before admission and safe
+  reuse as Submit. A retryable error alone is insufficient.
 - Each Steer keeps its own exact evidence and resolves independently, out of
   queue order if its evidence arrives first: acceptance on its own
   materialization, not sent on its own withdrawal or absence proof, unresolved
@@ -3538,8 +3562,10 @@ is idle.
   input the user sent earlier. Queue ordering keeps the user's order, keeps
   every Steer's exact evidence unambiguous, and needs no provider queue: the
   Send is Sedes's own work, visible and cancellable until dispatch. A
-  proven-unsent Steer ahead of it becomes a failed entry, and the Send waits
-  for the user's restore or dismiss decision as any later entry does.
+  withdrawn Steer becomes a failed entry. A failed user Steer or unknown
+  outcome pauses all delivery, even earlier queued work. A confirmed
+  `not_sent` automated Steer allows earlier entries to proceed. Later
+  entries, including pending Steers, wait for dismissal.
 - A legacy draft-source Steer (admitted before queue-owned Steer) keeps its
   exclusive mutation barrier while it awaits materialization.
 
@@ -3566,7 +3592,8 @@ After reconciling uncertain input and routing Steer, dispatch must prove that
 the queue head is pending or its retry is due before acquiring a conversation
 or reading a provider retry anchor. Repeated settlement for an empty queue, a
 failed blocking head, or a future retry must not perform provider work. Keep
-the retry wake-up armed. All compiled backends share this application-owned dispatch rule.
+the retry wake-up armed. A queue timer rechecks eligibility without treating
+elapsed time as evidence of settlement. All compiled backends share this rule.
 
 For a Sedes-authored Send or Steer, every compiled backend must project the
 authenticated application delivery operation ID on the resulting normalized
@@ -3582,8 +3609,10 @@ Replacement snapshots and incremental events have the same reconciliation
 obligation.
 
 Ordinary user inputs admitted as Submit outside the current composer use the
-same provisional transcript presentation. Eligibility follows the immutable
-resolved admission mode, ordinary user origin, and healthy queue state;
+same provisional transcript presentation once they can start. A pending
+Submit waiting for other work stays actionable in the pending list.
+Eligibility follows the resolved admission mode, ordinary user origin,
+queue order and delivery state. In particular,
 dispatching a queued input with the provider's Submit operation does not turn
 it into a provisional Send. Attributed inputs, Queue, Steer, retry-wait,
 failure, and uncertainty retain their existing cards and controls. Presentation
@@ -3784,9 +3813,11 @@ operation must not be reused. OpenCode does so for its private `not_applied`
 receipt; this is positive local non-dispatch evidence, not inferred native
 withdrawal. The queue marks that input `not_sent` for explicit restore or dismissal.
 
-Steer reconciliation receives `steerTarget`, the exact target durably recorded
-when the Steer crossed the provider boundary, so a backend can prove that the
-targeted turn ended without the input. It never authorizes a resend.
+Steer reconciliation receives `steerTarget` for the durably recorded target.
+For an exact turn the gateway supplies a binding-aware `matchesBackendTurnId`
+predicate. The driver checks native history against that identity before
+claiming the target ended without the input. Absence alone never authorizes
+a resend.
 
 | Backend | Accepted Steer not yet started when Stop lands |
 | --- | --- |

@@ -82,27 +82,123 @@ describe("RuntimeBackedQueuedInputConversationGateway", () => {
   );
 
   it.each([
-    ["conversation", true, true, { kind: "conversation" }],
-    ["conversation", true, false, null],
-    ["conversation", false, true, null],
-    ["turn", true, true, null],
+    ["conversation", true, true, "available"],
+    ["conversation", true, false, "stale"],
+    ["conversation", false, true, "unsupported"],
+    ["turn", true, true, "stale"],
   ] as const)(
-    "validates settled %s targeting with capability=%s and durable intent=%s",
-    async (steerTarget, available, allowSettledConversation, expected) => {
+    "validates settled %s targeting with capability=%s and idle dispatch=%s",
+    async (steerTarget, available, supportsSettledConversationSteer, expected) => {
       const actor = {
         timeline: { generation: "generation-1", runState: "idle", activeTurnId: "old-turn" },
         authoritativelySettled: true,
-        backendCapabilities: vi.fn(async () => ({ deliveryModes: available ? ["steer"] : [], steerTarget })),
+        supportsSettledConversationSteer,
+        peekInputRuntime: () => ({
+          authoritative: true, settled: true, runState: "idle", blockingInteractionIds: [],
+          backendCapabilities: { deliveryModes: available ? ["steer"] : [], steerTarget },
+        }),
       } as unknown as ConversationActor;
       const gateway = new RuntimeBackedQueuedInputConversationGateway({
         runtimes: { acquire: vi.fn(async () => ({ actor, release: vi.fn() })) },
         targets: { resolve: vi.fn(async () => target()) },
       });
-      await expect(gateway.withConversation(scope, applicationThreadId, (conversation) =>
-        conversation.steerTarget!({ allowSettledConversation }),
-      )).resolves.toEqual(expected);
+      await expect(gateway.withConversation(scope, applicationThreadId, conversation =>
+        conversation.steerTarget!(),
+      )).resolves.toBeNull();
+      const dispatch = gateway.withConversation(scope, applicationThreadId, conversation =>
+        conversation.steerTarget!({ admittedTarget: steerTarget === "conversation"
+          ? { kind: "conversation" } : { kind: "turn", turnId: "old-turn" } }),
+      );
+      if (expected === "available") await expect(dispatch).resolves.toEqual({ kind: "conversation" });
+      else if (expected === "stale") await expect(dispatch).rejects.toMatchObject({
+        crossedSubmissionBoundary: false, steerRejectionReason: "target_no_longer_active",
+      });
+      else await expect(dispatch).rejects.toMatchObject({ category: "invalid_state", crossedSubmissionBoundary: false });
     },
   );
+
+  it.each(["waiting_for_approval", "waiting_for_input", "starting", "stopping", "running"])(
+    "distinguishes temporary %s from a lost target for admitted inputs",
+    async runState => {
+      const actor = {
+        timeline: { generation: "gen", runState }, authoritativelySettled: false,
+        peekInputRuntime: () => ({ authoritative: true, settled: false, runState, blockingInteractionIds: [],
+          backendCapabilities: { deliveryModes: ["steer"], steerTarget: "turn" } }),
+      } as unknown as ConversationActor;
+      const gateway = new RuntimeBackedQueuedInputConversationGateway({
+        runtimes: { acquire: async () => ({ actor, release: vi.fn() }) }, targets: { resolve: async () => target() },
+      });
+      await expect(gateway.withConversation(scope, applicationThreadId, conversation =>
+        conversation.steerTarget!({ admittedTarget: { kind: "turn", turnId: "original" } }),
+      )).rejects.toMatchObject({
+        crossedSubmissionBoundary: false,
+        steerRejectionReason: runState.startsWith("waiting") ? "interaction_pending" : "runtime_transition",
+      });
+    },
+  );
+
+  it.each(["running", "waiting_for_input", "waiting_for_approval"] as const)(
+    "distinguishes a replacement turn's interaction from the original target's in %s", async runState => {
+      const timeline = { generation: "gen", runState, activeTurnId: "current" };
+      const actor = {
+        timeline, hasPendingInteraction: true, authoritativelySettled: false,
+        peekInputRuntime: () => ({ ...timeline, authoritative: true, settled: false, blockingInteractionIds: ["decision"],
+          backendCapabilities: { deliveryModes: ["steer"], steerTarget: "turn" } }),
+      } as unknown as ConversationActor;
+      const gateway = new RuntimeBackedQueuedInputConversationGateway({
+        runtimes: { acquire: async () => ({ actor, release: vi.fn() }) }, targets: { resolve: async () => target() },
+      });
+      await gateway.withConversation(scope, applicationThreadId, async conversation => {
+        for (const turnId of ["previous", "current"]) {
+          await expect(conversation.steerTarget!({ admittedTarget: { kind: "turn", turnId } })).rejects.toMatchObject({
+            crossedSubmissionBoundary: false,
+            steerRejectionReason: turnId === "current" ? "interaction_pending" : "target_no_longer_active",
+          });
+        }
+      });
+    },
+  );
+
+  it.each([true, false])("respects an open background approval with settled conversation steering=%s", async supportsSettledConversationSteer => {
+    const actor = {
+      timeline: { generation: "gen", runState: "idle" }, hasPendingInteraction: true,
+      authoritativelySettled: true, supportsSettledConversationSteer,
+      peekInputRuntime: () => ({ authoritative: true, settled: true, runState: "idle", blockingInteractionIds: ["background"],
+        backendCapabilities: { deliveryModes: ["steer"], steerTarget: "conversation" } }),
+    } as unknown as ConversationActor;
+    const gateway = new RuntimeBackedQueuedInputConversationGateway({
+      runtimes: { acquire: async () => ({ actor, release: vi.fn() }) }, targets: { resolve: async () => target() },
+    });
+    await gateway.withConversation(scope, applicationThreadId, async conversation => {
+      expect((await conversation.inputState!()).runState).toBe(supportsSettledConversationSteer ? "idle" : "waiting_for_input");
+      expect(await conversation.steerTarget!()).toBeNull();
+      const dispatch = conversation.steerTarget!({ admittedTarget: { kind: "conversation" } });
+      if (supportsSettledConversationSteer) await expect(dispatch).resolves.toEqual({ kind: "conversation" });
+      else await expect(dispatch).rejects.toMatchObject({ steerRejectionReason: "interaction_pending" });
+    });
+  });
+
+  it("reports an approval before the next turn appears on the timeline", async () => {
+    const actor = {
+      timeline: { generation: "projection", runState: "idle" },
+      ownerGeneration: "owner", startingSubmitId: "starting", hasPendingInteraction: true,
+      peekInputRuntime: () => ({
+        authoritative: true, runState: "idle", blockingInteractionIds: ["approval"],
+        backendCapabilities: { deliveryModes: ["steer"], steerTarget: "conversation" },
+      }),
+    } as unknown as ConversationActor;
+    const gateway = new RuntimeBackedQueuedInputConversationGateway({
+      runtimes: { acquire: async () => ({ actor, release: vi.fn() }) }, targets: { resolve: async () => target() },
+    });
+    await gateway.withConversation(scope, applicationThreadId, async conversation => {
+      expect(await conversation.inputState!()).toMatchObject({
+        runState: "waiting_for_input", ownerGeneration: "owner", steerSupported: true, startingSubmitId: "starting",
+      });
+      await expect(conversation.steerTarget!({ admittedTarget: { kind: "conversation" } })).rejects.toMatchObject({
+        crossedSubmissionBoundary: false, steerRejectionReason: "interaction_pending",
+      });
+    });
+  });
 
   it("clears the live actor submission latch when reconciliation proves non-acceptance", async () => {
     const reconcileSubmissionNotAccepted = vi.fn(async () => undefined);

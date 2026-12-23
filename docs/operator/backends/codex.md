@@ -376,10 +376,10 @@ have a **Write an answer…** control. Answers to other questions in the same
 batch remain pending until answered or dismissed.
 
 Clicking an answer immediately shows a **Sending** row and preserves your
-composer draft. The reply steers a running turn when supported, starts a new
-turn when idle, or queues when immediate delivery is unavailable or earlier
-inputs must go first. Its status follows the confirmed delivery state until
-the reply appears in the transcript.
+composer draft. The reply can steer an eligible running turn even with work
+waiting in Queue. Otherwise it starts a new turn when idle or waits in the
+queue if immediate delivery is unavailable. Its status follows the confirmed
+delivery state until the reply appears in the transcript.
 **Dismiss** sends nothing and discards the current request's remaining questions.
 Once a request is finished, the panel advances to the next. Once none remain,
 the panel closes and its notice and tab disappear. Open questions survive later

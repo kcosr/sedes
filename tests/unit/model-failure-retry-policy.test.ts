@@ -5,9 +5,11 @@ import { applyDatabaseMigrations, backendNormalizedMigrations } from "../../src/
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { PrincipalApplicationPreferenceRepository } from "../../src/server/db/repositories/principal-application-preference-repository.js";
+import { modelRetryBindingFingerprint } from "../../src/server/db/repositories/model-failure-retry-state.js";
+import { QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
 import { insertPreProjectWorkspace, savedAgentDatabase } from "../support/saved-agent-fixture.js";
 
-function fixture() {
+function fixture(version = Number.POSITIVE_INFINITY) {
   const current = savedAgentDatabase(125);
   const inventory = new InventoryRepository(current.database);
   const environment = inventory.getLocalEnvironment(current.scope);
@@ -24,7 +26,7 @@ function fixture() {
     const binding = bindings.bindDiscoveredConversation(current.scope, thread.id, { backendConversationId: `native-${index}`, now: 130 });
     return { ...binding, createdAt: new Date(binding.createdAt).toISOString() } satisfies ConversationBinding;
   });
-  applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+  applyDatabaseMigrations(current.database, backendNormalizedMigrations.filter(migration => migration.version <= version));
   return { ...current, bindings: bound, policy: createModelFailureRetryPolicy(current.database, bound[0]!) };
 }
 
@@ -48,17 +50,74 @@ describe("durable model-failure retry allowance", () => {
     } finally { current.database.close(); }
   });
 
-  it("does not let replayed accepted input restore an exhausted allowance", () => {
-    const current = fixture();
+  it("preserves spent claims and both identities through migration away from admission order", () => {
+    const { database, scope, bindings, policy } = fixture(206);
     try {
-      expect(current.policy.resetForInput(4)).toBe(true);
-      expect(current.policy.claim("failed-a")).toBe(true);
-      expect(current.policy.resetForInput(4)).toBe(false);
-      expect(current.policy.resetForInput(3)).toBe(false);
-      expect(current.policy.claim("failed-b")).toBe(false);
-      expect(current.policy.resetForInput(5)).toBe(true);
-      expect(current.policy.claim("failed-c")).toBe(true);
-    } finally { current.database.close(); }
+      const binding = bindings[0]!;
+      database.prepare(`
+        INSERT INTO model_failure_retry_state (
+          tenant_id, owner_principal_id, application_thread_id, binding_fingerprint,
+          retry_used, last_failure_identity, last_success_identity, last_input_sequence
+        ) VALUES (?, ?, ?, ?, 1, 'failed-a', 'response-1', 400)
+      `).run(scope.tenantId, scope.principalId, binding.applicationThreadId, modelRetryBindingFingerprint(binding));
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      expect(policy.isClaimed("failed-a")).toBe(true);
+      policy.reset("response-1");
+      expect(policy.claim("failed-b")).toBe(false);
+      policy.reset("response-2");
+      expect(policy.claim("failed-a")).toBe(false);
+      expect(policy.claim("failed-b")).toBe(true);
+      expect(database.pragma("foreign_key_check")).toEqual([]);
+    } finally { database.close(); }
+  });
+
+  it("resets in the acceptance transaction when an older Queue input follows a newer Steer", () => {
+    const { database, scope, bindings, policy } = fixture();
+    try {
+      const threadId = bindings[0]!.applicationThreadId;
+      const other = createModelFailureRetryPolicy(database, bindings[1]!);
+      const queue = new QueuedInputRepository(database);
+      const inventory = new InventoryRepository(database);
+      const revision = () => inventory.getThread(scope, threadId).thread.revision;
+      const enqueue = (mode: "queue" | "steer") => queue.enqueue(scope, threadId, {
+        mutationId: mode, text: mode, contextExcerpts: [], attachmentIds: [], taskReferences: [],
+        source: { kind: "direct_input", expectedThreadRevision: revision(), resolvedDeliveryMode: mode,
+          ...(mode === "steer" ? { resolvedSteerTarget: { kind: "turn" as const, turnId: "live" } } : {}) },
+        now: 200,
+      }).item;
+      const queued = enqueue("queue");
+      const steer = enqueue("steer");
+      expect(steer.sequence).toBeGreaterThan(queued.sequence);
+      expect(policy.claim("older-failure")).toBe(true);
+      expect(other.claim("older-failure")).toBe(true);
+      queue.reserveHeadForSteer(scope, threadId, steer.id, {
+        steerOperationId: steer.mutationId, target: { kind: "turn", turnId: "live" },
+        expectedThreadRevision: revision(), now: 210,
+      });
+      queue.acceptSteered(scope, threadId, steer.id, {
+        steerOperationId: steer.mutationId, expectedState: "dispatching", acceptedAt: 220,
+      });
+      expect(policy.claim("steered-turn-failure")).toBe(true);
+      expect(queue.claimHead(scope, threadId, "anchor", 220)?.id).toBe(queued.id);
+      const accept = () => queue.markAccepted(scope, threadId, queued.id, {
+        expectedState: "dispatching", acceptedAt: 220,
+      });
+      expect(database.transaction(() => {
+        accept();
+        expect(policy.isClaimed("steered-turn-failure")).toBe(false);
+        throw new Error("rollback");
+      })).toThrow("rollback");
+      expect(policy.isClaimed("steered-turn-failure")).toBe(true);
+      expect(queue.get(scope, threadId, queued.id).state).toBe("dispatching");
+      accept();
+      // Simulate restart before any post-commit queue observer ran.
+      const reattached = createModelFailureRetryPolicy(database, bindings[0]!);
+      expect(reattached.claim("steered-turn-failure")).toBe(false);
+      expect(reattached.claim("queued-turn-failure")).toBe(true);
+      expect(accept).toThrow();
+      expect(reattached.isClaimed("queued-turn-failure")).toBe(true);
+      expect(other.isClaimed("older-failure")).toBe(true);
+    } finally { database.close(); }
   });
 
   it("keeps thread budgets independent and reads the account switch at dispatch time", () => {
@@ -93,7 +152,7 @@ describe("durable model-failure retry allowance", () => {
       current.database.prepare("UPDATE conversation_bindings SET backend_conversation_id = 'replacement' WHERE application_thread_id = ?")
         .run(current.bindings[0]!.applicationThreadId);
       const replacement = createModelFailureRetryPolicy(current.database, { ...current.bindings[0]!, backendConversationId: "replacement" });
-      expect(replacement.resetForInput(1)).toBe(true);
+      expect(replacement.isClaimed("native-turn-1:failed")).toBe(false);
       expect(replacement.claim("native-turn-1:failed")).toBe(true);
       expect(current.policy.enabled()).toBe(false);
     } finally { current.database.close(); }
@@ -107,7 +166,7 @@ describe("durable model-failure retry allowance", () => {
         expect(foreign.enabled()).toBe(false);
         expect(foreign.claim("failure")).toBe(false);
         foreign.reset("success");
-        expect(foreign.resetForInput(1)).toBe(false);
+        expect(foreign.isClaimed("failure")).toBe(false);
       }
       expect(current.database.prepare("SELECT count(*) AS count FROM model_failure_retry_state").get()).toEqual({ count: 0 });
       current.database.prepare("UPDATE thread_principal_state SET inventory_state = 'archived'").run();

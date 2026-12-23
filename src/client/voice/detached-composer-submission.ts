@@ -1,6 +1,7 @@
 import { composerInputUtf8Bytes, composerTaskInputUtf8Bytes, MAXIMUM_THREAD_INPUT_BYTES,
   normalizedDraftSchema, type NormalizedDraft, type NormalizedThreadSnapshot, type Task } from "../../shared/index.js";
 import { ApiError, type ApiClient } from "../api/ApiClient.js";
+import { composerDeliveryModes } from "../stores/queued-delivery.js";
 import type { VoiceComposerAdoption, VoiceDetachedComposerContext } from "./NativeVoiceStore.js";
 import type { NativeVoiceComposerHandoff } from "./native-voice-plugin.js";
 import { prependVoiceToDraft } from "./voice-composer-draft.js";
@@ -20,11 +21,12 @@ function sameContribution(left: NormalizedDraft, right: NormalizedDraft): boolea
   return JSON.stringify(content(left)) === JSON.stringify(content(right));
 }
 
-function deliveryMode(snapshot: NormalizedThreadSnapshot, event: NativeVoiceComposerHandoff) {
-  const submitAvailable = snapshot.capabilities.deliveryModes.some(({ id, available }) => id === "submit" && available);
+function deliveryMode(snapshot: NormalizedThreadSnapshot, event: NativeVoiceComposerHandoff,
+  modes: ReturnType<typeof composerDeliveryModes>) {
+  const submitAvailable = modes.some(({ id, available }) => id === "submit" && available);
   const busy = !submitAvailable &&
     ["starting", "running", "waiting_for_approval", "waiting_for_input", "stopping"].includes(snapshot.runState);
-  const steer = snapshot.capabilities.deliveryModes.find(({ id, available }) => id === "steer" && available);
+  const steer = modes.find(({ id, available }) => id === "steer" && available);
   const steerTarget = steer?.steerTarget === "conversation"
     ? { kind: "conversation" as const }
     : steer?.steerTarget === "turn" && snapshot.activeTurnId
@@ -73,7 +75,8 @@ export async function prepareDetachedVoiceSubmission(
   if (composerInputUtf8Bytes(candidate) + composerTaskInputUtf8Bytes(selectedTasks) > MAXIMUM_THREAD_INPUT_BYTES)
     throw new Error("Speech and the saved draft exceed the input limit. Review the original thread before sending.");
   const operationId = crypto.randomUUID();
-  const policy = deliveryMode(snapshot, event);
+  const modes = composerDeliveryModes(snapshot.capabilities.deliveryModes, snapshot.queue);
+  const policy = deliveryMode(snapshot, event, modes);
   // Recheck the live view immediately before the write boundary. After this
   // point a remount or cancellation must not race the PUT's definite outcome.
   context.beginSave();
@@ -106,7 +109,7 @@ export async function prepareDetachedVoiceSubmission(
       throw new Error("Speech was saved in the original thread's draft. Open that thread to review it before sending.", { cause: error });
     }
     if (snapshot.recovery) throw new Error("Speech was saved in the original thread's draft. Resolve that thread's delivery recovery before sending.");
-    const capability = snapshot.capabilities.deliveryModes.find(({ id }) => id === policy.mode);
+    const capability = modes.find(({ id }) => id === policy.mode);
     if (!capability?.available) throw new Error("Speech was saved in the original thread's draft. Open that thread and press Send when it is available.");
     let result;
     try {

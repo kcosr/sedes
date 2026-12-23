@@ -350,7 +350,7 @@ describe("Antigravity persistence", () => {
           resolvedDeliveryMode: "steer", resolvedSteerTarget: { kind: "conversation" }, expectedThreadRevision: f.revision }, now: 300 });
         queuedId = queued.item.id;
         const expectedThreadRevision = queue.getThreadRevision(scope, thread.id);
-        const reservation = queue.reserveHeadForSteer(scope, thread.id, queuedId, { steerOperationId: id, expectedThreadRevision, now: 301 });
+        const reservation = queue.reserveHeadForSteer(scope, thread.id, queuedId, { steerOperationId: id, target: { kind: "conversation" }, expectedThreadRevision, now: 301 });
         operations.prepareQueuedInputSteer(scope, thread.id, { ...content, mutationId: id, queuedInputId: queuedId, taskContexts: [],
           expectedThreadRevision, priorQueueState: reservation.priorState, priorDiagnostic: reservation.priorDiagnostic,
           priorNextAttemptAt: reservation.priorNextAttemptAt, now: 302 });

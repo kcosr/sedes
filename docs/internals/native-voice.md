@@ -1033,9 +1033,12 @@ Runtime eviction, restart, or newer work prevents token reuse. Eligibility
 additionally checks available workspace/project/thread state, pending queue
 work, and mutation recovery.
 
-Steering is advertised only when admission would accept it. Pending, retrying,
-dispatching, or uncertain non-Steer queue work, or any unacknowledged failure,
-blocks a new Steer, and input-context then reports Steer unavailable.
+Input context advertises Steer for a running, eligible target with room in
+the queue. Unclaimed ordinary messages can wait while voice steers the
+active turn. A retry, a claimed or uncertain ordinary submission, or an
+unacknowledged failure blocks new Steers. Direct voice uses its explicit
+Queue fallback when the target becomes stale or the ordering check fails.
+Queue capacity still applies.
 
 Only a provider-qualified `liveProgress` event can trigger progress. The actor
 checks that the projected item is complete, nonempty provisional or partial assistant text

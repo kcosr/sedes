@@ -202,6 +202,20 @@ export function mapCodexMutationError(
         error,
       );
     }
+    // Only the native overload refusal for this exact mutation proves that
+    // Codex never admitted it. The runtime can release this receipt, and
+    // turn/start has a separate reservation for the same application input.
+    if (operation === "steer" && error.method === codexTurnSteerMethod.method &&
+        error.code === -32001 && error.disposition === "rejected_not_accepted") {
+      return new BackendError({
+        category: "overloaded",
+        retryable: true,
+        crossedSubmissionBoundary: false,
+        safeMessage: "The Codex daemon is overloaded.",
+        backendCode: "codex_remote_-32001",
+        steerRejectionReason: "queue_fallback_available",
+      }, { cause: error });
+    }
     return codexError(
       error.code === -32001 ? "overloaded" : "rejected",
       error.code === -32001

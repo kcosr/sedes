@@ -40,6 +40,9 @@ export class AntigravityHandle implements ConversationHandle {
   readonly #activePromptIds = new Set<string>();
   readonly #receipts = new Map<string, AntigravityOutcome>();
   readonly #steersAwaitingHistoryRead = new Set<string>();
+  // The queue serializes new Steers. Only its current unsent input can wait
+  // for readable native activity, independently of earlier retained receipts.
+  #steerAwaitingNativeState?: { operationId: string };
   readonly #acknowledgedOperations = new Set<string>();
   readonly #receiptWaiters = new Set<() => void>();
   readonly #receiptPolledAt = new Map<string, number>();
@@ -196,6 +199,7 @@ export class AntigravityHandle implements ConversationHandle {
     // Notifications and receipt waits share one bounded history cadence. They
     // still process control events immediately; native history also polls when
     // no ACP events arrive, because children and continuations can write it.
+    const awaitingNativeState = this.#steerAwaitingNativeState;
     let changed = false, checkedHistory = false;
     if (force || !this.#native || performance.now() - this.#lastHistoryReadAt >= 250) {
       this.#cancelDeferredHistoryRefresh();
@@ -219,15 +223,6 @@ export class AntigravityHandle implements ConversationHandle {
         this.#native = history; this.#nativeProjection = projected; changed = true;
       }
       if (!this.#nativeProjection) throw unavailable("Antigravity did not supply an initial history snapshot.");
-      // Recovery lookups can fail independently of observation. Retry them
-      // on a healthy read, at most once per receipt-poll interval even when
-      // clients repeatedly force refreshes during a persistent outage.
-      if (this.#steersAwaitingHistoryRead.size && this.#lastHistoryReadAt - this.#lastSteerRecheckAt >= receiptPollIntervalMs) {
-        this.#lastSteerRecheckAt = this.#lastHistoryReadAt;
-        const pending = [...this.#steersAwaitingHistoryRead];
-        this.#steersAwaitingHistoryRead.clear();
-        for (const id of pending) this.attached.onSteerStatusChanged?.({ backendCorrelation: id });
-      }
     } else this.#deferHistoryRefresh();
     // Keep native evidence separate from transient transport, permission and
     // usage state so unchanged history can still publish those transitions.
@@ -245,6 +240,23 @@ export class AntigravityHandle implements ConversationHandle {
     // A terminal native turn still completes once, independently of when the
     // execution host will admit the next ordinary prompt.
     for (const id of this.#activePromptIds) if (this.#receipts.get(id)?.status !== "pending") this.#activePromptIds.delete(id);
+    // Recovery and admission reads can fail independently of observation.
+    // Signal once on a fresh, healthy read even if the revision did not
+    // change. Repeated forced refreshes cannot accelerate this cadence.
+    if (checkedHistory && this.#lastHistoryReadAt - this.#lastSteerRecheckAt >= receiptPollIntervalMs) {
+      if (awaitingNativeState && this.#steerAwaitingNativeState === awaitingNativeState &&
+          !this.#disconnected && !this.#closed && !this.#control.signal.aborted &&
+          (this.#activePromptIds.size || this.#nativeProjection.steerTargetKnown)) {
+        this.#steersAwaitingHistoryRead.add(awaitingNativeState.operationId);
+        this.#steerAwaitingNativeState = undefined;
+      }
+      if (this.#steersAwaitingHistoryRead.size) {
+        this.#lastSteerRecheckAt = this.#lastHistoryReadAt;
+        const pending = [...this.#steersAwaitingHistoryRead];
+        this.#steersAwaitingHistoryRead.clear();
+        for (const id of pending) this.attached.onSteerStatusChanged?.({ backendCorrelation: id });
+      }
+    }
     const foregroundSettled = projection.snapshot.runState === "idle";
     if (this.#activePromptIds.size && !this.#loading && (foregroundSettled || projection.snapshot.runState === "reconciling"))
       projection.snapshot.runState = "running";
@@ -520,6 +532,7 @@ export class AntigravityHandle implements ConversationHandle {
   }
   async #request(operationId: string, command: AntigravityCommand): Promise<AntigravityOutcome> {
     this.#assert();
+    if (this.#steerAwaitingNativeState?.operationId === operationId) this.#steerAwaitingNativeState = undefined;
     const setter = command.type === "set_config" || command.type === "set_mode";
     if (setter) this.driver.assertPermissionLaunch(this.binding.applicationThreadId, this.attachment.skipToolPermissions);
     const newSetter = setter && !this.#requestedSetters.has(operationId);
@@ -536,9 +549,11 @@ export class AntigravityHandle implements ConversationHandle {
       if (retained.status === "pending" && (command.type === "prompt" || command.type === "steer")) this.#activePromptIds.add(operationId);
       return retained;
     } catch (error) {
-      const mapped = antigravityTransportError(error);
+      const mapped = antigravityTransportError(error, command);
       if (mapped instanceof BackendError && !mapped.crossedSubmissionBoundary) {
         if (newSetter) this.#requestedSetters.delete(operationId);
+        if (mapped.steerRejectionReason === "runtime_transition" && mapped.backendCode === "antigravity_native_state_unavailable")
+          this.#steerAwaitingNativeState = { operationId };
         this.#receipts.delete(operationId); this.#controlOperations.delete(operationId); throw mapped;
       }
       this.#receipts.set(operationId, { status: "failed", failure: { code: "antigravity_delivery_unknown", delivery: "sent_outcome_unknown" } });

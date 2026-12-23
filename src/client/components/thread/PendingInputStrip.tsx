@@ -3,6 +3,8 @@ import { inputOriginLabel } from "../conversation/input-origin-label.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Forward, Trash2, Undo } from "lucide-react";
 import type { QueuedInputSummary } from "../../../shared/index.js";
+import { isSteerRow } from "../../../shared/queued-input-order.js";
+import { pausingFailure } from "../../stores/queued-delivery.js";
 import {
   useThreadStore,
   type PendingComposerTransfer,
@@ -48,8 +50,9 @@ function statusLabel(item: QueuedInputSummary): string | undefined {
   return STATE_LABELS[item.state];
 }
 
-function isSteerRow(item: QueuedInputSummary): boolean {
-  return item.resolvedDeliveryMode === "steer" || item.deliveryMode === "steer";
+function restorableUserInput(item: QueuedInputSummary): boolean {
+  return item.origin === "user" && item.inputOrigin?.kind !== "page_response" &&
+    (item.state === "pending" || item.state === "retry_wait" || item.state === "failed");
 }
 
 function errorMessage(error: unknown): string {
@@ -120,18 +123,14 @@ export function PendingInputStrip({
         .sort((a, b) => a.presentationSequence - b.presentationSequence),
     [state.pendingComposerTransfers],
   );
-  const authoritativeQueue = useMemo(
-    () => [
-      ...(state.snapshot?.queue ?? []),
-      ...state.pendingQuestionReplies.flatMap((reply) =>
-        reply.queuedInput ? [reply.queuedInput] : [],
-      ),
-    ],
-    [state.snapshot?.queue, state.pendingQuestionReplies],
-  );
-  const sendingQuestionReplies = state.pendingQuestionReplies.filter(
-    (reply) => !reply.queuedInput,
-  );
+  const authoritativeQueue = useMemo(() => {
+    const items = [...(state.snapshot?.queue ?? [])];
+    for (const { queuedInput } of state.pendingQuestionReplies) {
+      if (queuedInput && !items.some(item => item.id === queuedInput.id ||
+        item.deliveryOperationId === queuedInput.deliveryOperationId)) items.push(queuedInput);
+    }
+    return items;
+  }, [state.snapshot?.queue, state.pendingQuestionReplies]);
   const authoritativeOperationIds = useMemo(
     () =>
       new Set(
@@ -154,6 +153,10 @@ export function PendingInputStrip({
       ),
     [state.snapshot?.itemsById],
   );
+  const sendingQuestionReplies = state.pendingQuestionReplies.filter(
+    reply => !reply.queuedInput && (!reply.deliveryOperationId ||
+      (!authoritativeOperationIds.has(reply.deliveryOperationId) && !materializedUserOperationIds.has(reply.deliveryOperationId))),
+  );
   const pendingSteers = useMemo(() => {
     const composer = liveTransfers
       .filter(
@@ -164,6 +167,7 @@ export function PendingInputStrip({
       )
       .map((transfer) => ({
         operationId: transfer.operationId,
+        origin: "You",
         phase: transfer.steerPhase ?? ("sending" as const),
         preview: transferPreview(transfer),
         attachmentCount: transfer.captured.attachments.length,
@@ -182,6 +186,7 @@ export function PendingInputStrip({
       )
       .map((pending) => ({
         operationId: pending.operationId,
+        origin: pending.inputOrigin ? inputOriginLabel(pending.inputOrigin) : "You",
         phase: pending.phase,
         preview: pending.preview,
         attachmentCount: pending.attachmentCount,
@@ -205,9 +210,10 @@ export function PendingInputStrip({
         (transfer) =>
           transfer.presentation === "pending_queue" &&
           transfer.authorityState === "client_only" &&
-          !authoritativeOperationIds.has(transfer.operationId),
+          !authoritativeOperationIds.has(transfer.operationId) &&
+          !materializedUserOperationIds.has(transfer.operationId),
       ),
-    [authoritativeOperationIds, liveTransfers],
+    [authoritativeOperationIds, liveTransfers, materializedUserOperationIds],
   );
   const hiddenAuthoritativeOperationIds = useMemo(() => {
     const hidden = new Set<string>();
@@ -244,7 +250,8 @@ export function PendingInputStrip({
             ) &&
             !materializedUserOperationIds.has(item.deliveryOperationId),
         )
-        .sort((a, b) => a.sequence - b.sequence),
+        // Display order only. The normalized snapshot stays in admission order for replay.
+        .sort((a, b) => Number(isSteerRow(b)) - Number(isSteerRow(a)) || a.sequence - b.sequence),
     [
       authoritativeQueue,
       hiddenAuthoritativeOperationIds,
@@ -252,17 +259,17 @@ export function PendingInputStrip({
       state.pendingQueuedSteers,
     ],
   );
-  // Steers are delivered first-in, first-out, so a Steer card not yet backed
-  // by its queue row belongs after the earlier Steer rows already queued and
-  // ahead of ordinary queued input that waits for the turn to end.
-  const leadingSteerRowCount = useMemo(() => {
-    const index = queue.findIndex((item) => !isSteerRow(item));
-    return index < 0 ? queue.length : index;
-  }, [queue]);
+  const steers = queue.filter(isSteerRow);
+  const ordinary = queue.filter(item => !isSteerRow(item));
+  const hasSteers = steers.length > 0 || pendingSteers.length > 0;
+  const hasOrdinary = ordinary.length > 0 || localQueueTransfers.length > 0;
+  const promotionBlocked = authoritativeQueue.some(isSteerRow) || pendingSteers.length > 0 ||
+    sendingQuestionReplies.length > 0 || state.pendingDeliveryThreadRevision !== undefined;
   const steerCapability = state.snapshot?.capabilities.deliveryModes.find(
     ({ id }) => id === "steer",
   );
   const uncertainHead = authoritativeQueue.find((item) => item.state === "uncertain");
+  const pausedFailure = uncertainHead ? undefined : pausingFailure(queue);
   const recoverOperation = state.snapshot?.capabilities.operations.find(
     ({ id }) => id === "recover_uncertain",
   );
@@ -321,16 +328,15 @@ export function PendingInputStrip({
     const requestedFocus = focusAfterRemoval.current;
     if (requestedFocus && !existingIds.has(requestedFocus.itemId)) {
       if (window.matchMedia("(pointer: fine)").matches) {
-        const nextItem =
-          queue[requestedFocus.previousIndex] ??
-          queue[requestedFocus.previousIndex - 1];
-        const nextAction = nextItem
-          ? rows.current
-              .get(nextItem.id)
-              ?.querySelector<HTMLButtonElement>(
-                ".pending-input-action:not(:disabled)",
-              )
-          : undefined;
+        const next = queue.slice(requestedFocus.previousIndex)
+          .concat(queue.slice(0, requestedFocus.previousIndex).reverse());
+        let nextAction: HTMLButtonElement | null | undefined;
+        for (const item of next) {
+          nextAction = rows.current.get(item.id)?.querySelector<HTMLButtonElement>(
+            ".pending-input-action:not(:disabled)",
+          );
+          if (nextAction) break;
+        }
         (nextAction ?? composerInput.current)?.focus();
       }
       focusAfterRemoval.current = undefined;
@@ -440,7 +446,7 @@ export function PendingInputStrip({
       aria-busy={pendingSteer.phase === "sending"}
       key={`steer:${pendingSteer.operationId}`}
     >
-      <span className="pending-input-origin">You</span>
+      <span className="pending-input-origin">{pendingSteer.origin}</span>
       <span className="pending-input-preview" title={pendingSteer.preview}>
         {pendingSteer.preview}
       </span>
@@ -479,9 +485,7 @@ export function PendingInputStrip({
     const userMutable =
       item.origin === "user" &&
       (item.state === "pending" || item.state === "retry_wait");
-    const userRestorable =
-      item.inputOrigin?.kind !== "page_response" &&
-      (userMutable || (item.origin === "user" && item.state === "failed"));
+    const userRestorable = restorableUserInput(item);
     const failed = item.state === "failed";
     const notSent = failed && item.failureReason === "not_sent";
     const pendingAction = pendingActions[item.id];
@@ -489,9 +493,9 @@ export function PendingInputStrip({
     const awaitingProjection = !state.snapshot?.queue.some(
       (projected) => projected.id === item.id,
     );
-    const steerUnavailableReason =
-      steerCapability?.unavailableReason?.text ??
-      "Steer is unavailable right now.";
+    const steerUnavailableReason = !steerCapability?.available
+      ? steerCapability?.unavailableReason?.text ?? "Steer is unavailable right now."
+      : promotionBlocked ? "Wait for the pending delivery before steering this input." : undefined;
     const canOfferSteer =
       item.inputOrigin?.kind !== "page_response" &&
       userMutable && item.isHead && item.resolvedDeliveryMode !== "steer";
@@ -509,6 +513,8 @@ export function PendingInputStrip({
         data-input-origin={item.origin}
         data-queued-input-id={item.id}
         data-delivery-operation-id={item.deliveryOperationId}
+        data-pauses-queue={pausedFailure?.id === item.id || undefined}
+        tabIndex={pausedFailure?.id === item.id ? -1 : undefined}
         key={item.id}
         ref={(element) => {
           if (element) rows.current.set(item.id, element);
@@ -607,16 +613,12 @@ export function PendingInputStrip({
               type="button"
               className="pending-input-action pending-input-steer"
               aria-label={`Steer queued input: ${item.preview.text}`}
-              title={
-                steerCapability.available
-                  ? "Steer this queued input"
-                  : steerUnavailableReason
-              }
+              title={steerUnavailableReason ?? "Steer this queued input"}
               disabled={
                 disabled ||
                 awaitingProjection ||
                 rowPending ||
-                !steerCapability.available
+                steerUnavailableReason !== undefined
               }
               onClick={(event) =>
                 void runAction(item, "steer", event.currentTarget)
@@ -683,70 +685,97 @@ export function PendingInputStrip({
           {recoveryError && <p role="alert">{recoveryError}</p>}
         </div>
       )}
-      <ol className="pending-input-list" role="list">
-        {sendingQuestionReplies.map((reply) => (
-          <li
-            className="pending-input-row"
-            data-pending-question-reply-id={reply.id}
-            aria-busy={!reply.deliveryOperationId}
-            key={reply.id}
+      {pausedFailure && (
+        <div className="pending-input-recovery" role="status" data-testid="queue-paused">
+          <strong>Queue paused for review</strong>
+          <p>{restorableUserInput(pausedFailure)
+            ? "Restore this input to the composer or dismiss it to resume delivery."
+            : "Dismiss this input to resume delivery."}</p>
+          <button
+            type="button"
+            className="pending-input-reconcile pending-input-review"
+            onClick={() => rows.current.get(pausedFailure.id)?.focus()}
           >
-            <span className="pending-input-origin">Question answered</span>
-            <span
-              className="pending-input-preview"
-              title={reply.answers
-                .map(({ question, answer }) => `${question}: ${answer}`)
-                .join(" · ")}
-            >
-              {reply.answers
-                .map(({ question, answer }) => `${question}: ${answer}`)
-                .join(" · ")}
-            </span>
-            <span
-              className="pending-input-state"
-              data-state={reply.deliveryOperationId ? "sent" : "sending"}
-              role="status"
-              aria-live="polite"
-            >
-              {reply.deliveryOperationId ? "Sent" : "Sending"}
-            </span>
-          </li>
-        ))}
-        {queue.slice(0, leadingSteerRowCount).map(renderQueueItem)}
-        {pendingSteers.map(renderPendingSteer)}
-        {queue.slice(leadingSteerRowCount).map(renderQueueItem)}
-        {localQueueTransfers.map((transfer) => {
-          const preview = transferPreview(transfer);
-          return (
-            <li
-              className="pending-input-row"
-              data-pending-queue-operation-id={transfer.operationId}
-              key={`local:${transfer.operationId}`}
-            >
-              <span className="pending-input-origin">You</span>
-              <span className="pending-input-preview" title={preview}>
-                {preview}
-              </span>
-              {transfer.captured.attachments.length > 0 && (
-                <span className="pending-input-attachment-count">
-                  {transfer.captured.attachments.length}{" "}
-                  {transfer.captured.attachments.length === 1
-                    ? "file"
-                    : "files"}
+            Review “{pausedFailure.preview.text}”
+          </button>
+        </div>
+      )}
+      <div className="pending-input-list">
+        {hasSteers && (
+          <ol role="list" aria-label="Steers">
+            {steers.map(renderQueueItem)}
+            {pendingSteers.map(renderPendingSteer)}
+          </ol>
+        )}
+        {sendingQuestionReplies.length > 0 && (
+          <ol role="list" aria-label="Question replies">
+            {sendingQuestionReplies.map((reply) => (
+              <li
+                className="pending-input-row"
+                data-pending-question-reply-id={reply.id}
+                aria-busy={!reply.deliveryOperationId}
+                key={reply.id}
+              >
+                <span className="pending-input-origin">Question answered</span>
+                <span
+                  className="pending-input-preview"
+                  title={reply.answers
+                    .map(({ question, answer }) => `${question}: ${answer}`)
+                    .join(" · ")}
+                >
+                  {reply.answers
+                    .map(({ question, answer }) => `${question}: ${answer}`)
+                    .join(" · ")}
                 </span>
-              )}
-              {transfer.captured.taskReferences.length > 0 && (
-                <span className="pending-input-attachment-count">
-                  {transfer.captured.taskReferences.length}{" "}
-                  {transfer.captured.taskReferences.length === 1
-                    ? "task"
-                    : "tasks"}
+                <span
+                  className="pending-input-state"
+                  data-state={reply.deliveryOperationId ? "sent" : "sending"}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {reply.deliveryOperationId ? "Sent" : "Sending"}
                 </span>
-              )}
-            </li>
-          );
-        })}
-      </ol>
+              </li>
+            ))}
+          </ol>
+        )}
+        {hasOrdinary && (
+          <ol role="list" aria-label="Queued work">
+            {ordinary.map(renderQueueItem)}
+            {localQueueTransfers.map((transfer) => {
+              const preview = transferPreview(transfer);
+              return (
+                <li
+                  className="pending-input-row"
+                  data-pending-queue-operation-id={transfer.operationId}
+                  key={`local:${transfer.operationId}`}
+                >
+                  <span className="pending-input-origin">You</span>
+                  <span className="pending-input-preview" title={preview}>
+                    {preview}
+                  </span>
+                  {transfer.captured.attachments.length > 0 && (
+                    <span className="pending-input-attachment-count">
+                      {transfer.captured.attachments.length}{" "}
+                      {transfer.captured.attachments.length === 1
+                        ? "file"
+                        : "files"}
+                    </span>
+                  )}
+                  {transfer.captured.taskReferences.length > 0 && (
+                    <span className="pending-input-attachment-count">
+                      {transfer.captured.taskReferences.length}{" "}
+                      {transfer.captured.taskReferences.length === 1
+                        ? "task"
+                        : "tasks"}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
       {announcementRegion}
     </section>
   );

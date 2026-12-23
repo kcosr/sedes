@@ -1638,7 +1638,11 @@ export async function startProductionApplication(
     queueDispatcher = new QueuedInputDispatcher({
       repository: queueRepository,
       gateway: queueGateway,
-      onDurableQueueChanged: (eventScope, threadId) => notifications.checkEarlyReplyFreshness(eventScope, threadId),
+      onDurableQueueChanged: (eventScope, threadId) => {
+        completionCallbackDispatcher.onInputStateChanged(eventScope, threadId);
+        automaticModelRetries?.onQueueChanged(eventScope, threadId);
+        notifications.checkEarlyReplyFreshness(eventScope, threadId);
+      },
       onDurableInputChanged: (eventScope, applicationThreadId, item) => {
         if (item.initiatingAgentThreadId && (item.state === "cancelled" || item.state === "failed")) {
           scheduleSettleRefresh(eventScope, item.initiatingAgentThreadId);
@@ -1747,6 +1751,10 @@ export async function startProductionApplication(
         onRetryError: reportBackgroundError("Thread completion callback retry"),
       },
     );
+    const unsubscribeDeliveryActivity = actors.subscribeInputActivity((eventScope, threadId) => {
+      completionCallbackDispatcher.onInputStateChanged(eventScope, threadId);
+      queueDispatcher?.onInputStateChanged(eventScope, threadId);
+    });
     resources.defer("queued input dispatcher", () => queueDispatcher?.close(), {
       mode: "ownership_critical",
     });
@@ -1756,6 +1764,7 @@ export async function startProductionApplication(
       () => completionCallbackDispatcher.close(),
       { mode: "ownership_critical" },
     );
+    resources.defer("input delivery activity subscription", unsubscribeDeliveryActivity);
 
     const executionTargets = new DatabaseExecutionTargetReader({
       configuration: backendConfiguration,

@@ -16,6 +16,9 @@ import {
 } from "./pending-input-strip-helpers";
 
 registerPendingInputStripCleanup();
+test.afterEach(async ({ request }) => {
+  expect((await request.post("/__e2e/pi/turn-response/reset")).status()).toBe(204);
+});
 
 test("Pi pending-materialization Steer retains its cleared input until the exact item arrives", async ({
   page,
@@ -23,6 +26,7 @@ test("Pi pending-materialization Steer retains its cleared input until the exact
   await page.setViewportSize({ width: 1280, height: 800 });
   await openSedesWorkspace(page);
   await createDraftThread(page);
+  expect((await page.request.post("/__e2e/pi/turn-response/arm")).status()).toBe(204);
   await fillAndPersistDraft(
     page,
     "Keep the scripted Pi turn active for pending materialization",
@@ -32,6 +36,13 @@ test("Pi pending-materialization Steer retains its cleared input until the exact
 
   const armed = await page.request.post("/__e2e/pi/pending-steer/arm");
   expect(armed.status()).toBe(204);
+  await selectDeliveryMode(page, "Queue");
+  const followUp = "Keep this Pi follow-up for the next turn.";
+  await fillAndPersistDraft(page, followUp);
+  await page.getByRole("button", { name: "Send as Queue", exact: true }).click();
+  const queueRow = page.getByRole("listitem").filter({ hasText: followUp });
+  await expect(queueRow.getByRole("button", { name: /^Steer queued input:/ })).toBeEnabled();
+  await page.setViewportSize({ width: 390, height: 844 });
   await selectDeliveryMode(page, "Steer");
   const composer = page.getByRole("textbox", {
     name: "Message Scripted agent",
@@ -68,6 +79,8 @@ test("Pi pending-materialization Steer retains its cleared input until the exact
   await expect(pendingRow).toHaveCount(1);
   await expect(pendingRow).toContainText(prompt);
   await expect(pendingRow).toContainText("Steering");
+  await expect(queueRow.getByRole("button", { name: /^Steer queued input:/ })).toBeDisabled();
+  await expectNoPageOverflow(page);
   await expect(
     page
       .getByRole("region", { name: "Messages" })
@@ -82,7 +95,9 @@ test("Pi pending-materialization Steer retains its cleared input until the exact
     .locator(`[data-delivery-operation-id="${operationId}"]`);
   await expect(materialized).toHaveCount(1);
   await expect(materialized).toContainText(prompt);
+  await expect(queueRow).toContainText(followUp);
   await expect(composer).toHaveText("");
+  expect((await page.request.post("/__e2e/pi/turn-response/release")).status()).toBe(204);
 });
 
 test("Codex sends several Steers serially while earlier ones are unconfirmed and clears each on exact materialization", async ({
@@ -340,6 +355,7 @@ test("Stop returns every Codex steer Codex never used as not sent and keeps a us
   }
 
   await stopTurn();
+  await expect(page.getByTestId("queue-paused")).toContainText("Queue paused for review");
   for (const [index, text] of unused.entries()) {
     const row = unusedRows[index]!;
     await expect(row).toContainText("Not sent");
@@ -373,6 +389,7 @@ test("Stop returns every Codex steer Codex never used as not sent and keeps a us
     })
     .click();
   await expect(unusedRows[0]!).toHaveCount(0);
+  await expect(page.getByTestId("queue-paused")).toHaveCount(0);
   await expect(composer).toHaveText(unused[0]!);
   await composer.fill("");
 

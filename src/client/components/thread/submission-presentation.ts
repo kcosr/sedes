@@ -3,6 +3,8 @@ import type {
   PendingServerSubmission,
   ThreadClientState,
 } from "../../stores/ThreadClientStore.js";
+import { isOrdinaryPendingSubmission } from "../../stores/ServerSubmissionTracker.js";
+import { submitWaitsForQueue } from "../../stores/queued-delivery.js";
 
 /** Delivery presentation stays separate from both composer ownership and history. */
 export type TranscriptSubmission =
@@ -48,18 +50,19 @@ export function selectTranscriptSubmissions(
         : [],
     ),
   );
-  const composer = state.pendingComposerTransfers.filter(
-    (transfer) =>
-      isVisibleComposerSubmit(transfer) &&
-      !materialized.has(transfer.operationId),
-  );
-  const localOperations = new Set(composer.map(({ operationId }) => operationId));
+  const queue = state.snapshot?.queue ?? [];
   const queueByOperation = new Map(
-    state.snapshot?.queue.map((item) => [item.deliveryOperationId, item]),
+    queue.map((item) => [item.deliveryOperationId, item]),
   );
   const queueById = new Map(
-    state.snapshot?.queue.map((item) => [item.id, item]),
+    queue.map((item) => [item.id, item]),
   );
+  const composer = state.pendingComposerTransfers.filter((transfer) => {
+    if (!isVisibleComposerSubmit(transfer) || materialized.has(transfer.operationId)) return false;
+    const item = queueByOperation.get(transfer.operationId);
+    return !item || !submitWaitsForQueue(item, queue, state.snapshot?.runState);
+  });
+  const localOperations = new Set(composer.map(({ operationId }) => operationId));
   const server = state.pendingServerSubmissions.filter((submission) => {
     if (
       localOperations.has(submission.operationId) ||
@@ -75,10 +78,8 @@ export function selectTranscriptSubmissions(
       !queued ||
       ((!submission.queuedInputId || queued.id === submission.queuedInputId) &&
         queued.deliveryOperationId === submission.operationId &&
-        queued.origin === "user" &&
-        queued.inputOrigin === undefined &&
-        queued.resolvedDeliveryMode === "submit" &&
-        (queued.state === "pending" || queued.state === "dispatching"))
+        isOrdinaryPendingSubmission(queued) &&
+        !submitWaitsForQueue(queued, queue, state.snapshot?.runState))
     );
   });
   return [...composer, ...server].sort(

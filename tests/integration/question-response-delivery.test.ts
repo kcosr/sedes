@@ -100,7 +100,13 @@ function fixture(version = Number.POSITIVE_INFINITY) {
 describe("question response delivery intent", () => {
   it.each([
     {
-      state: "blocked active",
+      state: "active with pending work",
+      settled: false,
+      target: "turn-1",
+      expected: "steer",
+    },
+    {
+      state: "active with a claimed Submit",
       settled: false,
       target: "turn-1",
       expected: "queue",
@@ -126,7 +132,8 @@ describe("question response delivery intent", () => {
         },
       );
       const queue = new QueuedInputRepository(database);
-      if (state === "blocked active") {
+      const earlier = state === "active with pending work" || state === "active with a claimed Submit";
+      if (earlier) {
         queue.enqueue(scope, threadId, {
           mutationId: "prior-answer",
           text: "Earlier queued answer",
@@ -149,6 +156,9 @@ describe("question response delivery intent", () => {
             },
           },
         });
+        if (state === "active with a claimed Submit") {
+          expect(queue.claimHead(scope, threadId, "earlier-anchor", 510)?.state).toBe("dispatching");
+        }
       }
       const withConversation = vi.fn(async (_scope, _id, operation) =>
         operation({
@@ -183,9 +193,10 @@ describe("question response delivery intent", () => {
       expect(item.requestedDraftRevision).toBeNull();
       await service.respond(scope, threadId, request.id, input);
       expect(withConversation).toHaveBeenCalledTimes(1);
-      expect(queue.list(scope, threadId)).toHaveLength(
-        state === "blocked active" ? 2 : 1,
-      );
+      expect(queue.list(scope, threadId)).toHaveLength(earlier ? 2 : 1);
+      if (earlier) {
+        expect(queue.findActiveHead(scope, threadId)?.mutationId).toBe("prior-answer");
+      }
     },
   );
 });

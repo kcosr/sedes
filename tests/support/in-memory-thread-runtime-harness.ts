@@ -38,6 +38,7 @@ import { InteractionBroker } from "../../src/server/conversations/interaction-br
 import { boundDisplayText } from "../../src/server/conversations/payload-policy.js";
 import { RuntimeBackedQueuedInputConversationGateway } from "../../src/server/conversations/queued-input-conversation-gateway.js";
 import { QueuedInputDispatcher } from "../../src/server/conversations/queued-input-dispatcher.js";
+import { ThreadCompletionCallbackDispatcher } from "../../src/server/conversations/thread-completion-callback-dispatcher.js";
 import {
   ActorBackedThreadApplicationConversationReader,
   ThreadApplicationService,
@@ -61,6 +62,7 @@ import { ConversationDraftRepository } from "../../src/server/db/repositories/co
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
+import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
 import {
   SubmissionCompletionRepository,
   type SubmissionCompletionObservationRecord,
@@ -394,13 +396,22 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     | undefined;
   let observeCompletion: AuthoritativeCompletionObserver | undefined;
   const completionFollowUps: Promise<void>[] = [];
+  // Match production's deferred observer boundary. Settling the actor can
+  // produce another event during shutdown, after the last follow-up drain.
+  let closing = false;
+  const deferFollowUp = (operation: () => Promise<void>) => {
+    if (closing) return;
+    completionFollowUps.push(new Promise<void>(resolve => setImmediate(resolve)).then(operation));
+  };
   const actors = new ConversationActorManager({
     observeTurnSettlement(eventScope, threadId, outcomeForTurn) {
       const now = Date.now();
       const state = inventoryRepository.finishTurnAction(eventScope, threadId, outcomeForTurn, now,
           () => inventory.hasRuntimeWorkPreventingSettle(eventScope, threadId));
-      if (state) completionFollowUps.push(new Promise<void>(resolve => setImmediate(resolve))
-        .then(() => inventory.publishCommitted(eventScope, [state], now)));
+      if (state) deferFollowUp(() => inventory.publishCommitted(eventScope, [state], now));
+    },
+    onSteerStatusChanged: (eventScope, threadId, input) => {
+      deferFollowUp(() => queueDispatcher.onSteerStatusChanged(eventScope, threadId, input.backendCorrelation));
     },
     environments,
     ...(options.persistDeliveryInputSnapshots ? { deliveryInputSnapshots: new DeliveryInputSnapshotRepository(database) } : {}),
@@ -517,6 +528,8 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     repository: queueRepository,
     gateway: queueGateway,
     onDurableInputChanged: options.onDurableInputChanged ?? (() => undefined),
+    onDurableQueueChanged: (eventScope, threadId) =>
+      completionCallbackDispatcher.onInputStateChanged(eventScope, threadId),
     publisher: {
       publish(eventScope, applicationThreadId, event) {
         threadHubs.thread(eventScope, applicationThreadId).publish(event);
@@ -527,11 +540,23 @@ export async function createInMemoryThreadRuntimeHarness(options: {
       baseDelayMilliseconds: 25,
       maximumDelayMilliseconds: 100,
     },
-    isDispatchBlocked: (eventScope, applicationThreadId) =>
-      operationRepository.hasUncertainThreadOperation(
+    isDispatchBlocked: (eventScope, applicationThreadId, purpose) =>
+      operationRepository.hasBlockingThreadOperation(
         eventScope,
         applicationThreadId,
+        purpose,
       ),
+  });
+  const completionCallbackDispatcher = new ThreadCompletionCallbackDispatcher({
+    callbacks: new ThreadCompletionCallbackRepository(database),
+    inventory: inventoryRepository,
+    repository: queueRepository,
+    gateway: queueGateway,
+    queue: queueDispatcher,
+  });
+  const unsubscribeDeliveryActivity = actors.subscribeInputActivity((eventScope, threadId) => {
+    completionCallbackDispatcher.onInputStateChanged(eventScope, threadId);
+    queueDispatcher.onInputStateChanged(eventScope, threadId);
   });
   threadSnapshots = new ThreadSnapshotPublisher(bindings, threads, runtimes);
   const inventory = new InventoryService(inventoryRepository, {
@@ -580,23 +605,17 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     // Match the production observer boundary: recovery and inventory wake
     // re-enter the loaded actor and must not be awaited from the actor's
     // own authoritative observer chain.
-    completionFollowUps.push(
-      (async () => {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        await performCompletionFollowUp({
-          // This harness has no registered completion callback dispatcher.
-          deliverCallbacks: () => undefined,
-          publishCompletion: () => threadSnapshots.publishChanged(eventScope, applicationThreadId, observation.changed),
-          recoverThread: () => mutations.recoverThread(eventScope, applicationThreadId),
-          wakeThread: () => inventory.wakeForRuntimeSignal(eventScope, applicationThreadId, {
-            kind: "submission_completion",
-            acceptedAt: observed.acceptedAt,
-            completionObservedAt: observed.completionObservedAt,
-            outcome: input.outcome,
-          }),
-        });
-      })(),
-    );
+    deferFollowUp(() => performCompletionFollowUp({
+      deliverCallbacks: () => completionCallbackDispatcher.deliverReady(eventScope),
+      publishCompletion: () => threadSnapshots.publishChanged(eventScope, applicationThreadId, observation.changed),
+      recoverThread: () => mutations.recoverThread(eventScope, applicationThreadId),
+      wakeThread: () => inventory.wakeForRuntimeSignal(eventScope, applicationThreadId, {
+        kind: "submission_completion",
+        acceptedAt: observed.acceptedAt,
+        completionObservedAt: observed.completionObservedAt,
+        outcome: input.outcome,
+      }),
+    }));
   };
   observeSubmission = (eventScope, applicationThreadId, input) => {
     return mutations.observeAuthoritativeSubmission(
@@ -626,16 +645,20 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     runtimes,
     threadSnapshots,
     queueDispatcher,
+    completionCallbackDispatcher,
     inventory,
     mutations,
     interactions,
     applicationRunStates,
     completionFollowUps,
     async close(): Promise<void> {
+      closing = true;
       unsubscribeUsage();
       while (completionFollowUps.length > 0) {
         await Promise.allSettled(completionFollowUps.splice(0));
       }
+      unsubscribeDeliveryActivity();
+      await completionCallbackDispatcher.close();
       await mutations.close();
       await queueDispatcher.close();
       await runtimes.close();

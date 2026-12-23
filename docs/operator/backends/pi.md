@@ -198,11 +198,13 @@ The current driver supports:
 - provider-native forks at the latest completed turn or a selected completed
   turn, except for isolated workspaces.
 
-**Stop** clears Pi's generation-volatile Steer and follow-up queue before it
-aborts the active run. It does not remove Sedes's durable next-turn queue, and
-there is no control for retracting one already submitted Steer independently.
-A Steer that Stop cleared before Pi used it was not accepted, so Sedes keeps it
-as ordinary queued work, which runs after the stopped turn.
+**Steer** can reach the active Pi run while earlier messages wait in
+**Queue**. **Stop** clears Pi's pending steering and follow-up inputs before
+it aborts the run. Sedes keeps its next-turn queue in order. You cannot
+retract a single Steer after Pi has taken it. If Stop clears your Steer
+before Pi uses it, Sedes marks it as not sent and pauses queued work until
+you restore or dismiss the message.
+
 If automatic compaction occurs between a tool result and resumed assistant
 output, Sedes keeps streaming that run and refreshes the projection after it
 settles. A failed automatic compaction appears as a bounded warning without

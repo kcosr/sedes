@@ -27,7 +27,9 @@ export function resetReservedSteer(database: Database.Database, scope: RequestSc
     now,
   }).item;
   const expectedThreadRevision = revision();
-  const reserved = queue.reserveHeadForSteer(scope, threadId, item.id, { steerOperationId: operationId, expectedThreadRevision, now });
+  const reserved = queue.reserveHeadForSteer(scope, threadId, item.id, {
+    steerOperationId: operationId, ...(mode === "steer" ? { target } : {}), expectedThreadRevision, now,
+  });
   operations.prepareQueuedInputSteer(scope, threadId, {
     mutationId: operationId, queuedInputId: item.id, text: item.text, contextExcerpts: [], attachmentIds: [], taskContexts: [],
     expectedThreadRevision, priorQueueState: reserved.priorState, priorDiagnostic: reserved.priorDiagnostic,

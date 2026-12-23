@@ -67,7 +67,6 @@ export class AutomaticModelRetryService {
   readonly #onError: (error: unknown) => void;
   readonly #scheduler: AutomaticModelRetryScheduler;
   readonly #pending = new Map<string, PendingRetry>();
-  readonly #observedAcceptedInputs = new Map<string, { sequence: number; id: string }>();
   readonly #inflight = new Set<Promise<void>>();
   #closed = false;
 
@@ -128,24 +127,17 @@ export class AutomaticModelRetryService {
     this.#resolvePolicy(scope, threadId)?.reset(successIdentity);
   }
 
+  /** Queue publication follows commit. An acceptance can reset the durable
+   * claim before we see the event, including during recovery. */
+  onQueueChanged(scope: RequestScope, threadId: string): void {
+    const pending = this.#pending.get(threadKey(scope, threadId));
+    if (pending && !pending.policy.isClaimed(pending.completion.completionIdentity)) this.cancel(scope, threadId);
+  }
+
   onInputChanged(scope: RequestScope, threadId: string, item: QueuedInputRecord): void {
     if (this.#closed || item.tenantId !== scope.tenantId || item.ownerPrincipalId !== scope.principalId ||
         item.applicationThreadId !== threadId || item.inputOrigin?.kind === "automatic_retry") return;
-    if (item.state === "accepted") {
-      // Queue publications replay retained rows. Sequences increase within a
-      // scoped thread, so one high-water mark skips an arbitrarily long replay.
-      const key = threadKey(scope, threadId);
-      const observed = this.#observedAcceptedInputs.get(key);
-      if (observed && (item.sequence < observed.sequence ||
-          (item.sequence === observed.sequence && item.id === observed.id))) return;
-      const policy = this.#resolvePolicy(scope, threadId);
-      if (!policy) return;
-      if (policy.resetForInput(item.sequence)) this.cancel(scope, threadId);
-      this.#observedAcceptedInputs.set(key, { sequence: item.sequence, id: item.id });
-      if (this.#observedAcceptedInputs.size > 4_096) {
-        this.#observedAcceptedInputs.delete(this.#observedAcceptedInputs.keys().next().value!);
-      }
-    } else if (item.state === "pending" || item.state === "retry_wait" ||
+    if (item.state === "pending" || item.state === "retry_wait" ||
         item.state === "dispatching" || item.state === "uncertain") {
       this.cancel(scope, threadId);
     }
@@ -185,7 +177,8 @@ export class AutomaticModelRetryService {
   }
 
   async #dispatch(key: string, pending: PendingRetry): Promise<void> {
-    const isCurrent = () => !this.#closed && this.#pending.get(key) === pending && pending.policy.enabled();
+    const isCurrent = () => !this.#closed && this.#pending.get(key) === pending &&
+      pending.policy.enabled() && pending.policy.isClaimed(pending.completion.completionIdentity);
     try {
       if (!isCurrent()) return;
       await this.#enqueue(pending.scope, pending.threadId, {

@@ -359,7 +359,7 @@ export interface AttachConversationInput {
    * The consumer serializes it with projected submission/completion evidence.
    */
   readonly onSubmissionObserved?: (input: { readonly backendCorrelation: string }) => void;
-  /** A tracked Steer changed or lost its owner. Wake exact reconciliation; the notification itself proves no delivery. */
+  /** Wake a waiting Steer or reconcile a tracked one. The signal alone proves no delivery. */
   readonly onSteerStatusChanged?: (input: { readonly backendCorrelation: string }) => void;
 }
 
@@ -472,12 +472,13 @@ export interface ReconcileSubmissionInput {
   /** Ordered, path-free attachment identity re-resolved under durable ownership. */
   readonly attachmentEvidence?: readonly CanonicalComposerAttachmentEvidence[];
   /**
-   * Present only when reconciling a Steer: the exact target durably recorded
-   * when it crossed the provider boundary. A backend may use it to prove that
-   * the targeted turn ended without using the input. It never authorizes a
-   * resend.
+   * Only for a Steer. The application compares each candidate with the exact
+   * persisted target under its original thread binding. This can prove that
+   * the turn ended without using the input. It never authorizes a resend.
    */
-  readonly steerTarget?: SteerTarget;
+  readonly steerTarget?:
+    | { readonly kind: "conversation" }
+    | { readonly kind: "turn"; readonly matchesBackendTurnId: LocateTurnInput["matchesBackendTurnId"] };
 }
 
 export type SubmissionReconciliation =
@@ -770,6 +771,9 @@ export interface ConversationHandle {
    */
   readonly providerServiceReplacementSafe?: boolean;
 
+  /** A conversation Steer admitted while running may start the next turn. */
+  readonly supportsSettledConversationSteer?: true;
+
   /**
    * Captures a replacement baseline only after the caller has detached the
    * preceding projection subscription. The handle must buffer or journal the
@@ -962,11 +966,16 @@ export interface BackendErrorShape {
    * For submit, this concerns only the prompt, independently of creation. */
   readonly delivery?: "not_sent";
   /**
-   * Normalized proof that an exact-target Steer was rejected before provider
-   * acceptance because that target is no longer active. Application delivery
-   * may preserve the same durable input as ordinary next-turn queue work.
+   * Positive pre-admission evidence only. An interaction or runtime transition
+   * suspends delivery. Target loss and the explicit capacity disposition permit
+   * the same operation to be reused for Submit, the latter only for a Steer
+   * selected by the server. Never infer either from a retryable error.
    */
-  readonly steerRejectionReason?: "target_no_longer_active";
+  readonly steerRejectionReason?:
+    | "target_no_longer_active"
+    | "interaction_pending"
+    | "runtime_transition"
+    | "queue_fallback_available";
   /**
    * A definite fork failure that a new fork of the same boundary would repeat
    * (for example an unsupported runtime or a deterministic history mismatch).

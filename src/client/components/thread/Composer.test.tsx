@@ -1920,6 +1920,72 @@ describe("Composer delivery guards", () => {
     retainTombstoneAfterRollback: false,
   });
 
+  const waitingInput = (index: number): NormalizedThreadSnapshot["queue"][number] => ({
+    ...unconfirmedSteerRow(index), id: `queued-${index}`, deliveryOperationId: `send-${index}`,
+    requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue", state: "pending", deliveryMode: undefined,
+    preview: { text: `Follow-up ${index}` },
+  });
+
+  it("uses a preference changed on another client to steer past waiting Queue and Submit entries", async () => {
+    const active = snapshot("running");
+    active.thread.deliveryPreference = { mode: "queue", revision: 3 };
+    active.queue = [waitingInput(1), { ...waitingInput(2), resolvedDeliveryMode: "submit" }];
+    active.capabilities.deliveryModes = [
+      { id: "steer", steerTarget: "conversation", label: { text: "Steer" }, available: true },
+      { id: "queue", steerTarget: null, label: { text: "Queue" }, available: true },
+    ];
+    const store = new FakeComposerStore(active, "Course correction");
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    expect(screen.getByRole("button", { name: "Send as Queue" })).toBeEnabled();
+    act(() => store.replace({ snapshot: { ...store.state.snapshot!,
+      thread: { ...active.thread, deliveryPreference: { mode: "steer", revision: 4 } },
+    } }));
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeEnabled();
+    pressEnter(store);
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledWith(
+      "steer", expect.objectContaining({ text: "Course correction" }), expect.any(String), 4,
+    ));
+    expect(screen.getByText("Follow-up 1")).toBeVisible();
+    expect(screen.getByText("Follow-up 2")).toBeVisible();
+    expect(store.updateDeliveryPreference).not.toHaveBeenCalled();
+  });
+
+  it("rechecks Steer against queue changes without disabling a full queue's head promotion", () => {
+    const active = snapshot("running");
+    active.capabilities.deliveryModes = [
+      { id: "steer", steerTarget: "turn", label: { text: "Steer" }, available: true },
+      { id: "queue", steerTarget: null, label: { text: "Queue" }, available: true },
+    ];
+    const store = new FakeComposerStore(active, "Course correction");
+    const { container } = render(<Composer store={store as unknown as ThreadClientStore} />);
+    const send = screen.getByRole("button", { name: "Send as Steer" });
+    const setQueue = (queue: NormalizedThreadSnapshot["queue"]) => act(() => store.replace({
+      snapshot: { ...store.state.snapshot!, queue },
+    }));
+    const ordinary = waitingInput(1);
+    for (const row of [
+      { ...ordinary, state: "failed" as const },
+      { ...ordinary, state: "retry_wait" as const },
+      { ...ordinary, state: "dispatching" as const, deliveryMode: "submit" as const },
+      { ...ordinary, state: "uncertain" as const, deliveryMode: "submit" as const },
+      { ...ordinary, origin: "automatic_retry" as const, inputOrigin: { kind: "automatic_retry" as const } },
+    ]) {
+      setQueue([row]);
+      expect(send).toBeDisabled();
+      pressEnter(store);
+    }
+    expect(store.deliver).not.toHaveBeenCalled();
+    setQueue([ordinary, { ...unconfirmedSteerRow(2), state: "pending", deliveryMode: undefined }]);
+    expect(send).toBeEnabled();
+    setQueue([ordinary, ...Array.from({ length: 499 }, (_, index) =>
+      ({ ...waitingInput(index + 2), origin: "automation" as const }))]);
+    expect(send).toBeDisabled();
+    expect(send.title).toContain("queue is full");
+    expect(container.querySelector(".pending-input-steer")).toBeEnabled();
+    setQueue([ordinary]);
+    expect(send).toBeEnabled();
+  });
+
   it("keeps Steer and Queue available while two earlier Steers await materialization", async () => {
     const active = snapshot("running");
     active.capabilities.deliveryModes = [

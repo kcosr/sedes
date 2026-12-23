@@ -36,6 +36,8 @@ import type { OutputArtifactPublisher } from "../../../../output-artifacts/contr
 import { PiNativeUsageAccounting } from "./usage.js";
 import { piNativeContextUsage } from "./context-usage.js";
 import { PiNativePendingSubmission } from "./submit-progress.js";
+import { nativeSubmissionRequestHash, staleSteerReceipt } from "../submission-identity.js";
+import { piSteerTargetActive } from "../../pi-steer-readiness.js";
 import { PiNativeEventCheckpoint } from "./event-checkpoint.js";
 import { TurnThroughputRecorder } from "../../../turn-throughput.js";
 import type { PiNativeAgentToolBridge, PiNativeAgentToolService } from "../agent-tools.js";
@@ -1473,17 +1475,19 @@ class PiNativeConversationHandle implements ConversationHandle {
     const saved = prior?.receiptJson ? object(JSON.parse(prior.receiptJson)) : {};
     const rejected = prior?.state === "completed" && (saved.outcome === "not_applied" || saved.phase === "rejected" || saved.phase === "lost");
     if (!rejected && mode === "steer") await this.#refresh(false);
-    const target = "target" in input ? input.target : undefined;
-    const durable = this.driver.options.operations.prepareOperation(this.input.scope, this.binding.applicationThreadId, {
-      operationId: input.applicationOperationId, kind: "submission", requestHash: fingerprint({ mode, mutationId: input.mutationId,
-        reconciliationToken: input.reconciliationToken, text: input.text, target, selectedSkillId: input.selectedSkillId,
-        contextExcerpts: input.contextExcerpts, taskContexts: input.taskContexts, attachments: input.attachments }) });
-    if (durable.state === "completed" && durable.receiptJson) {
+    const target = mode === "steer" && "target" in input ? input.target : undefined;
+    if (mode === "steer" && target?.kind !== "turn") throw reject("pi_native_steer_target_invalid");
+    const reserve = () => this.driver.options.operations.prepareOperation(this.input.scope, this.binding.applicationThreadId, {
+      operationId: input.applicationOperationId, kind: "submission", requestHash: nativeSubmissionRequestHash(input, mode) });
+    // Replays check the original receipt before the current run state.
+    // A fresh Steer waits to reserve until its final target check.
+    let durable = prior || mode === "submit" ? reserve() : undefined;
+    if (durable?.state === "completed" && durable.receiptJson) {
       this.#deferAcknowledgement(this.#submissionOperationIds(input.applicationOperationId));
       this.#throwNegativeReceipt(durable);
       return object(JSON.parse(durable.receiptJson));
     }
-    if (durable.state !== "prepared") {
+    if (durable && durable.state !== "prepared") {
       const prior = object(await companion(this.port, this.attachment, { type: "get_submission", operationId: input.applicationOperationId }));
       const parsed = piManagedOperationSchema.safeParse(prior);
       if (parsed.success && parsed.data.input.operationId === input.applicationOperationId &&
@@ -1504,8 +1508,19 @@ class PiNativeConversationHandle implements ConversationHandle {
       }
       throw reject("pi_native_submission_unresolved", "Pi has not resolved this previously dispatched operation.", true);
     }
-    if (mode === "steer" && (target?.kind !== "turn" || target.turnId !== this.#projection.snapshot.activeBackendTurnId || this.#state.isIdle !== false))
+    const checkTarget = () => {
+      if (target?.kind !== "turn") return;
+      if (piSteerTargetActive({
+        expectedTurnId: target.turnId,
+        activeTurnId: this.#state.isIdle === false ? this.#projection.snapshot.activeBackendTurnId : undefined,
+        isIdle: this.#state.isIdle === true,
+        interactionPending: this.#interactions.size > 0,
+      })) return;
+      // An earlier preflight may have left a matching prepared reservation.
+      if (durable) this.#record(input.applicationOperationId, "completed", staleSteerReceipt(durable, nativeSubmissionRequestHash(input, "submit")));
       throw staleSteerTarget();
+    };
+    checkTarget();
     const confirmation = mode === "submit" ? await this.#applySettings() : undefined;
     if (mode === "submit" && !confirmation) throw reject("pi_native_model_policy_denied");
     const model = confirmation?.model ?? object(this.#state.model);
@@ -1532,6 +1547,9 @@ class PiNativeConversationHandle implements ConversationHandle {
       const skill = catalog.skills.find(candidate => candidate.id === input.selectedSkillId);
       if (!skill) throw reject("pi_native_skill_unavailable"); text = `${skill.reference} ${text}`;
     }
+    checkTarget();
+    durable ??= reserve();
+    if (durable.state !== "prepared") throw reject("pi_native_submission_unresolved", "Pi has not resolved this previously dispatched operation.", true);
     const requestFingerprint = fingerprint({ text, mode, target, attachments: input.attachments, operationId: input.applicationOperationId });
     const prepareId = `${input.applicationOperationId}:prepare:${durable.prepareAttempt}`;
     this.driver.options.operations.completeOperation(this.input.scope, this.binding.applicationThreadId, input.applicationOperationId, { state: "sent" });
@@ -1564,7 +1582,12 @@ class PiNativeConversationHandle implements ConversationHandle {
       }
       if (cause instanceof BackendError && cause.category === "rejected" && !cause.crossedSubmissionBoundary && preparationRejectionCodes.has(cause.backendCode ?? "")) {
         boundary.phase = "not_applied";
-        return this.#finishRejection(input.applicationOperationId, [prepareId], cause.backendCode === "pi_native_steer_target_stale" ? staleSteerTarget() : cause);
+        if (mode === "steer" && cause.backendCode === "pi_native_steer_target_stale") {
+          this.#record(input.applicationOperationId, "completed", staleSteerReceipt(durable, nativeSubmissionRequestHash(input, "submit")));
+          await this.#acknowledge([prepareId]);
+          throw staleSteerTarget();
+        }
+        return this.#finishRejection(input.applicationOperationId, [prepareId], cause);
       }
       if (cause instanceof BackendError && cause.category === "rejected" && !cause.crossedSubmissionBoundary)
         this.#record(input.applicationOperationId, "unknown", { nativeOutcomes: { [prepareId]: {
@@ -1743,6 +1766,12 @@ class PiNativeConversationHandle implements ConversationHandle {
         const outcome = piNativeOutcomeSchema.parse(await nativeCall(() => this.port.outcome({ handleId: this.attachment.handleId, operationId: id })));
         if (outcome.status === "pending") continue;
         const attempt = preparationAttempt(id, operationId);
+        // A dropped ACK for the refused Steer can outlive the change to
+        // Submit. Its old preparation must never settle the current attempt.
+        if (attempt !== undefined && attempt < record.prepareAttempt && outcome.status === "failed" &&
+            outcome.failure.delivery === "rejected" && outcome.failure.code === "pi_native_steer_target_stale") {
+          await this.#acknowledge([id]); continue;
+        }
         if (attempt === record.prepareAttempt && !record.dispatchStarted && (record.state === "sent" || record.state === "unknown") &&
           outcome.status === "failed" && outcome.failure.delivery === "rejected" && preparationRejectionCodes.has(outcome.failure.code)) {
           this.#record(operationId, "completed", { outcome: "not_applied" });

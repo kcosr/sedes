@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { LiveSpeechTracker, type CaptureEarlyReply, type EarlyReplySource } from "./early-reply-observation.js";
 import { ConversationNativeEffectFence } from "./conversation-native-effect-fence.js";
@@ -53,6 +54,7 @@ import {
   type ActorThreadEvent,
 } from "./conversation-projector.js";
 import { SerializedMailbox } from "./serialized-mailbox.js";
+import { checkSteerDispatch } from "./steer-target.js";
 import {
   ProjectionEventCoalescer,
   type ProjectionCoalescerOutput,
@@ -309,6 +311,8 @@ export type ActorBranchCheckpointSelection =
  * never race a submit, steer, interrupt, response, or registered action.
  */
 export class ConversationActor {
+  /** Stable across projection refreshes, including the first snapshot after Submit. */
+  readonly ownerGeneration = randomUUID();
   readonly #earlyReply?: LiveSpeechTracker;
   readonly #captureProviderReplyContext?: CaptureProviderReplyContext;
   #providerReplyGapRevision = 0;
@@ -376,7 +380,7 @@ export class ConversationActor {
   #lastProjectionReconnect?: AbortSignal;
   #cancelReconnectRecovery?: () => void;
   #handleReplacementRequired = false;
-  #awaitingAuthoritativeIdle?: { readonly recipientSubmitId?: string };
+  #awaitingAuthoritativeIdle?: { readonly recipientSubmitId?: string; readonly submitId?: string };
   #synchronousCoalescerOutputs?: ProjectionCoalescerOutput[];
   #snapshotState?: ConversationActorSnapshotState;
   #snapshotTimelineDirty = false;
@@ -524,6 +528,15 @@ export class ConversationActor {
 
   get startingRecipientSubmitId(): string | undefined {
     return this.#awaitingAuthoritativeIdle?.recipientSubmitId;
+  }
+
+  /** Acknowledgement can arrive before the new turn appears in the timeline. */
+  get startingSubmitId(): string | undefined {
+    return this.#awaitingAuthoritativeIdle?.submitId;
+  }
+
+  get supportsSettledConversationSteer(): boolean {
+    return this.#handle.supportsSettledConversationSteer === true;
   }
 
   get automaticEviction(): ConversationHandle["automaticEviction"] {
@@ -1480,11 +1493,14 @@ export class ConversationActor {
           return this.#handle.submit(prepared);
         }),
       ),
-      input.inputOrigin?.kind === "thread_notification" ? input.applicationOperationId : undefined,
-      assertImmediateAdmission ? () => {
-        if (!this.authoritativelySettled) throw unavailable();
-        assertImmediateAdmission();
-      } : undefined,
+      {
+        submitId: input.applicationOperationId,
+        recipientSubmitId: input.inputOrigin?.kind === "thread_notification" ? input.applicationOperationId : undefined,
+        assertReady: assertImmediateAdmission ? () => {
+          if (!this.authoritativelySettled) throw unavailable();
+          assertImmediateAdmission();
+        } : undefined,
+      },
     );
   }
 
@@ -1578,7 +1594,7 @@ export class ConversationActor {
         });
       }
       return result;
-    });
+    }, { assertReady: () => checkSteerDispatch(this, input.target.kind, input.target) });
   }
 
   /** Session control is independent of transcript projection and its mailbox. */
@@ -2637,7 +2653,14 @@ export class ConversationActor {
     });
   }
 
-  #runStartingMutation<T>(operation: () => Promise<T>, recipientSubmitId?: string, assertReady?: () => void): Promise<T> {
+  #runStartingMutation<T>(
+    operation: () => Promise<T>,
+    { recipientSubmitId, submitId, assertReady }: {
+      readonly recipientSubmitId?: string;
+      readonly submitId?: string;
+      readonly assertReady?: () => void;
+    } = {},
+  ): Promise<T> {
     if (this.readOnly) {
       return Promise.reject(new BackendError({ category: "invalid_state", retryable: false,
         crossedSubmissionBoundary: false, backendCode: "conversation_history_read_only",
@@ -2646,7 +2669,7 @@ export class ConversationActor {
     this.#abortHistoryReads("conversation_actor_history_preempted_by_mutation");
     return this.#enqueue(async () => {
       assertReady?.();
-      this.#awaitingAuthoritativeIdle = { recipientSubmitId };
+      this.#awaitingAuthoritativeIdle = { recipientSubmitId, submitId };
       this.#notifyInputStateChanged();
       try {
         return await operation();
@@ -2655,7 +2678,7 @@ export class ConversationActor {
         if (error instanceof BackendError && !error.crossedSubmissionBoundary) {
           this.#awaitingAuthoritativeIdle = undefined;
           this.#notifyInputStateChanged();
-        } else if (this.#awaitingAuthoritativeIdle?.recipientSubmitId) {
+        } else if (this.#awaitingAuthoritativeIdle?.submitId) {
           this.#awaitingAuthoritativeIdle = {};
           this.#notifyInputStateChanged();
         }

@@ -33,7 +33,7 @@ function fixture(patch: Partial<NormalizedThreadSnapshot> = {}) {
     taskReferences: [{ taskId: "ca14ce42-b0cc-47de-86a6-962fb1484431", titleSnapshot: "Example task" }],
   };
   // This coordinator only consumes draft, delivery policy and revision fields.
-  const snapshot = { thread: { id: event.threadId, threadRevision: 42 }, draft, runState: "idle", activeTurnId: null,
+  const snapshot = { thread: { id: event.threadId, threadRevision: 42 }, draft, queue: [], runState: "idle", activeTurnId: null,
     capabilities: { deliveryModes: [{ id: "submit", available: true }, { id: "queue", available: true },
       { id: "steer", available: true, steerTarget: "turn" }] }, recovery: null, ...patch } as unknown as NormalizedThreadSnapshot;
   const api = {
@@ -113,6 +113,17 @@ describe("detached composer voice submission", () => {
     const adopted = await prepareDetachedVoiceSubmission(api, { ...event, mode }, context);
     await expect(adopted?.submission).resolves.toBe(expected.mode);
     expect(api.operateThread).toHaveBeenCalledWith(event.threadId, expect.objectContaining(expected), { signal: context.signal });
+  });
+
+  it.each(["pending", "retry_wait"] as const)("checks current %s work before auto-sending a frozen Steer", async state => {
+    const { api, context, snapshot } = fixture({ runState: "running" });
+    snapshot.activeTurnId = "turn-id";
+    snapshot.capabilities.deliveryModes = snapshot.capabilities.deliveryModes.filter(mode => mode.id !== "submit");
+    snapshot.queue = [{ id: "row", deliveryOperationId: "delivery", origin: "user", state,
+      sequence: 1, isHead: true, resolvedDeliveryMode: "queue", preview: { text: "Follow up" },
+      attachmentCount: 0, taskCount: 0, createdAt: "2026-11-01T00:00:00Z" }];
+    const adopted = await prepareDetachedVoiceSubmission(api, { ...event, mode: "steer" }, context);
+    await expect(adopted?.submission).resolves.toBe(state === "pending" ? "steer" : "queue");
   });
 
   it.each(["unavailable", "recovery"] as const)("adopts into the saved draft without delivery when %s", async condition => {

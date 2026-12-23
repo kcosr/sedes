@@ -1202,7 +1202,7 @@ describe.sequential("Pi 0.86.0 normalized driver live verification", () => {
             binding: conversation.binding,
             applicationOperationId: steer.applicationOperationId,
             reconciliationToken: steer.reconciliationToken,
-            steerTarget: { kind: "turn", turnId },
+            steerTarget: { kind: "turn", matchesBackendTurnId: id => id === turnId },
           }),
         ).resolves.toMatchObject({ status: "not_accepted", retryable: false });
       }

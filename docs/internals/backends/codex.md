@@ -681,8 +681,9 @@ ordinary user text from the authoritative question titles, using an explicit
 `User responded to a question:` prefix and `Question:` / `Answer:` labels.
 Admission, response provenance, and partial resolution share a transaction.
 Retries cannot enqueue the same answer twice. The composer draft is untouched.
-The shared delivery gateway resolves a supported active steer target, an idle
-submission, or queued admission while preserving earlier input ordering. The
+The shared delivery gateway can steer an eligible running turn even with
+ordinary work waiting. It starts an idle submission or queues the answer
+when immediate steering is unavailable, preserving ordinary queue order. The
 browser displays an immediate Sending row, then reconciles the admission
 receipt with queue and transcript events using the delivery operation identity.
 Confirmed delivery status remains visible until the transcript supplies the
@@ -725,12 +726,19 @@ text/time matching. Interrupt, rename, and action reconciliation use
 metadata/current-head evidence instead of rebuilding a normalized transcript.
 
 Sedes durably admits multiple exact-target Steer intents and invokes
-`turn/steer` serially. Codex exposes no normalized operation to retract a Steer
+`turn/steer` serially, ahead of ordinary work waiting for the next turn.
+The handle checks again after model and skill lookup. It waits during a
+blocking interaction or while Codex reports activity without a unique
+in-progress turn.
+Codex exposes no normalized operation to retract a Steer
 after that provider boundary. If the exact reviewed invalid-request response
 proves that no active target remains or the expected turn changed before
 acceptance, the adapter classifies that rejection so Sedes can preserve it as
-ordinary next-turn queue work. Every other rejection and uncertain outcome
-fails closed.
+ordinary next-turn queue work. For a server-selected Steer only, a
+`turn/steer` overload reply with code `-32001` and disposition
+`rejected_not_accepted` also permits that fallback. The runtime records the
+rejected attempt and reserves `turn/start` separately for the same operation ID.
+Other refusals and uncertain outcomes cannot authorize automatic fallback.
 
 A `turn/steer` response only admits the input to the active turn's pending
 input. Codex records it (model history, then the `userMessage` item with its
@@ -745,8 +753,9 @@ items at once: the handle keeps one record per application operation, and the
 shared queue sends the next `turn/steer` as soon as the previous one returned,
 still one call at a time through the actor's mutation mailbox. Codex drains
 the turn's pending input in order, so their items appear in the order sent,
-often several at one drain; each resolves on its own item. Ordinary Send and
-Queue work waits in the shared queue until every earlier Steer has resolved.
+often several at one drain. Each resolves on its own item. Ordinary Send and
+Queue work waits for authoritative settlement and resolution of all admitted
+Steers, including those that passed earlier queued work.
 
 Reviewed 0.153.0 behaviour for input that was admitted but not yet drained:
 
@@ -766,12 +775,17 @@ Reviewed 0.153.0 behaviour for input that was admitted but not yet drained:
   active; paginated lists read a projection updated synchronously with each
   write.
 
-Reconciliation receives the Steer's durable exact target (`steerTarget`).
+For a turn target, the queue gateway supplies a predicate that projects
+each candidate backend turn ID under the original backend instance and
+application thread binding. Legacy history checks the native thread and
+turn together through that predicate. A fork and its parent can carry the
+same provider turn ID while the projected targets remain distinct.
 When the complete legacy read shows that turn terminal, or stable paginated
 absence cuts were taken while the thread was neither active nor failed, and
 no `userMessage` anywhere in the thread carries the Steer's client identity,
 the Steer reconciles `not_accepted` without retry permission and with a
-not-sent diagnostic. The queue returns it to the user and never resends it,
+not-sent diagnostic. The queue offers a manual input for review and records
+an automated failure against its source. Neither input is resent automatically,
 as the backend-neutral
 [Stop rule](../backend-integration-contract-rules.md#interactions-input-and-interruption)
 requires.
