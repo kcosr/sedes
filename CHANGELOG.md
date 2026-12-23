@@ -149,6 +149,7 @@ User-facing changes are collected here before release. See the
   under [Appearance → Chat formatting](docs/user/settings.md#chat-formatting).
   Rules sync across devices. Questions keep their red dotted underline and
   full-question quote shortcut.
+  ([#265](https://github.com/kcosr/sedes/pull/265))
 
 - Grant **Quota → Read account quota** to let agents check remaining Codex,
   Claude and Antigravity allowances and reset times. Agents can refresh stale
