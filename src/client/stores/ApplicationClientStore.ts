@@ -1,4 +1,5 @@
 import { ThreadPlaybackStore } from "./ThreadPlaybackStore.js";
+import { TextHighlightStore } from "./TextHighlightStore.js";
 import { beginResumeWork } from "../app/android-resume-timing.js";
 import { NotificationSettingsStore } from "./NotificationSettingsStore.js";
 import { useSyncExternalStore } from "react";
@@ -94,6 +95,7 @@ export class ApplicationClientStore {
   readonly normalized = new NormalizedApplicationStore();
   readonly notifications: NotificationSettingsStore;
   readonly threadPlayback: ThreadPlaybackStore;
+  readonly textHighlights: TextHighlightStore;
   readonly cannedPrompts: CannedPromptClientStore;
   #state = initialState;
   readonly #listeners = new Set<() => void>();
@@ -123,6 +125,7 @@ export class ApplicationClientStore {
     this.transport = transport;
     this.notifications = new NotificationSettingsStore(api);
     this.threadPlayback = new ThreadPlaybackStore(api);
+    this.textHighlights = new TextHighlightStore(api);
     this.cannedPrompts = new CannedPromptClientStore(api);
     this.#normalizedUnsubscribe = this.normalized.subscribe(() => {
       this.#deriveNormalizedState();
@@ -740,6 +743,7 @@ export class ApplicationClientStore {
     this.cannedPrompts.dispose();
     this.notifications.dispose();
     this.threadPlayback.dispose();
+    this.textHighlights.dispose();
     this.#subscription?.close();
     this.#subscription = undefined;
     this.#normalizedUnsubscribe?.();
@@ -825,6 +829,7 @@ export class ApplicationClientStore {
         if (resumed) {
           this.normalized.resyncWorkpads();
           this.threadPlayback.invalidate();
+          void this.textHighlights.refresh({ replace: true });
           // A server restart can change installation-owned features without
           // a browser visibility/online transition. Refresh only the session;
           // resume() would reconnect the stream again.
@@ -860,11 +865,17 @@ export class ApplicationClientStore {
         });
       },
       onThreadPlaybackChanged: () => this.threadPlayback.invalidate(),
+      onTextHighlightsChanged: () => void this.textHighlights.refresh(),
       onEnvelope: (envelope) => {
         const result = this.normalized.apply(envelope);
         if (result.kind === "resnapshot_required") {
           this.#queueInventoryReplacement(result.reason);
           return;
+        }
+        // A replacement on an already live connection can skip transient
+        // settings changes. Initial and reconnect reads run at the live marker.
+        if (envelope.event.type === "snapshot" && this.#state.connection === "connected") {
+          void this.textHighlights.refresh({ replace: true });
         }
         // Any inventory change was published as the envelope applied. Publish
         // here only to change the status or clear an error: a value-identical

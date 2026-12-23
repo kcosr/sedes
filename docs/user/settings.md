@@ -61,7 +61,7 @@ Escape closes an open editor before it leaves the page.
 
 | Kind | Examples | Where it applies |
 | --- | --- | --- |
-| User library or policy | Saved prompts, Tool clients, OpenAI composer-skill visibility, notifications | Every client for the current Sedes user |
+| User library or policy | Saved prompts, text highlights, Tool clients, OpenAI composer-skill visibility, notifications | Every client for the current Sedes user |
 | Browser presentation | Theme, activity detail, environment colors, animations, history page size, seek on send, mobile history seek control, panel layout | This browser or packaged client |
 | Thread setting | Model, effort, permissions, tool policy, Codex execution settings | One thread |
 | Project catalog | Remembered directories, removal and restoration | Every client for the current Sedes user, in the server database |
@@ -563,14 +563,35 @@ every category indefinitely.
 - **Animated chat background** adds a subtle point field behind conversations.
 - **Smooth streaming** fades in response text and eases live-edge following.
 
-Under **Chat formatting**, **Highlight questions in agent replies** displays
-questions in completed replies and their published summaries in red with a dotted underline. Select a
-highlighted sentence or its note button to open the quote editor with a red
-border next to the quoted question. The setting is off by default
-and applies to this browser or packaged client.
-
 The operating system's Reduce Motion preference disables the optional motion
 effects even when their toggles are on.
+
+### Chat formatting
+
+**Text highlights** colors words and phrases in completed agent replies and
+published summaries, including earlier conversations. To try it, choose
+**Add rule**, pick a color and enter a comma-separated list such as
+`blocked, needs attention`. Select **B** beside a color to make matches for
+that rule bold. Bold starts off. **Save highlights** applies the rules across
+your devices. You can turn off a rule or all highlights without deleting them.
+
+- Matching ignores case and respects word boundaries. For example, `stage`
+  does not match `staging`. Punctuation separates words.
+- Use one `*` within a term to match up to 64 letters, numbers, underscores,
+  or internal dots and hyphens. For example, `PAY-*` matches `PAY-482`.
+- Move a rule up to give its color and bold setting priority where matches
+  overlap. Within one rule, the first match wins, with the longest match
+  preferred at the same position.
+- You can save up to 20 rules with 100 terms in total, each up to 64 characters.
+  A phrase must stay within one run of Markdown text. Short inline code and
+  link labels can match. Code blocks, your messages, and tool output are
+  excluded. Very long or densely matched replies may be highlighted only in part.
+
+**Highlight questions in agent replies** shows questions in red with a dotted
+underline. This switch starts off and applies only to this browser or packaged
+client. Matching words keep their chosen colors inside a question. The red
+dotted underline spans the whole question. Select any of its words or the
+note button to quote the full question.
 
 ## Prompts
 

@@ -15,6 +15,7 @@ import { useLayoutEffect } from "react";
 import { getHighlightQuestions, setHighlightQuestions } from "../app/settings.js";
 import { MarkdownContent } from "../components/conversation/MarkdownContent.js";
 import { rehypeAssistantQuestions } from "../components/conversation/assistant-questions.js";
+import { compileTextHighlights, TextHighlightContext } from "../components/conversation/text-highlights.js";
 import { TurnSummaryRow } from "../components/thread/TurnSummaryRow.js";
 import { ComposerDraftProvider, useComposerDraftCoordinator, type ContextExcerptStagingTarget } from "./coordinator.js";
 import {
@@ -48,20 +49,27 @@ describe("ConversationMessageSelectionSurface", () => {
       }), [coordinator]);
       return null;
     }
+    const highlights = compileTextHighlights({
+      enabled: true,
+      rules: [{ enabled: true, color: "violet", bold: true, terms: ["region"] }],
+    });
     const body = (revision: number, ending: string) => (
       <ComposerDraftProvider threadId={source.threadId}>
         <StagingConsumer />
-        <TurnSummaryRow
-          threadId={source.threadId}
-          turnId={source.turnId}
-          revision={revision}
-          text={`# Deployment\n\n**Before.**\n\nWhich region?\n\n${ending}`}
-        />
+        <TextHighlightContext.Provider value={highlights}>
+          <TurnSummaryRow
+            threadId={source.threadId}
+            turnId={source.turnId}
+            revision={revision}
+            text={`# Deployment\n\n**Before.**\n\nWhich region?\n\n${ending}`}
+          />
+        </TextHighlightContext.Provider>
       </ComposerDraftProvider>
     );
     const { rerender } = render(body(1, "After."));
-    const question = screen.getByText("Which region?");
-    fireEvent.click(question);
+    const keyword = screen.getByText("region");
+    expect(keyword).toHaveAttribute("data-text-highlight", "violet");
+    fireEvent.click(keyword);
     const editor = await screen.findByRole("toolbar");
     expect(within(editor).getByRole("blockquote").textContent).toBe("Which region?");
     fireEvent.change(within(editor).getByRole("textbox"), { target: { value: "Stale note" } });

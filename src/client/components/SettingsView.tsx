@@ -146,7 +146,7 @@ export function SettingsView({
           ) : page === "diagnostics" ? (
             <DiagnosticsSettingsPage applicationStore={applicationStore} />
           ) : page === "appearance" ? (
-            <AppearanceSettingsPage />
+            <AppearanceSettingsPage textHighlights={applicationStore?.textHighlights} />
           ) : page === "prompts" && cannedPrompts ? (
             <CannedPromptsSettingsPage store={cannedPrompts} />
           ) : page === "notifications" && notifications ? (

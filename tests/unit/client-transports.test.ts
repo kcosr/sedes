@@ -1755,6 +1755,25 @@ class FakeEventSource {
 }
 
 describe("BrowserEventStreamTransport", () => {
+  it("invalidates text highlights only on the current application connection", () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const transport = new BrowserEventStreamTransport();
+    const onTextHighlightsChanged = vi.fn();
+    transport.subscribeApplication({ onEnvelope: vi.fn(), onConnection: vi.fn(), onTextHighlightsChanged });
+    const first = FakeEventSource.instances[0]!;
+    first.emit("text_highlights_changed", { revision: 1 });
+    expect(onTextHighlightsChanged).toHaveBeenCalledOnce();
+    transport.markAllNativeSuspended();
+    transport.reconnectAll();
+    const second = FakeEventSource.instances[1]!;
+    first.emit("text_highlights_changed", { revision: 2 });
+    expect(onTextHighlightsChanged).toHaveBeenCalledOnce();
+    second.emit("text_highlights_changed", { revision: 3 });
+    expect(onTextHighlightsChanged).toHaveBeenCalledTimes(2);
+    transport.closeAll();
+  });
+
   it("delivers checkpoints separately and preserves checkpoint, event, live ordering", () => {
     FakeEventSource.instances = [];
     vi.stubGlobal("EventSource", FakeEventSource);

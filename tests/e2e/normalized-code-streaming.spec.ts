@@ -1,11 +1,13 @@
 import { readFile } from "node:fs/promises";
 import type { Locator, Page } from "@playwright/test";
+import { textHighlightSettingsSchema } from "../../src/shared/protocol/text-highlights.js";
 import type { PublishTurnSummaryRequest, TurnSummaryChange } from "../../src/shared/protocol/turn-summaries.js";
 import type { ThreadEventEnvelope } from "../../src/shared/protocol/conversation.js";
 import { test, expect } from "./fixtures";
 import {
   capture,
   createDraftThread,
+  expectNoPageOverflow,
   fillAndPersistDraft,
   openComposerOptions,
   openSedesWorkspace,
@@ -19,6 +21,7 @@ const codeSource = 'function render(): string {\n  const html = "<tag>&amp;</tag
 
 async function expectDottedQuestion(question: Locator) {
   await expect(question).toHaveCSS("text-decoration-style", "dotted");
+  await expect(question).toHaveCSS("text-decoration-color", "rgb(163, 47, 72)");
   const offsetEm = await question.evaluate(element => {
     const style = getComputedStyle(element);
     return parseFloat(style.textUnderlineOffset) / parseFloat(style.fontSize);
@@ -326,10 +329,58 @@ test.describe("turn summary text", () => {
     const { recipientId, headers } = await configureSummaryRecipient(page);
     const threadPath = await createDraftThread(page, "Rollout review");
     const threadId = threadPath.split("/").at(-1)!;
+    const highlightsPath = "/api/application/text-highlights";
+    const blue = '[data-text-highlight="blue"]';
+    const green = '[data-text-highlight="green"]';
+    const settings = await openSettingsPage(page, "appearance");
+    const addRule = settings.getByRole("button", { name: "Add rule" });
+    await addRule.click();
+    await settings.getByRole("textbox", { name: "Terms for rule 1" })
+      .fill("worksp*, browser suite, region, shortcut");
+    const bold = settings.getByRole("button", { name: "Bold for rule 1" });
+    await expect(bold).toHaveAttribute("aria-pressed", "false");
+    await bold.click();
+    await expect(bold).toHaveAttribute("aria-pressed", "true");
+    await addRule.click();
+    await settings.getByRole("textbox", { name: "Terms for rule 2" }).fill("fallback");
+    const saveHighlights = settings.getByRole("button", { name: "Save highlights" });
+    await expect(saveHighlights).toBeEnabled();
+    await saveHighlights.scrollIntoViewIfNeeded();
+    await capture(page, testInfo, "text-highlight-settings.png");
+    const desktop = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await saveHighlights.scrollIntoViewIfNeeded();
+    await expectNoPageOverflow(page);
+    await capture(page, testInfo, "text-highlight-settings-mobile.png");
+    await page.setViewportSize({ width: 320, height: 720 });
+    await bold.scrollIntoViewIfNeeded();
+    await expectNoPageOverflow(page);
+    await capture(page, testInfo, "text-highlight-settings-narrow.png");
+    await page.setViewportSize(desktop);
+    await page.emulateMedia({ colorScheme: "light" });
+    const saved = page.waitForResponse(response => response.ok() &&
+      response.request().method() === "PUT" && new URL(response.url()).pathname === highlightsPath);
+    await saveHighlights.click();
+    const { revision, rules } = textHighlightSettingsSchema.parse(await (await saved).json());
+    expect(rules.map(rule => rule.bold)).toEqual([true, false]);
+    await expect(settings.getByText("Saved", { exact: true })).toBeVisible();
+    await returnFromSettings(page);
+
     await fillAndPersistDraft(page, "Show a question for the note shortcut.");
     await sendCurrentDraft(page);
+    const streaming = page.locator('[data-item-kind="assistant_message"][data-item-status="streaming"]');
+    await expect(streaming).toContainText("Workspace inspected", { timeout: 15_000 });
+    await expect(streaming.locator(blue)).toHaveCount(0);
+    await capture(page, testInfo, "text-highlight-streaming.png", { animations: "allow" });
     const turn = page.locator('.conversation-turn[data-turn-status="completed"]');
     await expect(turn).toHaveCount(1, { timeout: 15_000 });
+    await expect(turn.locator('[data-item-kind="user_message"]')).toContainText("shortcut");
+    await expect(turn.locator(blue)).toHaveText(["Workspace", "shortcut", "browser suite"]);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(turn.locator(blue).first()).toHaveCSS("color", "rgb(140, 163, 255)");
+    await page.emulateMedia({ colorScheme: "light" });
     const turnId = (await turn.getAttribute("data-turn-id"))!;
     const fullQuestion = "Should I run the full browser suite?";
     const questions = ["Which region should go first?", "Should we keep fallback enabled?"];
@@ -357,13 +408,19 @@ test.describe("turn summary text", () => {
     expect(reads).toEqual([{ turns: [{ turnId, revision: metadata.revision }] }]);
     const highlighted = body.locator("[data-assistant-question-text]");
     await expect(highlighted).toHaveCount(0);
+    await expect(body.locator(blue)).toHaveText("region");
+    await expect(body.locator(blue)).toHaveCSS("font-weight", "700");
+    await expect(body.locator(green)).toHaveText("fallback");
+    await expect(body.locator(green)).toHaveCSS("font-weight", "400");
     await openSettingsPage(page, "appearance");
+    await expect(bold).toHaveAttribute("aria-pressed", "true");
     await page.getByRole("switch", { name: "Highlight questions in agent replies" }).click();
     await returnFromSettings(page);
     await expect(turn.getByRole("button", { name: /^Show (summary|full reply)$/u })).toBeVisible();
     if (!await showSummary.isVisible()) await turn.getByRole("button", { name: "Show full reply", exact: true }).click();
     const outgoing = turn.locator("[data-assistant-question-text]").filter({ hasText: fullQuestion });
     await expect(outgoing).toHaveText(fullQuestion);
+    await expect(outgoing.locator(blue)).toHaveText("browser suite");
     await expectDottedQuestion(outgoing);
     await capture(page, testInfo, "full-reply-highlighted-question.png");
     const outgoingBounds = (await outgoing.boundingBox())!;
@@ -372,9 +429,13 @@ test.describe("turn summary text", () => {
     await expect(highlighted.first()).toHaveCSS("text-decoration-line", "underline");
     await expectDottedQuestion(highlighted.first());
     await expect(highlighted.first()).toHaveCSS("color", "rgb(163, 47, 72)");
+    const region = highlighted.first().locator(blue);
+    await expect(region).toHaveText("region");
+    await expect(region).toHaveCSS("color", "rgb(43, 79, 206)");
+    await expect(region).toHaveCSS("font-weight", "700");
     const emphasis = summary.locator("strong").filter({ hasText: "both" });
     await expect(emphasis).toBeVisible();
-    await expect(highlighted.nth(1).locator("code")).toHaveText("fallback");
+    await expect(highlighted.nth(1).locator(`code ${green}`)).toHaveText("fallback");
     await summary.evaluate(async element => { await Promise.all(element.getAnimations().map(animation => animation.finished)); });
     const bodyBounds = (await body.boundingBox())!;
     const belowSummary = Math.ceil(bodyBounds.y + bodyBounds.height);
@@ -420,7 +481,7 @@ test.describe("turn summary text", () => {
       response.request().method() === "PUT" && new URL(response.url()).pathname === `/api${threadPath}/draft` &&
       response.request().postDataJSON().contextExcerpts?.length === length);
     const source = { kind: "turn_summary", threadId, turnId, summaryRevision: metadata.revision };
-    await highlighted.first().tap();
+    await region.tap();
     await expect(note).toBeFocused();
     await expect(toolbar.getByRole("blockquote")).toHaveText(questions[0]!);
     await note.fill("Start with the east region.");
@@ -459,6 +520,15 @@ test.describe("turn summary text", () => {
     expect(selectionQuote.excerpt).toBe(ordinary);
     expect(selectionQuote.source).toEqual(source);
 
+    // A weight-only edit from another client updates the mounted question in place.
+    const unbold = await page.request.put(highlightsPath, {
+      headers, data: { expectedRevision: revision, enabled: true, rules: rules.map(rule => ({ ...rule, bold: false })) },
+    });
+    await expect(unbold).toBeOK();
+    const updated = textHighlightSettingsSchema.parse(await unbold.json());
+    await expect(region).toHaveCSS("font-weight", "400");
+    await expectDottedQuestion(highlighted.first());
+
     await turn.getByRole("button", { name: "Show full reply", exact: true }).click();
     await expect(summary).toHaveCount(0);
     const full = turn.locator('[data-item-kind="assistant_message"][data-item-status="completed"]').last();
@@ -470,6 +540,15 @@ test.describe("turn summary text", () => {
     expect(excerpts[0]).toEqual(questionQuote);
     expect(excerpts[1]).toEqual(selectionQuote);
     expect(excerpts[2]).toMatchObject({ excerpt: fullQuestion, source: { kind: "conversation_message", quoteKind: "question" } });
+
+    // A separate client's save updates the mounted reply without changing this browser's question setting.
+    await expect(outgoing.locator(blue)).toHaveText("browser suite");
+    await expect(await page.request.put(highlightsPath, {
+      headers, data: { expectedRevision: updated.revision, enabled: true, rules: [] },
+    })).toBeOK();
+    await expect(outgoing.locator(blue)).toHaveCount(0);
+    await expect(outgoing).toHaveText(fullQuestion);
+    await expectDottedQuestion(outgoing);
     await showSummary.click();
     await expect(highlighted).toHaveText(questions);
     await summary.getByRole("button", { name: `Add note to question “${questions[1]}”` }).tap();

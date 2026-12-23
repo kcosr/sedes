@@ -1,3 +1,5 @@
+import { textHighlightBoldMigration } from "./migrations/209-text-highlight-bold.js";
+import { principalTextHighlightsMigration } from "./migrations/208-principal-text-highlights.js";
 import { retryOnInputAcceptanceMigration } from "./migrations/207-retry-on-input-acceptance.js";
 import { realtimeConversationalToneMigration } from "./migrations/206-realtime-conversational-tone.js";
 import { realtimeIntelligentDelegationMigration } from "./migrations/205-realtime-intelligent-delegation.js";
@@ -429,6 +431,8 @@ export const backendNormalizedMigrations = [
   realtimeIntelligentDelegationMigration,
   realtimeConversationalToneMigration,
   retryOnInputAcceptanceMigration,
+  principalTextHighlightsMigration,
+  textHighlightBoldMigration,
 ] as const;
 
 export type DatabaseMigration = {

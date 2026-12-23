@@ -1116,6 +1116,98 @@
 
 /* ── Page parts ── */
 
+/* Account-wide text highlights */
+.settings-highlight-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--muted-foreground);
+  font-size: var(--text-meta);
+  font-weight: var(--weight-medium);
+}
+
+.settings-highlight-heading h3 {
+  color: var(--foreground);
+  font-size: var(--text-ui);
+}
+
+.settings-highlight-rule {
+  display: grid;
+  grid-template-columns: 7.75rem auto minmax(0, 1fr) auto auto;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-highlight-color {
+  position: relative;
+  min-width: 0;
+}
+
+.settings-highlight-color select {
+  padding-inline-start: var(--space-8);
+}
+
+.settings-highlight-color > [aria-hidden] {
+  position: absolute;
+  inset: 50% auto auto var(--space-3);
+  width: var(--space-3);
+  height: var(--space-3);
+  transform: translateY(-50%);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.settings-highlight-rule > [role="switch"] {
+  margin-inline: var(--space-1-5);
+}
+
+.settings-highlight-actions {
+  display: flex;
+  justify-content: end;
+  color: var(--muted-foreground);
+}
+
+@media (max-width: 819px), (pointer: coarse) {
+  .settings-highlight-rule > button[aria-pressed],
+  .settings-highlight-actions > button {
+    width: var(--control-default);
+    height: var(--control-default);
+  }
+
+  .settings-highlight-heading > button {
+    min-height: var(--control-default);
+  }
+}
+
+@container settings-page (max-width: 599px) {
+  .settings-highlight-rule {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+  }
+
+  .settings-highlight-rule + .settings-highlight-rule {
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--border-soft);
+  }
+
+  .settings-highlight-actions {
+    grid-area: 1 / 3 / 2 / -1;
+  }
+
+  .settings-highlight-rule > input {
+    grid-area: 2 / 1 / 3 / -2;
+  }
+}
+
+/* Leave room for color names by moving Bold to the terms row on small phones. */
+@container settings-page (max-width: 345px) {
+  .settings-highlight-color,
+  .settings-highlight-rule > input {
+    grid-column: 1 / 3;
+  }
+}
+
 /* Appearance: palette choices with a swatch preview, and tint sliders. */
 [data-slot="settings-field"] .settings-palette-group {
   display: flex;

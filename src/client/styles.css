@@ -35,6 +35,12 @@
   --accent-foreground: oklch(0.235 0.01 260);
   --destructive: oklch(0.45 0.19 25);
   --chat-question: #a32f48;
+  --text-highlight-blue: #2b4fce;
+  --text-highlight-green: #047048;
+  --text-highlight-amber: #993f02;
+  --text-highlight-violet: #7440d2;
+  --text-highlight-rose: #9b147f;
+  --text-highlight-cyan: #096479;
   --border: oklch(0.235 0.01 260 / 0.13);
   --input: oklch(0.235 0.01 260 / 0.16);
   --ring: oklch(0.55 0.012 260);
@@ -293,6 +299,12 @@
   --accent-foreground: oklch(0.93 0.004 260);
   --destructive: oklch(0.66 0.17 25);
   --chat-question: #f091a2;
+  --text-highlight-blue: #8ca3ff;
+  --text-highlight-green: #55d9a5;
+  --text-highlight-amber: #feb555;
+  --text-highlight-violet: #bc9aff;
+  --text-highlight-rose: #f78cdb;
+  --text-highlight-cyan: #71d6ef;
   --reasoning-high: #26a783;
   --reasoning-extra-high: #ce891b;
   --reasoning-ultra: #ff955e;
@@ -6564,9 +6576,18 @@ textarea:disabled {
 
 .markdown [data-assistant-question-text] {
   color: var(--chat-question);
-  text-decoration: underline dotted;
+  text-decoration: underline dotted var(--chat-question);
   text-underline-offset: 0.2em;
 }
+
+/* Leave the enclosing question or link in charge of its underline. */
+.markdown [data-text-highlight="blue"] { color: var(--text-highlight-blue); }
+.markdown [data-text-highlight="green"] { color: var(--text-highlight-green); }
+.markdown [data-text-highlight="amber"] { color: var(--text-highlight-amber); }
+.markdown [data-text-highlight="violet"] { color: var(--text-highlight-violet); }
+.markdown [data-text-highlight="rose"] { color: var(--text-highlight-rose); }
+.markdown [data-text-highlight="cyan"] { color: var(--text-highlight-cyan); }
+.markdown [data-text-highlight-bold] { font-weight: var(--weight-bold); }
 
 /* Refresh the whole question's painted area when switching reply views. */
 .markdown:has([data-assistant-question-text]) {
