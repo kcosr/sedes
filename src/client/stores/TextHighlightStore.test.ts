@@ -77,6 +77,29 @@ describe("TextHighlightStore", () => {
     expect(store.getSnapshot().settings).toBe(saved);
   });
 
+  it("replaces stuck reads on reconnect and releases failed saves before recovery completes", async () => {
+    const stalled = pendingSettings();
+    const recovery = pendingSettings();
+    const readTextHighlights = vi.fn().mockReturnValueOnce(stalled.promise)
+      .mockResolvedValueOnce(current).mockReturnValueOnce(recovery.promise);
+    const store = new TextHighlightStore({
+      readTextHighlights, updateTextHighlights: async () => { throw new Error("offline"); },
+    });
+    const first = store.refresh();
+    await store.refresh({ replace: true });
+    expect(readTextHighlights.mock.calls[0]![0].aborted).toBe(true);
+    expect(store.getSnapshot().settings).toBe(current);
+    await expect(store.save(request)).rejects.toThrow("offline");
+    expect(store.getSnapshot().saving).toBe(false);
+    expect(readTextHighlights).toHaveBeenCalledTimes(3);
+    stalled.resolve({ ...current, revision: 10 });
+    await first;
+    expect(store.getSnapshot().settings).toBe(current);
+    recovery.resolve(saved);
+    await recovery.promise;
+    expect(store.getSnapshot().settings).toBe(saved);
+  });
+
   it("cancels pending reads and prevents late results after a connection switch", async () => {
     const read = pendingSettings();
     const readTextHighlights = vi.fn((_signal?: AbortSignal) => read.promise);

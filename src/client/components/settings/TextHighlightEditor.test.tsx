@@ -104,6 +104,20 @@ describe("TextHighlightEditor", () => {
     expect(button("Save highlights")).toBeDisabled();
   });
 
+  it("recognizes a committed save after a lost response even if comma spacing differs", async () => {
+    const { api, changeElsewhere } = fixture();
+    await changeElsewhere(["old"]);
+    type("Terms for rule 1", "one,two");
+    api.updateTextHighlights.mockRejectedValueOnce(new Error("response lost"));
+    fireEvent.click(button("Save highlights"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not save");
+    await changeElsewhere(["one", "two"]);
+    expect(await screen.findByText("Saved")).toBeVisible();
+    expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("one, two");
+    expect(button("Save highlights")).toBeDisabled();
+    expect(api.updateTextHighlights).toHaveBeenCalledOnce();
+  });
+
   it("protects edits through a pending save and resumes navigation only after a successful retry", async () => {
     navigate("/settings/appearance", { replace: true });
     const { api, store } = fixture();

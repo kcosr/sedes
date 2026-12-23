@@ -90,6 +90,7 @@ describe("ApplicationClientStore session and inventory lifecycle", () => {
     stream.onConnection("connected");
     stream.onConnection("connected");
     expect(refresh).toHaveBeenCalledTimes(4);
+    expect(refresh).toHaveBeenLastCalledWith({ replace: true });
     store.dispose();
   });
 

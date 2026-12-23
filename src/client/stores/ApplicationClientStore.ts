@@ -829,7 +829,7 @@ export class ApplicationClientStore {
         if (resumed) {
           this.normalized.resyncWorkpads();
           this.threadPlayback.invalidate();
-          void this.textHighlights.refresh();
+          void this.textHighlights.refresh({ replace: true });
           // A server restart can change installation-owned features without
           // a browser visibility/online transition. Refresh only the session;
           // resume() would reconnect the stream again.
@@ -875,7 +875,7 @@ export class ApplicationClientStore {
         // A replacement on an already live connection can skip transient
         // settings changes. Initial and reconnect reads run at the live marker.
         if (envelope.event.type === "snapshot" && this.#state.connection === "connected") {
-          void this.textHighlights.refresh();
+          void this.textHighlights.refresh({ replace: true });
         }
         // Any inventory change was published as the envelope applied. Publish
         // here only to change the status or clear an error: a value-identical

@@ -712,13 +712,15 @@ export class ApiClient {
   }
 
   readTextHighlights(signal?: AbortSignal): Promise<TextHighlightSettings> {
-    return this.#request("/api/application/text-highlights", { signal }, textHighlightSettingsSchema);
+    const timeout = AbortSignal.timeout(30_000);
+    return this.#request("/api/application/text-highlights",
+      { signal: signal ? AbortSignal.any([signal, timeout]) : timeout }, textHighlightSettingsSchema);
   }
 
   updateTextHighlights(input: UpdateTextHighlightsRequest): Promise<TextHighlightSettings> {
     const request = updateTextHighlightsRequestSchema.parse(input);
     return this.#mutation("/api/application/text-highlights", textHighlightSettingsSchema,
-      { method: "PUT", body: JSON.stringify(request) });
+      { method: "PUT", body: JSON.stringify(request), signal: AbortSignal.timeout(30_000) });
   }
 
   readApplicationPreferences(): Promise<ApplicationPreferences> {

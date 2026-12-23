@@ -44,6 +44,8 @@ describe("reply text highlights", () => {
   });
 
   it("uses Unicode word boundaries, literal punctuation and original whitespace", () => {
+    expect(matches("मित्र cafe\u0301 cafe", rule("blue", "म*", "cafe")))
+      .toEqual([["blue", "मित्र"], ["blue", "cafe"]]);
     expect(matches("İ😀  Code \n  REVIEW 🐾  c++ a.b Axb [x] abc123 λabc _abc abc-4 café CAFÉ κάφε.",
       rule("blue", "code review", "C++", "a.b", "[x]", "abc", "café", "ΚΆΦΕ"))).toEqual([
       ["blue", "Code \n  REVIEW"], ["blue", "c++"], ["blue", "a.b"], ["blue", "[x]"],

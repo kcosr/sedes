@@ -12,7 +12,7 @@ interface State {
 export class TextHighlightStore {
   #state: State = { saving: false };
   readonly #listeners = new Set<() => void>();
-  readonly #controller = new AbortController();
+  #controller = new AbortController();
   #loading?: Promise<void>;
   #readAgain = false;
 
@@ -41,15 +41,24 @@ export class TextHighlightStore {
     this.#publish({ saving: this.#state.saving, settings });
   }
 
-  refresh(): Promise<void> {
+  refresh({ replace = false } = {}): Promise<void> {
     if (this.#controller.signal.aborted) return Promise.resolve();
-    if (this.#loading) {
+    if (this.#loading && !replace) {
       // A hint can arrive after the server took the snapshot for the active
       // read. Coalesce a burst into one follow-up before exposing the result.
       this.#readAgain = true;
       return this.#loading;
     }
-    this.#loading = this.#read().finally(() => {
+    // Reads from a lost connection may never settle. Supersede them on a
+    // new connection, snapshot or failed write, even if fetch ignores abort.
+    if (this.#loading) {
+      this.#controller.abort();
+      this.#controller = new AbortController();
+      this.#readAgain = false;
+    }
+    const { signal } = this.#controller;
+    this.#loading = this.#read(signal).finally(() => {
+      if (signal.aborted) return;
       this.#loading = undefined;
       if (this.#readAgain) {
         this.#readAgain = false;
@@ -59,12 +68,12 @@ export class TextHighlightStore {
     return this.#loading;
   }
 
-  async #read(): Promise<void> {
+  async #read(signal: AbortSignal): Promise<void> {
     try {
-      const settings = await this.api.readTextHighlights(this.#controller.signal);
-      if (!this.#readAgain) this.#accept(settings);
+      const settings = await this.api.readTextHighlights(signal);
+      if (!signal.aborted && !this.#readAgain) this.#accept(settings);
     } catch {
-      if (!this.#readAgain) {
+      if (!signal.aborted && !this.#readAgain) {
         this.#publish({ ...this.#state, error: "Could not load text highlights." });
       }
     }
@@ -79,7 +88,7 @@ export class TextHighlightStore {
       return settings;
     } catch (error) {
       // A different client may have saved, or our response may have been lost.
-      await this.refresh();
+      void this.refresh({ replace: true });
       throw error;
     } finally {
       this.#publish({ ...this.#state, saving: false });

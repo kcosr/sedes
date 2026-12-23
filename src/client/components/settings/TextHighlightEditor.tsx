@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   MAX_TEXT_HIGHLIGHT_RULES,
   MAX_TEXT_HIGHLIGHT_TERMS,
@@ -88,6 +88,21 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
   const guard = useDirtyNavigationGuard(Boolean(draft));
   const current = useMemo(() => draft ?? (settings && draftFrom(settings)), [draft, settings]);
   const checked = useMemo(() => current && validate(current), [current]);
+  function saved() {
+    setDraft(undefined);
+    setSaveError(undefined);
+    setSavedAt(Date.now());
+    // Resume a navigation requested during the save, unless the user canceled it.
+    guard.discardAndContinue();
+  }
+  // A lost PUT response can be followed by the committed rules via a hint
+  // or the recovery read. Compare the parsed rules, including their order.
+  const recovered = saveError && draft && settings && settings.revision > draft.base.revision &&
+    checked?.request && settings.enabled === checked.request.enabled &&
+    JSON.stringify(settings.rules) === JSON.stringify(checked.request.rules);
+  useEffect(() => {
+    if (recovered) saved();
+  }, [recovered]);
   const loadError = error && (
     <Callout role="alert" tone="danger"
       action={<Button variant="outline" size="sm" onClick={() => void store.refresh()}>Retry</Button>}>
@@ -97,7 +112,7 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
   if (!current || !checked) return loadError || <p className="settings-loading" role="status">Loading text highlights…</p>;
 
   const { enabled, rules } = current;
-  const conflict = !saving && settings && current.base.revision !== settings.revision;
+  const conflict = !saving && !recovered && settings && current.base.revision !== settings.revision;
   function edit(next?: Draft) {
     setSaveError(undefined);
     setDraft(next && changed(next) ? next : undefined);
@@ -118,10 +133,7 @@ export function TextHighlightEditor({ store, highlightQuestions }: {
     setSaveError(undefined);
     try {
       await store.save(checked.request);
-      setDraft(undefined);
-      setSavedAt(Date.now());
-      // Resume a navigation requested during the save, unless the user canceled it.
-      guard.discardAndContinue();
+      saved();
     } catch {
       setSaveError("Could not save text highlights. Your edits are still here.");
     }

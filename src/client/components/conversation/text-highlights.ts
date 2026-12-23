@@ -25,8 +25,8 @@ export type TextHighlightMatcher = readonly {
 
 export const TextHighlightContext = createContext<TextHighlightMatcher | undefined>(undefined);
 
-const word = String.raw`[\p{L}\p{N}_]`;
-const token = String.raw`[\p{L}\p{N}_.-]`;
+const word = String.raw`[\p{L}\p{M}\p{N}_]`;
+const token = String.raw`[\p{L}\p{M}\p{N}_.-]`;
 const leftBoundary = `(?<!${word})`;
 const rightBoundary = `(?!${word})`;
 

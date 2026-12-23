@@ -39,7 +39,7 @@
   --text-highlight-green: #047048;
   --text-highlight-amber: #993f02;
   --text-highlight-violet: #7440d2;
-  --text-highlight-rose: #9f245e;
+  --text-highlight-rose: #9b147f;
   --text-highlight-cyan: #096479;
   --border: oklch(0.235 0.01 260 / 0.13);
   --input: oklch(0.235 0.01 260 / 0.16);
@@ -303,7 +303,7 @@
   --text-highlight-green: #55d9a5;
   --text-highlight-amber: #feb555;
   --text-highlight-violet: #bc9aff;
-  --text-highlight-rose: #fe8cb6;
+  --text-highlight-rose: #f78cdb;
   --text-highlight-cyan: #71d6ef;
   --reasoning-high: #26a783;
   --reasoning-extra-high: #ce891b;
