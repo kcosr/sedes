@@ -35,7 +35,9 @@ export const nativeVoiceSettingsSchema = z.strictObject({
   longDictationTimeoutMs: z.number().int().min(60_000).max(86_400_000).multipleOf(60_000),
   recognitionEndSilenceMs: z.number().int().positive(), recognizeStopCommand: z.boolean(),
   recognitionCues: z.boolean(), cueGain: z.number().nonnegative(), startupPreRollMs: z.number().int().nonnegative(),
-  ttsGain: z.number().nonnegative(), headsetControls: z.boolean(),
+  ttsGain: z.number().nonnegative(), realtimeGain: z.number().int().min(0).max(200),
+  realtimeAudioRouting: z.enum(["automatic", "media_phone_mic"]).optional(), // Android only
+  headsetControls: z.boolean(),
 });
 export type NativeVoiceSettings = z.infer<typeof nativeVoiceSettingsSchema>;
 export const nativeVoiceAudioQualitySchema = z.enum(["original", "opus_high", "opus_low"]);
@@ -106,7 +108,7 @@ export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
 }
 const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
 export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
-export const NATIVE_VOICE_BRIDGE_VERSION = 33;
+export const NATIVE_VOICE_BRIDGE_VERSION = 34;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),

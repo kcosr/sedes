@@ -18,7 +18,7 @@ describe("desktop voice preferences", () => {
       speech: { credentialConfigured: false },
       settings: { audioMode: "off", speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1",
         sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral", headsetControls: false,
-        announceRecordingThread: false, startupPreRollMs: 0, inputDevice: null } });
+        announceRecordingThread: false, startupPreRollMs: 0, inputDevice: null, realtimeGain: 100 } });
     expect(Object.values(state.actions).filter(value => value === true)).toEqual([]);
     const modified = electronVoiceDefaults(); modified.audioMode = "speak";
     expect(electronVoiceDefaults().audioMode).toBe("off");
@@ -47,13 +47,13 @@ describe("desktop voice preferences", () => {
     saved.save(binding, { ...saved.get(binding), voiceThreadId: "thread-1", ttsSpeed: 2 });
     const [key, raw] = [...entries][0]!;
     const current = JSON.parse(raw);
-    const { readAloud: _body, announceEvents: _announcements, waitForFirstUpdate: _wait, ...settings } = current.settings;
+    const { readAloud: _body, announceEvents: _announcements, waitForFirstUpdate: _wait, realtimeGain: _gain, ...settings } = current.settings;
     storage.setItem(key, JSON.stringify({ ...current, version: 1, settings: { ...settings, speechContent } }));
     const upgraded = new ElectronVoicePreferences(storage);
     expect(upgraded.reset).toBe(false);
     expect(upgraded.get(binding)).toMatchObject({ announceEvents, readAloud, voiceThreadId: "thread-1", ttsSpeed: 2 });
     const upgradedRecord = JSON.parse(entries.get(key)!);
-    expect(upgradedRecord).toMatchObject({ version: 5, revision: current.revision, selections: current.selections });
+    expect(upgradedRecord).toMatchObject({ version: 6, revision: current.revision, selections: current.selections, settings: { realtimeGain: 100 } });
     expect(upgradedRecord.settings).not.toHaveProperty("speechContent");
     expect(new ElectronVoicePreferences(storage).get(binding)).toEqual(upgraded.get(binding));
   });
@@ -64,7 +64,7 @@ describe("desktop voice preferences", () => {
     saved.save(binding, { ...saved.get(binding), readAloud: "summaries", announceEvents: false, voiceThreadId: "chosen" });
     const [key, raw] = [...entries][0]!;
     const current = JSON.parse(raw);
-    const { waitForFirstUpdate: _wait, ...previous } = current.settings;
+    const { waitForFirstUpdate: _wait, realtimeGain: _gain, ...previous } = current.settings;
     const settings = version === 3 ? { ...previous, readRecipientDirectReplies: true } : previous;
     storage.setItem(key, JSON.stringify({ ...current, version, settings }));
     const loaded = new ElectronVoicePreferences(storage);
@@ -73,6 +73,29 @@ describe("desktop voice preferences", () => {
     expect(loaded.get(binding)).not.toHaveProperty("readRecipientDirectReplies");
     expect(JSON.parse(entries.get(key)!)).toEqual(current);
     expect(new ElectronVoicePreferences(storage).get(binding)).toEqual(loaded.get(binding));
+  });
+
+  it("adds Realtime gain to v5 without changing other gains, thread selections, or the user's settings revision", () => {
+    const { storage, entries } = storageFixture();
+    const saved = new ElectronVoicePreferences(storage);
+    saved.save(binding, { ...saved.get(binding), audioMode: "realtime", waitForFirstUpdate: true,
+      cueGain: 20, ttsGain: 175, voiceThreadId: "chosen" });
+    const [key, raw] = [...entries][0]!;
+    const current = JSON.parse(raw);
+    const { realtimeGain: _gain, ...settings } = current.settings;
+    storage.setItem(key, JSON.stringify({ ...current, version: 5, settings }));
+    const loaded = new ElectronVoicePreferences(storage);
+    expect(loaded.reset).toBe(false);
+    expect(loaded.get(binding)).toEqual(saved.get(binding));
+    expect(JSON.parse(entries.get(key)!)).toEqual(current);
+    for (const realtimeGain of [0, 200]) {
+      loaded.save(binding, { ...loaded.get(binding), realtimeGain });
+      expect(new ElectronVoicePreferences(storage).get(binding)).toEqual({ ...saved.get(binding), realtimeGain });
+    }
+    for (const realtimeGain of [-1, 0.5, 201, "100", null, undefined])
+      expect(() => desktopVoiceSettings({ ...saved.get(binding), realtimeGain })).toThrow();
+    storage.setItem(key, JSON.stringify({ ...current, version: 5 }));
+    expect(new ElectronVoicePreferences(storage).reset).toBe(true);
   });
 
   it("persists device preferences while isolating default threads by profile, server and authenticated identity", () => {
@@ -128,6 +151,7 @@ describe("desktop voice preferences", () => {
     const defaults = electronVoiceDefaults();
     for (const patch of [{ speechProvider: "unsupported" }, { headsetControls: true }, { announceRecordingThread: true }, { startupPreRollMs: 512 },
       { inputDevice: { type: 11, address: null, name: "Android microphone" } }, { credential: "private" }, { transcript: "private" },
+      { realtimeAudioRouting: "automatic" }, { realtimeAudioRouting: "media_phone_mic" },
       { recovery: [] }, { inputDeviceId: "old-id" }, { recognitionEndSilenceMs: 30_001 }, { cueGain: 201 }]) {
       expect(() => desktopVoiceSettings({ ...defaults, ...patch })).toThrow();
     }

@@ -106,7 +106,7 @@ final class NativeRealtimeVoice {
         final long connectionGeneration;
         final String clientId;
         final Target target;
-        final int cueGain;
+        NativeRealtimeAudio audio;
         final CameraMode cameraMode;
         final NativeRealtimeCameraControl camera;
         final String id = UUID.randomUUID().toString();
@@ -121,11 +121,11 @@ final class NativeRealtimeVoice {
         Runnable cameraTimeout;
         NativeRealtimeMedia media;
 
-        Session(long connectionGeneration, String clientId, Target target, int cueGain, CameraMode cameraMode) {
+        Session(long connectionGeneration, String clientId, Target target, NativeRealtimeAudio audio, CameraMode cameraMode) {
             this.connectionGeneration = connectionGeneration;
             this.clientId = clientId;
             this.target = target;
-            this.cueGain = cueGain;
+            this.audio = audio;
             this.cameraMode = cameraMode;
             camera = cameraMode == CameraMode.OFF ? null : new NativeRealtimeCameraControl(this,
                 handler::post, main::post, SystemClock::elapsedRealtime);
@@ -183,11 +183,11 @@ final class NativeRealtimeVoice {
     boolean starting() { return connecting() && session.media == null; }
     boolean active() { return session != null && session.phase.equals("active"); }
 
-    void prepare(long connectionGeneration, String clientId, Target target, int cueGain, CameraMode cameraMode) {
+    void prepare(long connectionGeneration, String clientId, Target target, NativeRealtimeAudio audio, CameraMode cameraMode) {
         if (session != null || otherCall != null) throw new IllegalStateException("realtime_call_in_progress");
         if (!owner.registered(connectionGeneration, clientId)) throw new IllegalStateException("realtime_registration_required");
         if (availability.equals("unavailable")) throw new IllegalStateException("realtime_call_unavailable");
-        session = new Session(connectionGeneration, clientId, target, cueGain, cameraMode);
+        session = new Session(connectionGeneration, clientId, target, audio, cameraMode);
         generation++;
         error = null;
         endedForInactivity = false;
@@ -199,7 +199,7 @@ final class NativeRealtimeVoice {
     void startMedia() {
         Session current = session;
         if (!starting()) return;
-        current.media = new NativeRealtimeMedia(context, current.cueGain, current.camera != null, new NativeRealtimeMedia.Listener() {
+        current.media = new NativeRealtimeMedia(context, current.audio, current.camera != null, new NativeRealtimeMedia.Listener() {
             @Override public void offered(String offerSdp) { handler.post(() -> offer(current, offerSdp)); }
             @Override public void connected() { handler.post(() -> connectedPeer(current)); }
             @Override public void cameraUnavailable() {
@@ -393,6 +393,13 @@ final class NativeRealtimeVoice {
         long remaining = candidate.leaseDeadline - SystemClock.elapsedRealtime();
         if (remaining <= 0) fail(candidate, "realtime_lease_expired");
         else handler.postDelayed(candidate.leaseTimer, remaining);
+    }
+
+    void setGain(int percent) {
+        Session current = session;
+        if (current == null || !current(current)) return;
+        current.audio = current.audio.withGain(percent);
+        if (current.media != null) current.media.setGain(percent);
     }
 
     void mute(long expectedGeneration, boolean muted) {

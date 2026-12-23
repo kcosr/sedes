@@ -10,14 +10,14 @@ final class NativeVoiceSettings {
     static final String[] FIELDS = { "audioMode", "announceEvents", "readAloud", "autoListen", "waitForFirstUpdate", "interruptByVoice", "keepListeningByDefault", "ignoreOtherDevices", "cleanSpeechText", "announceRecordingThread",
         "speechProvider", "speechEndpoint", "sttModel", "ttsModel", "ttsVoice", "ttsSpeed", "speechTextLimit", "voiceThreadId", "voiceThreadTitle", "pinDefaultVoiceThread", "onlyVoiceThread", "followComposerMode",
         "inputDevice", "recognitionStartTimeoutMs", "recognitionCompletionTimeoutMs", "recognitionResultTimeoutMs", "recognitionEndSilenceMs", "longDictationTimeoutMs",
-        "recognizeStopCommand", "recognitionCues", "cueGain", "startupPreRollMs", "ttsGain", "headsetControls" };
+        "recognizeStopCommand", "recognitionCues", "cueGain", "startupPreRollMs", "ttsGain", "realtimeGain", "realtimeAudioRouting", "headsetControls" };
     /**
      * Stored records carry this explicit schema version and validate strictly against it. Adding, removing or changing a
-     * field bumps the version. The store explicitly upgrades valid version 9 through 13 records; there is no silent
+     * field bumps the version. The store explicitly upgrades valid version 9 through 14 records; there is no silent
      * aliasing or tolerance of missing fields. A record that fails validation is quarantined by the runtime and replaced
      * with defaults, so an unreadable or newer record cannot block voice.
      */
-    static final int RECORD_VERSION = 14;
+    static final int RECORD_VERSION = 15;
     static final String OPENAI_ENDPOINT = "https://api.openai.com/v1";
     final long revision;
     final JSONObject value;
@@ -35,7 +35,7 @@ final class NativeVoiceSettings {
             "pinDefaultVoiceThread", false, "onlyVoiceThread", false, "followComposerMode", false, "inputDevice", null,
             "recognitionStartTimeoutMs", 30000, "recognitionCompletionTimeoutMs", 60000,
             "recognitionResultTimeoutMs", 60000, "recognitionEndSilenceMs", 1200, "longDictationTimeoutMs", 3600000, "recognizeStopCommand", true, "recognitionCues", true,
-            "cueGain", 100, "startupPreRollMs", 512, "ttsGain", 100, "headsetControls", true));
+            "cueGain", 100, "startupPreRollMs", 512, "ttsGain", 100, "realtimeGain", 100, "realtimeAudioRouting", "automatic", "headsetControls", true));
     }
     NativeVoiceSettings patch(long expectedRevision, JSONObject patch) {
         if (expectedRevision != revision) throw new IllegalStateException("settings_revision_conflict");
@@ -105,6 +105,10 @@ final class NativeVoiceSettings {
             throw new NativeVoiceJson.InvalidFieldException("longDictationTimeoutMs");
         NativeVoiceJson.integer(value, "cueGain", 0, 200);
         NativeVoiceJson.integer(value, "ttsGain", 0, 200);
+        NativeVoiceJson.integer(value, "realtimeGain", 0, 200);
+        String routing = NativeVoiceJson.string(value, "realtimeAudioRouting", 16);
+        if (!routing.equals("automatic") && !routing.equals("media_phone_mic"))
+            throw new NativeVoiceJson.InvalidFieldException("realtimeAudioRouting");
         NativeVoiceJson.integer(value, "startupPreRollMs", 0, 5000);
     }
     static String origin(String input) {

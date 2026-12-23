@@ -65,7 +65,8 @@ const numbers = [
   ["recognitionEndSilenceMs", "Recognition end silence (ms)", 100, 30000, "Silence before ending capture."],
   ["startupPreRollMs", "Startup pre-roll (ms)", 0, 5000, "Playback and cue warmup silence before recording."],
   ["cueGain", "Cue gain (%)", 0, 200, "Volume of recognition cues."],
-  ["ttsGain", "Speech gain (%)", 0, 200, "Volume of spoken notifications and responses."],
+  ["ttsGain", "Speech gain (%)", 0, 200, "Volume of spoken notifications and replies outside Realtime."],
+  ["realtimeGain", "Realtime gain (%)", 0, 200, "Call volume changes on save. 0% silences replies and keeps the call connected with your mic unchanged. Speech may distort above 100%."],
 ] as const;
 export function VoiceSettingsPage({ store, applicationStore, applicationPreferences }: {
   store: NativeVoiceStore;
@@ -184,6 +185,14 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
       {numbers.filter(([key]) => !desktop || key !== "startupPreRollMs").map(([key, label, min, max, description]) => <VoiceTextSetting key={key} label={label}
         description={key === "cueGain" && !desktop ? "Volume of recognition and Realtime call cues." : description} value={String(settings[key])} min={min} max={max}
         disabled={state.pending || (recordingWork && key.startsWith("recognition"))} onSave={value => store.update({ [key]: Number(value) })} />)}
+      {isAndroidClient() && <SettingsField label="Realtime audio routing"
+        description="Applies to your next call. Media output pairs Android’s selected speaker or Bluetooth headset with the phone mic. Speakers may echo. Disconnecting can end the call.">
+        <NativeSelect value={settings.realtimeAudioRouting} disabled={state.pending}
+          onChange={event => update({ realtimeAudioRouting: event.currentTarget.value as NativeVoiceSettings["realtimeAudioRouting"] })}>
+          <option value="automatic">Automatic</option>
+          <option value="media_phone_mic">Media output + phone mic</option>
+        </NativeSelect>
+      </SettingsField>}
     </SettingsSection>
     {!desktop && native.recovery.length ? <SettingsSection title="Pending input recovery" card>
       {native.recovery.some(input => input.status === "prepared") && <p>Inputs waiting for a client connection send automatically when it returns.</p>}

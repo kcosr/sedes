@@ -35,9 +35,19 @@ describe("native voice bridge helpers", () => {
       { type: 11, address: null, name: "USB microphone", platform: "electron" },
     ]) expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, inputDevice } }).success).toBe(false);
   });
-  it("requires call durations only on the connected owner in native voice bridge 33", () => {
+  it("requires whole Realtime gain percentages and validates the Android call route on bridge 34", () => {
+    const state = voiceSnapshot();
+    expect(state.version).toBe(34);
+    expect(nativeVoiceStateSchema.safeParse({ ...state, version: 33 }).success).toBe(false);
+    const accepts = (patch: Record<string, unknown>) =>
+      nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, ...patch } }).success;
+    expect(accepts({ realtimeGain: 0, realtimeAudioRouting: "automatic" })).toBe(true);
+    expect(accepts({ realtimeGain: 200, realtimeAudioRouting: "media_phone_mic" })).toBe(true);
+    for (const realtimeGain of [undefined, null, "100", -1, 99.5, 201]) expect(accepts({ realtimeGain })).toBe(false);
+    for (const realtimeAudioRouting of [null, true, "bluetooth"]) expect(accepts({ realtimeAudioRouting })).toBe(false);
+  });
+  it("requires call durations only on the connected owner", () => {
     const state = voiceSnapshot({ realtime: { phase: "active", target: { kind: "responses" } } });
-    expect(state.version).toBe(33);
     expect(nativeVoiceStateSchema.safeParse({ ...state, version: 32 }).success).toBe(false);
     for (const timing of [null, undefined, { ...state.realtime.timing, activeMilliseconds: -1 },
       { ...state.realtime.timing, standbyMilliseconds: 0.5 }, { activeMilliseconds: 0, standbyMilliseconds: 0 },

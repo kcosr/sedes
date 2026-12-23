@@ -25,14 +25,16 @@ public class NativeVoiceStoreTest {
         java.lang.reflect.Method write = NativeVoiceStore.class.getDeclaredMethod("write", String.class, String.class, JSONObject.class);
         java.lang.reflect.Method read = NativeVoiceStore.class.getDeclaredMethod("read", String.class, String.class);
         write.setAccessible(true); read.setAccessible(true);
-        for (int version : new int[] {9, 10, 11, 12, 13}) {
+        for (int version : new int[] {9, 10, 11, 12, 13, 14}) {
             NativeVoicePreferences prefs = NativeVoicePreferences.defaults();
             JSONObject previous = prefs.update(binding, prefs.settings(binding).patch(0, NativeVoiceJson.object(
                 "voiceThreadId", "saved-thread", "ttsSpeed", 1.5, "readAloud", "summaries"))).record();
             NativeVoiceJson.put(previous, "settingsVersion", version);
             JSONObject settings = previous.getJSONObject("preferences");
             if (version <= 12) settings.remove("waitForFirstUpdate");
-            settings.remove("interruptByVoice");
+            if (version <= 13) settings.remove("interruptByVoice");
+            else NativeVoiceJson.put(settings, "interruptByVoice", true);
+            settings.remove("realtimeGain"); settings.remove("realtimeAudioRouting");
             if (version == 11) NativeVoiceJson.put(settings, "readRecipientDirectReplies", true);
             if (version == 9) {
                 settings.remove("announceEvents"); settings.remove("readAloud");
@@ -45,8 +47,10 @@ public class NativeVoiceStoreTest {
             assertTrue(current.flag("announceEvents")); assertFalse(current.value.has("readRecipientDirectReplies"));
             JSONObject persisted = (JSONObject)read.invoke(store, NativeVoiceStore.DEVICE_BINDING, NativeVoiceStore.PREFERENCES_RECORD);
             assertFalse(persisted.getJSONObject("preferences").getBoolean("waitForFirstUpdate"));
-            assertFalse(persisted.getJSONObject("preferences").getBoolean("interruptByVoice"));
-            assertEquals(14, persisted.getInt("settingsVersion")); assertFalse(persisted.getJSONObject("preferences").has("speechContent"));
+            assertEquals(version == 14, persisted.getJSONObject("preferences").getBoolean("interruptByVoice"));
+            assertEquals(100, persisted.getJSONObject("preferences").getInt("realtimeGain"));
+            assertEquals("automatic", persisted.getJSONObject("preferences").getString("realtimeAudioRouting"));
+            assertEquals(15, persisted.getInt("settingsVersion")); assertFalse(persisted.getJSONObject("preferences").has("speechContent"));
             assertEquals(1.5, new NativeVoiceStore(context).settings(binding).decimal("ttsSpeed"), 0.0);
         }
     }

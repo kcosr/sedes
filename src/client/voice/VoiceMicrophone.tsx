@@ -71,7 +71,7 @@ export function VoiceMicrophone({ store, native, pending, quick = false }: {
 
   const androidRealtime = native.settings.audioMode === "realtime" && isAndroidClient();
   return <SettingsField label={androidRealtime ? "Dictation microphone" : "Microphone input"} description={androidRealtime
-    ? "Realtime calls use Android’s communication audio route."
+    ? "Realtime audio routing controls the microphone for calls."
     : unavailable ? "Recording requires this microphone. Reconnect it or choose another input."
     : isElectronClient() ? "Uses the selected microphone while it is available."
     : "Remembers this microphone when it reconnects. Indistinguishable inputs cannot be selected individually."}>

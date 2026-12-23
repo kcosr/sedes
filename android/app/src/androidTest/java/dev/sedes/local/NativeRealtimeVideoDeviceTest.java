@@ -48,16 +48,22 @@ import org.webrtc.SurfaceViewRenderer;
 /** Real Android WebRTC with both peers in this process. No service, credentials, STUN or remote provider. */
 public final class NativeRealtimeVideoDeviceTest {
     @Test(timeout = 60_000) public void optOutLeavesAnAudioOnlyOffer() throws Exception {
-        loopback(false, false);
+        loopback(false, false, false);
+    }
+
+    @Test(timeout = 60_000) public void mediaPlaybackVerifiesPhoneMicAfterMuteAndTemporaryFocusLoss() throws Exception {
+        Assume.assumeTrue("Use a disposable device with RECORD_AUDIO granted and -e sedesPhoneMic true",
+            "true".equals(InstrumentationRegistry.getArguments().getString("sedesPhoneMic")));
+        loopback(false, false, true);
     }
 
     @Test(timeout = 60_000) public void negotiateWithoutOpeningTheCameraAndKeepAudioOnUnsupportedHandsets() throws Exception {
-        loopback(true, false);
+        loopback(true, false, false);
     }
 
     @Test(timeout = 90_000) public void explicitlyAuthorizedLocalCaptureStartsAndStopsTwiceOnOnePeer() throws Exception {
         requireCapture();
-        loopback(true, true);
+        loopback(true, true, false);
     }
 
     private static void requireCapture() {
@@ -216,7 +222,7 @@ public final class NativeRealtimeVideoDeviceTest {
         fail("Timed out waiting for " + stage);
     }
 
-    private static void loopback(boolean offerVideo, boolean capture) throws Exception {
+    private static void loopback(boolean offerVideo, boolean capture, boolean phoneMic) throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();
         MainActivity activity = (MainActivity) instrumentation.startActivitySync(new Intent(context, MainActivity.class)
@@ -224,7 +230,8 @@ public final class NativeRealtimeVideoDeviceTest {
         CompletableFuture<String> offered = new CompletableFuture<>();
         CompletableFuture<Void> connected = new CompletableFuture<>(), stopped = new CompletableFuture<>();
         AtomicReference<String> failure = new AtomicReference<>();
-        NativeRealtimeMedia media = new NativeRealtimeMedia(context, 0, offerVideo, new NativeRealtimeMedia.Listener() {
+        NativeRealtimeAudio audio = new NativeRealtimeAudio(0, 150, phoneMic);
+        NativeRealtimeMedia media = new NativeRealtimeMedia(context, audio, offerVideo, new NativeRealtimeMedia.Listener() {
             @Override public void offered(String sdp) { offered.complete(sdp); }
             @Override public void connected() { connected.complete(null); }
             @Override public void cameraUnavailable() { failed("camera_unavailable"); }
@@ -242,6 +249,7 @@ public final class NativeRealtimeVideoDeviceTest {
             assertTrue(offer.contains("m=audio "));
             assertTrue(offer.contains("m=application "));
             receiver = new LocalPeer();
+            if (!offerVideo) receiver.addSilentReply();
             var type = MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO;
             boolean expectOffer = offerVideo && NativeRealtimeCamera.supported(context) &&
                 h264(receiver.factory.getRtpSenderCapabilities(type));
@@ -252,6 +260,7 @@ public final class NativeRealtimeVideoDeviceTest {
             boolean expectVideo = expectOffer && h264(receiver.factory.getRtpReceiverCapabilities(type));
             assertEquals(expectVideo, media.videoNegotiated());
             if (!offerVideo) verifyAudioFocus(media);
+            if (phoneMic) verifyPhoneMic(media, context, failure);
             if (capture) {
                 assertTrue("This device cannot negotiate H.264 loopback", expectVideo);
                 media.updateLease(SystemClock.elapsedRealtime() + 60_000);
@@ -274,6 +283,32 @@ public final class NativeRealtimeVideoDeviceTest {
         }
     }
 
+    private static void verifyPhoneMic(NativeRealtimeMedia media, Context context, AtomicReference<String> failure) throws Exception {
+        Object device = field(media, "device");
+        Object mic = field(device, "audioInput");
+        assertNull(field(media, "audioRoute"));
+        assertEquals(AudioManager.MODE_NORMAL, context.getSystemService(AudioManager.class).getMode());
+        assertEquals(android.media.AudioAttributes.USAGE_MEDIA,
+            ((android.media.AudioAttributes) field(field(device, "audioOutput"), "audioAttributes")).getUsage());
+        media.mute(false);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            long deadline = SystemClock.elapsedRealtime() + 5_000;
+            while ((boolean) field(mic, "microphoneMute") && failure.get() == null && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(20);
+            assertNull(failure.get());
+            assertEquals(false, field(mic, "microphoneMute"));
+            var recorder = (android.media.AudioRecord) field(mic, "audioRecord");
+            assertEquals(android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC, recorder.getRoutedDevice().getType());
+            if (attempt == 2) break;
+            if (attempt == 0) media.mute(true);
+            else media.focusChanged(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+            ((ExecutorService) field(media, "worker")).submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertEquals(true, field(mic, "microphoneMute"));
+            if (attempt == 0) media.mute(false);
+            else media.focusChanged(AudioManager.AUDIOFOCUS_GAIN);
+        }
+    }
+
     /** Exercise the real media worker on the audio-only peer without opening the microphone. */
     private static void verifyAudioFocus(NativeRealtimeMedia media) throws Exception {
         ExecutorService worker = (ExecutorService) field(media, "worker");
@@ -285,11 +320,16 @@ public final class NativeRealtimeVideoDeviceTest {
         media.authorize(true);
         worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
         assertEquals(false, field(speaker, "speakerMute"));
+        assertEquals(1.5, (double) field(media, "appliedVolume"), 0.000001);
         media.focusChanged(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK);
         worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
-        assertEquals(true, field(media, "remoteDucked"));
+        assertEquals(0.525, (double) field(media, "appliedVolume"), 0.000001);
+        media.setGain(0);
+        worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
+        assertEquals(0, (double) field(media, "appliedVolume"), 0);
         assertEquals(false, field(speaker, "speakerMute"));
         media.focusChanged(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+        media.setGain(200);
         assertEquals(true, field(speaker, "speakerMute"));
         media.mute(false);
         worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
@@ -301,7 +341,7 @@ public final class NativeRealtimeVideoDeviceTest {
         while ((boolean) field(speaker, "speakerMute") && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(20);
         assertEquals(false, field(speaker, "speakerMute"));
         assertEquals(true, field(mic, "microphoneMute"));
-        assertEquals(false, field(media, "remoteDucked"));
+        assertEquals(2, (double) field(media, "appliedVolume"), 0);
         assertSame(peer, field(media, "peer"));
     }
 
@@ -369,6 +409,8 @@ public final class NativeRealtimeVideoDeviceTest {
             .setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext())).createPeerConnectionFactory();
         private final CompletableFuture<Void> gathered = new CompletableFuture<>();
         private final PeerConnection peer;
+        private org.webrtc.AudioSource source;
+        private org.webrtc.AudioTrack track;
 
         LocalPeer() {
             var config = new PeerConnection.RTCConfiguration(Collections.emptyList());
@@ -377,6 +419,13 @@ public final class NativeRealtimeVideoDeviceTest {
             assertNotNull(peer);
             peer.setAudioRecording(false);
             peer.setAudioPlayout(false);
+        }
+
+        void addSilentReply() {
+            source = factory.createAudioSource(new MediaConstraints());
+            track = factory.createAudioTrack("silent-reply", source);
+            track.setEnabled(false);
+            peer.addTrack(track);
         }
 
         String answer(String offer) throws Exception {
@@ -392,6 +441,8 @@ public final class NativeRealtimeVideoDeviceTest {
 
         void close() {
             peer.dispose();
+            if (track != null) track.dispose();
+            if (source != null) source.dispose();
             factory.dispose();
             egl.release();
         }

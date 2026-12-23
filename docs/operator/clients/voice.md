@@ -67,11 +67,30 @@ web search. Your account shares both settings across Android and Electron
 on this server. Changes apply to new GPT calls and new default thread calls
 using **Intelligent delegation**.
 
+Under **Settings → Voice → Audio and timing**, enter a whole number from 0
+to 200 in **Realtime gain (%)** and select **Save**. This changes the volume
+of GPT and default thread replies on this device, including during a call.
+100% is the original level. Higher values can distort speech. At 0% the
+call stays connected and your microphone keeps its current mute setting.
+**Speech gain** controls ordinary speech playback. **Cue gain** controls tones.
+
 Android starts either call from the visible app, then continues it through
-the foreground voice service when the app moves to the background. Android
-prefers a wired, USB, or call-capable Bluetooth audio device and uses the
-loudspeaker when none can carry the call. It rechecks the route on device
-changes or Bluetooth link loss.
+the foreground voice service when the app moves to the background.
+Choose **Realtime audio routing** in the same section before starting a call.
+Changes take effect on the next call on this device.
+
+- **Automatic** (default) prefers a wired, USB, or call-capable Bluetooth
+  device and uses the loudspeaker when none can carry the call. Android
+  rechecks the route on device changes or Bluetooth link loss.
+- **Media output + phone mic** uses Android's media output for replies
+  and tones. Select the speaker or headphones in Android's media controls.
+  Speak near the phone, even if the headset has a microphone. The call
+  ends if Android warns that audio could move to the loudspeaker on disconnect
+  or Sedes cannot verify the phone microphone. If the assistant hears itself,
+  lower the volume or try headphones.
+
+These calls work independently of **Interrupt by voice** and the Android
+dictation microphone selection.
 
 When another app asks Android to lower the volume, the Realtime call stays
 connected and replies get quieter. The microphone stays live unless muted,
@@ -401,7 +420,7 @@ for that destination. Removing a Sedes server profile preserves device voice
 preferences and speech credentials. Remove a speech credential explicitly in
 the native credential dialog.
 
-Android preference versions 9 through 13 upgrade to version 14 and preserve
+Android preference versions 9 through 14 upgrade to version 15 and preserve
 device playback defaults. To replace an enabled recipient direct-reply switch,
 set a **Full replies** override on the recipient thread. Installations upgrading
 from before version 9 must reconfigure voice and their default thread. Separately

@@ -123,7 +123,7 @@ describe("Electron app-session voice", () => {
   it("publishes server call availability in Realtime and leaves conventional voice disconnected", async () => {
     const unused = vi.fn((): never => { throw new Error("Unexpected media start."); });
     const h = harness({ realtimeMedia: { available: () => true, openMicrophone: unused, createPeer: unused,
-      createOutput: unused, createStream: unused } });
+      createOutput: unused, createStream: unused, createAudioContext: unused } });
     h.request(async path => {
       if (path.endsWith("/status")) return Response.json({ available: true, call: null });
       throw new Error("Unexpected request.");
@@ -154,7 +154,7 @@ describe("Electron app-session voice", () => {
     const unused = vi.fn((): never => { throw new Error("Unexpected media start."); });
     const openMicrophone = vi.fn(() => microphone.promise);
     const h = harness({ realtimeMedia: { available: () => true, openMicrophone, createPeer: unused,
-      createOutput: unused, createStream: unused } });
+      createOutput: unused, createStream: unused, createAudioContext: unused } });
     h.request(async path => {
       if (path.endsWith("/status")) return Response.json({ available: true, call: null });
       throw new Error("Unexpected request.");

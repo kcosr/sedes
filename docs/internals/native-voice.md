@@ -5,13 +5,33 @@ This reference describes the Android service and shared voice contracts. The
 application session, with its own audio and speech transport and no durable
 recording recovery.
 
+Native voice bridge v34 carries device-local `realtimeGain` (integer percent,
+0–200, default 100) and Android's `realtimeAudioRouting` (`automatic` or
+`media_phone_mic`). The selected route and cue volume are fixed at reservation.
+Saving gain updates incoming audio for either call target, including during
+setup and standby. Neither setting travels to the server.
+
+Android normally uses a communication route. Media output leaves Android in
+charge of the media destination and uses media attributes for focus, cues
+and WebRTC playout. The phone mic uses `VOICE_RECOGNITION` with software echo
+cancellation and noise suppression. WebRTC exposes no recorder session ID.
+When the recorder starts, Sedes keeps input muted until it identifies one
+new, unsilenced recording on a built-in mic. It checks that session on
+recording changes and repeats verification after unmuting or regaining
+focus. A silenced, missing or unknown input gets up to two seconds to
+recover with the microphone muted. Only the same session can resume.
+A different microphone type, ambiguous initial capture or Android's
+`ACTION_AUDIO_BECOMING_NOISY` warning ends the call immediately. Android
+delivers routing events asynchronously.
+
 Android Realtime calls retain the WebRTC peer, lease and user mute setting
 through transient audio focus changes. A duck request reduces the remote
-audio track to 35%. A transient loss immediately silences both directions,
-stops recording and playout on the media worker, defers route changes and
-skips local tones. When focus returns, the worker refreshes the route and
-applies the current mute setting. Video authorization and the server's
-inactivity policy remain independent. Permanent loss ends the call.
+audio track to 35% of the selected gain. A transient loss immediately
+silences both directions, stops recording and playout on the media worker,
+defers route changes and skips local tones. When focus returns, the worker
+refreshes the route and applies the current mute setting. Video authorization
+and the server's inactivity policy remain independent. Permanent loss ends
+the call.
 
 The generation-fenced Realtime call snapshot includes provider standby.
 A connected call enters standby
@@ -265,7 +285,7 @@ notices follow the call's regular error handling.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
-Android settings v14 and Electron preferences v5 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Queued items rebuild from their original envelope after a setting change.
+Android settings v15 and Electron preferences v6 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Queued items rebuild from their original envelope after a setting change.
 
 In Input mode, a silent completion can request Auto-listen only for the visible
 foreground thread on that device. Android requires a resumed activity and
@@ -628,7 +648,8 @@ Agent `replay_turn` commands bypass that queue; see
 [Turn reply replay](#turn-reply-replay).
 
 The device preferences envelope has format version 1 and carries the strict
-settings `RECORD_VERSION` 14. Versions 9 through 13 upgrade with Interrupt by
+settings `RECORD_VERSION` 15. Versions 9 through 14 upgrade with automatic
+call routing and 100% Realtime gain. Versions 9 through 13 upgrade with Interrupt by
 voice disabled. Versions 9 through 12 also start with the first update wait
 disabled. Earlier records reset to defaults, including
 scoped default-thread selections. Separately stored device speech credentials
@@ -1998,6 +2019,12 @@ path. Their existing input and notification capabilities remain authoritative:
 Steer requires the current advertised target, and otherwise input queues through
 the ordinary admission contract. No provider-private adapter or history shape
 is exposed to the desktop voice runtime.
+
+Electron upgrades stored preferences v1–5 with 100% Realtime gain. Each
+Realtime call owns an AudioContext at the device sample rate. A muted audio
+element keeps the remote stream playing in Chromium. Only the Web Audio
+gain node sends it to the speakers, after media authorization. Call teardown
+disconnects the nodes, clears the element and closes the context.
 
 `ElectronVoiceAudio` captures the selected microphone with `getUserMedia` and
 converts samples in a bundled AudioWorklet to mono 24 kHz signed PCM16.

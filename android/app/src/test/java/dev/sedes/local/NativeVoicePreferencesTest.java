@@ -16,6 +16,7 @@ public class NativeVoicePreferencesTest {
             JSONObject old = prefs.update(A, prefs.settings(A).patch(0, NativeVoiceJson.object("ttsSpeed", 1.5, "voiceThreadId", "thread-a"))).record();
             NativeVoiceJson.put(old, "settingsVersion", 9);
             JSONObject settings = old.optJSONObject("preferences");
+            settings.remove("realtimeGain"); settings.remove("realtimeAudioRouting");
             settings.remove("waitForFirstUpdate"); settings.remove("interruptByVoice");
             settings.remove("announceEvents"); settings.remove("readAloud"); NativeVoiceJson.put(settings, "speechContent", legacy);
             NativeVoicePreferences upgraded = NativeVoicePreferences.upgradeRecord(old);
@@ -29,22 +30,26 @@ public class NativeVoicePreferencesTest {
             assertThrows(IllegalArgumentException.class, () -> NativeVoicePreferences.upgradeRecord(old));
         }
     }
-    @Test public void versionsTenThroughThirteenKeepDeviceDefaultsAndThreadSelection() {
+    @Test public void versionsTenThroughFourteenKeepDeviceDefaultsAndThreadSelection() {
         NativeVoicePreferences prefs = NativeVoicePreferences.defaults();
         NativeVoiceSettings selected = prefs.settings(A).patch(0,
             NativeVoiceJson.object("readAloud", "summaries", "announceEvents", false, "voiceThreadId", "kept", "ttsSpeed", 1.5));
-        for (int version : new int[]{10, 11, 12, 13}) {
+        for (int version : new int[]{10, 11, 12, 13, 14}) {
             JSONObject record = prefs.update(A, selected).record();
             NativeVoiceJson.put(record, "settingsVersion", version);
             JSONObject preferences = record.optJSONObject("preferences");
-            preferences.remove("interruptByVoice");
+            preferences.remove("realtimeGain"); preferences.remove("realtimeAudioRouting");
+            if (version < 14) preferences.remove("interruptByVoice");
+            else NativeVoiceJson.put(preferences, "interruptByVoice", true);
             if (version < 13) preferences.remove("waitForFirstUpdate");
             else NativeVoiceJson.put(preferences, "waitForFirstUpdate", true);
             if (version == 11) NativeVoiceJson.put(preferences, "readRecipientDirectReplies", true);
             NativeVoicePreferences upgraded = NativeVoicePreferences.upgradeRecord(record);
             NativeVoiceSettings current = NativeVoicePreferences.fromRecord(upgraded.record()).settings(A);
-            assertEquals(version == 13, current.flag("waitForFirstUpdate"));
-            assertFalse(current.flag("interruptByVoice"));
+            assertEquals(version >= 13, current.flag("waitForFirstUpdate"));
+            assertEquals(version == 14, current.flag("interruptByVoice"));
+            assertEquals(100, current.number("realtimeGain"));
+            assertEquals("automatic", current.text("realtimeAudioRouting"));
             assertEquals(1, current.revision); assertEquals("summaries", current.text("readAloud")); assertFalse(current.flag("announceEvents"));
             assertEquals("kept", current.text("voiceThreadId")); assertEquals(1.5, current.decimal("ttsSpeed"), 0.0);
             assertFalse(current.value.has("readRecipientDirectReplies")); assertNull(upgraded.settings(B).text("voiceThreadId"));
@@ -59,6 +64,7 @@ public class NativeVoicePreferencesTest {
             "speechProvider", "server", "speechEndpoint", "https://speech.example/v1", "sttModel", "local-stt",
             "ttsModel", "local-tts", "ttsVoice", "local-voice", "voiceThreadId", "thread-a", "voiceThreadTitle", "Private A",
             "inputDevice", NativeVoiceJson.object("type", 7, "address", "AA:BB:CC:DD:EE:FF", "name", "Headset"),
+            "realtimeGain", 145, "realtimeAudioRouting", "media_phone_mic",
             "recognitionCues", false, "longDictationTimeoutMs", 120000, "pinDefaultVoiceThread", true, "onlyVoiceThread", true)));
         for (String other : new String[] { B, ACCOUNT, PROFILE }) {
             NativeVoiceSettings settings = prefs.settings(other);
@@ -67,6 +73,7 @@ public class NativeVoicePreferencesTest {
             assertEquals("local-stt", settings.text("sttModel")); assertEquals("local-tts", settings.text("ttsModel"));
             assertEquals("local-voice", settings.text("ttsVoice"));
             assertEquals(new NativeVoiceInput(7, "AA:BB:CC:DD:EE:FF", "Headset"), NativeVoiceInput.read(settings.value));
+            assertEquals(145, settings.number("realtimeGain")); assertEquals("media_phone_mic", settings.text("realtimeAudioRouting"));
             assertFalse(settings.flag("recognitionCues")); assertEquals(120000, settings.number("longDictationTimeoutMs"));
             assertTrue(settings.flag("pinDefaultVoiceThread")); assertTrue(settings.flag("onlyVoiceThread")); assertNull(settings.text("voiceThreadId")); assertNull(settings.text("voiceThreadTitle"));
         }
