@@ -29,6 +29,7 @@ import {
   subscribeHighlightQuestions,
   subscribeSmoothStreamingEnabled,
 } from "../../../app/settings.js";
+import type { TextHighlightStore } from "../../../stores/TextHighlightStore.js";
 import type { Appearance } from "../../../types.js";
 import { Button } from "@client/components/ui/button";
 import { useFieldControl } from "@client/components/ui/control";
@@ -41,6 +42,7 @@ import {
 import { SettingsField, SwitchField } from "../SettingsField.js";
 import { SettingsPage } from "../SettingsPage.js";
 import { SettingsSection } from "../SettingsSection.js";
+import { TextHighlightEditor } from "../TextHighlightEditor.js";
 
 const THEMES = [
   ["system", "System"],
@@ -48,7 +50,9 @@ const THEMES = [
   ["dark", "Dark"],
 ] as const;
 
-export function AppearanceSettingsPage(): React.JSX.Element {
+export function AppearanceSettingsPage({ textHighlights }: {
+  readonly textHighlights?: TextHighlightStore;
+}): React.JSX.Element {
   const [appearance, setAppearanceState] = useState<Appearance>(getAppearance);
   const [environmentColorsEnabled, setEnvironmentColorsEnabledState] = useState(
     getEnvironmentColorsEnabled,
@@ -92,7 +96,7 @@ export function AppearanceSettingsPage(): React.JSX.Element {
   return (
     <SettingsPage
       title="Appearance"
-      description="Theme, chat formatting, environment colors and motion in this browser."
+      description="Text highlights follow your account. Other appearance settings apply only to this browser or app."
     >
       <SettingsSection title="Display" card>
         <SettingsField
@@ -139,10 +143,11 @@ export function AppearanceSettingsPage(): React.JSX.Element {
         />
       </SettingsSection>
       <SettingsSection title="Chat formatting" card>
+        {textHighlights && <TextHighlightEditor store={textHighlights} highlightQuestions={highlightQuestions} />}
         <SwitchField
           id="setting-highlight-questions"
           label="Highlight questions in agent replies"
-          description="Show questions in red with an underline. Select a highlighted question to open the quote editor."
+          description="Show questions in red with a dotted underline. Select a question to open the quote editor."
           checked={highlightQuestions}
           onCheckedChange={setHighlightQuestions}
         />

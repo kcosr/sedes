@@ -200,6 +200,7 @@ import {
   applicationPreferencesSchema,
   updateApplicationPreferencesRequestSchema,
 } from "../shared/protocol/application-preferences.js";
+import { updateTextHighlightsRequestSchema } from "../shared/protocol/text-highlights.js";
 import {
   automationCapabilitySchema,
   composerSkillCatalogSchema,
@@ -1392,6 +1393,21 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
         dependencies.principalPreferences.update(requestScope, input),
       ),
     );
+  });
+
+  routes.get("/api/application/text-highlights", async (request, response) => {
+    const requestScope = await scope(request);
+    response.setHeader("Cache-Control", "no-store");
+    response.json(dependencies.principalPreferences.readTextHighlights(requestScope));
+  });
+
+  routes.put("/api/application/text-highlights", async (request, response) => {
+    const requestScope = await scope(request);
+    const input = updateTextHighlightsRequestSchema.parse(request.body);
+    const settings = dependencies.principalPreferences.updateTextHighlights(requestScope, input);
+    dependencies.notifications.textHighlightsChanged(requestScope, settings.revision);
+    response.setHeader("Cache-Control", "no-store");
+    response.json(settings);
   });
 
   routes.get("/api/application/canned-prompts", async (request, response) => {

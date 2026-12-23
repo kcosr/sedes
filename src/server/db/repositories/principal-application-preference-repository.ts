@@ -15,6 +15,11 @@ import {
   type RealtimeSpeechEagerness,
   type UpdateApplicationPreferencesRequest,
 } from "../../../shared/protocol/application-preferences.js";
+import {
+  textHighlightSettingsSchema,
+  type TextHighlightSettings,
+  type UpdateTextHighlightsRequest,
+} from "../../../shared/protocol/text-highlights.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 
@@ -57,6 +62,44 @@ export const DEFAULT_APPLICATION_PREFERENCES: ApplicationPreferences =
 
 export class PrincipalApplicationPreferenceRepository {
   constructor(readonly database: Database.Database) {}
+
+  // Keep the rule list off the preferences revision used by the skill catalog.
+  readTextHighlights(scope: RequestScope): TextHighlightSettings {
+    const row = this.database.prepare(`
+      SELECT enabled, rules_json, revision FROM principal_text_highlights
+      WHERE tenant_id = ? AND owner_principal_id = ?
+    `).get(scope.tenantId, scope.principalId) as
+      { enabled: number; rules_json: string; revision: number } | undefined;
+    if (!row) return { enabled: true, rules: [], revision: 0 };
+
+    const settings = textHighlightSettingsSchema.safeParse({
+      enabled: row.enabled === 1,
+      rules: JSON.parse(row.rules_json),
+      revision: row.revision,
+    });
+    if (!settings.success) throw new Error("Invalid stored text highlight settings.");
+    return settings.data;
+  }
+
+  updateTextHighlights(scope: RequestScope, input: UpdateTextHighlightsRequest): TextHighlightSettings {
+    const { enabled, rules, expectedRevision } = input;
+    const values = { ...scope, enabled: enabled ? 1 : 0, rules: JSON.stringify(rules) };
+    const result = expectedRevision === 0
+      ? this.database.prepare(`
+          INSERT INTO principal_text_highlights (tenant_id, owner_principal_id, enabled, rules_json, revision)
+          VALUES (@tenantId, @principalId, @enabled, @rules, 1)
+          ON CONFLICT (tenant_id, owner_principal_id) DO NOTHING
+        `).run(values)
+      : this.database.prepare(`
+          UPDATE principal_text_highlights
+          SET enabled = @enabled, rules_json = @rules, revision = revision + 1
+          WHERE tenant_id = @tenantId AND owner_principal_id = @principalId AND revision = @expectedRevision
+        `).run({ ...values, expectedRevision });
+    if (result.changes !== 1) {
+      throw new DomainError("conflict", "Text highlights changed before this update.");
+    }
+    return { enabled, rules, revision: expectedRevision + 1 };
+  }
 
   read(scope: RequestScope): ApplicationPreferences {
     const row = this.database

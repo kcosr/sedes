@@ -388,6 +388,12 @@ import {
   type UpdateApplicationPreferencesRequest,
 } from "../../shared/protocol/application-preferences.js";
 import {
+  textHighlightSettingsSchema,
+  updateTextHighlightsRequestSchema,
+  type TextHighlightSettings,
+  type UpdateTextHighlightsRequest,
+} from "../../shared/protocol/text-highlights.js";
+import {
   cannedPromptLibrarySchema,
   cannedPromptMutationResultSchema,
   createCannedPromptRequestSchema,
@@ -703,6 +709,16 @@ export class ApiClient {
       notificationTestResultSchema,
       { method: "POST", body: JSON.stringify(request) },
     );
+  }
+
+  readTextHighlights(signal?: AbortSignal): Promise<TextHighlightSettings> {
+    return this.#request("/api/application/text-highlights", { signal }, textHighlightSettingsSchema);
+  }
+
+  updateTextHighlights(input: UpdateTextHighlightsRequest): Promise<TextHighlightSettings> {
+    const request = updateTextHighlightsRequestSchema.parse(input);
+    return this.#mutation("/api/application/text-highlights", textHighlightSettingsSchema,
+      { method: "PUT", body: JSON.stringify(request) });
   }
 
   readApplicationPreferences(): Promise<ApplicationPreferences> {

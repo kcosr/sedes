@@ -72,6 +72,27 @@ function applicationTransport() {
 }
 
 describe("ApplicationClientStore session and inventory lifecycle", () => {
+  it("loads text highlights on the first live connection and reconciles hints, replacements and replay", async () => {
+    const api = { session: async () => applicationSession } as unknown as ApiClient;
+    const { transport, subscriptions } = applicationTransport();
+    const store = new ApplicationClientStore(api, transport);
+    const refresh = vi.spyOn(store.textHighlights, "refresh").mockResolvedValue();
+    await store.initialize();
+    const stream = subscriptions[0]!;
+    stream.onEnvelope(applicationSnapshotEnvelope());
+    stream.onConnection("connected");
+    expect(refresh).toHaveBeenCalledOnce();
+    stream.onTextHighlightsChanged!();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    stream.onEnvelope(applicationSnapshotEnvelope(1));
+    expect(refresh).toHaveBeenCalledTimes(3);
+    stream.onConnection("reconnecting");
+    stream.onConnection("connected");
+    stream.onConnection("connected");
+    expect(refresh).toHaveBeenCalledTimes(4);
+    store.dispose();
+  });
+
   it("fences a pending old session and follows up when another SSE reconnect arrives", async () => {
     let resolveOld!: (session: typeof applicationSession) => void;
     let resolveNew!: (session: typeof applicationSession) => void;

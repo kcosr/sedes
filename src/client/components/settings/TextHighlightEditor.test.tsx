@@ -1,0 +1,146 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TextHighlightSettings, UpdateTextHighlightsRequest } from "../../../shared/protocol/text-highlights.js";
+import { navigate } from "../../app/router.js";
+import { TextHighlightStore } from "../../stores/TextHighlightStore.js";
+import { TextHighlightEditor } from "./TextHighlightEditor.js";
+
+function fixture() {
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  let saved: TextHighlightSettings = { enabled: true, revision: 3, rules: [] };
+  const api = {
+    readTextHighlights: vi.fn(async () => saved),
+    updateTextHighlights: vi.fn(async ({ enabled, rules }: UpdateTextHighlightsRequest) => {
+      saved = { enabled, rules, revision: saved.revision + 1 };
+      return saved;
+    }),
+  };
+  const store = new TextHighlightStore(api);
+  render(<TextHighlightEditor store={store} highlightQuestions />);
+  const changeElsewhere = async (terms: string[]) => {
+    saved = { ...saved, revision: saved.revision + 1, rules: [{ enabled: true, color: "cyan", terms }] };
+    await act(() => store.refresh());
+  };
+  return { store, api, changeElsewhere };
+}
+
+const button = (name: string) => screen.getByRole("button", { name });
+const type = (name: string, value: string) => fireEvent.change(screen.getByRole("textbox", { name }), { target: { value } });
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("TextHighlightEditor", () => {
+  it("previews the ordered draft without changing saved settings or submitting sample text", async () => {
+    const { api, store } = fixture();
+    await act(() => store.refresh());
+    const preview = screen.getByRole("group", { name: "Live preview" });
+    fireEvent.click(button("Edit sample"));
+    type("Sample reply", "Ready for review. Should I retest ABC-23?");
+    fireEvent.click(button("Done"));
+    fireEvent.click(button("Add rule"));
+    type("Terms for rule 1", "  ready, ABC-* ");
+    fireEvent.change(screen.getByRole("combobox", { name: "Color for rule 1" }), { target: { value: "amber" } });
+    expect(within(preview).getByText("Ready")).toHaveAttribute("data-text-highlight", "amber");
+    expect(within(preview).getByText("ABC-23").closest("[data-assistant-question-text]"))
+      .toHaveTextContent("Should I retest ABC-23?");
+    fireEvent.click(button("Add rule"));
+    expect(within(preview).getByText("Ready")).toHaveAttribute("data-text-highlight", "amber");
+    type("Terms for rule 2", "ready for review");
+    fireEvent.click(button("Move rule 2 up"));
+    expect(within(preview).getByText("Ready for review")).toHaveAttribute("data-text-highlight", "blue");
+    fireEvent.click(screen.getByRole("switch", { name: "Enable rule 2" }));
+    expect(store.getSnapshot().settings?.rules).toEqual([]);
+    expect(api.updateTextHighlights).not.toHaveBeenCalled();
+    fireEvent.click(button("Save highlights"));
+    await screen.findByText("Saved");
+    expect(api.updateTextHighlights).toHaveBeenCalledWith({
+      expectedRevision: 3,
+      enabled: true,
+      rules: [
+        { color: "blue", enabled: true, terms: ["ready for review"] },
+        { color: "amber", enabled: false, terms: ["ready", "ABC-*"] },
+      ],
+    });
+    fireEvent.click(screen.getByRole("switch", { name: "Text highlights" }));
+    expect(preview.querySelector("[data-text-highlight]")).toBeNull();
+    expect(preview.querySelector("[data-assistant-question-text]")).toHaveTextContent("Should I retest ABC-23?");
+    fireEvent.click(button("Remove rule 2"));
+    fireEvent.click(button("Cancel"));
+    expect(screen.getByRole("switch", { name: "Text highlights" })).toBeChecked();
+    expect(screen.getByLabelText("Terms for rule 2")).toHaveValue("ready, ABC-*");
+  });
+
+  it("marks invalid terms and blocks saving until they are fixed", async () => {
+    const { store } = fixture();
+    await act(() => store.refresh());
+    fireEvent.click(button("Add rule"));
+    type("Terms for rule 1", "a*b*");
+    expect(screen.getByRole("alert")).toHaveTextContent("Use at most one * per term");
+    expect(screen.getByLabelText("Terms for rule 1")).toHaveAttribute("aria-invalid", "true");
+    expect(button("Save highlights")).toBeDisabled();
+    type("Terms for rule 1", "a*b");
+    expect(button("Save highlights")).toBeEnabled();
+  });
+
+  it("follows saved rules until editing and protects a draft through failed saves and conflicts", async () => {
+    const { api, changeElsewhere } = fixture();
+    await changeElsewhere(["saved"]);
+    expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("saved");
+    type("Terms for rule 1", "mine");
+    api.updateTextHighlights.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(button("Save highlights"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not save");
+    expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("mine");
+    await changeElsewhere(["another", "device"]);
+    expect(screen.getByRole("alert")).toHaveTextContent("changed on another device");
+    expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("mine");
+    expect(button("Save highlights")).toBeDisabled();
+    fireEvent.click(button("Discard and reload"));
+    expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("another, device");
+    expect(button("Save highlights")).toBeDisabled();
+  });
+
+  it("protects edits through a pending save and resumes navigation only after a successful retry", async () => {
+    navigate("/settings/appearance", { replace: true });
+    const { api, store } = fixture();
+    await act(() => store.refresh());
+    let rejectSave!: (error: Error) => void;
+    api.updateTextHighlights.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectSave = reject; }));
+    fireEvent.click(button("Add rule"));
+    type("Terms for rule 1", "mine");
+    fireEvent.click(button("Save highlights"));
+    act(() => navigate("/settings/general"));
+    expect(window.location.pathname).toBe("/settings/appearance");
+    expect(button("Discard and leave")).toBeDisabled();
+
+    await act(async () => rejectSave(new Error("offline")));
+    expect(button("Discard and leave")).toBeEnabled();
+    fireEvent.click(button("Keep editing"));
+    expect(window.location.pathname).toBe("/settings/appearance");
+    expect(screen.getByLabelText("Terms for rule 1")).toHaveValue("mine");
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not save");
+
+    fireEvent.click(button("Save highlights"));
+    act(() => navigate("/settings/general"));
+    expect(window.location.pathname).toBe("/settings/appearance");
+    await waitFor(() => expect(window.location.pathname).toBe("/settings/general"));
+    expect(store.getSnapshot().settings?.rules[0]?.terms).toEqual(["mine"]);
+  });
+
+  it("retries a failed load and guards navigation away from edits", async () => {
+    navigate("/settings/appearance", { replace: true });
+    const { api, store } = fixture();
+    api.readTextHighlights.mockRejectedValueOnce(new Error("offline"));
+    await act(() => store.refresh());
+    fireEvent.click(button("Retry"));
+    fireEvent.click(await screen.findByRole("button", { name: "Add rule" }));
+    act(() => navigate("/settings/general"));
+    expect(window.location.pathname).toBe("/settings/appearance");
+    fireEvent.click(await screen.findByRole("button", { name: "Discard and leave" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/settings/general"));
+  });
+});

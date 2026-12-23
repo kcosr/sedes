@@ -6,6 +6,7 @@ import {
 import { recordStreamingDiagnostic } from "../../app/diagnostics.js";
 import { MarkdownContent } from "./MarkdownContent";
 import { rehypeAssistantQuestions } from "./assistant-questions.js";
+import { rehypeTextHighlights, type TextHighlightMatcher } from "./text-highlights.js";
 import {
   beginTerminalSettlement,
   createOpaqueStreamFade,
@@ -33,6 +34,7 @@ export function ProgressiveMarkdown({
   copyFileReferences = false,
   sourcePositionMetadata = false,
   highlightQuestions = false,
+  textHighlights,
   animationActive = true,
   onPresentationActiveChange,
 }: {
@@ -44,6 +46,7 @@ export function ProgressiveMarkdown({
   readonly copyFileReferences?: boolean;
   readonly sourcePositionMetadata?: boolean;
   readonly highlightQuestions?: boolean;
+  readonly textHighlights?: TextHighlightMatcher;
   /** Hidden reasoning keeps its content mounted, but must not keep a RAF alive. */
   readonly animationActive?: boolean;
   /** Lets selection owners wait for the terminal fade cleanup. */
@@ -165,11 +168,15 @@ export function ProgressiveMarkdown({
   // Only source observations change the parser plugin. Animation frames update
   // context consumers in the bounded text spans, not the Markdown parser.
   const fade = presentation?.fade;
-  const showQuestions = highlightQuestions && !streaming && !presentation;
-  const rehypePlugins = useMemo(
-    () => fade ? [rehypeStreamFade(fade)] : showQuestions ? [rehypeAssistantQuestions] : [],
-    [fade, showQuestions],
-  );
+  const rehypePlugins = useMemo(() => {
+    if (fade) return [rehypeStreamFade(fade)];
+    if (streaming) return [];
+    // Detect complete questions before splitting text into colored spans.
+    return [
+      ...(highlightQuestions ? [rehypeAssistantQuestions] : []),
+      ...(textHighlights ? [rehypeTextHighlights(textHighlights)] : []),
+    ];
+  }, [fade, streaming, highlightQuestions, textHighlights]);
   const records = useMemo(
     () => new Map(fade?.animated.map((record) => [record.index, record])),
     [fade],

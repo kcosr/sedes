@@ -334,6 +334,15 @@ export class NotificationService {
     }
   }
 
+  /** Only the revision travels on the application stream. Clients fetch their own rules. */
+  textHighlightsChanged(scope: RequestScope, revision: number): void {
+    for (const subscriber of this.#subscribers) {
+      if (!subscriber.voiceStream && sameScope(scope, subscriber.scope)) {
+        this.#deliver(subscriber, "text_highlights_changed", { revision });
+      }
+    }
+  }
+
   /** A thread preference edit affects automatic voice only. Keep unrelated turns and scripts in flight. */
   threadPlaybackChanged(scope: RequestScope, threadId: string | null, revision: number): void {
     for (const [key, pending] of this.#deferred) {

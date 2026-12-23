@@ -277,6 +277,15 @@ read exists for bounded CLI and diagnostic consumers and never publishes into
 or replaces a principal's replay hub. Browser-supplied replay cursors are opaque
 resume hints beneath server-derived tenant/principal scope, never authority.
 
+The principal's [text highlights](../user/settings.md#chat-formatting) have
+their own revision and table. `GET /api/application/text-highlights` reads
+the ordered rules. A `PUT` replaces them only at the expected revision.
+After commit, a transient `text_highlights_changed` hint carries the revision
+to that principal's application clients. Clients re-read on the hint, live
+connection, and inventory replacement, keeping newer confirmed revisions.
+Only the local Markdown renderer uses the rules. They stay out of agent
+inputs, provider history, selection text, and notification payloads.
+
 Older history uses opaque Sedes cursors scoped to principal, thread, and
 projection generation. Provider cursors never enter the browser. Whole-turn,
 item-count, and byte limits apply at backend, normalized protocol, replay, and

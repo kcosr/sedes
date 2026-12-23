@@ -1,4 +1,6 @@
 import { TurnPresentationSettingsProvider } from "./thread/turn-presentation-settings.js";
+import { TextHighlightContext, compileTextHighlights } from "./conversation/text-highlights.js";
+import { useTextHighlights } from "../stores/TextHighlightStore.js";
 import { useDefaultThread, DefaultThreadResolutionProvider, defaultThreadChoices } from "../app/default-thread.js";
 import { installDefaultThreadShortcut, openDefaultThread } from "../app/default-thread-shortcut.js";
 import { installThreadNavigationShortcut, PREVIOUS_THREAD_OPEN_COMMAND } from "../app/keyboard-shortcuts.js";
@@ -98,9 +100,13 @@ const SettingsView = lazyView(
 );
 
 export function ApplicationShell(props: Parameters<typeof ApplicationShellContent>[0]): React.JSX.Element {
+  const { settings } = useTextHighlights(props.applicationStore.textHighlights);
+  const highlights = useMemo(() => settings && compileTextHighlights(settings), [settings]);
   return <DefaultThreadResolutionProvider store={props.applicationStore}>
     <TurnPresentationSettingsProvider store={props.applicationStore.notifications} snapshot={props.state.snapshot}>
-      <ApplicationShellContent {...props} />
+      <TextHighlightContext.Provider value={highlights}>
+        <ApplicationShellContent {...props} />
+      </TextHighlightContext.Provider>
     </TurnPresentationSettingsProvider>
   </DefaultThreadResolutionProvider>;
 }

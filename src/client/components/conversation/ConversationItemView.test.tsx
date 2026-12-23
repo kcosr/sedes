@@ -16,6 +16,8 @@ import {
   conversationItemRenderers,
 } from "./ConversationItemView";
 import { MarkdownContent } from "./MarkdownContent";
+import { compileTextHighlights, TextHighlightContext } from "./text-highlights.js";
+import { findThreadTextMatches } from "../thread/ThreadFindBar.js";
 import { setHighlightQuestions } from "../../app/settings.js";
 import { WorkspaceFileLinkProvider } from "../../workspace-files/workspace-file-link-routing.js";
 import { formatInlineThreadReferenceText, formatThreadReferenceText, THREAD_REFERENCE_HEADER } from "../../../shared/thread-references.js";
@@ -795,6 +797,35 @@ describe("normalized conversation renderers", () => {
       expect(container.querySelector("[data-assistant-question-text]")).toHaveTextContent(item.markdown.text);
     },
   );
+
+  it("colors only completed reply prose and keeps text searchable across colored spans", () => {
+    const matcher = compileTextHighlights({
+      enabled: true, rules: [{ enabled: true, color: "blue", terms: ["draft"] }],
+    });
+    const text = "The draft looks good.";
+    const view = (value = matcher) => (
+      <TextHighlightContext.Provider value={value}>
+        <ConversationItemView item={{ ...common, kind: "user_message", content: [{ kind: "text", text: { text } }] }} />
+        <ConversationItemView item={{ ...common, kind: "reasoning", markdown: { text } }} />
+        <ConversationItemView item={{ ...common, kind: "assistant_message", status: "interrupted", markdown: { text } }} />
+        <ConversationItemView item={{ ...common, kind: "assistant_message", status: "failed", markdown: { text } }} />
+        <ConversationItemView item={{ ...common, kind: "assistant_message", markdown: { text } }} />
+      </TextHighlightContext.Provider>
+    );
+    const { container, rerender } = render(view());
+    fireEvent.click(screen.getByRole("button", { name: /Thought for|Reasoning/ }));
+    expect(container.querySelector(".reason-body")).toHaveTextContent(text);
+    expect(container.querySelectorAll("[data-text-highlight]")).toHaveLength(1);
+    const reply = container.querySelector('[data-item-kind="assistant_message"][data-item-status="completed"]')!;
+    expect(reply.querySelector('[data-text-highlight="blue"]')).toHaveTextContent("draft");
+    expect(findThreadTextMatches(container, text, { matchCase: true, wholeWord: false })
+      .map(range => range.toString())).toEqual([text, text, text, text, text]);
+
+    rerender(view(compileTextHighlights({
+      enabled: true, rules: [{ enabled: true, color: "green", terms: ["looks good"] }],
+    })));
+    expect(reply.querySelector("[data-text-highlight]")).toHaveTextContent("looks good");
+  });
 
   it("progressively renders safe Markdown and suppresses an empty transient row", () => {
     const { container, rerender } = render(

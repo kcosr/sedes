@@ -288,6 +288,22 @@ describe("notification settings and passive hooks", () => {
       { event: "turn.completed" }, { schemaVersion: 5 },
     ]) expect(notificationPayloadSchema.safeParse({ ...summary, ...changed }).success).toBe(false);
   });
+
+  it("sends text highlight hints to all of the owner's application streams and excludes voice streams", () => {
+    const { service } = fixture();
+    const applications: string[] = [], unrelated: string[] = [];
+    service.subscribe(scope, frame => applications.push(frame));
+    service.subscribe(scope, frame => applications.push(frame));
+    service.subscribe(other, frame => unrelated.push(frame));
+    service.subscribe(scope, frame => unrelated.push(frame), service.reserveVoiceStream(scope, randomUUID()));
+    applications.length = unrelated.length = 0; // Ignore the initial notification policy.
+
+    service.textHighlightsChanged(scope, 3);
+    const hint = 'event: text_highlights_changed\ndata: {"revision":3}\n\n';
+    expect(applications).toEqual([hint, hint]);
+    expect(unrelated).toEqual([]);
+  });
+
   it("reports only native streams actually handed a voice event in the same scope", async () => {
     const { service } = fixture(); enable(service);
     service.subscribe(scope, () => {}); // Ordinary browser/WebView: no playback barrier.
