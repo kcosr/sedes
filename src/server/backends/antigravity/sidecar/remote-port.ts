@@ -51,6 +51,7 @@ export class AntigravityRemotePort implements AntigravityPort {
     try {
       const runtimeId = await this.#resolveRuntime(lease, retained, this.#lifetime.signal);
       if (this.#closed) throw new AntigravityError("antigravity_remote_closed");
+      if (this.#serviceReplaced) throw new AntigravityError("antigravity_runtime_incarnation_changed", "sent_outcome_unknown");
       this.#identity = { runtimeId, serviceIncarnation: lease.serviceIncarnation };
       const attachment = { lease, runtimeId, retained, released: false }; this.#attachment = attachment;
       void lease.closed.then(() => this.#discard(attachment), () => this.#discard(attachment)); return attachment;
@@ -172,20 +173,39 @@ export class AntigravityRemotePort implements AntigravityPort {
   async observe(input: Parameters<AntigravityPort["observe"]>[0], signal?: AbortSignal) { return antigravityObservationSchema.parse(await this.#invoke("observe", input, signal, true)); }
   async acknowledge(input: Parameters<AntigravityPort["acknowledge"]>[0], signal?: AbortSignal) { antigravitySuccessSchema.parse(await this.#invoke("acknowledge", input, signal, true)); }
   get serviceReplaced(): boolean { return this.#serviceReplaced; }
+  get boundServiceIncarnation(): string | undefined { return this.#identity?.serviceIncarnation; }
+  confirmServiceRetired(incarnation: string): void {
+    if (this.#identity?.serviceIncarnation !== incarnation) return;
+    this.#serviceReplaced = true;
+    if (this.#attachment) this.#discard(this.#attachment);
+  }
   async release(input: Parameters<AntigravityPort["release"]>[0], signal?: AbortSignal) {
-    if (this.#closed) { if (!this.#handles.has(input.handleId)) throw new AntigravityError("antigravity_session_unknown", "sent_outcome_unknown"); return; }
+    signal?.throwIfAborted();
+    const identity = this.#identity;
+    if (!identity) throw new AntigravityError("antigravity_runtime_not_attached");
+    const owned = this.#handles.has(input.handleId);
     if (this.#serviceReplaced) {
-      // Retirement is already proven; the successor's availability is irrelevant.
-      if (!this.#handles.has(input.handleId)) throw new AntigravityError("antigravity_runtime_incarnation_changed", "sent_outcome_unknown");
+      if (!owned) throw new AntigravityError("antigravity_runtime_incarnation_changed", "sent_outcome_unknown");
       return;
     }
-    try { antigravitySuccessSchema.parse(await this.#invoke("release", input, signal, true)); }
-    catch (error) {
-      // The attachment of a handle this port holds ended with the replaced
-      // service. Never send it to the successor or claim a foreign handle.
-      if (!(error instanceof AntigravityError && error.code === "antigravity_runtime_incarnation_changed" &&
-        this.#serviceReplaced && this.#handles.has(input.handleId))) throw error;
-    }
+    if (this.#closed) { if (!owned) throw new AntigravityError("antigravity_session_unknown", "sent_outcome_unknown"); return; }
+    // Stop may already have removed the runtime. Only release by the pinned
+    // runtime and handle IDs can consult the original service's retirement record.
+    const combined = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal;
+    const attachment = this.#attachment;
+    const lease = attachment?.lease ?? await this.input.sidecarRuntime.acquireExisting(combined);
+    try {
+      combined.throwIfAborted();
+      lease.channel.assertReady();
+      if (lease.serviceIncarnation !== identity.serviceIncarnation) this.#serviceReplaced = true;
+      if (this.#serviceReplaced) {
+        if (!owned) throw new AntigravityError("antigravity_runtime_incarnation_changed", "sent_outcome_unknown");
+        return;
+      }
+      if (!owned) throw new AntigravityError("antigravity_session_unknown", "sent_outcome_unknown");
+      if (!lease.channel.supportsOperation(antigravityControlOperation)) throw new AntigravityError("antigravity_remote_unsupported");
+      antigravitySuccessSchema.parse(await call(lease, { action: "release", input, runtimeId: identity.runtimeId }, combined));
+    } finally { if (!attachment) lease.release(); }
   }
   async retireSession(input: Parameters<AntigravityPort["retireSession"]>[0], signal?: AbortSignal) {
     try { return antigravityRetirementSchema.parse(await this.#invoke("retire_session", input, signal, true)); }

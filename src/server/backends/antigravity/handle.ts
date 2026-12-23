@@ -19,7 +19,7 @@ import { type AntigravityAttachment, type AntigravityCommand, type AntigravityEv
 import { buildAntigravityPrompt } from "./submission.js";
 import { settleObservedAntigravityArchive } from "./archive-preparation.js";
 import { AntigravityUsage } from "./usage.js";
-import { antigravityFailureError, antigravityReadError, antigravitySettingDiagnostic, antigravitySettingRejection, antigravityTransportError } from "./errors.js";
+import { antigravityFailureError, antigravityReadError, antigravityReleaseError, antigravitySettingDiagnostic, antigravitySettingRejection, antigravityTransportError } from "./errors.js";
 import { attachmentDiagnostic } from "../../diagnostics/attachment-diagnostics.js";
 
 const receiptPollIntervalMs = 1_000;
@@ -69,7 +69,8 @@ export class AntigravityHandle implements ConversationHandle {
   #journalBytes = 0;
   #after: number;
   #closed = false;
-  #closeComplete = false;
+  #closing?: Promise<void>;
+  #drained = false;
   #loop?: Promise<void>;
   #queue: Promise<unknown> = Promise.resolve();
   #pendingSubmit?: string;
@@ -852,15 +853,23 @@ export class AntigravityHandle implements ConversationHandle {
     for (const id of pending) { this.#receiptPolledAt.set(id, now); this.#receipts.set(id, { status: "pending" }); }
     for (const id of acknowledged) this.releaseOperationTracking(id);
   }
-  async close(): Promise<void> {
-    if (this.#closeComplete) return;
-    this.#closed = true; this.#syncQuota(); this.#lifetime.abort(); this.#control.abort(); await this.#loop;
-    // Receipt cleanup must not prevent releasing the handle on carrier loss.
-    // The retained owner keeps any outcomes whose acknowledgement was unproven.
-    await this.#acknowledgeAbandoned(AbortSignal.timeout(5000), true).catch(() => undefined);
-    await settleObservedAntigravityArchive(this.driver, this.attached, this.attachment);
-    await this.driver.input.port.release({ handleId: this.attachment.handleId }).catch(error => { throw antigravityReadError(error); });
-    this.#accounting.close(); this.#listeners.clear(); this.#rawListeners.clear(); this.driver.handles.delete(this); this.#closeComplete = true;
+  retryCloseAfterStop(): Promise<void> { return this.close(); }
+  close(): Promise<void> {
+    return this.#closing ??= this.#close().catch(error => { this.#closing = undefined; throw error; });
+  }
+  async #close(): Promise<void> {
+    if (!this.#drained) {
+      this.#closed = true; this.#syncQuota(); this.#lifetime.abort(); this.#control.abort(); await this.#loop;
+      // Leave unconfirmed results with their owner. Retrying release must not
+      // read history, acknowledge outcomes or acquire a new provider.
+      if (!this.driver.input.port.serviceReplaced) {
+        await this.#acknowledgeAbandoned(AbortSignal.timeout(5000), true).catch(() => undefined);
+        await settleObservedAntigravityArchive(this.driver, this.attached, this.attachment);
+      }
+      this.#drained = true;
+    }
+    await this.driver.input.port.release({ handleId: this.attachment.handleId }).catch(error => { throw antigravityReleaseError(error); });
+    this.#accounting.close(); this.#listeners.clear(); this.#rawListeners.clear(); this.driver.handles.delete(this);
   }
 }
 

@@ -1,4 +1,5 @@
 import { BackendError } from "../contracts.js";
+import { attachmentDiagnosticError } from "../../diagnostics/attachment-diagnostics.js";
 import { AntigravityError, type AntigravityCommand, type AntigravityFailure } from "./port.js";
 
 const runtimeFailureMessages = new Map([
@@ -66,6 +67,16 @@ export function antigravityTransportError(error: unknown, command?: AntigravityC
       delivery: "not_sent", backendCode: error.code, ...refusal });
   }
   return antigravityFailureError(error);
+}
+
+/** Preserve bounded release evidence for the lifecycle error reporter without
+ * passing raw provider or transport messages through the cause chain. */
+export function antigravityReleaseError(error: unknown): BackendError {
+  const codes = attachmentDiagnosticError(error).flatMap(({ code }) => code === undefined ? [] : [code]);
+  return new BackendError({ category: "unavailable", retryable: true, crossedSubmissionBoundary: false,
+    safeMessage: "Antigravity could not confirm release of this session on the execution host.",
+    ...(error instanceof AntigravityError && codes.includes(error.code) ? { backendCode: error.code } : {}) },
+    codes.length ? { cause: new Error(codes.join(" / ")) } : undefined);
 }
 
 /** Read/attachment failures never authorize a new submission or expose native

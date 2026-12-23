@@ -182,6 +182,16 @@ settled threads reattach. Threads with a pending permission, unresolved
 operation, or background work that was running before the restart stay
 disconnected until you review them and restart the Antigravity backend.
 
+After an interrupted upgrade, check the environment status and the original
+upgrade result. Once the replacement service is ready, review the current
+backend impact and retry **Stop** or **Restart** on Antigravity to finish
+unconfirmed cleanup. If the service stopped and its reply was lost, retry
+**Stop** once the host can confirm that the service is absent. Other backends
+that closed cleanly can reconnect independently. A lost connection or an
+empty impact preview alone cannot confirm cleanup. Update main and the
+sidecar together so a backend Stop can also recover a lost release reply
+on the same service.
+
 Attached idle threads continue checking for native changes so background work
 remains observable. Unchanged history reuses its validated snapshot and avoids
 repeated transcript projection, usage accounting, and full-history SSH transfer.

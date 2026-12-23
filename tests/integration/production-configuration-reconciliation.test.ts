@@ -8,7 +8,7 @@ import { InventoryRepository } from "../../src/server/db/repositories/inventory-
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
 import { DomainError } from "../../src/server/domain/errors.js";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +17,7 @@ import { ConfigurationAdminService } from "../../src/server/configuration-admin/
 import { ApplicationSnapshotPublicationBoundary } from "../../src/server/application/application-snapshot-service.js";
 import { DatabaseExecutionTargetReader } from "../../src/server/application/execution-target-reader.js";
 import { ThreadRuntimeCoordinator } from "../../src/server/events/thread-runtime-coordinator.js";
+import { ConversationActor } from "../../src/server/conversations/conversation-actor.js";
 import { PrincipalBackendRuntimeCollection } from "../../src/server/runtime/principal-backend-runtime-collection.js";
 import { startProductionApplication, type RunningApplication } from "../../src/server/production-application.js";
 import { configurationDocumentSchema, type ConfigurationDocument } from "../../src/shared/protocol/configuration-admin.js";
@@ -36,6 +37,13 @@ import { openCodeRuntimeNamespaceKey } from "../../src/server/backends/opencode/
 import * as environmentRuntime from "../../src/server/runtime/execution-environment-runtime.js";
 import * as agentToolCliAvailability from "../../src/server/runtime/agent-tool-cli-availability.js";
 import { PersistentSidecarServiceRegistry } from "../../src/server/sidecar/persistent-sidecar-service-registry.js";
+import { SshSidecarArtifactInstaller } from "../../src/server/sidecar/ssh-sidecar-artifact-installer.js";
+import { LocalEnvironmentChannelProvider } from "../../src/server/execution/local-environment-channel.js";
+import { AntigravityHost } from "../../src/server/backends/antigravity/host/native-host.js";
+import { AntigravityHostRegistry } from "../../src/server/backends/antigravity/host/host-registry.js";
+import { registerAntigravityHost } from "../../src/server/backends/antigravity/sidecar/register-host.js";
+import { AntigravityRemotePort } from "../../src/server/backends/antigravity/sidecar/remote-port.js";
+import { AntigravityDriver } from "../../src/server/backends/antigravity/driver.js";
 import { PiNativeHost } from "../../src/server/backends/pi/native/host/native-host.js";
 import { PiNativeHostRegistry } from "../../src/server/backends/pi/native/host/host-registry.js";
 import { registerPiNativeHost } from "../../src/server/backends/pi/native/sidecar/register-host.js";
@@ -162,10 +170,10 @@ function addBackgroundOpenCode(configuration: ConfigurationDocument, environment
 }
 
 describe("production configuration reconciliation", () => {
-  function addAntigravity(document: ConfigurationDocument, environmentId: string, id: string, enabled: boolean) {
+  function addAntigravity(document: ConfigurationDocument, environmentId: string, id: string, enabled: boolean, executablePath?: string) {
     document.backends.push({
       id, kind: "antigravity", label: id, enabled, modelPolicy: { type: "catalog" },
-      moduleConfiguration: { initializationTimeoutMs: 30_000 },
+      moduleConfiguration: { initializationTimeoutMs: 30_000, ...(executablePath ? { executablePath } : {}) },
     });
     document.targets.push({
       id: id + "-target", kind: "antigravity_acp", label: id, enabled,
@@ -336,6 +344,214 @@ describe("production configuration reconciliation", () => {
     await openApplication();
     await assertBoundEndpoints();
   }, 15_000);
+
+  it.each([
+    "confirmed", "failed probe", "backend restart", "environment restart", "backend stop", "environment stop", "refused", "handoff",
+  ] as const)("recovers Antigravity after sidecar control (%s)", async scenario => {
+    const stop = scenario === "backend stop" || scenario === "environment stop";
+    const confirmed = scenario === "confirmed" || scenario === "failed probe";
+    const retained = scenario === "refused" || scenario === "handoff";
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { service, scope, snapshot } = await fixture();
+    const environmentId = randomUUID(), backendId = "remote-agy", sibling = "remote-pi";
+    const cwd = await realpath(directory!);
+    const executablePath = path.join(cwd, "agy");
+    await copyFile(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url), executablePath);
+    await chmod(executablePath, 0o755);
+    const configuration = structuredClone(snapshot.configuration);
+    configuration.executionEnvironments.push({ id: environmentId, kind: "ssh", label: "Remote", hostAlias: "test-target",
+      connectionCompression: true, workspaceRoots: [cwd], operations: { kind: "none" } });
+    addAntigravity(configuration, environmentId, backendId, true, executablePath);
+    configuration.backends.push({ id: sibling, kind: "pi_native", label: "Pi", enabled: true, modelPolicy: { type: "catalog" },
+      moduleConfiguration: { projectTrusted: false, initializationTimeoutMs: 30_000 } });
+    configuration.targets.push({ id: "remote-pi-target", kind: "pi_rpc", backendInstanceId: sibling, executionEnvironmentId: environmentId,
+      label: "Pi", enabled: true, moduleConfiguration: { defaults: {} } });
+
+    const modules = new Map<string, {runtime: BackendModuleRuntime; context: BackendModuleRuntimeContext}>();
+    const prepare = compiledBackendModuleCatalog.prepare.bind(compiledBackendModuleCatalog);
+    vi.spyOn(compiledBackendModuleCatalog, "prepare").mockImplementation(input => prepare(input).map(prepared => {
+      const create = prepared.createRuntime.bind(prepared);
+      prepared.createRuntime = context => {
+        const runtime = create(context);
+        modules.set(context.instance.id, {runtime, context});
+        return runtime;
+      };
+      return prepared;
+    }));
+    const environment = { HOME: cwd, PATH: process.env.PATH };
+    const channels = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: environmentId, environment });
+    const database = service.repository.database;
+    const projection = new ConfigurationProjection(database, {});
+    const peers: Awaited<ReturnType<typeof createPeer>>[] = [];
+    async function createPeer() {
+      const carrier = await createSidecarFramedCarrier();
+      const policy = projection.hostPolicy(scope, environmentId)!;
+      const services = new PersistentSidecarServiceRegistry({ scope: { ...scope, installationId: "installation", executionEnvironmentId: environmentId },
+        buildId: "persistent-runtime-test", artifactSha256: "a".repeat(64), runtimeWireVersion: SIDECAR_WIRE_VERSION, configuration: policy.configuration });
+      const controllerEpoch = attachFixturePolicy(services, policy.configuration, "normal", policy.snapshot);
+      const registration = { registry: carrier.hostRegistry, channel: carrier.hostChannel, services, controllerEpoch,
+        getExecutionPolicy: () => services.executionPolicy(controllerEpoch), isRecoveryController: () => services.recoveryController };
+      const hostInput = { scope, executionEnvironmentId: environmentId, channels, environment, services };
+      const agy = new AntigravityHostRegistry({ ...hostInput, createHost: config => new AntigravityHost({
+        configuration: config, channels, environment, observationWaitMs: 15, history: {
+          read: async identity => ({ ...identity, native: { steps: [], executions: [], revision: "b".repeat(64) } }),
+          forget: async () => {}, close: async () => {},
+        },
+      }) });
+      const pi = new PiNativeHostRegistry({ ...hostInput, serviceDirectory: path.join(cwd, randomUUID()),
+        createHost: (config, authenticationKey) => new PiNativeHost({ configuration: config, authenticationKey, channels, environment,
+          launch: async () => { throw new Error("unexpected_native_process_launch"); } }) });
+      const detachAgy = registerAntigravityHost({ ...registration, hosts: agy });
+      const detachPi = registerPiNativeHost({ ...registration, hosts: pi });
+      await carrier.start();
+      return { services, policy: () => services.readPolicy(controllerEpoch, () => "ready", (id, kind) =>
+        kind === "antigravity" ? agy.observedLaunchDigest(id) : pi.observedLaunchDigest(id)),
+        lease: () => ({ session: { runtimeChannel: carrier.mainChannel, closed: carrier.mainTransport.closed,
+        negotiatedCapabilities: carrier.hostRegistry.capabilities(), close: async () => {} },
+        serviceStatus: services.status(), carrierGeneration: 1, release() {} }),
+        async close() {
+          const status = services.status();
+          if (status.state !== "stopped") await services.stop({ expectedServiceIncarnation: status.serviceIncarnation,
+            controllerEpoch, expectedConfiguration: status.desiredConfiguration, expectedResourcesFingerprint: status.resourcesFingerprint,
+            force: true, reason: "test_complete" });
+          detachAgy(); detachPi(); await carrier.close();
+        } };
+    }
+    try {
+      let current: Awaited<ReturnType<typeof createPeer>>;
+      let offline = false, absent = false;
+      vi.spyOn(SidecarRuntimeOwner.prototype, "retryPolicy").mockResolvedValue();
+      vi.spyOn(SidecarRuntimeOwner.prototype, "synchronizePolicy").mockResolvedValue();
+      vi.spyOn(SidecarRuntimeOwner.prototype, "policyStatus").mockImplementation(() => absent ? undefined : current?.policy());
+      vi.spyOn(SidecarRuntimeOwner.prototype, "inspectService").mockImplementation(async function(this: typeof SidecarRuntimeOwner.prototype) {
+        if (offline) throw new Error("test_offline");
+        if (absent) return undefined;
+        return current && { ...current.services.status(), artifactSha256: peers.length === 1 ? "a".repeat(64) : this.artifact.artifactSha256 };
+      });
+      vi.spyOn(SidecarRuntimeOwner.prototype, "connect").mockImplementation(async () => current.services.status());
+      vi.spyOn(SidecarRuntimeOwner.prototype, "inspectServiceReceipt").mockResolvedValue(undefined);
+      vi.spyOn(SidecarRuntimeOwner.prototype, "acquireOperation").mockImplementation(async () => current.lease());
+      vi.spyOn(SidecarRuntimeOwner.prototype, "acquireRecovery").mockImplementation(async () => current.lease());
+      const existing = vi.spyOn(SidecarRuntimeOwner.prototype, "acquireExisting").mockImplementation(async function(this: typeof SidecarRuntimeOwner.prototype, ...args) {
+        if (offline) throw new Error("test_offline");
+        if (absent) throw new Error("sidecar_service_absent");
+        await this.assertAutomaticRecoveryActive(args[0], args[1]);
+        return current.lease();
+      });
+      vi.spyOn(SidecarRuntimeOwner.prototype, "acquirableTargetGeneration").mockReturnValue(1);
+      vi.spyOn(SidecarRuntimeOwner.prototype, "withTargetAuthorization").mockImplementation(async (_backend, _target, _generation, operation) => operation());
+      vi.spyOn(SidecarRuntimeOwner.prototype, "confirmTargetSelection").mockResolvedValue(true);
+      vi.spyOn(SidecarRuntimeOwner.prototype, "acquireAgentTools").mockImplementation(async () =>
+        ({ release() {}, closed: new Promise<void>(() => {}) }) as never);
+      vi.spyOn(RemoteExecutionEnvironment.prototype, "acquireLease").mockImplementation(async function(this: RemoteExecutionEnvironment, leaseScope, request) {
+        return { scope: leaseScope, environment: this.environment, workspace: request.workspace, release: async () => {} };
+      });
+      // Keep the production owner's disconnect and the actor cleanup gate. Only
+      // the SSH management transport is simulated during the control command.
+      const control = vi.spyOn(SshSidecarArtifactInstaller.prototype, "control").mockImplementation(async (input, _signal, boundary) =>
+        boundary!(async () => {
+          if (scenario === "refused") throw new SidecarServiceManagementError("sidecar_service_confirmation_stale", current.services.status(), "rejected");
+          if (scenario === "handoff") throw new SidecarServiceManagementError("sidecar_service_stop_unconfirmed", { ...current.services.status(), state: "handoff_pending" });
+          await current.services.stop({ ...input, reason: input.operation });
+          await current.close();
+          if (stop) absent = true;
+          else { current = await createPeer(); peers.push(current); }
+          existing.mockClear();
+          if (!confirmed && control.mock.calls.length === 1) { offline = true; throw new Error("control_reply_lost"); }
+          return current.services.status();
+        }));
+      await service.save(scope, { mutationId: randomUUID(), expectedRevision: snapshot.revision, configuration });
+      current = await createPeer(); peers.push(current);
+      await vi.waitFor(() => expect(modules.has(backendId) && modules.has(sibling)).toBe(true), { timeout: 5_000 });
+      const original = modules.get(backendId)!, peer = modules.get(sibling)!;
+      const connection = original.context.connections[0]!;
+      const sessionId = randomUUID(), driver = original.runtime.driverFactory.create(connection) as AntigravityDriver;
+      const port = driver.input.port as AntigravityRemotePort;
+      if (scenario === "failed probe") {
+        // Borrowing a lease on A did not bind this port. The thread will
+        // attach on B before the next reconciliation pass.
+        expect(await port.attachExisting({ sessionId, cwd })).toBeNull();
+        expect(existing).toHaveBeenCalled();
+        await current.close();
+        current = await createPeer(); peers.push(current);
+      }
+      const previousPi = await peer.runtime.administration!.inspect();
+      const inventory = new InventoryRepository(database), now = Date.now();
+      inventory.updateEnvironmentAvailability(scope, environmentId, { available: true, now });
+      const root = projection.hostPolicy(scope, environmentId)!.snapshot.roots[0]!;
+      const workspace = inventory.upsertWorkspace(scope, { environmentId, canonicalPath: cwd, authorityRootId: root.id,
+        displayName: "Remote", project: { kind: "new", name: "Remote" }, available: true, trustState: "trusted", environmentConfigurationRevision: root.generation, now });
+      const bindings = new ConversationBindingRepository(database);
+      const threadId = bindings.createUnboundThread(scope, { workspaceId: workspace.id, connectionProfileId: connection.id, title: "Antigravity", now }).id;
+      bindings.createUnboundThread(scope, { workspaceId: workspace.id, connectionProfileId: peer.context.connections[0]!.id, title: "Pi", now });
+      original.runtime.threadPersistence.initializeThread(scope, threadId, connection);
+      bindings.bindDiscoveredConversation(scope, threadId, { backendConversationId: sessionId, now });
+      original.runtime.threadPersistence.saveBoundBindingDetail(scope, threadId, JSON.stringify(driver.nativeBinding(sessionId, cwd)));
+      const address = application!.server.address();
+      if (!address || typeof address === "string") throw new Error("test_server_not_listening");
+      const request = await authenticatedProductionFetch(application!);
+      const open = async () => {
+        const response = await request(`http://127.0.0.1:${address.port}/api/threads/${threadId}?activityDetail=full`);
+        expect(await response.json()).toMatchObject({ thread: { runState: "idle" } });
+      };
+      await open();
+      const release = vi.spyOn(port, "release");
+      expect(driver.handles.size).toBe(1);
+      const lifecycle = async (resourceKind: "environment" | "backend", resourceId: string, action: "upgrade" | "restart" | "stop") => {
+        const command = { resourceKind, resourceId, action, expectedRevision: service.repository.get(scope).revision };
+        const impact = await service.impact(scope, command);
+        return service.lifecycle(scope, { ...command, expectedIncarnation: impact.incarnation, impactToken: impact.token, mutationId: randomUUID() });
+      };
+      if (retained) release.mockRejectedValueOnce(new Error("release_reply_lost"));
+      const initial = await lifecycle("environment", environmentId, stop ? "stop" : scenario === "failed probe" ? "restart" : "upgrade");
+      expect(control).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+      if (retained) {
+        expect(initial).toMatchObject({ state: "rejected", runtime: { lastError: expect.stringContaining("Local cleanup remains unconfirmed") } });
+        expect(driver.handles.size).toBe(1);
+        expect(port.serviceReplaced).toBe(false);
+        expect((await lifecycle("backend", backendId, "stop")).state).toBe("applied");
+        expect(port.serviceReplaced).toBe(false);
+        expect(driver.handles.size).toBe(0);
+        return;
+      }
+      if (!confirmed) {
+        expect(initial.state).toBe("unknown");
+        expect(port.serviceReplaced).toBe(false);
+        expect(driver.handles.size).toBe(1);
+        offline = false;
+        expect((await service.lifecycleReceipt(scope, initial.mutationId)).state).toBe("applied");
+        await vi.advanceTimersByTimeAsync(30_000);
+        const backend = scenario === "backend restart" || scenario === "backend stop";
+        if (backend) existing.mockRejectedValue(new Error("sidecar_intentionally_disconnected"));
+        const retry = await lifecycle(backend ? "backend" : "environment", backend ? backendId : environmentId, stop ? "stop" : "restart");
+        expect(retry.state).toBe("applied");
+        expect(release).toHaveBeenCalledTimes(2);
+      } else {
+        expect(initial.state).toBe("applied");
+        expect(existing).not.toHaveBeenCalled();
+      }
+      expect(port.serviceReplaced).toBe(true);
+      expect(driver.handles.size).toBe(0);
+      expect(control).toHaveBeenCalledTimes(scenario === "environment restart" ? 2 : 1);
+      if (stop) { expect(peers).toHaveLength(1); return; }
+      expect(modules.get(backendId)).not.toBe(original);
+      expect(modules.get(sibling)).not.toBe(peer);
+      expect((await modules.get(sibling)!.runtime.administration!.inspect()).incarnation).not.toBe(previousPi.incarnation);
+      await open();
+      for (const id of [backendId, sibling]) {
+        await service.impact(scope, { resourceKind: "backend", resourceId: id, action: "restart", expectedRevision: service.repository.get(scope).revision });
+        expect((await service.get(scope)).runtimes.find(runtime => runtime.resourceId === id)).toMatchObject({ connectionState: "connected", applyState: "applied" });
+      }
+    } finally {
+      const main = application; application = undefined;
+      try { await main?.close(); }
+      finally {
+        for (const peer of peers) await peer.close();
+        await channels.close();
+      }
+    }
+  }, 20_000);
 
   it.each(["idle", "active", "cleanup_unproven", "carrier", "unreachable"] as const)("refreshes a replaced Pi sidecar only after %s retirement is safe", async disposition => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -614,6 +830,7 @@ describe("production configuration reconciliation", () => {
         expect(response.status).toBe(200);
         return (await response.json() as { thread: { runState: string } }).thread.runState;
       };
+      const starts = disposition === "carrier" ? vi.spyOn(ConversationActor.prototype, "start") : undefined;
       expect(await open()).toBe(busy ? "running" : "idle");
       // Provider inventory reports the retained session, so impact keeps its thread loaded.
       const inspectBackend = () => service.impact(scope, { resourceKind: "backend", resourceId: backendId, action: "restart",
@@ -649,8 +866,13 @@ describe("production configuration reconciliation", () => {
         expect(blockers).toHaveLastReturnedWith([threadId]);
         expect(modules).toHaveLength(1);
       }
-      if (disposition === "carrier") await original.carrier.close();
-      else {
+      if (disposition === "carrier") {
+        await original.carrier.close();
+        // Wait for the observer to report that the idle handle retired.
+        // A cached idle timeline or a transient disconnect can precede it.
+        const actor = starts!.mock.contexts[0] as ConversationActor;
+        await vi.waitFor(() => expect(actor.replacementRequired).toBe(true));
+      } else {
         await original.crash();
         // The retained handle stays bound to the replaced service, so a fresh
         // catalog read fails as in the original incident.

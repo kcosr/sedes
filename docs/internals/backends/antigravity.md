@@ -122,6 +122,22 @@ history read while disconnected revealed background work; anything else stays
 unknown. Once replacement is proven, release needs no carrier. The handle vouches for provider-replacement
 retirement only without receipts, permissions, requests or setters in flight.
 
+Explicit environment Stop, Restart and Upgrade disconnect the carrier before
+actor cleanup. Management records each module's bound host and incarnation
+before shutdown. Verified replacement or fresh proof of service absence under
+the stop fence retires that exact binding, including a predecessor of the
+service targeted by a later retry. A missing provider on a live service or
+a failed command supplies no such proof.
+
+An explicit scoped retry shares any close in progress and retries
+the original release without replaying receipt or archive processing. If the
+service is unchanged, release uses the original runtime and handle IDs over
+an existing carrier. A stopped host retains its bounded set of released IDs,
+including ordinary releases whose replies were lost. A missing runtime,
+unknown handle or transport failure cannot stand in for that evidence.
+The local host checks its own release records. Neither path settles a pending
+provider result by inference.
+
 The saved policy allows one Antigravity instance per execution environment. The
 host registry independently reserves that native namespace. An ordinary lookup
 preserves the resident configuration. A new host must match the installed

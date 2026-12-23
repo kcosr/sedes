@@ -199,8 +199,13 @@ export interface BackendModuleRuntime {
   /** Read-only launch evidence; unknown never authorizes replacing a running owner. */
   startupEnvironmentState?(): Promise<"not_started" | "started" | "unknown">;
   readonly administration?: BackendRuntimeAdministration;
-  /** Explicit Stop only: end transport authority before actor cleanup can emit provider effects. */
-  stopBeforeConversationCleanup?(): Promise<void>;
+  /** Service actually owning this module's handles at the Stop fence.
+   * A lease borrowed for an unsuccessful lookup does not establish ownership. */
+  readonly boundServiceIncarnation?: string;
+  /** Explicit Stop only. End transport authority before actor cleanup.
+   * A confirmed sidecar retirement covers only the named service incarnation.
+   * A failed command or provider absence alone supplies no service retirement. */
+  stopBeforeConversationCleanup?(retiredServiceIncarnation?: string): Promise<void>;
   readonly scope: RequestScope;
   readonly instance: AgentBackendInstance;
   readonly driverFactory: BackendDriverFactory;

@@ -1403,6 +1403,19 @@ work was confirmed idle before the disconnect and nothing else is in flight.
 Claude and OpenCode remote handles close themselves after finding the
 successor.
 
+Explicit environment control fences all selected backends before issuing one
+host command. Keep actor cleanup and module retirement scoped to each backend
+so a failed close cannot block siblings that proved release. This applies to
+Pi SDK, native Pi, Codex, Claude, Grok, OpenCode and Antigravity wherever
+selected. Only Antigravity supplies `boundServiceIncarnation` and consumes
+confirmed retirement during explicit cleanup. Capture the service that owns
+the handles before issuing the command. The first lease a module borrowed
+may have been an unsuccessful lookup. The port must match its pinned service
+and own the handle.
+Native Pi and Antigravity implement explicit handle release retry. The other
+backends keep an unproved handle close fenced. Never use a failed command,
+carrier loss or empty blocker list as proof of retirement.
+
 The runtime owns everything it starts: SDK clients, daemons, sockets, SSH
 forwards, subprocesses, watchers, and temporary secrets. Startup is bounded;
 shutdown stops new work, aborts cancellable work, waits for owned
