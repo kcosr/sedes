@@ -149,6 +149,7 @@ User-facing changes are collected here before release. See the
   during calls on Android and Electron. Android can also play replies through
   a Bluetooth speaker or headphones while using the phone microphone.
   Both settings are under **Settings → Voice → Audio and timing**.
+  ([#266](https://github.com/kcosr/sedes/pull/266))
 
 - Highlight words, phrases and wildcard matches in agent replies and summaries
   under [Appearance → Chat formatting](docs/user/settings.md#chat-formatting).
