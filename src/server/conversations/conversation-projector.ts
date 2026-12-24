@@ -1182,6 +1182,7 @@ export class ConversationProjector {
                     snapshot,
                     providerContent: backendItem.content,
                   }),
+                  ...(snapshot.batchMembers ? { batchMembers: snapshot.batchMembers } : {}),
                   ...("origin" in snapshot && snapshot.origin !== undefined
                     ? { origin: snapshot.origin }
                     : {}),

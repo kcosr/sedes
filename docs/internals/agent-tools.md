@@ -1341,12 +1341,30 @@ unclaimed ordinary work. A retry, uncertainty on an ordinary submission or
 an unacknowledged failure prevents new Steer admission. A result already
 admitted as Queue keeps that mode.
 
+For one caller, admit the ready reports in order before waking dispatch.
+An idle caller requests Submit and the queue can dispatch it immediately.
+All reports scheduled for a new turn use the same Queue mode, so overflow
+from a large batch can join later arrivals.
+At claim time, consecutive compatible reports can share one provider
+operation, including reports admitted on separate passes. Sedes never
+waits for another agent to finish. Keep each original callback ID and
+bounded report for same-turn reuse. The provider sees labelled, escaped
+sections. Chat and `thread.messages` expose each report separately with
+its authenticated origin. An explicit requeue of a withdrawn report or
+batch retains the original attribution and uses a fresh delivery ID.
+An unconfirmed delivery cannot be requeued.
+
 While Submit is in flight, the result stays registered. The dispatcher
 rechecks the caller on queue and actor activity. After acceptance it waits
 up to ten seconds from that receipt for the same runtime owner to expose
 the new turn. Settlement, timeout or lost authority ends that wait. A
 Steer-capable caller waiting for approval or input keeps the registration
-until it resumes or settles. These waits preserve result order for that
+until the decision is committed and the caller resumes or settles. A
+provisional Stop also keeps registrations intact. If Stop is rejected,
+the live target can still receive a Steer. On settlement, admit ready
+reports before deciding whether the stopped queue is empty, including
+results that have yet to reach the callback planner.
+These waits preserve result order for that
 caller and let other callers proceed. A revision race retries admission.
 An unavailable or unsupported runtime uses ordinary delivery.
 

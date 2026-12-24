@@ -161,6 +161,7 @@ import {
   threadApplicationMutationResultSchema,
   threadDeliveryMutationResultSchema,
   threadQueueMutationResultSchema,
+  dismissQueueFailureResultSchema,
   threadApplicationOperationSchema,
   threadArchiveImpactSchema,
   bulkInventoryImpactRequestSchema,
@@ -1838,16 +1839,19 @@ export class ApiClient {
 
   operateThread(
     threadId: string,
-    rawOperation: Exclude<ThreadApplicationOperation, { kind: "deliver" }> | Omit<Extract<ThreadApplicationOperation, { kind: "deliver" }>, "origin">,
+    rawOperation: Exclude<ThreadApplicationOperation, { kind: "deliver" | "resume_queue" }>
+      | Omit<Extract<ThreadApplicationOperation, { kind: "deliver" }>, "origin">
+      | Omit<Extract<ThreadApplicationOperation, { kind: "resume_queue" }>, "origin">,
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<ThreadApplicationMutationResult> {
     if ("origin" in rawOperation) return Promise.reject(new ApiError(400, "bad_request", "Input attribution comes from client registration.", false));
     const operation = threadApplicationOperationSchema.parse(rawOperation);
     return this.#mutation<ThreadApplicationMutationResult>(
       `/api/threads/${encodeURIComponent(threadId)}/operations`,
-      operation.kind === "deliver"
+      operation.kind === "deliver" || (operation.kind === "resume_queue" && operation.action === "append")
         ? threadDeliveryMutationResultSchema
         : operation.kind === "cancel_queued_input" ||
+            operation.kind === "requeue_agent_results" ||
             operation.kind === "steer_queued_input"
           ? threadQueueMutationResultSchema
           : threadApplicationMutationResultSchema,
@@ -2707,15 +2711,13 @@ export class ApiClient {
       | { kind: "unseen_completion"; operationId: string }
       | { kind: "queue_failure"; queuedInputId: string },
     mutationId: string,
-  ): Promise<void> {
-    await this.#mutation(
-      `/api/threads/${encodeURIComponent(threadId)}/attention/dismiss`,
-      z.unknown(),
-      {
-        method: "POST",
-        body: JSON.stringify({ ...attention, mutationId }),
-      },
-    );
+  ) {
+    const path = `/api/threads/${encodeURIComponent(threadId)}/attention/dismiss`;
+    const options = { method: "POST" as const, body: JSON.stringify({ ...attention, mutationId }) };
+    if (attention.kind === "queue_failure") {
+      return this.#mutation(path, dismissQueueFailureResultSchema, options);
+    }
+    await this.#mutation(path, z.unknown(), options);
   }
 
   listAutomations(input: { threadId?: string; cursor?: string; limit?: number; signal?: AbortSignal } = {}) {

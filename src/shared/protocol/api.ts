@@ -49,8 +49,12 @@ import {
   messageContentPartSchema,
   requireAuthoredThreadReferenceBody,
   deliveryInputOriginSchema,
+  deliveryBatchMembersSchema,
+  requireQueuedBatch,
   MAXIMUM_USER_MESSAGE_CONTENT_PARTS,
+  queuedInputSummariesSchema,
   queuedInputSummarySchema,
+  queuePauseSchema,
   threadEventIdSchema,
 } from "./conversation.js";
 import {
@@ -1252,6 +1256,7 @@ export const threadApplicationOperationSchema = z.discriminatedUnion("kind", [
   z
     .strictObject({
       kind: z.literal("deliver"),
+      voiceRecording: z.literal(true).optional(),
       /** Present when the selection came from the saved receiving-thread preference. */
       expectedDeliveryPreferenceRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
       origin: clientOriginSchema.optional(),
@@ -1278,6 +1283,15 @@ export const threadApplicationOperationSchema = z.discriminatedUnion("kind", [
       }
     }),
   z.strictObject({
+    kind: z.literal("resume_queue"),
+    action: z.enum(["resume", "append"]),
+    pauseId: z.string().min(1).max(160),
+    mutationId: mutationIdSchema,
+    expectedThreadRevision: z.number().int().nonnegative(),
+    expectedDraftRevision: z.number().int().nonnegative(),
+    origin: clientOriginSchema.optional(),
+  }),
+  z.strictObject({
     kind: z.literal("interrupt"),
     operationId: z.string().min(1).max(160),
   }),
@@ -1290,6 +1304,12 @@ export const threadApplicationOperationSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("cancel_queued_input"),
+    queuedInputId: z.string().min(1).max(160),
+    mutationId: mutationIdSchema,
+    expectedThreadRevision: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    kind: z.literal("requeue_agent_results"),
     queuedInputId: z.string().min(1).max(160),
     mutationId: mutationIdSchema,
     expectedThreadRevision: z.number().int().nonnegative(),
@@ -1363,6 +1383,8 @@ export const queuedInputPresentationSchema = z.strictObject({
   threadRevision: z.number().int().nonnegative(),
   queuedInputId: queuedInputSummarySchema.shape.id,
   deliveryOperationId: queuedInputSummarySchema.shape.deliveryOperationId,
+  parentDeliveryOperationId: queuedInputSummarySchema.shape.deliveryOperationId.optional(),
+  batchMembers: deliveryBatchMembersSchema.optional(),
   createdAt: z.iso.datetime(),
   state: z.enum([
     "pending",
@@ -1372,14 +1394,25 @@ export const queuedInputPresentationSchema = z.strictObject({
     "uncertain",
     "failed",
     "cancelled",
+    "combined",
   ]),
   resolvedDeliveryMode: queuedInputSummarySchema.shape.resolvedDeliveryMode,
   origin: queuedInputSummarySchema.shape.origin,
   inputOrigin: deliveryInputOriginSchema.optional(),
   content: z.array(messageContentPartSchema)
-    .min(1)
     .max(MAXIMUM_USER_MESSAGE_CONTENT_PARTS),
 }).superRefine((input, context) => {
+  if ((input.state === "combined") !== (input.parentDeliveryOperationId !== undefined) ||
+      input.parentDeliveryOperationId === input.deliveryOperationId ||
+      (input.state === "combined" && input.batchMembers)) {
+    context.addIssue({ code: "custom", path: ["parentDeliveryOperationId"],
+      message: "Only combined originals must reference a distinct parent delivery." });
+  }
+  if (input.batchMembers) requireQueuedBatch(input.batchMembers, input, context);
+  if (Boolean(input.batchMembers) !== (input.content.length === 0)) {
+    context.addIssue({ code: "custom", path: ["content"],
+      message: "A queued input requires either original member content or one message body." });
+  }
   requireAuthoredThreadReferenceBody(input.content, input.origin === "user" && input.inputOrigin === undefined, context);
   const expectedOrigin = input.origin === "automatic_retry" || input.origin === "thread_notification"
     ? input.origin
@@ -1392,7 +1425,7 @@ export const queuedInputPresentationSchema = z.strictObject({
             input.inputOrigin?.kind === "page_response" || input.inputOrigin?.kind === "realtime_voice")
         ? input.inputOrigin.kind
         : undefined;
-  if (input.inputOrigin?.kind !== expectedOrigin) {
+  if (input.batchMembers ? input.inputOrigin !== undefined : input.inputOrigin?.kind !== expectedOrigin) {
     context.addIssue({
       code: "custom",
       message: "Input provenance must match its delivery origin.",
@@ -1413,50 +1446,57 @@ export const queuedInputRouteParametersSchema = z.strictObject({
   queuedInputId: queuedInputSummarySchema.shape.id,
 });
 
+// A receipt can reach the browser before the queue event at this revision.
+// Absence of a pause is authoritative, including when the final item leaves.
+const queueMutationProjection = {
+  queuedInputId: queuedInputSummarySchema.shape.id,
+  threadRevision: z.number().int().nonnegative(),
+  queue: queuedInputSummariesSchema,
+  queuePause: queuePauseSchema.optional(),
+};
+export const dismissQueueFailureResultSchema = z.strictObject({
+  ...queueMutationProjection,
+  mutationId: mutationIdSchema,
+});
+export type DismissQueueFailureResult = z.infer<typeof dismissQueueFailureResultSchema>;
+
 export const threadQueueMutationResultSchema = z.discriminatedUnion("status", [
   z.strictObject({
-    status: z.literal("queue_cancelled"),
-    queuedInputId: z.string().min(1).max(160),
+    status: z.literal("agent_results_requeued"),
+    ...queueMutationProjection,
     mutationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: z.array(queuedInputSummarySchema).max(500),
+  }),
+  z.strictObject({
+    status: z.literal("queue_cancelled"),
+    ...queueMutationProjection,
+    mutationId: mutationIdSchema,
   }),
   z.strictObject({
     status: z.literal("queue_restored"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     mutationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: z.array(queuedInputSummarySchema).max(500),
     draft: normalizedDraftSchema,
   }),
   z.strictObject({
     status: z.literal("queue_steer_accepted"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     operationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: z.array(queuedInputSummarySchema).max(500),
   }),
   z.strictObject({
     status: z.literal("queue_steer_in_progress"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     operationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: z.array(queuedInputSummarySchema).max(500),
   }),
   z.strictObject({
     status: z.literal("queue_steer_recovery_required"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     operationId: mutationIdSchema,
     retryable: z.boolean(),
-    threadRevision: z.number().int().nonnegative(),
-    queue: z.array(queuedInputSummarySchema).max(500),
   }),
   z.strictObject({
     status: z.literal("queue_steer_restored"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     operationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: z.array(queuedInputSummarySchema).max(500),
   }),
 ]);
 export type ThreadQueueMutationResult = z.infer<
@@ -1484,6 +1524,11 @@ export const threadApplicationMutationResultSchema = z.discriminatedUnion(
     z.strictObject({
       status: z.literal("queued"),
       queuedInputId: z.string().min(1).max(160),
+    }),
+    z.strictObject({
+      status: z.literal("queue_resumed"),
+      mutationId: mutationIdSchema,
+      threadRevision: z.number().int().nonnegative(),
     }),
     z.strictObject({
       status: z.literal("delivery_accepted"),

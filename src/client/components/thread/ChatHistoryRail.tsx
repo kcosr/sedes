@@ -5,7 +5,7 @@ import type {
   ConversationItem,
   ConversationTurn,
 } from "../../../shared/index.js";
-import { assistantMessagePreview, assistantPreviewLimit, collapsePreview, userMessagePreview } from "./message-previews.js";
+import { assistantMessagePreview, assistantPreviewLimit, collapsePreview, displayedUserMessages, userMessagePreview } from "./message-previews.js";
 import { derivedPerTurn } from "./turn-derivation.js";
 
 export type ChatHistoryEntry = {
@@ -69,20 +69,23 @@ const turnHistoryEntries = derivedPerTurn(function turnHistoryEntries(
       assistantPreviewLimit,
     );
     const pending = !assistantPreview && turn.status === "in_progress";
-    entries.push({
-      itemId: item.id,
-      turnId: turn.id,
-      userPreview: item.origin?.kind === "thread_notification" ? notificationEventLabel(item.origin.event) : userMessagePreview(item),
-      ...(item.origin ? { userLabel: inputOriginLabel(item.origin) } : {}),
-      assistantPreview:
-        assistantPreview ||
-        (pending ? "Waiting for a response…" : "No assistant response."),
-      responseState: assistantPreview
-        ? "available"
-        : pending
-          ? "pending"
-          : "empty",
-    });
+    // All messages in a delivery share the same response.
+    for (const message of displayedUserMessages(item)) {
+      entries.push({
+        itemId: message.id,
+        turnId: turn.id,
+        userPreview: message.origin?.kind === "thread_notification" ? notificationEventLabel(message.origin.event) : userMessagePreview(message),
+        ...(message.origin ? { userLabel: inputOriginLabel(message.origin) } : {}),
+        assistantPreview:
+          assistantPreview ||
+          (pending ? "Waiting for a response…" : "No assistant response."),
+        responseState: assistantPreview
+          ? "available"
+          : pending
+            ? "pending"
+            : "empty",
+      });
+    }
   }
   return entries;
 });

@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type ApiClient } from "../../src/client/api/ApiClient.js";
+import { canResumeQueue } from "../../src/client/stores/queued-delivery.js";
 import type {
   ConnectionState,
   EventStreamTransport,
@@ -487,6 +488,20 @@ describe("ThreadClientStore normalized operations", () => {
     } finally { store.dispose(); }
   });
 
+  it("copies each human batch member's original text in order without provider framing", async () => {
+    const readQueuedInput = vi.fn(async () => ({
+      threadId: "thread-1", queuedInputId: "parent", origin: "user", state: "retry_wait", content: [],
+      batchMembers: [
+        { queuedInputId: "a", deliveryOperationId: "first", text: "First" },
+        { queuedInputId: "b", deliveryOperationId: "next", text: "Next message" },
+      ],
+    }));
+    const store = new ThreadClientStore("thread-1", { readQueuedInput } as unknown as ApiClient, new FakeTransport());
+    try {
+      await expect(store.readQueuedInputText("parent")).resolves.toBe("First\n\nNext message");
+    } finally { store.dispose(); }
+  });
+
   it("copies an inline thread as a readable link in its original position from the queue", async () => {
     const reference = { title: "Parked speech", threadId: "99c14688-f218-438e-a2dd-07347834da66" };
     const readQueuedInput = vi.fn(async () => ({
@@ -524,6 +539,145 @@ describe("ThreadClientStore normalized operations", () => {
       event: { type: "queue_changed", generation: "projection-1", threadRevision: 7 + sequence, items },
     });
   }
+
+  function pausedQueue() {
+    const current = snapshotWithDeliveryModes();
+    current.thread.queuePause = { id: "stop-1", canResume: true };
+    current.queue = [{ ...serverQueueRow(), resolvedDeliveryMode: "queue" }];
+    current.thread.queuedInputCount = 1;
+    current.draft = composerDraft("");
+    return current;
+  }
+
+  it("uses the observed pause to resume once after losing a response and waits for authoritative state", async () => {
+    const transport = new FakeTransport();
+    const operateThread = vi.fn().mockRejectedValueOnce(new Error("lost reply"))
+      .mockResolvedValueOnce({ status: "queue_resumed", mutationId: "send", threadRevision: 8 });
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    const current = pausedQueue();
+    await store.start();
+    installSnapshot(transport, current);
+    const target = { pauseId: "stop-1", expectedThreadRevision: 7 };
+    await store.resumeQueue(target, current.draft, "send");
+    const request = { kind: "resume_queue", action: "resume", ...target, mutationId: "send", expectedDraftRevision: 4 };
+    expect(operateThread.mock.calls).toEqual([["thread-1", request], ["thread-1", request]]);
+    expect(store.getSnapshot().pendingComposerTransfers).toEqual([]);
+    expect(store.getSnapshot().pendingDeliveryThreadRevision).toBe(8);
+    await expect(store.resumeQueue(target, current.draft, "duplicate")).rejects.toThrow("waiting messages");
+    expect(operateThread).toHaveBeenCalledTimes(2);
+    emitServerQueue(transport, 1, current.queue);
+    await vi.waitFor(() => expect(store.getSnapshot().pendingDeliveryThreadRevision).toBeUndefined());
+    expect(store.getSnapshot().snapshot?.thread.queuePause).toBeUndefined();
+    expect(store.getSnapshot().snapshot?.draft).toEqual(current.draft);
+  });
+
+  it("appends a draft under the original pause despite a lost reply and unavailable ordinary Queue", async () => {
+    const transport = new FakeTransport();
+    const operateThread = vi.fn().mockRejectedValueOnce(new Error("lost reply"))
+      .mockResolvedValueOnce({ status: "delivery_queued", resolvedDeliveryMode: "queue", queuedInputId: "extra",
+        threadRevision: 8, draft: { ...composerDraft(""), revision: 6, updatedAt: "2026-08-13T22:00:00.000Z" } });
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    const current = pausedQueue();
+    current.capabilities.deliveryModes = current.capabilities.deliveryModes.filter(mode => mode.id === "submit");
+    await store.start();
+    installSnapshot(transport, current);
+    const target = { kind: "resume_queue", pauseId: "stop-1", expectedThreadRevision: 7 } as const;
+    const draft = { ...composerDraft("Append this"), revision: 5 };
+    store.stageComposerTransfer("send", "queue", draft);
+    await store.deliver("queue", draft, "send", target);
+    const request = { ...target, action: "append", mutationId: "send", expectedDraftRevision: 5 };
+    expect(operateThread.mock.calls).toEqual([["thread-1", request], ["thread-1", request]]);
+    expect(store.getSnapshot().pendingComposerTransfers[0]).toMatchObject({
+      acceptanceEvidence: "durably_queued", rollbackRequired: false, queuedInputId: "extra",
+    });
+  });
+
+  it("rejects an append captured before a newer Stop and rolls back the exact draft", async () => {
+    const transport = new FakeTransport();
+    const operateThread = vi.fn();
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    const current = pausedQueue();
+    await store.start();
+    installSnapshot(transport, current);
+    const draft = composerDraft("My edit");
+    store.stageComposerTransfer("send", "queue", draft);
+    transport.thread!.onEnvelope({
+      eventId: `${hubId}.1`, projectionGeneration: "projection-1",
+      event: { type: "queue_changed", generation: "projection-1", threadRevision: 8, items: current.queue,
+        queuePause: { id: "stop-2", canResume: true } },
+    });
+    await vi.waitFor(() => expect(store.getSnapshot().snapshot?.thread.queuePause?.id).toBe("stop-2"));
+    await expect(store.deliver("queue", draft, "send", {
+      kind: "resume_queue", pauseId: "stop-1", expectedThreadRevision: 7,
+    })).rejects.toThrow("waiting messages");
+    expect(operateThread).not.toHaveBeenCalled();
+    expect(store.getSnapshot().pendingComposerTransfers[0]).toMatchObject({ rollbackRequired: true, captured: draft });
+  });
+
+  it.each(["cancel", "restore"] as const)("clears the final pause on %s before older queue events arrive", async action => {
+    const transport = new FakeTransport();
+    const current = pausedQueue();
+    const restored = { ...composerDraft("Restored"), revision: 5 };
+    const operateThread = vi.fn(async (_thread, request) => ({
+      status: action === "restore" ? "queue_restored" : "queue_cancelled", queuedInputId: request.queuedInputId,
+      mutationId: request.mutationId, queue: [], threadRevision: 9, ...(action === "restore" ? { draft: restored } : {}),
+    }));
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    await store.start();
+    installSnapshot(transport, current);
+    const id = current.queue[0]!.id;
+    if (action === "restore") await store.restoreQueuedInput(id, current.draft);
+    else await store.cancelQueuedInput(id);
+    const expectCleared = () => {
+      expect(store.getSnapshot().snapshot?.thread.queuePause).toBeUndefined();
+      expect(store.getSnapshot().snapshot?.queue).toEqual([]);
+      expect(store.getSnapshot().snapshot?.draft).toEqual(action === "restore" ? restored : current.draft);
+    };
+    expectCleared();
+    transport.thread!.onEnvelope({
+      eventId: `${hubId}.1`, projectionGeneration: "projection-1",
+      event: { type: "queue_changed", generation: "projection-1", threadRevision: 8,
+        items: current.queue, queuePause: current.thread.queuePause },
+    });
+    await vi.waitFor(() => expect(transport.thread!.getReplayCursor?.()).toBe(`${hubId}.1`));
+    expectCleared();
+    emitServerQueue(transport, 2, []);
+    await vi.waitFor(() => expect(transport.thread!.getReplayCursor?.()).toBe(`${hubId}.2`));
+    expectCleared();
+  });
+
+  it("requeues only the inspected agent delivery with an idempotent queue mutation", async () => {
+    const transport = new FakeTransport();
+    const current = pausedQueue();
+    const origin = { kind: "agent_result", callbackId: "callback-1", sourceThreadId: "other",
+      sourceThreadLabel: { text: "Neon" } } as const;
+    const failed: QueuedInputSummary = { ...serverQueueRow("failed"), origin: "agent_result",
+      resolvedDeliveryMode: "steer", failureReason: "not_sent", inputOrigin: origin };
+    current.queue = [failed];
+    current.thread.queuePause!.canResume = false;
+    const requeued = { ...failed, id: "requeued", state: "pending", deliveryOperationId: "fresh",
+      resolvedDeliveryMode: "queue", failureReason: undefined };
+    const readQueuedInput = vi.fn(async () => ({
+      threadId: "thread-1", queuedInputId: failed.id, deliveryOperationId: failed.deliveryOperationId,
+      origin: "agent_result", state: "failed", inputOrigin: origin, content: [{ kind: "text", text: { text: "A report" } }],
+    }));
+    const operateThread = vi.fn(async (_thread, request) => ({ status: "agent_results_requeued",
+      queuedInputId: failed.id, mutationId: request.mutationId, queue: [requeued], threadRevision: 8,
+      queuePause: { id: "stop-1", canResume: true } }));
+    const store = new ThreadClientStore("thread-1", { readQueuedInput, operateThread } as unknown as ApiClient, transport);
+    await store.start();
+    installSnapshot(transport, current);
+    await expect(store.readQueuedAgentResults(failed)).resolves.toEqual([
+      { operationId: failed.deliveryOperationId, origin, text: "A report" },
+    ]);
+    await store.requeueAgentResults(failed.id);
+    expect(operateThread).toHaveBeenCalledExactlyOnceWith("thread-1", {
+      kind: "requeue_agent_results", queuedInputId: failed.id, mutationId: expect.any(String), expectedThreadRevision: 7,
+    });
+    expect(store.getSnapshot().snapshot?.queue).toEqual([requeued]);
+    expect(store.getSnapshot().snapshot?.thread.queuePause?.id).toBe("stop-1");
+    expect(canResumeQueue(store.getSnapshot().snapshot!, false)).toBe(true);
+  });
 
   it.each(["existing", "overtaking"] as const)("hands a blocked Send to its queue card with an %s Steer", async order => {
     const transport = new FakeTransport();
@@ -1870,6 +2024,67 @@ describe("ThreadClientStore normalized operations", () => {
     ]);
   });
 
+  it.each(["queue", "history"] as const)("reconciles every batched Steer when %s arrives first and the last receipt is late", async order => {
+    const transport = new FakeTransport();
+    const receipt = (index: number) => ({
+      status: "delivery_queued" as const, resolvedDeliveryMode: "steer" as const,
+      queuedInputId: `row-${index}`, threadRevision: 7 + index,
+      draft: { ...composerDraft(""), revision: 4 + index, updatedAt: "2026-08-13T22:00:00.000Z" },
+    });
+    let finish!: (result: ReturnType<typeof receipt>) => void;
+    const operateThread = vi.fn().mockResolvedValueOnce(receipt(1))
+      .mockImplementationOnce(() => new Promise<ReturnType<typeof receipt>>(resolve => { finish = resolve; }));
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    await store.start();
+    installSnapshot(transport, snapshotWithDeliveryModes("running"));
+    const original = (index: number) => ({
+      queuedInputId: `row-${index}`, deliveryOperationId: `member-${index}`, text: "same text",
+    });
+    await deliverPreparedSteer(store, composerDraft("same text"), "member-1");
+    emitServerQueue(transport, 1, [{
+      ...serverQueueRow(), id: "row-1", deliveryOperationId: "member-1", resolvedDeliveryMode: "steer",
+    }]);
+    await vi.waitFor(() => expect(store.getSnapshot().pendingDeliveryThreadRevision).toBeUndefined());
+    const pending = deliverPreparedSteer(store, { ...composerDraft("same text"), revision: 5 }, "member-2");
+    await vi.waitFor(() => expect(operateThread).toHaveBeenCalledTimes(2));
+    const batchMembers = [original(1), original(2)];
+    const claim = (sequence: number) => emitServerQueue(transport, sequence, [{
+      ...serverQueueRow("dispatching"), id: "parent", deliveryOperationId: "delivery",
+      deliveryMode: "steer", resolvedDeliveryMode: "steer",
+      batchMembers: batchMembers.map(({ text, ...member }) => ({ ...member, preview: { text } })),
+    }]);
+    const materialize = (sequence: number) => transport.thread!.onEnvelope({
+      eventId: `${hubId}.${sequence}`, projectionGeneration: "projection-1",
+      event: { type: "item_upsert", generation: "projection-1", item: {
+        id: "user-parent", turnId: "turn-1", kind: "user_message", status: "completed",
+        revision: 0, deliveryOperationId: "delivery", content: [], batchMembers,
+      } },
+    });
+    if (order === "queue") {
+      claim(2);
+      await vi.waitFor(() => expect(store.getSnapshot().snapshot!.thread.queuedInputCount).toBe(2));
+      finish(receipt(2));
+      await pending;
+      expect(store.getSnapshot().pendingComposerTransfers.map(transfer => transfer.queuedInputId)).toEqual(["parent", "parent"]);
+      materialize(3);
+    } else {
+      materialize(2);
+      await vi.waitFor(() => expect(store.getSnapshot().pendingComposerTransfers).toMatchObject([
+        { operationId: "member-2", authorityState: "materialized" },
+      ]));
+      claim(3);
+      finish(receipt(2));
+      await pending;
+    }
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().snapshot!.thread.queuedInputCount).toBe(2);
+      expect(store.getSnapshot().pendingComposerTransfers).toEqual([]);
+    });
+    emitServerQueue(transport, 4, []);
+    await vi.waitFor(() => expect(store.getSnapshot().snapshot!.thread.queuedInputCount).toBe(0));
+    expect(store.getSnapshot().pendingServerSubmissions).toEqual([]);
+  });
+
   it("admits a second and third Steer while earlier Steers await materialization and clears each by exact evidence", async () => {
     const receipt = (index: number) => ({
       status: "delivery_queued" as const,
@@ -2765,8 +2980,17 @@ describe("ThreadClientStore normalized operations", () => {
     });
   });
 
-  it("dismisses a queue failure without setting global action state", async () => {
-    const dismissThreadAttention = vi.fn(async () => undefined);
+  it("enables paused Send after dismissal without waiting for SSE or setting global action state", async () => {
+    const current = pausedQueue();
+    const waiting = current.queue[0]!;
+    current.queue = [{ ...serverQueueRow("failed"), id: "queued-1", deliveryOperationId: "failed-send",
+      resolvedDeliveryMode: "steer", failureReason: "not_sent" }, { ...waiting, isHead: false, sequence: 2 }];
+    current.thread.queuedInputCount = 2;
+    current.thread.queuePause!.canResume = false;
+    const dismissThreadAttention = vi.fn(async (_thread, _input, mutationId) => ({
+      queuedInputId: "queued-1", mutationId, threadRevision: 8, queue: [{ ...waiting, sequence: 2 }],
+      queuePause: { id: "stop-1", canResume: true },
+    }));
     const transport = new FakeTransport();
     const store = new ThreadClientStore(
       "thread-1",
@@ -2774,11 +2998,12 @@ describe("ThreadClientStore normalized operations", () => {
       transport,
     );
     await store.start();
-    installSnapshot(transport);
-
+    installSnapshot(transport, current);
+    expect(canResumeQueue(store.getSnapshot().snapshot!, false)).toBe(false);
     await expect(
       store.dismissQueueFailure("queued-1"),
     ).resolves.toBeUndefined();
+    expect(canResumeQueue(store.getSnapshot().snapshot!, false)).toBe(true);
     expect(store.getSnapshot()).toMatchObject({
       actionPending: false,
     });

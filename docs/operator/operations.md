@@ -718,6 +718,12 @@ Migration 208 creates a per-user rule library. Migration 209 sets bold to off
 on existing rules, preserving their order and revisions. Question highlighting
 stays on each client.
 
+Client protocol 222 adds [automatic input batching](../user/conversations.md#work-with-queued-input)
+and paused delivery after Stop. Upgrade server and clients together.
+Migrations 210–212 retain existing queue entries and add durable batch
+membership, thread pauses and delivery snapshots. Entries without a
+recorded admission source continue individually.
+
 The **Quota** tool group requires version 9 of the local Sedes agent-tool
 protocol and `agent_tools_cli@9` on remote execution hosts. The OpenCode MCP
 bridge uses handshake version 6. Upgrade the server, sidecars and separately

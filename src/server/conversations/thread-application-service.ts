@@ -1,3 +1,4 @@
+import { queuedMessageCount } from "../../shared/queued-input-order.js";
 import { hasOutstandingBackgroundActivity } from "../../shared/protocol/background-activity.js";
 import { initialThreadSettingsReady, threadInputDeliveryAvailability } from "./thread-input-readiness.js";
 import { turnSummaryReserveBytes } from "./turn-summary-budget.js";
@@ -794,7 +795,7 @@ export class ThreadApplicationService {
       thread: {
         ...inventory.thread,
         runState,
-        queuedInputCount: queue.length,
+        queuedInputCount: queuedMessageCount(queue),
       },
       executionWorkspace: inventory.executionWorkspace,
       ...(inventory.createdWithAgent
@@ -906,7 +907,7 @@ export class ThreadApplicationService {
       thread: {
         ...inventory.thread,
         runState,
-        queuedInputCount: queue.length,
+        queuedInputCount: queuedMessageCount(queue),
       },
       executionWorkspace: inventory.executionWorkspace,
       ...(inventory.createdWithAgent
@@ -1118,7 +1119,7 @@ function composeCapabilities(input: {
     exclusivePendingSteer: input.exclusivePendingSteer,
     runState: input.actualRunState,
     submitSupported: input.backendCapabilities.deliveryModes.includes("submit"),
-    queuedInputCount: input.queue.length,
+    queuedInputCount: queuedMessageCount(input.queue),
   });
   const settingsMutationQueueBlocked = input.queue.some(
     ({ state }) => state !== "failed",

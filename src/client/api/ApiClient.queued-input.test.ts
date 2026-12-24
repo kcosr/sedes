@@ -20,6 +20,26 @@ const input = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("queued input presentation API", () => {
+  it("reads the updated paused queue returned with a failure dismissal", async () => {
+    const result = {
+      queuedInputId: "failed", mutationId: "20000000-0000-4000-8000-000000000001", threadRevision: 9,
+      queuePause: { id: "stop-1", canResume: true },
+      queue: [{ id: "next", deliveryOperationId: "next-op", resolvedDeliveryMode: "queue", sequence: 2,
+        origin: "user", isHead: true, state: "pending", preview: { text: "Next" },
+        attachmentCount: 0, taskCount: 0, createdAt: input.createdAt }],
+    };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        clientProtocolVersion: SEDES_CLIENT_PROTOCOL_VERSION, version: SEDES_VERSION, csrfToken: "a".repeat(32),
+        providerPulseEnabled: false, experimentalUsageEnabled: false,
+      }))
+      .mockResolvedValueOnce(Response.json(result));
+    vi.stubGlobal("fetch", fetch);
+    const attention = { kind: "queue_failure", queuedInputId: result.queuedInputId } as const;
+    await expect(new ApiClient().dismissThreadAttention(threadId, attention, result.mutationId)).resolves.toEqual(result);
+    expect(fetch.mock.calls[1]![0]).toBe(`/api/threads/${threadId}/attention/dismiss`);
+  });
+
   it("reads the exact retained input without a mutation and forwards cancellation", async () => {
     const fetch = vi.fn().mockResolvedValue(Response.json(input));
     vi.stubGlobal("fetch", fetch);

@@ -125,6 +125,7 @@ function holdNextDelivery(store: FakeComposerStore, updatedAt?: string) {
 class FakeComposerStore {
   readonly threadId = "thread-1";
   state: ThreadClientState;
+  readonly resumeQueue = vi.fn<ThreadClientStore["resumeQueue"]>(async () => undefined);
   readonly deliver = vi.fn(
     async (
       mode: "submit" | "steer" | "queue",
@@ -1926,6 +1927,140 @@ describe("Composer delivery guards", () => {
     preview: { text: `Follow-up ${index}` },
   });
 
+  function pausedSnapshot(): NormalizedThreadSnapshot {
+    const paused = snapshot("idle");
+    paused.thread.threadRevision = 7;
+    paused.thread.queuePause = { id: "stop-id", canResume: true };
+    paused.queue = [waitingInput(1), waitingInput(2)];
+    return paused;
+  }
+
+  it.each(["click", "Enter"])("queues a draft via %s without resuming during a provider-initiated turn", async action => {
+    const active = snapshot("running");
+    const paused = pausedSnapshot();
+    active.thread = { ...paused.thread, deliveryPreference: { mode: "steer", revision: 3 } };
+    active.queue = paused.queue;
+    active.capabilities.deliveryModes = [
+      { id: "steer", steerTarget: "conversation", label: { text: "Steer" }, available: true },
+      { id: "queue", steerTarget: null, label: { text: "Queue" }, available: true },
+    ];
+    const store = new FakeComposerStore(active, "");
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent(/^Paused$/);
+    pressEnter(store);
+    expect(store.resumeQueue).not.toHaveBeenCalled();
+    await type("Later correction");
+    const send = screen.getByRole("button", { name: "Send as Queue" });
+    expect(send).toBeEnabled();
+    if (action === "click") fireEvent.click(send);
+    else pressEnter(store);
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledExactlyOnceWith(
+      "queue", expect.objectContaining({ text: "Later correction" }), expect.any(String),
+      { kind: "preference", revision: 3 },
+    ));
+    expect(store.resumeQueue).not.toHaveBeenCalled();
+    expect(store.updateDeliveryPreference).not.toHaveBeenCalled();
+  });
+
+  it.each(["click", "Enter"])("resumes a paused queue via %s without staging a blank message", async action => {
+    const store = new FakeComposerStore(pausedSnapshot(), "");
+    const onImmediateSend = vi.fn();
+    render(<Composer store={store as unknown as ThreadClientStore} onImmediateSend={onImmediateSend} />);
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Paused");
+    expect(screen.getByText("Follow-up 1")).toBeVisible();
+    expect(screen.getByText("Follow-up 2")).toBeVisible();
+    const send = screen.getByRole("button", { name: "Send 2 waiting messages" });
+    expect(send).toBeEnabled();
+    if (action === "click") fireEvent.click(send);
+    else pressEnter(store);
+    await waitFor(() => expect(store.resumeQueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pauseId: "stop-id", expectedThreadRevision: 7 }),
+      expect.objectContaining({ text: "", revision: 1 }),
+      expect.any(String),
+    ));
+    expect(store.saveDraft).not.toHaveBeenCalled();
+    expect(store.stageComposerTransfer).not.toHaveBeenCalled();
+    expect(store.deliver).not.toHaveBeenCalled();
+    expect(onImmediateSend).not.toHaveBeenCalled();
+  });
+
+  it.each(["click", "Enter"])("appends the exact saved draft and resumes a paused queue via %s", async action => {
+    const store = new FakeComposerStore(pausedSnapshot(), "");
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    await type("New correction");
+    expect(store.resumeQueue).not.toHaveBeenCalled();
+    expect(store.deliver).not.toHaveBeenCalled();
+    const send = screen.getByRole("button", { name: "Send draft with 2 waiting messages" });
+    expect(send).toBeEnabled();
+    if (action === "click") fireEvent.click(send);
+    else pressEnter(store);
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledExactlyOnceWith(
+      "queue", expect.objectContaining({ text: "New correction", revision: 2 }),
+      expect.any(String), { kind: "resume_queue", pauseId: "stop-id", expectedThreadRevision: 7 },
+    ));
+    expect(store.resumeQueue).not.toHaveBeenCalled();
+    expect(store.updateDeliveryPreference).not.toHaveBeenCalled();
+  });
+
+  it("allows an empty resume at capacity but blocks partial drafts and appends without room", async () => {
+    const paused = pausedSnapshot();
+    paused.queue = Array.from({ length: 500 }, (_, index) => waitingInput(index + 1));
+    const store = new FakeComposerStore(paused, "");
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    expect(screen.getByRole("button", { name: "Send 500 waiting messages" })).toBeEnabled();
+    await type("A new draft");
+    expect(screen.getByRole("button", { name: "Send draft with 500 waiting messages" })).toBeDisabled();
+    pressEnter(store);
+    expect(store.deliver).not.toHaveBeenCalled();
+    expect(store.resumeQueue).not.toHaveBeenCalled();
+  });
+
+  it("leaves a draft containing only an unannotated excerpt in place while paused", () => {
+    const store = new FakeComposerStore(pausedSnapshot(), "");
+    store.replaceDraft({ text: "", contextExcerpts: [contextExcerpt], revision: 2 });
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    expect(screen.getByRole("button", { name: "Send 2 waiting messages" })).toBeDisabled();
+    pressEnter(store);
+    expect(store.resumeQueue).not.toHaveBeenCalled();
+    expect(store.deliver).not.toHaveBeenCalled();
+  });
+
+  it("prevents a second Send while resuming and preserves newly typed text", async () => {
+    const store = new FakeComposerStore(pausedSnapshot(), "");
+    let release!: () => void;
+    store.resumeQueue.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    pressEnter(store);
+    await waitFor(() => expect(store.resumeQueue).toHaveBeenCalledOnce());
+    pressEnter(store);
+    await type("Later words");
+    expect(screen.getByRole("button", { name: "Send draft with 2 waiting messages" })).toBeDisabled();
+    await act(async () => release());
+    expect(screen.getByRole("textbox")).toHaveTextContent("Later words");
+    expect(store.resumeQueue).toHaveBeenCalledOnce();
+    expect(store.deliver).not.toHaveBeenCalled();
+  });
+
+  it("waits for confirmation of settlement or recovery before a paused Send", () => {
+    const paused = pausedSnapshot();
+    paused.thread.queuePause = { id: "stop-id", canResume: false };
+    const store = new FakeComposerStore(paused, "");
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    const send = screen.getByRole("button", { name: "Send 2 waiting messages" });
+    expect(send).toBeDisabled();
+    pressEnter(store);
+    expect(store.resumeQueue).not.toHaveBeenCalled();
+    const unavailable = pausedSnapshot();
+    unavailable.capabilities.deliveryModes[0]!.available = false;
+    act(() => store.replace({ snapshot: unavailable }));
+    expect(send).toBeDisabled();
+    const failed = pausedSnapshot();
+    failed.queue.unshift({ ...waitingInput(0), state: "failed", failureReason: "not_sent", resolvedDeliveryMode: "steer" });
+    act(() => store.replace({ snapshot: failed }));
+    expect(send).toBeDisabled();
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Restore this input");
+  });
+
   it("uses a preference changed on another client to steer past waiting Queue and Submit entries", async () => {
     const active = snapshot("running");
     active.thread.deliveryPreference = { mode: "queue", revision: 3 };
@@ -1943,7 +2078,7 @@ describe("Composer delivery guards", () => {
     expect(screen.getByRole("button", { name: "Send as Steer" })).toBeEnabled();
     pressEnter(store);
     await waitFor(() => expect(store.deliver).toHaveBeenCalledWith(
-      "steer", expect.objectContaining({ text: "Course correction" }), expect.any(String), 4,
+      "steer", expect.objectContaining({ text: "Course correction" }), expect.any(String), { kind: "preference", revision: 4 },
     ));
     expect(screen.getByText("Follow-up 1")).toBeVisible();
     expect(screen.getByText("Follow-up 2")).toBeVisible();
@@ -2021,7 +2156,7 @@ describe("Composer delivery guards", () => {
         "steer",
         expect.objectContaining({ text: "Third steer" }),
         expect.any(String),
-        0,
+        { kind: "preference", revision: 0 },
       ),
     );
   });
@@ -4038,7 +4173,7 @@ describe("Composer delivery guards", () => {
             selectedSkillId: "skill-review",
           }),
           expect.any(String),
-          0,
+          { kind: "preference", revision: 0 },
         ),
       );
     },
@@ -4075,7 +4210,7 @@ describe("Composer delivery guards", () => {
             contextExcerpts: [conversationContextExcerpt],
           }),
           expect.any(String),
-          0,
+          { kind: "preference", revision: 0 },
         ),
       );
     },
@@ -6423,7 +6558,7 @@ describe("foreground voice composer ownership", () => {
     offer(fake, { mode });
     await accepted(fake);
     await waitFor(() => expect(store.deliver).toHaveBeenCalledWith("submit",
-      expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String)));
+      expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String), { kind: "voice_recording" }));
     expect(store.state.snapshot?.thread.deliveryPreference?.mode).toBe(mode);
     expect(screen.queryByText("Speech added to the draft. Resolve the current Send restriction, then press Send.")).toBeNull();
   });
@@ -6473,7 +6608,7 @@ describe("foreground voice composer ownership", () => {
     expect(voice.hasSubmissionComposer("thread-1")).toBe(true);
     offer(fake);
     await accepted(fake);
-    await waitFor(() => expect(store.deliver).toHaveBeenCalledWith("submit", expect.objectContaining({ text: "Explain this" }), expect.any(String)));
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledWith("submit", expect.objectContaining({ text: "Explain this" }), expect.any(String), { kind: "voice_recording" }));
   });
 
   it("keeps the current thread registered across panel switches and saves its full live draft before voice delivery", async () => {
@@ -6519,7 +6654,7 @@ describe("foreground voice composer ownership", () => {
     await waitFor(() => expect(store.saveDraft).toHaveBeenCalledWith(expect.objectContaining(combined)));
     expect(store.deliver).not.toHaveBeenCalled();
     await act(async () => { release(); });
-    await waitFor(() => expect(store.deliver).toHaveBeenCalledExactlyOnceWith("submit", expect.objectContaining(combined), expect.any(String)));
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledExactlyOnceWith("submit", expect.objectContaining(combined), expect.any(String), { kind: "voice_recording" }));
     expect(screen.getByRole("button", { name: "Voice Send" })).toHaveFocus();
     expect(readDiagnostics()).toEqual(expect.arrayContaining([
       expect.objectContaining({ event: "composer_state", details: expect.objectContaining({
@@ -6622,7 +6757,7 @@ describe("foreground voice composer ownership", () => {
     expect(store.deliver).not.toHaveBeenCalled();
     expect(fake.plugin.settleComposerSubmission).not.toHaveBeenCalled();
     await act(async () => save());
-    await waitFor(() => expect(store.deliver).toHaveBeenCalledWith(mode, expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String)));
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledWith(mode, expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String), { kind: "voice_recording" }));
     expect(fake.plugin.settleComposerSubmission).not.toHaveBeenCalled();
     await act(async () => deliver());
     await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({
@@ -6649,7 +6784,7 @@ describe("foreground voice composer ownership", () => {
     expect(voice.hasSubmissionComposer("thread-1")).toBe(false);
     expect(releaseThread).not.toHaveBeenCalled();
     await act(async () => save());
-    expect(store.deliver).toHaveBeenCalledWith("submit", expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String));
+    expect(store.deliver).toHaveBeenCalledWith("submit", expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String), { kind: "voice_recording" });
     expect(releaseThread).not.toHaveBeenCalled();
     await act(async () => completeDelivery());
     await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({
@@ -6809,7 +6944,7 @@ describe("foreground voice composer ownership", () => {
     render(<Composer store={store as unknown as ThreadClientStore} />);
     offer(fake, { mode });
     await accepted(fake);
-    await waitFor(() => expect(store.deliver).toHaveBeenCalledWith(expected, expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String)));
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledWith(expected, expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String), { kind: "voice_recording" }));
   });
 
   it("queues a frozen Steer while approval blocks Steer and Queue remains available", async () => {
@@ -6825,7 +6960,7 @@ describe("foreground voice composer ownership", () => {
     render(<Composer store={store as unknown as ThreadClientStore} />);
     offer(fake, { mode: "steer" });
     await accepted(fake);
-    await waitFor(() => expect(store.deliver).toHaveBeenCalledWith("queue", expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String)));
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledWith("queue", expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String), { kind: "voice_recording" }));
     expect(composerText(screen.getByRole("textbox"))).toBe("");
     expect(screen.queryByText("Speech added to the draft. Resolve the current Send restriction, then press Send.")).toBeNull();
   });

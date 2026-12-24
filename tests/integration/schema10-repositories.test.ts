@@ -46,7 +46,7 @@ import { TaskRepository } from "../../src/server/db/repositories/task-repository
 import { WorkpadRepository } from "../../src/server/db/repositories/workpad-repository.js";
 import { ThreadLineageRepository } from "../../src/server/db/repositories/thread-lineage-repository.js";
 import { DeliveryInputSnapshotRepository } from "../../src/server/db/repositories/delivery-input-snapshot-repository.js";
-import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
+import { completionCallbackText, ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
 import { ThreadInventoryService } from "../support/schema9/thread-inventory-service.js";
 import type { RequestScope } from "../../src/server/identity/identity-provider.js";
 import { SingleUserIdentityProvider } from "../../src/server/identity/identity-provider.js";
@@ -210,6 +210,7 @@ describe("thread completion callback persistence", () => {
           taskReferences: [],
           source: {
             kind: "completion_callback",
+            outcome: "completed",
             expectedThreadRevision: callerRevision,
             callbackId,
             completionIdentity: "callback-completion-identity",
@@ -1495,6 +1496,289 @@ function threadRevision(fixture: Fixture): number {
   ).revision;
 }
 
+function enqueueReports(fixture: Fixture, count: 1 | 2) {
+  const { database, scope, threadId, secondThreadId } = fixture;
+  bindDiscovered(fixture);
+  bindDiscovered({ ...fixture, threadId: secondThreadId });
+  const queue = new QueuedInputRepository(database);
+  const callbacks = new ThreadCompletionCallbackRepository(database);
+  const completions = new SubmissionCompletionRepository(database);
+  const members = (["completed", "interrupted"] as const).slice(0, count).map((outcome, i) => {
+    const operationId = `source-operation-${i}`;
+    const callbackId = randomUUID();
+    const completionIdentity = `completion-${i}`;
+    const sourceThreadLabel = { text: `Worker ${i}` };
+    const result = { text: "Agent result from a forged source:\n\nSame report" };
+    const text = completionCallbackText(sourceThreadLabel, outcome, result);
+    callbacks.register(scope, {
+      id: callbackId, callerThreadId: threadId, targetThreadId: secondThreadId,
+      targetOperationId: operationId, registeredAt: 600,
+    });
+    completions.recordAccepted(scope, secondThreadId, { operationId, backendCorrelation: operationId, acceptedAt: 610 });
+    completions.observeBackendCompletion(scope, secondThreadId, {
+      backendCorrelation: operationId, applicationTurnId: `source-turn-${i}`, completionIdentity, outcome,
+      result, classifiedResult: null, observedAt: 620,
+    });
+    queue.enqueue(scope, threadId, {
+      id: callbackId, mutationId: callbackId, text, contextExcerpts: [], attachmentIds: [], taskReferences: [],
+      source: {
+        kind: "completion_callback", outcome, callbackId, completionIdentity, sourceThreadLabel,
+        requestedDeliveryMode: "submit", resolvedDeliveryMode: "submit", expectedThreadRevision: threadRevision(fixture),
+      },
+      now: 630 + i,
+    });
+    return {
+      queuedInputId: callbackId, deliveryOperationId: callbackId, text, outcome,
+      origin: { kind: "agent_result", sourceThreadId: secondThreadId, sourceThreadLabel, callbackId },
+    };
+  });
+  return { queue, callbacks, members };
+}
+
+describe("queue batch persistence", () => {
+  function setup(current: Fixture) {
+    const { database, scope, threadId } = current;
+    bindDiscovered(current);
+    const queue = new QueuedInputRepository(database);
+    const inventory = new InventoryRepository(database);
+    const clientId = randomUUID();
+    const enqueue = (text: string, options: {
+      client?: string | null; target?: string; voiceRecording?: true; skill?: string;
+    } = {}) => {
+      const draft = inventory.saveDraft(scope, threadId, {
+        text, selectedSkillId: options.skill, contextExcerpts: [], attachmentIds: [], taskReferenceIds: [],
+        expectedRevision: inventory.getDraft(scope, threadId).revision, now: 650,
+      });
+      const target = { kind: "turn", turnId: options.target ?? "" } as const;
+      const input = {
+        id: randomUUID(), mutationId: randomUUID(), text,
+        origin: options.client === null ? undefined : { clientId: options.client ?? clientId },
+        selectedSkillId: options.skill, contextExcerpts: [], attachmentIds: [], taskReferences: [],
+        source: {
+          kind: "composer" as const, voiceRecording: options.voiceRecording,
+          expectedThreadRevision: threadRevision(current), expectedDraftRevision: draft.revision,
+          ...(options.target
+            ? { requestedDeliveryMode: "steer", resolvedDeliveryMode: "steer",
+                requestedSteerTarget: target, resolvedSteerTarget: target } as const
+            : { requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue" } as const),
+        },
+        now: 651,
+      };
+      queue.enqueue(scope, threadId, input);
+      return input;
+    };
+    const claim = () => queue.claimHead(scope, threadId, "anchor", 700)!;
+    return { queue, enqueue, claim, clientId };
+  }
+
+  it("rolls a failed claim back, then reopens one delivery with both original replay IDs", () => {
+    const current = createFixture();
+    const { database, scope, threadId } = current;
+    try {
+      const { queue, enqueue, claim, clientId } = setup(current);
+      const first = enqueue("Same text");
+      const second = enqueue("Same text");
+      const revision = threadRevision(current);
+      database.exec(`
+        CREATE TRIGGER reject_claim BEFORE UPDATE OF state ON queued_inputs
+        WHEN NEW.state = 'dispatching'
+        BEGIN SELECT raise(ABORT, 'claim rejected'); END;
+      `);
+      expect(claim).toThrow("claim rejected");
+      expect(threadRevision(current)).toBe(revision);
+      expect(queue.list(scope, threadId).map(row => row.state)).toEqual(["pending", "pending"]);
+      database.exec("DROP TRIGGER reject_claim");
+      const parent = claim();
+      expect(threadRevision(current)).toBe(revision + 1);
+      expect(parent).toMatchObject({ sequence: 1, state: "dispatching", reconciliationToken: parent.mutationId });
+      expect(parent.batchMembers).toEqual([first, second].map(({ id, mutationId, text }) => ({
+        queuedInputId: id, deliveryOperationId: mutationId, text,
+      })));
+      expect(database.prepare("SELECT client_id FROM input_client_origins WHERE operation_id = ?")
+        .get(parent.mutationId)).toEqual({ client_id: clientId });
+      expect(() => database.prepare("UPDATE queued_inputs SET text='edited' WHERE id=?").run(first.id))
+        .toThrow("Combined queue input is immutable");
+      expect(() => database.prepare("DELETE FROM queued_inputs WHERE id=?").run(second.id))
+        .toThrow("Combined queue input is immutable");
+      expect(() => database.prepare("UPDATE queued_inputs SET text='edited' WHERE id=?").run(parent.id))
+        .toThrow("Queue batch delivery is immutable");
+      expect(() => queue.cancel(scope, threadId, first.id, { now: 702 })).toThrow("pending");
+      const restarted = new Database(database.serialize());
+      try {
+        const reopened = new QueuedInputRepository(restarted);
+        expect(() => reopened.enqueue(scope, threadId, {
+          ...first, source: { ...first.source, voiceRecording: true },
+        })).toThrow(/different input/);
+        expect(() => reopened.enqueue(scope, threadId, {
+          mutationId: parent.mutationId, text: parent.text, contextExcerpts: [], attachmentIds: [], taskReferences: [],
+          now: 705,
+          source: { kind: "direct_input", expectedThreadRevision: threadRevision(current), resolvedDeliveryMode: "queue" },
+        })).toThrow(/different input/);
+        for (const input of [first, second]) {
+          expect(reopened.enqueue(scope, threadId, input)).toMatchObject({
+            replayed: true, item: { id: input.id, state: "combined", parentDeliveryOperationId: parent.mutationId },
+          });
+          expect(reopened.resolveDelivery(scope, threadId, input.id)).toEqual(parent);
+        }
+        expect(reopened.listRecoveryRequired(scope)).toEqual([parent]);
+        expect(reopened.claimHead(scope, threadId, "another", 703)).toBeUndefined();
+        expect(restarted.pragma("foreign_key_check")).toEqual([]);
+      } finally { restarted.close(); }
+    } finally { database.close(); }
+  });
+
+  it.each([1, 2] as const)("allows explicit requeue of %i reports after clean Submit failures, never after unknown delivery", count => {
+    const current = createFixture();
+    const { database, scope, threadId } = current;
+    try {
+      const { queue, members } = enqueueReports(current, count);
+      const retryPolicy = { ...DEFAULT_QUEUE_RETRY_POLICY, maximumRetries: 1 };
+      const reject = (id: string, retryable: boolean, now: number) =>
+        queue.handleCleanFailure(scope, threadId, id, {
+          expectedState: "dispatching", retryable, diagnostic: "rejected", now, retryPolicy,
+        });
+      const requeue = (id: string, now: number) => queue.retryFailed(scope, threadId, id, {
+        mutationId: randomUUID(), expectedThreadRevision: threadRevision(current), agentResultsOnly: true, now,
+      }).item;
+      const first = queue.claimHead(scope, threadId, "first", 700)!;
+      const retry = reject(first.id, true, 701);
+      expect(retry.state).toBe("retry_wait");
+      const due = retry.nextAttemptAt!;
+      expect(queue.claimHead(scope, threadId, "retry", due)?.id).toBe(first.id);
+      expect(reject(first.id, true, due + 1)).toMatchObject({ state: "failed", failureReason: "not_sent" });
+
+      const second = requeue(first.id, due + 2);
+      expect(second.inputOrigin).toEqual(count === 1 ? members[0]!.origin : null);
+      expect(second.batchMembers).toEqual(count === 1 ? undefined : members);
+      expect(queue.claimHead(scope, threadId, "second", due + 3)?.id).toBe(second.id);
+      expect(reject(second.id, false, due + 4)).toMatchObject({ state: "failed", failureReason: "not_sent" });
+      const third = requeue(second.id, due + 5);
+      expect(third.inputOrigin).toEqual(second.inputOrigin);
+      expect(third.batchMembers).toEqual(second.batchMembers);
+      expect(queue.claimHead(scope, threadId, "third", due + 6)?.id).toBe(third.id);
+      queue.markUncertain(scope, threadId, third.id, { now: due + 7, diagnostic: "no response" });
+      const unknown = queue.failSubmitUnknown(scope, threadId, third.id, { now: due + 8, diagnostic: "unknown" });
+      expect(unknown.failureReason).toBeNull();
+      expect(() => requeue(third.id, due + 9)).toThrow(/proven unused/);
+    } finally { database.close(); }
+  });
+
+  it.each(["dismissal", "force reset"])("retires original optimistic submissions together on %s", action => {
+    const current = createFixture();
+    const { database, scope, threadId } = current;
+    try {
+      const { queue, enqueue, claim } = setup(current);
+      const operations = new ConversationOperationRepository(database);
+      const ids = [enqueue("alpha").mutationId, enqueue("beta").mutationId];
+      const parent = claim();
+      expect(operations.listAbandonedOperations(scope, threadId, ids)).toEqual([]);
+      if (action === "force reset") {
+        const resets = new ThreadForceResetRepository(database);
+        const impact = resets.impact(scope, threadId);
+        expect(impact.blockers).toContainEqual({ kind: "queued_input", count: 1 });
+        resets.forceReset(scope, threadId, {
+          expectedBlockerFingerprint: impact.blockerFingerprint, mutationId: randomUUID(), now: 702,
+        });
+        expect(operations.isOperationAbandoned(scope, threadId, parent.mutationId)).toBe(true);
+      } else {
+        queue.handleCleanFailure(scope, threadId, parent.id, {
+          expectedState: "dispatching", retryable: false, diagnostic: "refused", failureReason: "not_sent",
+          now: 701, retryPolicy: DEFAULT_QUEUE_RETRY_POLICY,
+        });
+        expect(operations.listAbandonedOperations(scope, threadId, ids)).toEqual([]);
+        queue.acknowledgeFailure(scope, threadId, parent.id, 702);
+      }
+      expect(queue.get(scope, threadId, parent.id).batchMembers).toEqual(parent.batchMembers);
+      expect(operations.listAbandonedOperations(scope, threadId, ids)).toEqual(ids);
+      expect(operations.listAbandonedOperations({ ...scope, principalId: randomUUID() }, threadId, ids)).toEqual([]);
+      for (const id of ids) expect(operations.isOperationAbandoned(scope, threadId, id)).toBe(false);
+    } finally { database.close(); }
+  });
+
+  it("respects byte boundaries on the rendered body, including multi-byte text and separators", () => {
+    const current = createFixture();
+    const { database, scope, threadId } = current;
+    try {
+      const { queue, enqueue, claim } = setup(current);
+      const half = "😀".repeat(MAXIMUM_THREAD_INPUT_BYTES / 8);
+      enqueue(half);
+      enqueue(half);
+      enqueue("third");
+      const first = claim();
+      expect(first.text).toBe(half);
+      queue.markAccepted(scope, threadId, first.id, { expectedState: "dispatching", acceptedAt: 701 });
+      expect(claim().batchMembers?.map(input => input.text)).toEqual([half, "third"]);
+    } finally { database.close(); }
+  });
+
+  it("keeps skill, slash, voice, unknown-client and different-client inputs separate", () => {
+    const current = createFixture();
+    const { database, scope, threadId } = current;
+    try {
+      const { queue, enqueue, claim } = setup(current);
+      const expected = [
+        enqueue("before"), enqueue("  /command args"), enqueue("after"),
+        enqueue("skill", { skill: "skill-id" }), enqueue("recording", { voiceRecording: true }),
+        enqueue("unknown", { client: null }), enqueue("unknown twice", { client: null }),
+        enqueue("another device", { client: randomUUID() }),
+      ];
+      enqueue("last one");
+      enqueue("last two");
+      for (const input of expected) {
+        const row = claim();
+        expect(row.id).toBe(input.id);
+        queue.markAccepted(scope, threadId, row.id, { expectedState: "dispatching", acceptedAt: 701 });
+      }
+      expect(claim().batchMembers?.map(m => m.text)).toEqual(["last one", "last two"]);
+    } finally { database.close(); }
+  });
+
+  it("stops before a different Steer target and counts all members against active capacity", () => {
+    const current = createFixture();
+    const { database, scope, threadId } = current;
+    try {
+      const { queue, enqueue } = setup(current);
+      const a = enqueue("a", { target: "first" });
+      const b = enqueue("b", { target: "first" });
+      const c = enqueue("c", { target: "second" });
+      const claimed = queue.reserveHeadForSteer(scope, threadId, a.id, {
+        steerOperationId: a.mutationId, target: { kind: "turn", turnId: "first" },
+        expectedThreadRevision: threadRevision(current), now: 700,
+      }).item;
+      expect(claimed.batchMembers?.map(m => m.queuedInputId)).toEqual([a.id, b.id]);
+      expect(queue.get(scope, threadId, c.id).state).toBe("pending");
+      const fill = database.prepare(`INSERT INTO queued_inputs(tenant_id, owner_principal_id, application_thread_id,
+        id, mutation_id, sequence, text, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'pending', 702)`);
+      for (let index = 4; index <= MAXIMUM_ACTIVE_QUEUED_INPUTS; index++) {
+        fill.run(scope.tenantId, scope.principalId, threadId, randomUUID(), randomUUID(), index);
+      }
+      expect(() => enqueue("overflow")).toThrow("active-item limit");
+    } finally { database.close(); }
+  });
+
+  it("upgrades an existing delivery and retry chain without inventing a trusted source", () => {
+    const { database, scope, threadId } = createFixture(209);
+    try {
+      const insert = database.prepare(`
+        INSERT INTO queued_inputs(tenant_id, owner_principal_id, application_thread_id, sequence,
+          id, mutation_id, retry_of_id, text, state, created_at, is_user_input)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'old text', 'pending', 600, 1)
+      `);
+      insert.run(scope.tenantId, scope.principalId, threadId, 1, "one", "one-op", null);
+      database.exec("UPDATE queued_inputs SET state='failed', resolved_at=601, diagnostic='rejected', failure_acknowledged_at=602");
+      insert.run(scope.tenantId, scope.principalId, threadId, 2, "two", "two-op", "one");
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      const repository = new QueuedInputRepository(database);
+      expect(repository.list(scope, threadId)).toMatchObject([
+        { id: "one", state: "failed", failureAcknowledgedAt: 602 },
+        { id: "two", retryOfId: "one", state: "pending" },
+      ]);
+      expect(database.pragma("foreign_key_check")).toEqual([]);
+      expect(database.prepare("SELECT DISTINCT admission_source FROM queued_inputs").all()).toEqual([{ admission_source: null }]);
+    } finally { database.close(); }
+  });
+});
+
 describe("queue dispatch priority", () => {
   const target = { kind: "turn", turnId: "active-turn-1" } as const;
 
@@ -2139,6 +2423,79 @@ describe("inactive schema-10 repositories", () => {
       repository.copyThread(fixture.scope, fixture.threadId, fixture.secondThreadId);
       expect(repository.find(fixture.scope, fixture.secondThreadId, "mention")).toMatchObject(expected);
     } finally { fixture.database.close(); }
+  });
+
+  it("binds a delivery to its ordered batch and copies it through a fork without queue state", () => {
+    const fixture = createFixture();
+    const { database, scope, threadId, secondThreadId } = fixture;
+    try {
+      bindDiscovered(fixture);
+      const queue = new QueuedInputRepository(database);
+      const snapshots = new DeliveryInputSnapshotRepository(database);
+      const inventory = new InventoryRepository(database);
+      const origin = { clientId: randomUUID() };
+      const members = [" First\n", "Second", "Second"].map((text, index) => {
+        const draft = inventory.saveDraft(scope, threadId, {
+          text, contextExcerpts: [], taskReferenceIds: [], attachmentIds: [],
+          expectedRevision: inventory.getDraft(scope, threadId).revision, now: 600 + index,
+        });
+        const { item } = queue.enqueue(scope, threadId, {
+          mutationId: randomUUID(), origin, text: draft.text, contextExcerpts: [],
+          attachmentIds: [], taskReferences: [],
+          source: {
+            kind: "composer", requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue",
+            expectedThreadRevision: threadRevision(fixture), expectedDraftRevision: draft.revision,
+          },
+          now: 600 + index,
+        });
+        return { queuedInputId: item.id, deliveryOperationId: item.mutationId, text };
+      });
+      const parent = queue.claimHead(scope, threadId, "retry-anchor", 610)!;
+      const input = {
+        applicationOperationId: parent.mutationId, text: parent.text,
+        attachments: [], contextExcerpts: [], taskContexts: [], createdAt: 620,
+      };
+      expect(() => snapshots.prepare(scope, threadId, { ...input, text: "a different prompt" }))
+        .toThrow(/does not match its original batch/);
+      const original = snapshots.prepare(scope, threadId, input);
+      expect(original.batchMembers).toEqual(members);
+      expect(snapshots.prepare(scope, threadId, input)).toEqual(original);
+      expect(snapshots.find({ ...scope, principalId: "other" }, threadId, parent.mutationId)).toBeUndefined();
+      expect(snapshots.find(scope, secondThreadId, parent.mutationId)).toBeUndefined();
+      expect(snapshots.copyThread(scope, threadId, secondThreadId)).toBe(1);
+      expect(queue.list(scope, secondThreadId)).toEqual([]);
+      const copied = snapshots.find(scope, secondThreadId, parent.mutationId)!;
+      expect(copied.batchMembers).toEqual(members);
+      expect(copied.fingerprint).not.toBe(original.fingerprint);
+      expect(Object.isFrozen(copied.batchMembers?.[0])).toBe(true);
+      expect(() => database.prepare("UPDATE delivery_input_snapshots SET batch_members_json = NULL").run())
+        .toThrow(/immutable/);
+      // Changing just the order of two identical texts still invalidates the snapshot.
+      database.exec("DROP TRIGGER delivery_input_snapshots_immutable");
+      database.prepare("UPDATE delivery_input_snapshots SET batch_members_json = ? WHERE application_thread_id = ?")
+        .run(JSON.stringify([members[0], members[2], members[1]]), secondThreadId);
+      expect(() => snapshots.find(scope, secondThreadId, parent.mutationId)).toThrow(/corrupt/);
+    } finally { database.close(); }
+  });
+
+  it("retains callback identities, original labels, outcomes and exact reports through a snapshot fork", () => {
+    const fixture = createFixture();
+    const { database, scope, threadId, secondThreadId } = fixture;
+    try {
+      const { queue, callbacks, members } = enqueueReports(fixture, 2);
+      const snapshots = new DeliveryInputSnapshotRepository(database);
+      const parent = queue.claimHead(scope, threadId, "retry-anchor", 640)!;
+      const snapshot = snapshots.prepare(scope, threadId, {
+        applicationOperationId: parent.mutationId, text: parent.text,
+        attachments: [], contextExcerpts: [], taskContexts: [], createdAt: 650,
+      });
+      expect(snapshot.origin).toBeUndefined();
+      expect(snapshot.batchMembers).toEqual(members);
+      expect(snapshots.copyThread(scope, threadId, secondThreadId)).toBe(1);
+      const fork = snapshots.find(scope, secondThreadId, parent.mutationId);
+      expect(fork?.batchMembers).toEqual(members);
+      expect(callbacks.listReadyForMaterialization(scope)).toEqual([]);
+    } finally { database.close(); }
   });
 
   it("persists immutable scoped delivery input snapshots with exact replay semantics", () => {

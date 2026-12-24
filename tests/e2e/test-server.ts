@@ -5036,6 +5036,7 @@ async function main(): Promise<void> {
   queue = new QueuedInputDispatcher({
     repository: queueRepository,
     gateway: queueGateway,
+    onQueueSettling: (eventScope, threadId) => completionCallbackDispatcher.admitOnSettlement(eventScope, threadId),
     onDurableQueueChanged: (eventScope, threadId) => {
       completionCallbackDispatcher.onInputStateChanged(eventScope, threadId);
       automaticModelRetries?.onQueueChanged(eventScope, threadId);
@@ -5439,6 +5440,7 @@ async function main(): Promise<void> {
       snapshots.publish(eventScope, applicationThreadId),
   });
   const mutations = new ThreadMutationGateway({
+    onInteractionResponseSettled: (eventScope, threadId) => completionCallbackDispatcher.onInputStateChanged(eventScope, threadId),
     cancelAutomaticModelRetry(eventScope, threadId) {
       if (!automaticModelRetries?.isPending(eventScope, threadId)) return false;
       automaticModelRetries.cancel(eventScope, threadId);
@@ -5569,6 +5571,10 @@ async function main(): Promise<void> {
     }
   });
 
+  app.get("/__e2e/agent-completion-callbacks/ready/:callerThreadId", (request, response) => {
+    response.json(completionCallbacks.listReadyForMaterialization(scope, request.params.callerThreadId)
+      .map(({ callback }) => callback.id));
+  });
   app.post(
     "/__e2e/agent-completion-callbacks/send/:callerThreadId/:targetThreadId",
     async (request, response) => {
