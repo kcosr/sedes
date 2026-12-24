@@ -62,8 +62,9 @@ import {
   type NormalizedThreadApplyResult,
 } from "./NormalizedThreadStore.js";
 import { ServerSubmissionTracker } from "./ServerSubmissionTracker.js";
+import { deliveryOperationIds, materializedDeliveries, queuedDeliveries } from "./delivery-identities.js";
 import { SteerAbandonmentLookup } from "./SteerAbandonmentLookup.js";
-import { submitWaitsForQueue } from "./queued-delivery.js";
+import { canResumeQueue, submitWaitsForQueue } from "./queued-delivery.js";
 import type { NativeVoiceInputSubmitted } from "../voice/native-voice-plugin.js";
 export type { PendingServerSubmission } from "./ServerSubmissionTracker.js";
 
@@ -136,6 +137,17 @@ export interface PendingQuestionReply {
 }
 
 export type ComposerDeliveryMode = "submit" | "steer" | "queue";
+type QueueResumeTarget = { readonly pauseId: string; readonly expectedThreadRevision: number };
+type ComposerDeliverySource =
+  | ({ readonly kind: "resume_queue" } & QueueResumeTarget)
+  | { readonly kind: "voice_recording" }
+  | { readonly kind: "preference"; readonly revision: number };
+
+export interface QueuedAgentResult {
+  readonly operationId: string;
+  readonly origin: Extract<NonNullable<QueuedInputSummary["inputOrigin"]>, { kind: "agent_result" }>;
+  readonly text: string;
+}
 export type ComposerSteerPhase = "sending" | "steering" | "unconfirmed";
 
 export type ThreadProjectionViewportAnchor =
@@ -1119,11 +1131,57 @@ export class ThreadClientStore {
     }
   }
 
+  /** An empty Send after Stop only releases the observed pause. It never stages a message. */
+  resumeQueue(target: QueueResumeTarget, draft: NormalizedDraft, mutationId: string): Promise<void> {
+    return this.#mutate(async () => {
+      const snapshot = this.#requireSnapshot();
+      if (this.#state.pendingDeliveryThreadRevision !== undefined ||
+          hasDeliverableComposerInput(draft) || draft.contextExcerpts.length > 0 ||
+          !canResumeQueue(snapshot, false) ||
+          snapshot.thread.queuePause?.id !== target.pauseId ||
+          snapshot.thread.threadRevision !== target.expectedThreadRevision) {
+        throw new Error("The waiting messages or draft changed. Review them before sending.");
+      }
+      const result = await this.#sendPausedQueue({
+        kind: "resume_queue",
+        action: "resume",
+        mutationId,
+        pauseId: target.pauseId,
+        expectedThreadRevision: target.expectedThreadRevision,
+        expectedDraftRevision: draft.revision,
+      });
+      if (result.status !== "queue_resumed" || result.mutationId !== mutationId) {
+        throw new Error("Resuming delivery returned an invalid receipt.");
+      }
+      this.#setPendingDeliveryBridge(result.threadRevision);
+    });
+  }
+
+  async #sendPausedQueue(operation: Omit<Extract<ThreadApplicationOperation, { kind: "resume_queue" }>, "origin">) {
+    try {
+      try {
+        return await this.#api.operateThread(this.threadId, operation);
+      } catch (error) {
+        if (isProvenQueueMutationFailure(error)) throw error;
+        // A response may be lost after commit. The same mutation and pause
+        // identity retrieve its receipt without appending again or releasing a newer Stop.
+        return await this.#api.operateThread(this.threadId, operation);
+      }
+    } catch (error) {
+      if (!isProvenQueueMutationFailure(error) || (error instanceof ApiError && error.status === 409)) {
+        this.normalized.requireReplacement();
+        this.#deriveNormalizedState();
+        this.#resubscribe();
+      }
+      throw error;
+    }
+  }
+
   deliver(
     mode: ComposerDeliveryMode,
     draft: NormalizedDraft,
     operationId: string,
-    expectedDeliveryPreferenceRevision?: number,
+    source?: ComposerDeliverySource,
   ): Promise<{ draft: NormalizedDraft; resolvedDeliveryMode: ComposerDeliveryMode }> {
     const delivery = this.#mutate(async () => {
       const prepared = this.#composerTransfer(operationId);
@@ -1144,7 +1202,15 @@ export class ThreadClientStore {
       const capability = snapshot.capabilities.deliveryModes.find(
         ({ id }) => id === mode,
       );
-      if (!capability || (!capability.available && mode !== "steer")) {
+      const resume = source?.kind === "resume_queue" ? source : undefined;
+      if (resume) {
+        if (mode !== "queue" || !canResumeQueue(snapshot, true) ||
+            snapshot.thread.queuePause?.id !== resume.pauseId ||
+            snapshot.thread.threadRevision !== resume.expectedThreadRevision) {
+          this.#recordComposerTransferFailure(operationId, false);
+          throw new Error("The waiting messages changed. Review them before sending.");
+        }
+      } else if (!capability || (!capability.available && mode !== "steer")) {
         this.#recordComposerTransferFailure(operationId, false);
         throw new Error(
           capability?.unavailableReason?.text ??
@@ -1166,17 +1232,28 @@ export class ThreadClientStore {
       });
       let result;
       try {
-        result = await this.#api.operateThread(this.threadId, {
-          kind: "deliver",
-          ...(expectedDeliveryPreferenceRevision !== undefined ? {expectedDeliveryPreferenceRevision} : {}),
-          mode,
-          mutationId: operationId,
-          expectedThreadRevision: snapshot.thread.threadRevision,
-          expectedDraftRevision: draft.revision,
-          ...(mode === "steer"
-            ? { steerTarget: prepared.steerTarget! }
-            : {}),
-        });
+        result = resume
+          ? await this.#sendPausedQueue({
+              ...resume,
+              action: "append",
+              mutationId: operationId,
+              expectedDraftRevision: draft.revision,
+            })
+          : await this.#api.operateThread(this.threadId, {
+              kind: "deliver",
+              ...(source?.kind === "preference" ? { expectedDeliveryPreferenceRevision: source.revision } : {}),
+              ...(source?.kind === "voice_recording" ? { voiceRecording: true } : {}),
+              mode,
+              mutationId: operationId,
+              expectedThreadRevision: snapshot.thread.threadRevision,
+              expectedDraftRevision: draft.revision,
+              ...(mode === "steer"
+                ? { steerTarget: prepared.steerTarget! }
+                : {}),
+            });
+        if (resume && (result.status !== "delivery_queued" || result.resolvedDeliveryMode !== "queue")) {
+          throw new Error("Sending the draft with the waiting messages returned an invalid receipt.");
+        }
       } catch (error) {
         this.#recordComposerTransferFailure(
           operationId,
@@ -1214,7 +1291,9 @@ export class ThreadClientStore {
           acceptanceEvidence:
             result.status === "delivery_queued" ? "durably_queued" : "accepted",
           ...(result.status === "delivery_queued"
-            ? { queuedInputId: result.queuedInputId }
+            // A membership update can arrive before the original admission's
+            // receipt. Keep the actionable parent as the queue identity.
+            ? { queuedInputId: queuedDeliveries(this.#state.snapshot?.queue ?? []).get(operationId)?.id ?? result.queuedInputId }
             : {}),
         });
         this.#retireTerminalMaterializedTransfer(operationId);
@@ -1297,6 +1376,10 @@ export class ThreadClientStore {
 
   async readQueuedInputText(queuedInputId: string): Promise<string> {
     const input = await this.#api.readQueuedInput(this.threadId, queuedInputId);
+    if (input.threadId === this.threadId && input.queuedInputId === queuedInputId &&
+        input.origin === "user" && input.batchMembers) {
+      return input.batchMembers.map(member => member.text).join("\n\n");
+    }
     const textParts = input.content.filter(part => part.kind === "text" || part.kind === "thread_reference_body");
     if (input.threadId !== this.threadId || input.queuedInputId !== queuedInputId ||
         input.origin !== "user" || textParts.length !== 1) {
@@ -1304,6 +1387,51 @@ export class ThreadClientStore {
     }
     const body = textParts[0]!;
     return body.kind === "text" ? body.text.text : threadReferenceProviderParts(body.parts);
+  }
+
+  async readQueuedAgentResults(item: QueuedInputSummary): Promise<QueuedAgentResult[]> {
+    const input = await this.#api.readQueuedInput(this.threadId, item.id);
+    if (input.threadId !== this.threadId || input.queuedInputId !== item.id ||
+        input.deliveryOperationId !== item.deliveryOperationId || input.origin !== "agent_result" ||
+        input.state !== "failed" || item.failureReason !== "not_sent") {
+      throw new Error("The agent results changed. Refresh the thread before reviewing them.");
+    }
+    if (input.batchMembers) {
+      return input.batchMembers.map(member => {
+        if (!member.origin) throw new Error("The agent result is missing its source.");
+        return { operationId: member.deliveryOperationId, origin: member.origin, text: member.text };
+      });
+    }
+    const [body] = input.content;
+    if (input.inputOrigin?.kind !== "agent_result" || body?.kind !== "text" || input.content.length !== 1) {
+      throw new Error("The agent result did not return its full text.");
+    }
+    return [{ operationId: input.deliveryOperationId, origin: input.inputOrigin, text: body.text.text }];
+  }
+
+  requeueAgentResults(queuedInputId: string): Promise<void> {
+    return this.#queueMutation(async (snapshot, generation) => {
+      const requestKey = `requeue_agent_results\0${queuedInputId}`;
+      const mutationId = this.#queuedInputMutationId(requestKey);
+      let result;
+      try {
+        result = await this.#api.operateThread(this.threadId, {
+          kind: "requeue_agent_results",
+          queuedInputId,
+          mutationId,
+          expectedThreadRevision: snapshot.thread.threadRevision,
+        });
+      } catch (error) {
+        if (isProvenQueueMutationFailure(error)) this.#queuedInputMutationIds.delete(requestKey);
+        throw error;
+      }
+      if (result.status !== "agent_results_requeued" ||
+          result.queuedInputId !== queuedInputId || result.mutationId !== mutationId) {
+        throw new Error("Requeuing agent results returned an invalid receipt.");
+      }
+      this.#queuedInputMutationIds.delete(requestKey);
+      this.#applyQueueMutationResult(generation, result);
+    });
   }
 
   cancelQueuedInput(queuedInputId: string): Promise<void> {
@@ -3267,9 +3395,7 @@ export class ThreadClientStore {
     // Both input sources share transcript ordering. Preserve that order when
     // one source materializes before the other's pending message.
     if (snapshot && serverSubmissions.length > 0 && this.#state.pendingComposerTransfers.length > 0) {
-      const materialized = new Map(Object.values(snapshot.itemsById).flatMap(item =>
-        item.kind === "user_message" && item.deliveryOperationId
-          ? [[item.deliveryOperationId, item.id] as const] : []));
+      const materialized = materializedDeliveries(snapshot.itemsById);
       for (const preceding of [...this.#state.pendingComposerTransfers, ...serverSubmissions]
         .sort((a, b) => a.presentationSequence - b.presentationSequence)) {
         const itemId = materialized.get(preceding.operationId);
@@ -3322,16 +3448,8 @@ export class ThreadClientStore {
 
   #reconcileComposerTransfers(snapshot: NormalizedThreadSnapshot): void {
     if (this.#state.pendingComposerTransfers.length === 0) return;
-    const authoritativeItems = new Map(
-      Object.entries(snapshot.itemsById).flatMap(([itemId, item]) =>
-        item.kind === "user_message" && item.deliveryOperationId
-          ? [[item.deliveryOperationId, itemId] as const]
-          : [],
-      ),
-    );
-    const authoritativeQueue = new Map(
-      snapshot.queue.map((queued) => [queued.deliveryOperationId, queued]),
-    );
+    const authoritativeItems = materializedDeliveries(snapshot.itemsById);
+    const authoritativeQueue = queuedDeliveries(snapshot.queue);
     let transfers = [...this.#state.pendingComposerTransfers];
 
     for (const materializing of [...transfers].sort(
@@ -3509,9 +3627,7 @@ export class ThreadClientStore {
       }
     }
     if (this.#state.pendingComposerTransfers.length === 0) return;
-    const queueByOperationId = new Map(
-      queue.map((item) => [item.deliveryOperationId, item]),
-    );
+    const queueByOperationId = queuedDeliveries(queue);
     const previous = this.#state.pendingComposerTransfers;
     const transfers = previous.flatMap(
       (transfer) => {
@@ -3583,13 +3699,7 @@ export class ThreadClientStore {
 
   #reconcilePendingQueuedSteers(snapshot: NormalizedThreadSnapshot): void {
     if (this.#state.pendingQueuedSteers.length === 0) return;
-    const materialized = new Set(
-      Object.values(snapshot.itemsById).flatMap((item) =>
-        item.kind === "user_message" && item.deliveryOperationId
-          ? [item.deliveryOperationId]
-          : [],
-      ),
-    );
+    const materialized = materializedDeliveries(snapshot.itemsById);
     const queueById = new Map(snapshot.queue.map((item) => [item.id, item]));
     const pending = this.#state.pendingQueuedSteers.flatMap((steer) => {
       if (materialized.has(steer.operationId)) return [];
@@ -3657,7 +3767,7 @@ export class ThreadClientStore {
       return;
     }
     const { snapshot, authoritative, generation } = this.normalized.state;
-    const queueOperations = new Set(snapshot?.queue.map(item => item.deliveryOperationId));
+    const queueOperations = queuedDeliveries(snapshot?.queue ?? []);
     const composers = this.#state.pendingComposerTransfers.filter(transfer =>
       (transfer.resolvedDeliveryMode ?? transfer.mode) === "steer" &&
       transfer.requestState !== "saving" && !transfer.rollbackRequired && !transfer.rollbackApplied &&
@@ -3779,7 +3889,7 @@ export class ThreadClientStore {
     if (
       (transfer.resolvedDeliveryMode ?? transfer.mode) !== "steer" &&
       this.#state.snapshot?.queue.some(
-        (queued) => queued.deliveryOperationId === operationId,
+        (queued) => deliveryOperationIds(queued).includes(operationId),
       )
     ) {
       // Durable application admission is exact authority even when the HTTP

@@ -1838,16 +1838,19 @@ export class ApiClient {
 
   operateThread(
     threadId: string,
-    rawOperation: Exclude<ThreadApplicationOperation, { kind: "deliver" }> | Omit<Extract<ThreadApplicationOperation, { kind: "deliver" }>, "origin">,
+    rawOperation: Exclude<ThreadApplicationOperation, { kind: "deliver" | "resume_queue" }>
+      | Omit<Extract<ThreadApplicationOperation, { kind: "deliver" }>, "origin">
+      | Omit<Extract<ThreadApplicationOperation, { kind: "resume_queue" }>, "origin">,
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<ThreadApplicationMutationResult> {
     if ("origin" in rawOperation) return Promise.reject(new ApiError(400, "bad_request", "Input attribution comes from client registration.", false));
     const operation = threadApplicationOperationSchema.parse(rawOperation);
     return this.#mutation<ThreadApplicationMutationResult>(
       `/api/threads/${encodeURIComponent(threadId)}/operations`,
-      operation.kind === "deliver"
+      operation.kind === "deliver" || (operation.kind === "resume_queue" && operation.action === "append")
         ? threadDeliveryMutationResultSchema
         : operation.kind === "cancel_queued_input" ||
+            operation.kind === "requeue_agent_results" ||
             operation.kind === "steer_queued_input"
           ? threadQueueMutationResultSchema
           : threadApplicationMutationResultSchema,

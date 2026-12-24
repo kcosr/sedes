@@ -13,6 +13,7 @@ import {
   type ThreadInputContext,
 } from "../../shared/protocol/thread-input.js";
 import { DirectInputRepository } from "../db/repositories/direct-input-repository.js";
+import { QueuePauseRepository } from "../db/repositories/queue-pause-repository.js";
 import { PageRepository } from "../db/repositories/page-repository.js";
 import { queuedSendDisposition, QueuedInputRepository, type QueuedInputRecord } from "../db/repositories/queued-input-repository.js";
 import { ThreadActivityService } from "./thread-activity-service.js";
@@ -377,6 +378,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   }>();
   readonly #lateActionClosing = new AbortController();
   readonly #callbacks: ThreadCompletionCallbackRepository;
+  readonly #pauses: QueuePauseRepository;
   #activity: ThreadActivityService | undefined;
   #closing = false;
   #closePromise: Promise<void> | undefined;
@@ -419,6 +421,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         scope: RequestScope,
         applicationThreadId: string,
       ) => void | Promise<void>;
+      /** Admit ready callbacks into a fresh Stop hold before interrupting. */
+      readonly onQueueHeld?: (scope: RequestScope, threadId: string) => void;
       /** Cancels a scheduled follow-up before it reaches native admission. */
       readonly cancelAutomaticModelRetry?: (scope: RequestScope, applicationThreadId: string, mode?: "native_only") => boolean;
       readonly isAutomaticModelRetryPending?: (scope: RequestScope, applicationThreadId: string) => boolean;
@@ -434,6 +438,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       throw new Error("thread_mutation_database_mismatch");
     }
     this.#callbacks = new ThreadCompletionCallbackRepository(database);
+    this.#pauses = new QueuePauseRepository(database);
   }
 
   get activity(): ThreadActivityService {
@@ -720,15 +725,16 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           }
           const steerTarget = !controls.recovery ? runningSteerTarget(observed) : undefined;
           const queue = new QueuedInputRepository(database);
-          let mode: "submit" | "queue" | "steer" = settled ? "submit" : "queue";
+          const paused = this.#pauses.isHeld(scope, applicationThreadId);
+          let mode: "submit" | "queue" | "steer" = settled && !paused ? "submit" : "queue";
           // Blocking queue work makes the exact target unavailable for now; the
           // request's explicit fallback queues it behind that work.
-          if (!settled && request.runningPolicy.mode === "steer" && steerTarget &&
+          if (!paused && !settled && request.runningPolicy.mode === "steer" && steerTarget &&
               JSON.stringify(request.runningPolicy.target) === JSON.stringify(steerTarget) &&
               !queue.hasSteerBlockingInput(scope, applicationThreadId)) mode = "steer";
           // An absent mode is unsupported by this thread; an unavailable one is
           // a capability projection that has not caught up with the runtime yet.
-          const delivery = modes.find(candidate => candidate.id === mode);
+          const delivery = modes.find(candidate => candidate.id === (paused && settled ? "submit" : mode));
           if (mode === "steer") {
             if (!initialThreadSettingsReady({ settingDescriptors: controls.capabilities.settings, settings: controls.settings }) ||
                 this.input.operations.hasPendingMaterializationDraftSteer(scope, applicationThreadId)) {
@@ -743,7 +749,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             contextExcerpts: [], attachmentIds: [], taskReferences: [],
             source: inputOrigin
               ? { kind: "page_response", inputOrigin, expectedThreadRevision: current.thread.revision,
-                  resolvedDeliveryMode: settled ? "submit" : "queue" }
+                  resolvedDeliveryMode: settled && !paused ? "submit" : "queue" }
               : { kind: "direct_input", expectedThreadRevision: current.thread.revision,
                   resolvedDeliveryMode: mode, ...(mode === "steer" ? { resolvedSteerTarget: steerTarget! } : {}) },
             now: this.#now(),
@@ -944,7 +950,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             }
             const backend = observed.backendCapabilities;
             const preferred = this.input.inventory.getDeliveryPreference(scope, threadId);
-            const resolvedSteerTarget = runState === "running" && preferred.mode === "steer" && !controls.recovery &&
+            const paused = this.#pauses.isHeld(scope, threadId);
+            const resolvedSteerTarget = !paused && runState === "running" && preferred.mode === "steer" && !controls.recovery &&
                 !new QueuedInputRepository(this.input.bindings.database).hasSteerBlockingInput(scope, threadId)
               ? runningSteerTarget(observed)
               : undefined;
@@ -952,7 +959,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
               throw new DomainError("invalid_transition", "This recipient does not support queued or new-turn input.");
             }
             const resolvedDeliveryMode = resolvedSteerTarget ? "steer" :
-              settled && !this.#hasActiveQueuedInput(scope, threadId) ? "submit" : "queue";
+              !paused && settled && !this.#hasActiveQueuedInput(scope, threadId) ? "submit" : "queue";
             return admission.enqueue({ expectedThreadRevision, resolvedDeliveryMode, ...(resolvedSteerTarget ? {resolvedSteerTarget} : {}) });
           })(),
         );
@@ -1135,6 +1142,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
 
   async recoverUncertain(scope: RequestScope): Promise<void> {
     this.#expireInterrupts(scope, this.#now());
+    for (const threadId of this.#pauses.recover(scope)) {
+      void this.input.queue.onAuthoritativeSettled(scope, threadId).catch(error => this.#reportPublicationError(error));
+    }
     for (const operation of this.input.operations.listPreparedDraftSteers(
       scope,
     )) {
@@ -1284,6 +1294,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     if (operation.kind === "recover_uncertain") {
       return this.#recoverCurrent(scope, applicationThreadId);
     }
+    if (operation.kind === "resume_queue") {
+      return this.#resumeQueue(scope, applicationThreadId, operation);
+    }
     if (operation.kind === "perform" && operation.operation.action === "perform_provider_feature") {
       const thread = this.input.inventory.getThread(scope, applicationThreadId).thread;
       const replay = this.input.actionPersistence.get(thread.backendInstanceId)?.replayProviderFeature?.(scope, applicationThreadId, {
@@ -1322,6 +1335,24 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
     if (operation.kind === "restore_queued_input") {
       return this.#restoreQueuedInput(scope, applicationThreadId, operation);
+    }
+    if (operation.kind === "requeue_agent_results") {
+      const result = await this.input.queue.retryFailed(
+        scope, applicationThreadId, operation.queuedInputId,
+        {
+          agentResultsOnly: true,
+          expectedThreadRevision: operation.expectedThreadRevision,
+          mutationId: operation.mutationId,
+          now: this.#now(),
+        },
+      );
+      return {
+        status: "agent_results_requeued",
+        queuedInputId: operation.queuedInputId,
+        mutationId: operation.mutationId,
+        threadRevision: result.threadRevision,
+        queue: [...result.queue],
+      };
     }
     const unresolvedOperation =
       this.input.operations.findUncertainThreadOperation(
@@ -1908,6 +1939,91 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     );
   }
 
+  /** An empty Send only releases the pause. With text, the new admission
+   * must be visible to the very first claim after that same release. */
+  async #resumeQueue(
+    scope: RequestScope,
+    threadId: string,
+    operation: Extract<ThreadApplicationOperation, { kind: "resume_queue" }>,
+  ): Promise<ThreadApplicationMutationResult> {
+    this.input.inventory.getThread(scope, threadId);
+    const replay = this.#pauses.replay(scope, threadId, operation);
+    if (replay) return replay;
+    await this.input.queue.whenRecovered(scope);
+    const checkTarget = () => {
+      const current = this.#validateDirectInputTarget(scope, threadId);
+      if (current.thread.backingState !== "bound" ||
+          current.thread.revision !== operation.expectedThreadRevision ||
+          this.#pauses.summary(scope, threadId)?.id !== operation.pauseId) {
+        throw new DomainError("conflict", "The paused queue changed. Review the waiting messages.");
+      }
+      return current;
+    };
+    checkTarget();
+    const runtime = await this.#acquireActiveWorkspaceRuntime(scope, threadId);
+    try {
+      const generation = this.input.actors.observeInputRuntime(scope, threadId)?.generation;
+      const result = await this.input.runtimes.commitWithRuntimesObserved(scope, [threadId], () =>
+        this.input.bindings.database.transaction(() => {
+          const { draft } = checkTarget();
+          const observed = this.input.actors.observeInputRuntime(scope, threadId);
+          const controls = runtime.hub.retainedControls;
+          if (!generation || observed?.generation !== generation || !observed.authoritative ||
+              !observed.settled || !runtime.actor.authoritativelySettled || observed.blockingInteractionIds.length ||
+              !observed.backendCapabilities.deliveryModes.includes("submit") ||
+              // Capabilities can still reflect the interrupted turn. Consult
+              // the observed owner above and current durable receipts below.
+              !controls || controls.capabilities.interactionMode !== "interactive" ||
+              !initialThreadSettingsReady({ settingDescriptors: controls.capabilities.settings, settings: controls.settings }) ||
+              this.input.operations.hasBlockingThreadOperation(scope, threadId)) {
+            throw new DomainError("invalid_transition", "Wait for the thread to settle before sending.");
+          }
+          const empty = !draft.text.trim() && !draft.selectedSkillId && !draft.contextExcerpts.length &&
+            !draft.taskReferences.length && !draft.attachments.length;
+          if (draft.revision !== operation.expectedDraftRevision ||
+              (operation.action === "resume" ? !empty : !hasDeliverableComposerInput(draft))) {
+            throw new DomainError("draft_revision_conflict", "The composer changed. Review it before sending.");
+          }
+          if (this.input.queue.findAdmittedInput(scope, threadId, operation.mutationId)) {
+            throw new DomainError("conflict", "The mutation ID already belongs to a queued input.");
+          }
+          const now = this.#now();
+          return this.#pauses.resume(scope, threadId, operation, now, () => {
+            const { item } = this.input.queue.enqueueAdmitted(scope, threadId, {
+              mutationId: operation.mutationId,
+              ...(operation.origin ? { origin: operation.origin } : {}),
+              text: draft.text,
+              ...(draft.selectedSkillId ? { selectedSkillId: draft.selectedSkillId } : {}),
+              contextExcerpts: draft.contextExcerpts,
+              attachmentIds: draft.attachments.map(({ id }) => id),
+              taskReferences: draft.taskReferences,
+              source: {
+                kind: "composer",
+                requestedDeliveryMode: "queue",
+                resolvedDeliveryMode: "queue",
+                expectedThreadRevision: operation.expectedThreadRevision,
+                expectedDraftRevision: operation.expectedDraftRevision,
+              },
+              now,
+            });
+            return {
+              status: "delivery_queued",
+              queuedInputId: item.id,
+              resolvedDeliveryMode: "queue",
+              threadRevision: this.input.inventory.getThread(scope, threadId).thread.revision,
+              draft: clearedDeliveryDraft(draft.revision + 1, now),
+            };
+          });
+        }).immediate(),
+      );
+      this.#ownDetachedPublication(() => this.input.queue.dispatchAdmitted(scope, threadId));
+      this.#publishDirectAdmission(scope, threadId, false);
+      return result;
+    } finally {
+      runtime.release();
+    }
+  }
+
   async #deliver(
     scope: RequestScope,
     applicationThreadId: string,
@@ -1981,6 +2097,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       applicationThreadId,
       {
         mutationId: operation.mutationId,
+        ...(operation.voiceRecording ? { voiceRecording: true as const } : {}),
         requestedDeliveryMode: operation.mode,
         ...(operation.mode === "steer"
           ? { requestedSteerTarget: operation.steerTarget }
@@ -2069,7 +2186,12 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           "The requested steering target is not supported by this backend.",
         );
       }
-      if (observed.settled) {
+      const paused = this.#pauses.isHeld(scope, applicationThreadId);
+      if (paused) {
+        // A background admission, including a voice handoff, can only join
+        // the backlog. Only an explicit resume_queue can release the pause.
+        resolvedDeliveryMode = "queue";
+      } else if (observed.settled) {
         resolvedDeliveryMode = "submit";
       } else if (operation.mode === "queue") {
         resolvedDeliveryMode = "queue";
@@ -2106,7 +2228,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       }
       // The actor owns the live target. Controls can still describe the
       // previous idle turn. Mutation admission already checked recovery.
-      const projectedDelivery = controls?.capabilities.deliveryModes.find(({ id }) => id === resolvedDeliveryMode);
+      const projectedDelivery = controls?.capabilities.deliveryModes.find(
+        ({ id }) => id === (paused && observed.settled ? "submit" : resolvedDeliveryMode),
+      );
       const inputReady = resolvedDeliveryMode === "steer"
         ? controls?.capabilities.interactionMode === "interactive" &&
           initialThreadSettingsReady({ settingDescriptors: controls.capabilities.settings, settings: controls.settings })
@@ -2134,6 +2258,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     const enqueueStart = Date.now();
     const sourceFence = {
       kind: "composer" as const,
+      ...(operation.voiceRecording ? { voiceRecording: true as const } : {}),
       ...(operation.expectedDeliveryPreferenceRevision !== undefined
         ? {expectedDeliveryPreferenceRevision: operation.expectedDeliveryPreferenceRevision} : {}),
       expectedThreadRevision: operation.expectedThreadRevision,
@@ -2264,6 +2389,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   #expireInterrupts(scope: RequestScope, now: number, applicationThreadId?: string): void {
     const affected = this.input.operations.expireInterrupts(scope, now, applicationThreadId);
     for (const threadId of affected) {
+      this.#ownDetachedPublication(() => this.#publishThreadSnapshot(scope, threadId));
       void this.#changed(scope, threadId).catch(() => undefined);
       void this.input.queue.onAuthoritativeSettled(scope, threadId).catch(() => undefined);
     }
@@ -2288,9 +2414,14 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
     if (receipt?.state === "accepted") return { status: "accepted", operationId: receipt.applicationOperationId };
     if (receipt?.state === "failed_unknown") return this.#interruptUnconfirmed(scope, operation.operationId);
-    receipt ??= this.input.operations.prepareInterrupt(scope, applicationThreadId, {
-      operationId: operation.operationId, now: this.#now(),
-    });
+    const fresh = !receipt;
+    receipt ??= this.input.operations.database.transaction(() => {
+      const prepared = this.input.operations.prepareInterrupt(scope, applicationThreadId, {
+        operationId: operation.operationId, now: this.#now(),
+      });
+      this.#pauses.hold(scope, applicationThreadId, operation.operationId);
+      return prepared;
+    }).immediate();
     const deadlineAt = receipt.deadlineAt;
     if (deadlineAt <= this.#now()) {
       this.#expireInterrupts(scope, this.#now(), applicationThreadId);
@@ -2303,8 +2434,11 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       // has no active work. An active turn still follows the native Stop path.
       if (!observed || (observed.authoritative && observed.settled &&
           (observed.runState === "idle" || observed.runState === "failed"))) {
-        this.input.operations.markInterruptStarted(scope, operation.operationId);
-        const accepted = this.input.operations.acceptInterrupt(scope, operation.operationId);
+        const accepted = this.input.operations.database.transaction(() => {
+          this.#pauses.releaseTimerOnlyStop(scope, applicationThreadId, operation.operationId);
+          this.input.operations.markInterruptStarted(scope, operation.operationId);
+          return this.input.operations.acceptInterrupt(scope, operation.operationId);
+        })();
         if (accepted.state !== "accepted") return this.#interruptUnconfirmed(scope, operation.operationId);
         try {
           await this.#publishThreadSnapshot(scope, applicationThreadId);
@@ -2313,6 +2447,10 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         catch (error) { this.#reportPublicationError(error); }
         return { status: "accepted", operationId: accepted.applicationOperationId };
       }
+    }
+    if (fresh) {
+      try { this.input.onQueueHeld?.(scope, applicationThreadId); }
+      catch (error) { this.#reportPublicationError(error); }
     }
     const key = operationKey(scope, operation.operationId);
     let deadline = this.#interruptDeadlines.get(key);
@@ -2337,12 +2475,12 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       this.#interruptDeadlines.delete(key);
     };
     const rejectProvenNotApplied = () => {
-      // An uncertain receipt fenced queue dispatch, so a settle observed while
-      // Stop was in flight was refused. Its rejection must resume the queue.
-      const fenced = this.input.operations.findInterrupt(scope, operation.operationId)?.state === "uncertain";
+      // Even a prepared Stop can have prevented dispatch. Deleting its
+      // receipt releases only this Stop's hold in the same transaction.
       this.input.operations.rejectInterruptProvenNotApplied(scope, operation.operationId);
       finishDeadline();
-      if (fenced) void this.input.queue.onAuthoritativeSettled(scope, applicationThreadId).catch(() => undefined);
+      this.#publishDirectAdmission(scope, applicationThreadId, false);
+      void this.input.queue.onAuthoritativeSettled(scope, applicationThreadId).catch(() => undefined);
     };
     const withinBudget = <T>(work: Promise<T>): Promise<T> => new Promise((resolve, reject) => {
       const aborted = () => reject(new Error("conversation_stop_deadline_reached"));
@@ -2389,6 +2527,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         if (!currentBudget()) return this.#interruptUnconfirmed(scope, operation.operationId);
         const accepted = this.input.operations.acceptInterrupt(scope, operation.operationId);
         if (accepted.state !== "accepted") return this.#interruptUnconfirmed(scope, operation.operationId);
+        // Settlement can race the native acknowledgement. Refresh any
+        // recovery controls captured while Stop still appeared uncertain.
+        if (this.#pauses.isHeld(scope, applicationThreadId)) this.#publishDirectAdmission(scope, applicationThreadId, false);
         // The native ACK is authoritative independently of optional Goal work
         // or browser publication. Neither can turn a successful Stop unknown.
         try {

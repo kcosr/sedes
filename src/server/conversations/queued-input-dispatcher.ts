@@ -5,6 +5,7 @@ import type { QueuedInputSummary } from "../../shared/protocol/conversation.js";
 import type { BoundedText } from "../../shared/protocol/payload.js";
 import { BackendError, type SubmitTurnResult } from "../backends/contracts.js";
 import { DirectInputRepository, type ImmediateDirectInputRequest } from "../db/repositories/direct-input-repository.js";
+import { QueuePauseRepository } from "../db/repositories/queue-pause-repository.js";
 import {
   ConversationOperationRepository,
   type QueuedInputSteerOperationRecord,
@@ -88,6 +89,16 @@ export type ImmediateSubmitOutcome = "accepted" | "busy" | "failed" | "unconfirm
 
 class ImmediateClaimUnavailable extends Error {}
 
+/** Raised only before a native call, including inside the actor's effect fence. */
+class QueueDeliveryPaused extends BackendError {
+  constructor() {
+    super({
+      category: "invalid_state", retryable: false, crossedSubmissionBoundary: false,
+      safeMessage: "Stop paused this input before delivery.",
+    });
+  }
+}
+
 export function immediatePreAdmissionOutcome(error: unknown): "not_sent" | "resolution_required" {
   return error instanceof DomainError && error.code === "operation_outcome_uncertain" ? "resolution_required" : "not_sent";
 }
@@ -141,6 +152,7 @@ function safeDiagnostic(value: string): string {
  */
 export class QueuedInputDispatcher {
   readonly #repository: QueuedInputRepository;
+  readonly #pauses: QueuePauseRepository;
   readonly #completion: SubmissionCompletionRepository;
   readonly #operations: ConversationOperationRepository;
   readonly #gateway: QueuedInputConversationGateway;
@@ -176,6 +188,7 @@ export class QueuedInputDispatcher {
     readonly scheduler?: QueueDispatchScheduler;
   }) {
     this.#repository = input.repository;
+    this.#pauses = new QueuePauseRepository(input.repository.database);
     this.#completion = new SubmissionCompletionRepository(
       input.repository.database,
     );
@@ -233,6 +246,10 @@ export class QueuedInputDispatcher {
     const recovery = this.#recoveryByScope.get(scopeKey(scope));
     if (!recovery) throw new Error("queued_input_scope_not_recovered");
     await recovery;
+  }
+
+  #assertQueueOpen(scope: RequestScope, threadId: string): void {
+    if (this.#pauses.isHeld(scope, threadId)) throw new QueueDeliveryPaused();
   }
 
   async enqueue(
@@ -312,7 +329,7 @@ export class QueuedInputDispatcher {
         const queueBlock = () => {
           const head = this.#repository.findDispatchHead(scope, threadId);
           if (head?.state === "failed" || head?.state === "uncertain") return "resolution_required";
-          return head ? "busy" : undefined;
+          return head || this.#pauses.isHeld(scope, threadId) ? "busy" : undefined;
         };
         const eligibleRevision = (stage: "claim" | "dispatch") => {
           if (this.#closing || input.signal.aborted || !input.isCurrent()) return;
@@ -445,8 +462,28 @@ export class QueuedInputDispatcher {
           }
         }
         await this.#dispatchThread(scope, applicationThreadId);
+        if (this.#pauses.isHeld(scope, applicationThreadId)) {
+          await this.#settlePausedQueue(scope, applicationThreadId);
+        }
         this.#scheduleRequestedSteerHead(scope, applicationThreadId);
       });
+    });
+  }
+
+  /** An interrupt acknowledgement alone cannot establish that the old turn is gone. */
+  async #settlePausedQueue(scope: RequestScope, threadId: string): Promise<void> {
+    await this.#gateway.withConversation(scope, threadId, conversation => {
+      if (!conversation.authoritativelySettled || !this.#pauses.isHeld(scope, threadId)) return;
+      const changed = this.#repository.database.transaction(() => {
+        let demoted = false;
+        for (const row of this.#repository.listActive(scope, threadId)) {
+          if (row.state !== "pending" || row.resolvedSteerTarget?.kind !== "turn") continue;
+          this.#repository.demotePendingRequestedSteer(scope, threadId, row.id, { now: this.#clock.now() });
+          demoted = true;
+        }
+        return this.#pauses.onSettled(scope, threadId) || demoted;
+      }).immediate();
+      if (changed) this.#publishQueueChanged(scope, threadId, conversation.generation);
     });
   }
 
@@ -685,6 +722,9 @@ export class QueuedInputDispatcher {
             };
           }
         }
+        if (this.#pauses.isHeld(scope, applicationThreadId)) {
+          throw new SteerBlockedByEarlierInputError("Send the paused queue before steering.");
+        }
         if (this.#isDispatchBlocked(scope, applicationThreadId, "steer")) {
           throw new DomainError(
             "operation_outcome_uncertain",
@@ -742,8 +782,10 @@ export class QueuedInputDispatcher {
                   scope,
                   applicationThreadId,
                   {
-                    mutationId: input.mutationId,
-                    queuedInputId: id,
+                    // An automatic reservation can replace the waiting prefix
+                    // with one delivery. A manual promotion has its own token.
+                    mutationId: reservation.item.reconciliationToken!,
+                    queuedInputId: reservation.item.id,
                     text: reservation.item.text,
                     ...(reservation.item.selectedSkillId === null
                       ? {}
@@ -784,9 +826,10 @@ export class QueuedInputDispatcher {
               attachmentDelivery = await conversation.materializeAttachments(
                 prepared.reservation.item.attachments,
               );
+              this.#assertQueueOpen(scope, applicationThreadId);
               const startedRecord = this.#operations.markSteerSubmissionStarted(
                 scope,
-                input.mutationId,
+                prepared.receipt.mutationId,
                 target,
               );
               if (startedRecord.source !== "queued_input") {
@@ -829,7 +872,7 @@ export class QueuedInputDispatcher {
                 ...(prepared.reservation.item.inputOrigin === null
                   ? {}
                   : { inputOrigin: prepared.reservation.item.inputOrigin }),
-              });
+              }, () => this.#assertQueueOpen(scope, applicationThreadId));
               if (
                 accepted.reconciliationToken !== started.reconciliationToken ||
                 accepted.completionCorrelation !==
@@ -856,7 +899,7 @@ export class QueuedInputDispatcher {
               if (accepted.status === "dispatched" || accepted.status === "pending_materialization") {
                 this.#operations.markSteerInFlight(
                   scope,
-                  input.mutationId,
+                  started.mutationId,
                   acceptedAt,
                   accepted.status,
                 );
@@ -875,7 +918,7 @@ export class QueuedInputDispatcher {
                 .transaction(() => {
                   this.#operations.acceptSteer(
                     scope,
-                    input.mutationId,
+                    started.mutationId,
                     acceptedAt,
                   );
                   this.#completion.recordAccepted(scope, applicationThreadId, {
@@ -887,9 +930,9 @@ export class QueuedInputDispatcher {
                   this.#repository.acceptSteered(
                     scope,
                     applicationThreadId,
-                    id,
+                    started.queuedInputId,
                     {
-                      steerOperationId: input.mutationId,
+                      steerOperationId: started.mutationId,
                       expectedState: "dispatching",
                       acceptedAt,
                       backendCorrelation: accepted.completionCorrelation,
@@ -1106,7 +1149,7 @@ export class QueuedInputDispatcher {
     if (reconciliation.status === "failed_unknown") {
       if (receipt.target?.kind !== "conversation") return "unresolved";
       const diagnostic = safeDiagnostic(
-        `Delivery outcome is unknown; the backend may already have received this input. Nothing was resent. Restore to review it before sending again. ${reconciliation.diagnostic.text}`,
+        `Delivery outcome is unknown. The backend may already have received this input. Nothing was resent. Review the conversation before sending again. ${reconciliation.diagnostic.text}`,
       );
       const now = this.#clock.now();
       this.#repository.database.transaction(() => {
@@ -1125,7 +1168,7 @@ export class QueuedInputDispatcher {
       // withdrew it on Stop). Return it to the user as a failed item they can
       // restore or dismiss; later entries wait for that decision.
       const diagnostic = safeDiagnostic(reconciliation.diagnostic?.text ??
-        "The backend proved this steering message was not sent. Nothing was resent. Restore it to send it again, or dismiss it.");
+        "The backend confirmed this steering message was not sent. Nothing was resent.");
       const now = this.#clock.now();
       this.#repository.database.transaction(() => {
         this.#operations.rejectSteerBeforeAcceptance(scope, receipt.mutationId);
@@ -1220,7 +1263,12 @@ export class QueuedInputDispatcher {
     applicationThreadId: string,
     failedId: string,
     input: Parameters<QueuedInputRepository["retryFailed"]>[3],
-  ): Promise<ReturnType<QueuedInputRepository["retryFailed"]>> {
+  ): Promise<
+    ReturnType<QueuedInputRepository["retryFailed"]> & {
+      readonly threadRevision: number;
+      readonly queue: readonly QueuedInputSummary[];
+    }
+  > {
     return this.#track(async () => {
       await this.whenRecovered(scope);
       return this.#serialize(scope, applicationThreadId, async () => {
@@ -1230,9 +1278,14 @@ export class QueuedInputDispatcher {
           failedId,
           input,
         );
-        await this.#emitQueueChanged(scope, applicationThreadId);
-        await this.#dispatchAfterDurableTransition(scope, applicationThreadId);
-        return result;
+        if (!result.replayed) {
+          await this.#emitQueueChanged(scope, applicationThreadId);
+          await this.#dispatchAfterDurableTransition(scope, applicationThreadId);
+        }
+        return {
+          ...result,
+          ...this.#captureQueueProjection(scope, applicationThreadId),
+        };
       });
     });
   }
@@ -1482,6 +1535,15 @@ export class QueuedInputDispatcher {
     let activeHead = this.#repository.findDispatchHead(scope, applicationThreadId);
     const key = threadKey(scope, applicationThreadId);
     if (this.#steerWaits.get(key)?.id !== activeHead?.id) this.#steerWaits.delete(key);
+    // Reconciliation remains available throughout Stop, even while new
+    // provider effects are held. A timer or new admission cannot resume work.
+    if (this.#pauses.isHeld(scope, applicationThreadId)) {
+      this.#cancelRetryTimer(scope, applicationThreadId);
+      if (activeHead?.state === "uncertain" && activeHead.deliveryMode === "submit") {
+        await this.#reconcile(scope, activeHead, { acceptanceOnly: true });
+      }
+      return;
+    }
     if (activeHead?.state === "pending" && isResolvedSteer(activeHead)) {
       this.#cancelRetryTimer(scope, applicationThreadId);
       this.#scheduleRequestedSteer(scope, activeHead);
@@ -1633,9 +1695,9 @@ export class QueuedInputDispatcher {
           ? {}
           : { inputOrigin: claimed.inputOrigin }),
       };
-      accepted = canSubmitImmediately
-        ? await conversation.submit(request, canSubmitImmediately)
-        : await conversation.submit(request);
+      this.#assertQueueOpen(scope, applicationThreadId);
+      accepted = await conversation.submit(request, canSubmitImmediately,
+        () => this.#assertQueueOpen(scope, applicationThreadId));
     } catch (error) {
       outcome = this.#classifySubmissionFailure(
         scope,
@@ -1777,6 +1839,7 @@ export class QueuedInputDispatcher {
             now: this.#clock.now(),
             diagnostic: safeDiagnostic(error.safeMessage),
             retryPolicy: this.#retryPolicy,
+            pausedBeforeDispatch: error instanceof QueueDeliveryPaused,
           },
         );
       } else {
@@ -1855,7 +1918,7 @@ export class QueuedInputDispatcher {
       this.#repository.database.transaction(() => {
         this.#repository.failSubmitUnknown(scope, item.applicationThreadId, item.id, {
           diagnostic: safeDiagnostic(
-            `Delivery outcome is unknown; the backend may already have received this input. Nothing was resent. Review the conversation, then dismiss it or restore it to send again. ${reconciliation.diagnostic.text}`,
+            `Delivery outcome is unknown. The backend may already have received this input. Nothing was resent. Review the conversation before sending again. ${reconciliation.diagnostic.text}`,
           ),
           now: this.#clock.now(),
         });
@@ -1916,6 +1979,10 @@ export class QueuedInputDispatcher {
 
   #scheduleCurrentHead(scope: RequestScope, applicationThreadId: string): void {
     if (this.#closing || this.#closed) return;
+    if (this.#pauses.isHeld(scope, applicationThreadId)) {
+      this.#cancelRetryTimer(scope, applicationThreadId);
+      return;
+    }
     const head = this.#repository.findDispatchHead(scope, applicationThreadId);
     const key = threadKey(scope, applicationThreadId);
     if (this.#steerWaits.get(key)?.id !== head?.id) this.#steerWaits.delete(key);
@@ -1946,6 +2013,7 @@ export class QueuedInputDispatcher {
     scope: RequestScope,
     applicationThreadId: string,
   ): QueuedInputRecord | undefined {
+    if (this.#pauses.isHeld(scope, applicationThreadId)) return;
     const frontier = this.#repository.findDispatchHead(
       scope,
       applicationThreadId,
@@ -1959,6 +2027,7 @@ export class QueuedInputDispatcher {
     if (
       this.#closing ||
       this.#closed ||
+      this.#pauses.isHeld(scope, item.applicationThreadId) ||
       item.state !== "pending" ||
       !isResolvedSteer(item) ||
       item.resolvedSteerTarget === null
@@ -1989,7 +2058,7 @@ export class QueuedInputDispatcher {
       .catch((error: unknown) => {
         // Reconciliation can put an earlier Steer back at the head between
         // scheduling and reservation. Leave this one pending for its turn.
-        if (error instanceof SteerBlockedByEarlierInputError) return;
+        if (error instanceof SteerBlockedByEarlierInputError || error instanceof QueueDeliveryPaused) return;
         if (error instanceof QueuedInputConversationAcquisitionError) {
           deferredRetryScheduled = true;
           this.schedulePendingDispatch(scope, item.applicationThreadId);
@@ -2006,7 +2075,8 @@ export class QueuedInputDispatcher {
         const refusal = error instanceof BackendError && !error.crossedSubmissionBoundary
           ? error.steerRejectionReason : undefined;
         if (refusal === "interaction_pending" || refusal === "runtime_transition") {
-          this.#steerWaits.set(key, { id: item.id, mutationId: item.mutationId, retryOnce: false });
+          const delivery = this.#repository.resolveDelivery(scope, item.applicationThreadId, item.id);
+          this.#steerWaits.set(key, { id: delivery.id, mutationId: delivery.mutationId, retryOnce: false });
           return;
         }
         if (isSteerTargetUnavailable(error) ||
@@ -2026,14 +2096,16 @@ export class QueuedInputDispatcher {
         this.#scheduledSteerIntents.delete(key);
         if (!deferredRetryScheduled && !this.#closing && !this.#closed) {
           const next = this.#steerCandidate(scope, item.applicationThreadId);
+          if (!next) return;
+          const delivery = this.#repository.resolveDelivery(scope, item.applicationThreadId, item.id);
           // A failed durable transition can leave the same intent pending.
           // Yield through the retry scheduler instead of recursively filling
           // the microtask queue and starving every HTTP request.
-          if (this.#steerWaits.get(key)?.id === item.id && next?.id === item.id) {
+          if (this.#steerWaits.get(key)?.id === delivery.id && next.id === delivery.id) {
             // A decision or transition may have completed while the unsent
             // reservation was restored. Recheck once per actor notification.
-            if (wait?.id !== item.id) this.#recheckSteerWait(scope, item);
-          } else if (next?.id === item.id) {
+            if (wait?.id !== delivery.id) this.#recheckSteerWait(scope, delivery);
+          } else if (next.id === delivery.id) {
             this.schedulePendingDispatch(scope, item.applicationThreadId);
           } else {
             this.#scheduleRequestedSteerHead(scope, item.applicationThreadId);
@@ -2063,11 +2135,12 @@ export class QueuedInputDispatcher {
 
   #resolveUnsentSteer(
     scope: RequestScope,
-    { applicationThreadId, id }: QueuedInputRecord,
+    { applicationThreadId, id: originalId }: QueuedInputRecord,
     outcome: "fallback" | { readonly diagnostic: string },
   ): void {
     try {
-      const current = this.#repository.get(scope, applicationThreadId, id);
+      const current = this.#repository.resolveDelivery(scope, applicationThreadId, originalId);
+      const { id } = current;
       if (
         !isResolvedSteer(current) ||
         (current.state !== "pending" && current.state !== "retry_wait")
@@ -2111,7 +2184,7 @@ export class QueuedInputDispatcher {
     scope: RequestScope,
     applicationThreadId: string,
   ): void {
-    if (this.#closing || this.#closed) return;
+    if (this.#closing || this.#closed || this.#pauses.isHeld(scope, applicationThreadId)) return;
     const activeHead = this.#repository.findDispatchHead(
       scope,
       applicationThreadId,
@@ -2260,7 +2333,7 @@ export class QueuedInputDispatcher {
     catch (error) { this.#onBackgroundError(error); }
     let records: readonly QueuedInputRecord[];
     try {
-      records = this.#repository.list(scope, applicationThreadId);
+      records = this.#repository.listForObservers(scope, applicationThreadId);
     } catch (error) {
       this.#onBackgroundError(error);
       return;
@@ -2294,6 +2367,7 @@ export class QueuedInputDispatcher {
         type: "queue_changed",
         generation,
         threadRevision: state.threadRevision,
+        queuePause: this.#pauses.summary(scope, applicationThreadId),
         items,
       });
     } catch (error) {

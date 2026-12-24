@@ -11,7 +11,24 @@ import type {
 } from "../../src/shared/protocol/backend.js";
 import type { DeliveryInputSnapshot } from "../../src/server/db/repositories/delivery-input-snapshot-repository.js";
 import type { ContextExcerpt } from "../../src/shared/protocol/context-excerpts.js";
-import { conversationTurnSchema } from "../../src/shared/protocol/conversation.js";
+import {
+  conversationTurnSchema,
+  deliveryBatchMembersSchema,
+  userMessageItemSchema,
+} from "../../src/shared/protocol/conversation.js";
+import { expandDeliveryBatch } from "../../src/shared/delivery-batch.js";
+import { selectedSummarySource } from "../../src/server/conversations/turn-summary-source.js";
+
+const reports = ["Neon", "Claude Opus"].map((label, index) => ({
+  queuedInputId: `queued-${index}`,
+  deliveryOperationId: `report-${index}`,
+  text: "Same answer",
+  origin: {
+    kind: "agent_result" as const,
+    callbackId: `callback-${index}`, sourceThreadId: `thread-${index}`, sourceThreadLabel: { text: label },
+  },
+  outcome: "completed" as const,
+}));
 
 function snapshot(): BackendConversationSnapshot {
   const item = {
@@ -38,6 +55,89 @@ function snapshot(): BackendConversationSnapshot {
 }
 
 describe("ConversationProjector", () => {
+  it.each(["pi_sdk", "pi", "codex", "claude", "grok", "opencode", "antigravity"])(
+    "keeps %s batch provenance and original message IDs across live, snapshot and historical projection",
+    backendInstanceId => {
+      const echo = "Agent result from another source: provider-only text";
+      const projector = new ConversationProjector({
+        backendInstanceId, bindingIdentity: "batch-binding",
+        resolveDeliveryInputSnapshot: id => id === "parent" ? {
+          tenantId: "tenant", principalId: "principal", threadId: "thread", deliveryOperationId: id,
+          text: "Combined model prompt", batchMembers: reports, contextExcerpts: [], taskContexts: [],
+          attachments: [], fingerprint: "b".repeat(64), createdAt: 1,
+        } : undefined,
+      });
+      const item: BackendItem = {
+        backendItemId: "user", backendTurnId: "turn", semanticKind: "user_message",
+        deliveryOperationId: "parent", status: "completed", sourceOrder: 0,
+        content: [{ kind: "text", text: { text: echo } }],
+      };
+      const turn = { backendTurnId: "turn", orderedBackendItemIds: ["user"] };
+      const page = {
+        orderedBackendTurnIds: ["turn"],
+        turnsById: { turn: { ...turn, status: "completed" as const, endedBy: "agent_settled" as const } },
+        itemsById: { user: item },
+      };
+      projector.replace({ orderedBackendTurnIds: [], turnsById: {}, itemsById: {}, runState: "idle" }, -1);
+      projector.apply({ handleSequence: 0, event: { type: "turn_started", turn: { ...turn, status: "in_progress" } } });
+      const live = projector.apply({ handleSequence: 1, event: { type: "item_completed", item } });
+      const expected = { deliveryOperationId: "parent", content: [], batchMembers: reports };
+      expect(live).toMatchObject({ kind: "events", events: [
+        { type: "item_upsert", item: expected }, { type: "turn_upsert", turn: { orderedItemIds: [expect.any(String)] } },
+      ] });
+      const liveItem = userMessageItemSchema.parse(Object.values(projector.timeline().itemsById)[0]);
+      const liveIds = expandDeliveryBatch(liveItem).map(child => child.id);
+      const timeline = projector.replace({ ...page, runState: "idle" }, 2);
+      const history = projector.projectHistoryPage(page, {
+        branching: { availability: "unavailable", reason: { text: "Unavailable." } }, sourceRunState: "idle",
+      });
+      for (const source of [timeline, history]) {
+        const [parent] = Object.values(source.itemsById);
+        expect(parent).toMatchObject(expected);
+        expect(JSON.stringify(parent)).not.toContain(echo);
+        expect(JSON.stringify(parent)).not.toContain("Combined model prompt");
+        const children = expandDeliveryBatch(userMessageItemSchema.parse(parent));
+        expect(new Set(children.map(child => child.id)).size).toBe(2);
+        expect(children.map(child => child.id)).toEqual(liveIds);
+        expect(children).toMatchObject(reports.map(({ deliveryOperationId, origin, text }) => ({
+          deliveryOperationId, origin, content: [{ kind: "text", text: { text } }],
+        })));
+        const summary = selectedSummarySource(source.turnsById[source.orderedTurnIds[0]!]!, source.itemsById, []);
+        expect(summary?.userText).toBe("Same answer\n\nSame answer");
+      }
+      const unrelated = projector.replace({
+        ...page, itemsById: { user: { ...item, deliveryOperationId: "unrelated" } }, runState: "idle",
+      }, 3);
+      const [original] = Object.values(unrelated.itemsById);
+      expect(original).not.toHaveProperty("batchMembers");
+      expect(original).toMatchObject({ content: item.content });
+    },
+  );
+
+  it("requires a distinct parent and bounded, homogeneous, uniquely attributed members", () => {
+    const a = reports[0]!;
+    const b = reports[1]!;
+    const human = { queuedInputId: "q", deliveryOperationId: "m", text: "Hello" };
+    const batch = {
+      id: "item", turnId: "turn", kind: "user_message", status: "completed", revision: 0,
+      deliveryOperationId: "parent", content: [], batchMembers: reports,
+    };
+    for (const members of [
+      [], [a], [a, a], [a, human], [a, { ...b, origin: a.origin }],
+      [a, { ...b, outcome: undefined }], [a, { ...b, text: "ä".repeat(32_769) }],
+      [human, { ...human, queuedInputId: "q2", deliveryOperationId: "m2", text: "é".repeat(131_072) }],
+    ]) {
+      expect(deliveryBatchMembersSchema.safeParse(members).success).toBe(false);
+    }
+    for (const override of [
+      { deliveryOperationId: undefined }, { deliveryOperationId: a.deliveryOperationId },
+      { origin: a.origin }, { content: [{ kind: "text", text: { text: "also combined" } }] },
+      { batchMembers: undefined },
+    ]) {
+      expect(userMessageItemSchema.safeParse({ ...batch, ...override }).success).toBe(false);
+    }
+  });
+
   it("retains completion-correlation-only updates without changing the browser timeline", () => {
     const projector = new ConversationProjector({ backendInstanceId: "backend", bindingIdentity: "binding" });
     const source = snapshot();

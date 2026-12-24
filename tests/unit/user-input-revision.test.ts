@@ -148,7 +148,7 @@ describe("user input admission revision", () => {
         completions.recordAccepted(f.scope, target, { operationId: targetOperationId, acceptedAt: 203, backendCorrelation: targetOperationId });
         completions.observeBackendCompletion(f.scope, target, { backendCorrelation: targetOperationId, applicationTurnId: "turn-callback",
           completionIdentity, outcome: "completed", result: { text: "Agent result" }, classifiedResult: null, observedAt: 204 });
-        return { kind, expectedThreadRevision: f.revision(), callbackId: mutationId, completionIdentity,
+        return { kind, expectedThreadRevision: f.revision(), callbackId: mutationId, completionIdentity, outcome: "completed" as const,
           sourceThreadLabel: { text: "Freshness" }, requestedDeliveryMode: "queue" as const, resolvedDeliveryMode: "queue" as const };
       })();
       const item = f.enqueue({ mutationId, source }).item;

@@ -1,3 +1,4 @@
+import { queuedMessageCount } from "../../shared/queued-input-order.js";
 import { settleWhenDone } from "../../shared/thread-parking.js";
 import { settleOperation, settlementCapabilityRevision } from "../conversations/thread-settlement-capability.js";
 import { threadPayloadTooLarge } from "../domain/errors.js";
@@ -1117,7 +1118,8 @@ function applyIncremental(
         thread: {
           ...snapshot.thread,
           threadRevision: event.threadRevision,
-          queuedInputCount: event.items.length,
+          queuePause: event.queuePause,
+          queuedInputCount: queuedMessageCount(event.items),
         },
         queue: event.items,
       };

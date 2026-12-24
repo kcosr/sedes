@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { projectQueuedInputPresentation, projectQueuedInputSummaries } from "../../src/server/conversations/queued-input-projection.js";
 import type { QueuedInputRecord } from "../../src/server/db/repositories/queued-input-repository.js";
 import { queuedInputPresentationSchema } from "../../src/shared/protocol/api.js";
-import { queuedInputSummarySchema } from "../../src/shared/protocol/conversation.js";
+import { queuedInputSummariesSchema, queuedInputSummarySchema } from "../../src/shared/protocol/conversation.js";
+import { queuedMessageCount } from "../../src/shared/queued-input-order.js";
 import { MAXIMUM_MESSAGE_ITEM_BYTES } from "../../src/shared/protocol/payload.js";
 import { formatInlineThreadReferenceText, formatThreadReferenceText } from "../../src/shared/thread-references.js";
 
@@ -59,6 +60,45 @@ function queued(
 }
 
 describe("queued input projection", () => {
+  it.each(["user", "agent_result"] as const)("keeps %s batch previews compact and full member inspection exact", origin => {
+    const batchMembers = ["first", "second"].map(id => ({
+      queuedInputId: id, deliveryOperationId: `operation-${id}`, text: "a".repeat(400),
+      ...(origin === "agent_result" ? {
+        origin: { kind: origin, callbackId: id, sourceThreadId: `source-${id}`, sourceThreadLabel: { text: "Same name" } },
+        outcome: "completed" as const,
+      } : {}),
+    }));
+    const item = queued({ id: "batch", sequence: 1, batchMembers, text: "private provider request",
+      applicationThreadId: "88b72554-a697-4ebc-9d96-b2ab09343f13", state: "failed", failureReason: "not_sent" });
+    const [summary] = queuedInputSummariesSchema.parse(projectQueuedInputSummaries([item]));
+    expect(queuedMessageCount([summary!])).toBe(2);
+    expect(summary).toMatchObject({ origin, state: "failed", failureReason: "not_sent" });
+    expect(summary!.batchMembers!.map(member => member.deliveryOperationId)).toEqual(["operation-first", "operation-second"]);
+    expect(summary!.batchMembers![0]!.preview.truncation?.truncated).toBe(true);
+    expect(JSON.stringify(summary)).not.toContain(item.text);
+    const presentation = projectQueuedInputPresentation(item, 9, item.mutationId);
+    expect(presentation).toMatchObject({ origin, content: [], batchMembers });
+    expect(presentation.inputOrigin).toBeUndefined();
+    expect(JSON.stringify(presentation)).not.toContain(item.text);
+    const otherOrigin = origin === "user" ? "agent_result" : "user";
+    expect(queuedInputPresentationSchema.safeParse({ ...presentation, origin: otherOrigin }).success).toBe(false);
+    expect(queuedInputSummarySchema.safeParse({ ...summary, origin: otherOrigin }).success).toBe(false);
+    expect(queuedInputSummarySchema.safeParse({ ...summary, deliveryOperationId: "operation-first" }).success).toBe(false);
+    expect(queuedInputSummarySchema.safeParse({ ...summary, batchMembers: Array(2).fill(summary!.batchMembers![0]) }).success).toBe(false);
+    expect(queuedInputSummariesSchema.safeParse(Array(251).fill(summary)).success).toBe(false);
+  });
+
+  it("allows a late read of a combined original without putting it back in the active queue", () => {
+    const member = queued({ id: "original", sequence: 1, state: "combined", parentDeliveryOperationId: "parent",
+      applicationThreadId: "88b72554-a697-4ebc-9d96-b2ab09343f13", text: "Original body" });
+    expect(projectQueuedInputSummaries([member])).toEqual([]);
+    const original = projectQueuedInputPresentation(member, 8, member.mutationId);
+    expect(original).toMatchObject({ parentDeliveryOperationId: "parent", state: "combined",
+      deliveryOperationId: member.mutationId, content: [{ kind: "text", text: { text: member.text } }] });
+    expect(queuedInputPresentationSchema.safeParse({ ...original, state: "accepted" }).success).toBe(false);
+    expect(queuedInputPresentationSchema.safeParse({ ...original, parentDeliveryOperationId: undefined }).success).toBe(false);
+  });
+
   it("retains page-response provenance in summaries and full detail only for user input", () => {
     const inputOrigin = { kind: "page_response" as const, pageId: "a6081ea9-e9f2-4b07-b2b2-b65062838998", revision: 3, title: "Review form" };
     const item = queued({ id: "page-response", sequence: 1, applicationThreadId: "88b72554-a697-4ebc-9d96-b2ab09343f13",

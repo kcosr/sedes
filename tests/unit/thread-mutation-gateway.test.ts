@@ -93,7 +93,19 @@ function deliveryHub(
   };
 }
 
+// Delivery-only fixtures have no persisted Stop. Exercise the database
+// lifecycle and receipt races against the real migration in queue-pause.test.
+function unpausedDatabase() {
+  return {
+    prepare: (sql: string) => {
+      if (!sql.includes("thread_queue_pauses")) throw new Error("unexpected_delivery_query");
+      return { get: () => undefined };
+    },
+  };
+}
+
 function fixture(input?: {
+  onQueueHeld?: (scope: RequestScope, threadId: string) => void;
   cancelAutomaticModelRetry?: (scope: RequestScope, threadId: string) => boolean;
   discardFork?: (scope: RequestScope, threadId: string) => Promise<{
     status: "aborted"; childThreadId: string; diagnostic: string; restartable: boolean;
@@ -173,9 +185,18 @@ function fixture(input?: {
   ) => Promise<boolean>;
 }) {
   const database = {
-    transaction: (work: () => unknown) => work,
+    inTransaction: false,
+    transaction(work: () => unknown) {
+      const run = () => {
+        const prior = this.inTransaction;
+        this.inTransaction = true;
+        try { return work(); } finally { this.inTransaction = prior; }
+      };
+      return Object.assign(run, { immediate: run });
+    },
     prepare: vi.fn((sql: string) => ({
-      all: vi.fn(() => input?.activeQueuedInput
+      run: vi.fn(() => ({ changes: 1 })),
+      all: vi.fn(() => input?.activeQueuedInput && sql.includes("FROM queued_inputs")
         ? [{ id: "earlier", state: input.activeQueuedInput,
             resolvedDeliveryMode: "queue", deliveryMode: null, claimed: 0 }]
         : []),
@@ -418,6 +439,7 @@ function fixture(input?: {
       },
     }) } as never,
     cancelAutomaticModelRetry: input?.cancelAutomaticModelRetry,
+    onQueueHeld: input?.onQueueHeld,
     bindings: {
       database,
       isUnboundThreadWorkspaceMoveReplay,
@@ -539,7 +561,8 @@ function fixture(input?: {
 describe("ThreadMutationGateway scheduled model retry Stop", () => {
   it("cancels a pending retry with a durable replayable Stop receipt and no native request", async () => {
     const cancel = vi.fn(() => true);
-    const subject = fixture({ runState: "failed", cancelAutomaticModelRetry: cancel });
+    const onQueueHeld = vi.fn();
+    const subject = fixture({ runState: "failed", cancelAutomaticModelRetry: cancel, onQueueHeld });
     const operation = { kind: "interrupt" as const, operationId: "stop-scheduled-retry" };
     try {
       const result = await subject.gateway.mutate(scope, "thread-1", operation);
@@ -547,6 +570,7 @@ describe("ThreadMutationGateway scheduled model retry Stop", () => {
       expect(subject.getRecord()?.state).toBe("accepted");
       expect(subject.operations.markInterruptStarted).toHaveBeenCalledOnce();
       expect(subject.actor.interrupt).not.toHaveBeenCalled();
+      expect(onQueueHeld).not.toHaveBeenCalled();
       expect(subject.actor.reconcileInterrupt).not.toHaveBeenCalled();
       expect(subject.publishThreadSnapshot).toHaveBeenCalledOnce();
       expect(cancel).toHaveBeenCalledWith(scope, "thread-1");
@@ -1292,7 +1316,8 @@ describe("ThreadMutationGateway Stop receipts", () => {
   });
 
   it("replays an accepted Stop without aborting the backend twice", async () => {
-    const subject = fixture();
+    const onQueueHeld = vi.fn();
+    const subject = fixture({ onQueueHeld });
     const operation = {
       kind: "interrupt" as const,
       operationId: "stop-operation-1",
@@ -1313,6 +1338,8 @@ describe("ThreadMutationGateway Stop receipts", () => {
     });
 
     expect(subject.actor.interrupt).toHaveBeenCalledTimes(1);
+    expect(onQueueHeld).toHaveBeenCalledExactlyOnceWith(scope, "thread-1");
+    expect(onQueueHeld.mock.invocationCallOrder[0]).toBeLessThan(subject.actor.interrupt.mock.invocationCallOrder[0]!);
     expect(subject.getRecord()?.state).toBe("accepted");
   });
 
@@ -1763,7 +1790,7 @@ describe("ThreadMutationGateway queued Steers", () => {
 
 describe("ThreadMutationGateway delivery readiness", () => {
   it("rejects unresolved required settings before durable enqueue", async () => {
-    const database = {};
+    const database = unpausedDatabase();
     const enqueue = vi.fn();
     const getDraft = vi.fn();
     const release = vi.fn();
@@ -1877,7 +1904,7 @@ describe("ThreadMutationGateway delivery readiness", () => {
   });
 
   it("rejects unresolved required settings before durable active-queue enqueue", async () => {
-    const database = {};
+    const database = unpausedDatabase();
     const enqueue = vi.fn();
     const getDraft = vi.fn();
     const release = vi.fn();
@@ -2200,7 +2227,7 @@ describe("ThreadMutationGateway incremental publication", () => {
   });
 
   it("publishes a semantic application change after a bound submit enqueue", async () => {
-    const database = {};
+    const database = unpausedDatabase();
     const publishThreadSnapshot = vi.fn(async () => undefined);
     const publishAuthoritativeReplacement = vi.fn(async () => undefined);
     const enqueue = vi.fn(async () => ({
@@ -2439,7 +2466,7 @@ describe("ThreadMutationGateway incremental publication", () => {
   });
 
   it("returns the queued receipt before post-enqueue publication settles", async () => {
-    const database = {};
+    const database = unpausedDatabase();
     let releasePublication!: () => void;
     const publishThreadSnapshot = vi.fn(
       () =>
@@ -2566,7 +2593,7 @@ describe("ThreadMutationGateway incremental publication", () => {
   });
 
   it("returns the queued receipt when post-enqueue publication fails", async () => {
-    const database = {};
+    const database = unpausedDatabase();
     const publicationFailure = new Error("The Codex daemon is unavailable.");
     const publishThreadSnapshot = vi.fn(async () => {
       throw publicationFailure;
@@ -2688,7 +2715,7 @@ describe("ThreadMutationGateway incremental publication", () => {
   });
 
   it("publishes the lightweight post-deliver overlay without waiting for turn settlement", async () => {
-    const database = {};
+    const database = unpausedDatabase();
     const publishThreadSnapshot = vi.fn(async () => undefined);
     const onThreadChanged = vi.fn(async () => undefined);
     const onPublicationError = vi.fn();
@@ -2802,6 +2829,7 @@ describe("ThreadMutationGateway incremental publication", () => {
 
   it("durably admits Steer before provider delivery and publishes the queue", async () => {
     const database = {
+      ...unpausedDatabase(),
       transaction<T>(operation: () => T) {
         return () => operation();
       },
@@ -3197,6 +3225,7 @@ describe("ThreadMutationGateway incremental publication", () => {
 
   it("clears the draft after durable Steer admission without waiting for Pi materialization", async () => {
     const database = {
+      ...unpausedDatabase(),
       transaction<T>(operation: () => T) {
         return () => operation();
       },
@@ -3354,6 +3383,7 @@ describe("ThreadMutationGateway incremental publication", () => {
 
   it("does not admit a durable Steer when runtime acquisition fails", async () => {
     const database = {
+      ...unpausedDatabase(),
       transaction<T>(operation: () => T) {
         return () => operation();
       },
@@ -3452,6 +3482,7 @@ describe("ThreadMutationGateway incremental publication", () => {
     },
   ])("$name", async ({ priorSource, admitted }) => {
     const database = {
+      ...unpausedDatabase(),
       transaction<T>(operation: () => T) {
         return () => operation();
       },
@@ -4241,7 +4272,7 @@ function backendActionFixture(input?: {
     transaction<T>(operation: () => T) {
       return () => operation();
     },
-    prepare: () => ({ get: () => undefined }),
+    prepare: () => ({ get: () => undefined, all: () => [], run: () => ({ changes: 0 }) }),
   };
   let record:
     | {

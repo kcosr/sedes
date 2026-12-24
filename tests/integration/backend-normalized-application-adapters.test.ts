@@ -1057,6 +1057,13 @@ describe("backend-normalized application adapters", () => {
           has_thread_reference_body: 0,
           // Existing inputs keep their regular queue and retry policy.
           immediate_submit_only: 0,
+          // Old rows lack a recorded admission source and stay individual.
+          admission_source: null,
+          callback_outcome: null,
+          combined_into_id: null,
+          prior_claim: null,
+          batch_size: 1,
+          retry_origin_id: null,
         };
       });
       const beforeCompletion = current.database.prepare("SELECT * FROM submission_completion_observations").all();

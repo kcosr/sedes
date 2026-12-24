@@ -34,7 +34,8 @@ export interface QueuedInputConversation {
   materializeAttachments(
     attachments: readonly ComposerAttachmentDescriptor[],
   ): Promise<MaterializedComposerAttachmentDelivery>;
-  submit(input: ApplicationSubmitTurnInput, canSubmitImmediately?: () => boolean): Promise<SubmitTurnResult>;
+  /** Recheck the durable Stop hold inside the native effect fence, after any preparation. */
+  submit(input: ApplicationSubmitTurnInput, canSubmitImmediately?: () => boolean, assertQueueOpen?: () => void): Promise<SubmitTurnResult>;
   /**
    * Returns the backend's currently available normalized steering target, or
    * null when backend/runtime/shared run-state does not allow new Steer intent.
@@ -47,6 +48,7 @@ export interface QueuedInputConversation {
   }): Promise<SteerTarget | null>;
   steer?(
     input: ApplicationSteerTurnInput,
+    assertQueueOpen?: () => void,
   ): Promise<SteerTurnResult>;
   replayAuthoritativeCompletions(acceptedCorrelations?: ReadonlySet<string>): Promise<void>;
 }
@@ -148,9 +150,8 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
           acquired.actor.captureSubmissionRetryAnchor(),
         materializeAttachments: (attachments) =>
           acquired.actor.materializeAttachments(attachments),
-        submit: (input, canSubmitImmediately) => canSubmitImmediately
-          ? acquired.actor.submit(input, canSubmitImmediately)
-          : acquired.actor.submit(input),
+        submit: (input, canSubmitImmediately, assertQueueOpen) =>
+          acquired.actor.submit(input, canSubmitImmediately, assertQueueOpen),
         steerTarget: async (options) => {
           const actor = acquired.actor;
           const observed = actor.peekInputRuntime();
@@ -177,7 +178,7 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
           }
           return target;
         },
-        steer: (input) => acquired.actor.steer(input),
+        steer: (input, assertQueueOpen) => acquired.actor.steer(input, assertQueueOpen),
         replayAuthoritativeCompletions: correlations =>
           acquired.actor.replayAuthoritativeCompletions(correlations),
       });

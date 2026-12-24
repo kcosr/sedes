@@ -1,4 +1,6 @@
 import { useVisibleTurns } from "./use-visible-turns.js";
+import { displayedUserMessages } from "./message-previews.js";
+import { deliveryOperationIds } from "../../stores/delivery-identities.js";
 import type { TurnSummaryDescriptor } from "../../../shared/protocol/turn-summaries.js";
 import { useTurnReplyView } from "./use-turn-reply-view.js";
 import { TurnSummaryRow } from "./TurnSummaryRow.js";
@@ -1536,7 +1538,7 @@ export const Transcript = memo(function Transcript({
       .find(
         (item): item is UserMessageItem =>
           item?.kind === "user_message" &&
-          item.deliveryOperationId === request.operationId,
+          deliveryOperationIds(item).includes(request.operationId),
       );
     const optimisticTransfer = optimisticTransfers.find(
       (transfer) => transfer.operationId === request.operationId,
@@ -2713,30 +2715,33 @@ const TranscriptTurn = memo(function TranscriptTurn({
       if (item.id === lastReplyId) presentation.push(summaryRow);
     } else if (isActivityItem(item)) {
       activityItems.push(item);
+    } else if (item.kind === "user_message") {
+      flushActivity();
+      for (const message of displayedUserMessages(item)) {
+        presentation.push(
+          <TranscriptUserMessage
+            key={
+              message.deliveryOperationId
+                ? `delivery:${message.deliveryOperationId}`
+                : message.id
+            }
+            item={message}
+            suppressLiveAnnouncement={
+              message.deliveryOperationId !== undefined &&
+              presentedOperationIds.has(message.deliveryOperationId)
+            }
+            context={context}
+          />,
+        );
+      }
     } else {
       flushActivity();
       presentation.push(
-        item.kind === "user_message" ? (
-          <TranscriptUserMessage
-            key={
-              item.deliveryOperationId
-                ? `delivery:${item.deliveryOperationId}`
-                : item.id
-            }
-            item={item}
-            suppressLiveAnnouncement={
-              item.deliveryOperationId !== undefined &&
-              presentedOperationIds.has(item.deliveryOperationId)
-            }
-            context={context}
-          />
-        ) : (
-          <ConversationItemView
-            key={item.id}
-            item={item}
-            {...(context ? { context } : {})}
-          />
-        ),
+        <ConversationItemView
+          key={item.id}
+          item={item}
+          {...(context ? { context } : {})}
+        />,
       );
     }
 

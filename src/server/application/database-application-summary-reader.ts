@@ -30,6 +30,7 @@ import {
 } from "./thread-automation-summary.js";
 
 import { runBlocksArchiveOrSettleSql } from "../db/repositories/automation-read-sql.js";
+import { queuePauseFromSql, queuePauseSql } from "../db/repositories/queue-pause-repository.js";
 import { threadAutomationTriggeredSql, threadAutomationChildProblemSql } from "./thread-automation-context.js";
 
 type SummaryRow = ThreadAutomationSummaryRow & {
@@ -66,6 +67,7 @@ type SummaryRow = ThreadAutomationSummaryRow & {
   readonly stateChangedAt: number;
   readonly snoozedUntil: number | null;
   readonly queuedInputCount: number;
+  readonly queuePause: string | null;
   readonly stashedPromptCount: number;
   readonly nonArchivedWorkpadCount: number;
   readonly pendingQuestionCount: number;
@@ -399,7 +401,7 @@ export class DatabaseApplicationThreadSummaryReader
           scoped_queue AS (
             SELECT
               application_thread_id AS thread_id,
-              count(*) AS queued_input_count,
+              sum(queue.batch_size) AS queued_input_count,
               max(CASE WHEN state = 'failed' THEN 1 ELSE 0 END)
                 AS queue_failure
             FROM requested_threads AS requested
@@ -505,6 +507,7 @@ export class DatabaseApplicationThreadSummaryReader
             ${threadAutomationSummaryColumns("automations", "principal", "workspace")},
             coalesce(automations.settlementBlockedByAutomation, 0) AS settlementBlockedByAutomation,
             coalesce(queue.queued_input_count, 0) AS queuedInputCount,
+            ${queuePauseSql} AS queuePause,
             coalesce(stash.stashed_prompt_count, 0) AS stashedPromptCount,
             coalesce(workpad.non_archived_workpad_count, 0) AS nonArchivedWorkpadCount,
             coalesce(question.pending_question_count, 0) AS pendingQuestionCount,
@@ -634,6 +637,7 @@ export class DatabaseApplicationThreadSummaryReader
       automations: projectThreadAutomationSummary(row),
       ...(row.settlementBlockedByAutomation ? { settlementBlockedByAutomation: true as const } : {}),
       queuedInputCount: row.queuedInputCount,
+      ...(row.queuePause !== null ? { queuePause: queuePauseFromSql(row.queuePause) } : {}),
       stashedPromptCount: row.stashedPromptCount,
       nonArchivedWorkpadCount: row.nonArchivedWorkpadCount,
       pendingQuestionCount: row.pendingQuestionCount,

@@ -5439,6 +5439,7 @@ async function main(): Promise<void> {
       snapshots.publish(eventScope, applicationThreadId),
   });
   const mutations = new ThreadMutationGateway({
+    onQueueHeld: (eventScope, threadId) => completionCallbackDispatcher.onQueueHeld(eventScope, threadId),
     cancelAutomaticModelRetry(eventScope, threadId) {
       if (!automaticModelRetries?.isPending(eventScope, threadId)) return false;
       automaticModelRetries.cancel(eventScope, threadId);

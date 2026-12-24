@@ -1,6 +1,7 @@
 import { usePickerFocus } from "../../lib/use-picker-focus.js";
 import { initialThreadDeliveryPreference } from "../../../shared/protocol/conversation.js";
-import { composerDeliveryModes } from "../../stores/queued-delivery.js";
+import { canResumeQueue, composerDeliveryModes } from "../../stores/queued-delivery.js";
+import { queuedMessageCount } from "../../../shared/queued-input-order.js";
 import { useComposerSettingsFit } from "./use-composer-settings-fit.js";
 import { useNativeVoice } from "../../voice/VoiceProvider.js";
 import { VoiceComposerTargetContext } from "../../voice/voice-composer-target.js";
@@ -1643,6 +1644,10 @@ export function Composer({
   const attachmentUploadPending = attachmentUploads.uploads.length > 0;
   const hasDraftContent = hasStashableDraft || attachmentUploadPending;
   const promptDeliveryMode = busyForDelivery ? deliveryMode : "submit";
+  const queuePause = snapshot?.thread.queuePause;
+  const waitingCount = useMemo(() => queuePause && snapshot
+    ? queuedMessageCount(snapshot.queue.filter(item => item.state === "pending" || item.state === "retry_wait"))
+    : 0, [queuePause, snapshot?.queue]);
   const promptSendDisabled =
     state.actionPending ||
     state.pendingDeliveryThreadRevision !== undefined ||
@@ -1655,6 +1660,7 @@ export function Composer({
   const canDeliver = (
     mode: "submit" | "steer" | "queue",
     candidate?: DraftValue,
+    resume = false,
   ) => {
     const candidateHasDeliverableInput = candidate
       ? hasDeliverableComposerInput(candidate)
@@ -1667,12 +1673,17 @@ export function Composer({
       draftMutationPending ||
       attachmentUploadPending ||
       missingTaskReferences.length > 0 ||
-      !candidateHasDeliverableInput ||
       snapshot.runState === "stopping"
     ) {
       return false;
     }
-    return availableDeliveryModes.some(
+    if (resume) {
+      // An excerpt without a note is not deliverable and is not an empty draft.
+      return !draftConflict && !queueRestorePending && !shouldVisuallyClearServerDraft &&
+        (candidateHasDeliverableInput || (candidate?.contextExcerpts ?? contextExcerpts).length === 0) &&
+        canResumeQueue(snapshot, candidateHasDeliverableInput);
+    }
+    return candidateHasDeliverableInput && availableDeliveryModes.some(
       ({ id, available }) => available && id === mode,
     );
   };
@@ -2403,9 +2414,14 @@ export function Composer({
       writeDraftToTerminal("submit");
       return {};
     }
-    const mode = requestedMode ?? promptDeliveryMode;
+    // Only the user's Send button or shortcut can release the observed pause.
+    // Voice, excerpt and canned prompt submissions keep their own admission paths.
+    const resume = queuePause && snapshot && candidate === undefined && requestedMode === undefined
+      ? { kind: "resume_queue" as const, pauseId: queuePause.id, expectedThreadRevision: snapshot.thread.threadRevision }
+      : undefined;
+    const mode = resume ? "queue" : requestedMode ?? promptDeliveryMode;
     const value = candidate ?? currentDraftValue();
-    if (!canDeliver(mode, value) || draftMutationRunning.current) return false;
+    if (!canDeliver(mode, value, Boolean(resume)) || draftMutationRunning.current) return false;
     setPromptInputError(undefined);
     recordComposerInputDiagnostic("send_captured", {
       textCharacters: value.text.length,
@@ -2416,6 +2432,24 @@ export function Composer({
       mode,
     });
     const operationId = crypto.randomUUID();
+    if (resume && !hasDeliverableComposerInput(value)) {
+      // Serialize a pending edit (including clearing the last character)
+      // with Send, without staging, clearing or restoring a blank transfer.
+      draftMutationRunning.current = true;
+      setDraftMutationPending(true);
+      const releaseThread = retainThreadForSend?.();
+      void draftQueue.current!.mutation(value, persisted =>
+        store.resumeQueue(resume, persisted, operationId),
+      ).catch(error => {
+        setPromptInputError(error instanceof Error ? error.message : "Could not send the waiting messages.");
+      }).finally(() => {
+        draftMutationRunning.current = false;
+        setDraftMutationPending(false);
+        synchronizeRetainedComposerState();
+        releaseThread?.();
+      });
+      return {};
+    }
     const capturedDraft: NormalizedDraft = {
       text: value.text,
       ...(value.selectedSkillId
@@ -2489,13 +2523,18 @@ export function Composer({
           if (options?.voiceRecordingId) recordVoiceSendDiagnostic("delivery_started", {
             recordingId: options.voiceRecordingId, composerInstance: voiceComposerInstance, source: "live", mode,
             ...voiceDraftCounts(persisted), draftRevision: persisted.revision });
-          const receipt = requestedMode === undefined && mode !== "submit"
-            ? await store.deliver(mode, persisted, operationId, deliveryPreference.revision)
+          const source = resume ?? (options?.voiceRecordingId
+            ? { kind: "voice_recording" as const }
+            : requestedMode === undefined && mode !== "submit"
+              ? { kind: "preference" as const, revision: deliveryPreference.revision }
+              : undefined);
+          const receipt = source
+            ? await store.deliver(mode, persisted, operationId, source)
             : await store.deliver(mode, persisted, operationId);
           authoritative = receipt.draft;
           admittedMode = receipt.resolvedDeliveryMode;
         } catch (error) {
-          if (error instanceof ApiError && error.code === "conflict" && mode !== "submit" && requestedMode === undefined) {
+          if (error instanceof ApiError && error.code === "conflict" && !resume && mode !== "submit" && requestedMode === undefined) {
             void store.refreshDeliveryPreference().catch(() => undefined);
           }
           if (
@@ -3166,11 +3205,15 @@ export function Composer({
   const promptsInToolbar = promptsPlacement === "toolbar";
   const selectedDeliveryMode = busyForDelivery ? deliveryMode : preferredDeliveryMode;
   const selectedDeliveryLabel = DELIVERY_LABELS[selectedDeliveryMode];
-  const sendActionLabel = promptDeliveryMode === "submit"
-    ? DELIVERY_LABELS.submit
-    : `Send as ${DELIVERY_LABELS[promptDeliveryMode]}`;
-  const sendActionTitle = deliveryModes.find(mode => mode.id === promptDeliveryMode)?.unavailableReason?.text ?? sendActionLabel;
-  const showSend = snapshot.runState !== "stopping" && (!busy || hasDraftContent);
+  const sendActionLabel = queuePause && waitingCount
+    ? `Send ${hasDeliverableInput ? "draft with " : ""}${waitingCount} waiting message${waitingCount === 1 ? "" : "s"}`
+    : promptDeliveryMode === "submit"
+      ? DELIVERY_LABELS.submit
+      : `Send as ${DELIVERY_LABELS[promptDeliveryMode]}`;
+  const sendActionTitle = queuePause
+    ? sendActionLabel
+    : deliveryModes.find(mode => mode.id === promptDeliveryMode)?.unavailableReason?.text ?? sendActionLabel;
+  const showSend = snapshot.runState !== "stopping" && (!busy || hasDraftContent || queuePause?.canResume);
 
   const renderDeliveryMenu = () => (
     <DropdownMenu>
@@ -4299,7 +4342,7 @@ export function Composer({
                             className="send-button"
                             aria-label={sendActionLabel}
                             title={sendActionTitle}
-                            disabled={!canDeliver(promptDeliveryMode)}
+                            disabled={!canDeliver(promptDeliveryMode, undefined, Boolean(queuePause))}
                             onPointerDown={() => traceComposerInput("send_pointerdown")}
                             onClick={() => {
                               traceComposerInput("send_click");

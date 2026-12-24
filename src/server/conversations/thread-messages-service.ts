@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { expandDeliveryBatch } from "../../shared/delivery-batch.js";
 import { threadReferenceProviderParts } from "../../shared/thread-references.js";
 import type {
   BoundedText,
@@ -270,6 +271,12 @@ function projectMessage(
   };
 }
 
+/** Count original messages before applying the per-turn tool output limit. */
+function rawMessages(item: ConversationItem): RawMessage[] {
+  const originals = item.kind === "user_message" ? expandDeliveryBatch(item) : [item];
+  return originals.map(rawMessage).filter((message): message is RawMessage => Boolean(message));
+}
+
 function rawMessage(item: ConversationItem): RawMessage | undefined {
   if (item.kind === "assistant_message") {
     return {
@@ -321,8 +328,7 @@ function rawActiveTurn(
       (item): item is ConversationItem =>
         Boolean(item) && item?.status === "completed",
     )
-    .map(rawMessage)
-    .filter((message): message is RawMessage => Boolean(message));
+    .flatMap(rawMessages);
   const omittedMessages = Math.max(
     0,
     allMessages.length - MAXIMUM_MESSAGES_PER_TURN,
@@ -346,8 +352,7 @@ function rawTurn(
   const allMessages = (itemIdsAfterSend ?? turn.orderedItemIds)
     .map((itemId) => itemsById[itemId])
     .filter((item): item is ConversationItem => Boolean(item))
-    .map(rawMessage)
-    .filter((message): message is RawMessage => Boolean(message));
+    .flatMap(rawMessages);
   const messages = itemIdsAfterSend === undefined
     ? allMessages.slice(0, MAXIMUM_MESSAGES_PER_TURN)
     : allMessages.slice(-MAXIMUM_MESSAGES_PER_TURN);

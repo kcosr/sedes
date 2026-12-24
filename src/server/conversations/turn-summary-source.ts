@@ -15,6 +15,7 @@ export interface SummarySourceTurn {
 }
 
 function ordinaryUserText(item: Extract<ConversationItem, { kind: "user_message" }>): string {
+  if (item.batchMembers) return item.batchMembers.map(member => member.text).join("\n\n");
   return item.content
     .flatMap((part) => {
       if (part.kind === "text") return [part.text.text];
@@ -34,7 +35,9 @@ export function summarySourceDigest(
   for (const id of turn.orderedItemIds) {
     const item = items[id];
     if (!item || item.turnId !== turn.id) return undefined;
-    if (item.kind === "user_message" || item.kind === "assistant_message") {
+    if (item.kind === "user_message" && item.batchMembers) {
+      for (const member of item.batchMembers) hash.update(JSON.stringify([item.kind, member.text]));
+    } else if (item.kind === "user_message" || item.kind === "assistant_message") {
       const text = item.kind === "user_message" ? ordinaryUserText(item) : item.markdown.text;
       hash.update(JSON.stringify([item.kind, text]));
     }

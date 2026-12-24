@@ -1823,7 +1823,7 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
       const requestScope = await scope(request);
       const { threadId } = threadRouteParametersSchema.parse(request.params);
       if (request.body?.origin !== undefined) throw new ApiError(400, "bad_request", "Input attribution comes from client registration.");
-      const operation = threadApplicationOperationSchema.parse(request.body?.kind === "deliver"
+      const operation = threadApplicationOperationSchema.parse(request.body?.kind === "deliver" || request.body?.kind === "resume_queue"
         ? { ...request.body, origin: registeredOrigin(request, requestScope) } : request.body);
       const result = await dependencies.threads.mutate(
         requestScope,

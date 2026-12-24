@@ -27,6 +27,10 @@ const projectedQueueStates = new Set<QueuedInputRecord["state"]>([
 ]);
 
 function queuedInputPreview(item: QueuedInputRecord) {
+  if (item.batchMembers) {
+    const label = item.batchMembers[0]?.origin ? "agent results" : "messages";
+    return boundDisplayText(`${item.batchMembers.length} ${label}`, QUEUE_PREVIEW_LIMITS);
+  }
   const text = queuedInputOrigin(item) === "user" && item.inputOrigin === null
     ? threadReferencePreview(item.text, item.hasThreadReferenceBody === 1 ? "authored" : "legacy")
     : item.text.trim();
@@ -75,7 +79,7 @@ function queuedInputDeliveryMode(
 function queuedInputOrigin(item: QueuedInputRecord): QueuedInputSummary["origin"] {
   return item.inputOrigin?.kind === "automatic_retry" || item.inputOrigin?.kind === "thread_notification"
     ? item.inputOrigin.kind
-    : item.inputOrigin?.kind === "agent_result"
+    : item.inputOrigin?.kind === "agent_result" || item.batchMembers?.[0]?.origin?.kind === "agent_result"
     ? "agent_result"
     : item.initiatingAgentThreadId !== null
       ? "agent_control"
@@ -95,12 +99,14 @@ export function projectQueuedInputPresentation(
     threadRevision,
     queuedInputId: item.id,
     deliveryOperationId,
+    ...(item.parentDeliveryOperationId ? { parentDeliveryOperationId: item.parentDeliveryOperationId } : {}),
+    ...(item.batchMembers ? { batchMembers: item.batchMembers } : {}),
     createdAt: new Date(item.createdAt).toISOString(),
     state: item.state,
     resolvedDeliveryMode: item.resolvedDeliveryMode,
     origin: queuedInputOrigin(item),
     ...(item.inputOrigin === null ? {} : { inputOrigin: item.inputOrigin }),
-    content: [
+    content: item.batchMembers ? [] : [
       // The queue stores the selected ID, not a display name. Never present an
       // opaque, potentially provider-owned ID as if it were the skill's name.
       ...(item.selectedSkillId === null
@@ -161,6 +167,14 @@ export function projectQueuedInputSummaries(
         }),
     ...queuedInputDeliveryMode(item),
     preview: queuedInputPreview(item),
+    ...(item.batchMembers ? {
+      batchMembers: item.batchMembers.map(member => ({
+        queuedInputId: member.queuedInputId,
+        deliveryOperationId: member.deliveryOperationId,
+        ...(member.origin ? { origin: member.origin } : {}),
+        preview: boundDisplayText(member.text.trim(), QUEUE_PREVIEW_LIMITS),
+      })),
+    } : {}),
     createdAt: new Date(item.createdAt).toISOString(),
     ...(item.nextAttemptAt === null
       ? {}

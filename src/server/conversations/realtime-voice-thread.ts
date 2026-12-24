@@ -66,6 +66,7 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread, Realtime
       case "failed":
         if (item.failureReason === "not_sent" || item.dispatchStartedAt === null) return "not_sent";
         return item.failureAcknowledgedAt !== null ? "cancelled" : "unconfirmed";
+      case "combined": // Voice input never authorizes a shared delivery.
       case "uncertain":
         return "unconfirmed";
       case "pending":
