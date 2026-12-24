@@ -23,7 +23,7 @@ const coordinate: CodexProjectedItemCoordinate = {
 };
 
 const agentItem = (text = ""): CodexThreadItem => ({
-  type: "agentMessage", moderation: null,
+  type: "agentMessage", moderation: null, fileEnvironment: null,
   id: "item-1",
   text,
   phase: "final_answer",

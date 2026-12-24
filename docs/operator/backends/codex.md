@@ -105,7 +105,7 @@ can apply. The detailed authority rules are in
 
 ## Version compatibility
 
-Sedes supplies the exact generated `0.179.0` app-server protocol profile from
+Sedes supplies the exact generated `0.180.0` app-server protocol profile from
 its compiled Codex backend. Operators do not select that profile in Settings.
 Sedes independently probes and admits stable Codex executables at or above
 **0.177.1** for app-server, managed TUI, and Codex CLI research.
@@ -113,20 +113,28 @@ Build metadata does not affect version precedence. Prereleases,
 malformed versions, versions below the floor, and explicitly excluded releases
 are rejected.
 
-Settle active Codex work, then update the Sedes server and execution sidecars
-together. You can keep your existing supported Codex executables. If you also
+Finish active Codex work, including pending forks, then update the Sedes server
+and execution sidecars together. You can keep your supported executables. If you
 plan to upgrade Codex, update Sedes first. Older Sedes parsers can reject
-paginated history from Codex 0.178.0 and newer.
+paginated history from Codex 0.178.0 and newer. In particular, the Sedes
+0.179.0 parser rejects ordinary replies and saved assistant messages served by
+Codex 0.180.0, even in threads created with older releases.
 Remote execution requires Codex runtime protocol **6** on both ends.
 The shared sidecar capability remains `codex_runtime@2`. Sedes rejects
 sidecars that use an earlier Codex runtime protocol.
+
+With Codex 0.180.0, eligible OpenAI `workspace-write` sessions can default to
+`auto_review`, which routes eligible requests to the Codex reviewer agent.
+Sedes sends its saved reviewer on resume. On first import, check the native
+thread's effective reviewer. If installation policy allows only `user`, Sedes
+cannot adopt an imported `auto_review` setting for new work.
 
 Restored threads and forks keep the source thread's saved native provider when
 the native default changes. Sedes validates their model, reasoning, input
 modalities, and Speed offers against that provider's catalog. Start a new thread
 to use the new default provider.
 
-Releases newer than the 0.179.0 tested-through threshold are admitted with an
+Releases newer than the 0.180.0 tested-through threshold are admitted with an
 installation advisory. They do not gain capabilities merely because of their
 version. Managed TUI uses `moduleConfiguration.tuiExecutablePath` when present;
 otherwise it resolves the first `codex` on the execution environment account's
@@ -135,13 +143,18 @@ open TUI keeps its process and viewers. This policy is the same for a directly
 run server and Electron Local.
 The command is version checked on every Start; user-owned bytes are not pinned.
 
+Codex 0.180.0 can show a deprecation notice for some `--config` overrides in
+the managed TUI and CLI research. It still applies those settings. Sedes uses
+overrides shared by the supported versions, so you can leave your personal
+defaults unchanged.
+
 Paginated history uses the stable `thread/turns/list` and `thread/items/list`
 routes. Sedes validates caller turn IDs, item revisions and optional turn
 metadata within the Codex backend. Opening the managed TUI during a reply
 preserves the text already streamed to chat when Codex repeats the start of
 the current item. If Sedes reconnects during a reply on Codex 0.177.1, it
 can refresh history repeatedly as new text arrives. The reply may only
-be visible once it finishes. Codex 0.179.0 replays the unfinished item
+be visible once it finishes. Codex 0.179.0 and 0.180.0 replay the unfinished item
 on resume so Sedes can show the partial text immediately.
 
 Account updates and quota responses accept `hc_consumption`,
@@ -167,7 +180,9 @@ Exceeding these limits can prevent a live notification or history page from
 decoding, even if Codex accepts the metadata.
 
 Sedes launches owned app-servers and managed TUI commands with `--strict-config`.
-Before upgrading, remove `tools.client_search_provider` and
+Remove `features.incremental_tools_legacy_gcp` before upgrading to Codex 0.180.0.
+Strict configuration rejects the retired key even when set to false.
+Also remove `tools.client_search_provider` and
 `features.hosted_search_policy` from native Codex configuration if present.
 Remove the retired `auto_review.extra_policy` and
 `auto_review.experimental_policy_template` settings as well. Move enforced
@@ -185,7 +200,10 @@ for the parser and generation contract.
 
 Follow the [server and sidecar upgrade requirements](#version-compatibility).
 Managed-terminal settings handoffs require `codex_managed_tui@3`.
-Browser and packaged clients use `codex.fast_mode@3`.
+Browser and packaged clients use `codex.fast_mode@3`. Sedes requests only the
+three Speed flags for the loaded thread. Codex 0.180.0 filters the catalog
+before pagination. Earlier supported versions may return the complete catalog.
+The same model and installation restrictions apply in either case.
 
 Sedes automatically adds the native experimental `step_model_switching` flag
 to sessions it creates, including fork and later provenance-qualified cold
@@ -493,6 +511,11 @@ and denylist policies disable it because the interactive client can select a
 model without a pre-turn authorization hook. It remains unavailable for
 Sedes-owned stdio connections on every topology. See
 [Managed Codex TUI](../../internals/codex-managed-tui.md).
+
+Codex 0.180.0 lets you switch sessions inside the TUI during an active turn.
+**Stage** and **Send** target the session visible in that terminal. Switching
+there leaves the Sedes chat bound to the original thread. Return to that
+session or relaunch the TUI before sending it more input.
 
 Sedes does not edit the service account's Codex configuration. Each managed
 TUI process receives a closed set of command-line config overrides: automatic

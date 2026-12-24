@@ -24,6 +24,8 @@ import {
   decodeCodexServerRequestParams,
 } from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
 
+const speedNames = ["fast_mode", "ultrafast_mode", "step_model_switching"];
+
 describe("Codex C2 pinned protocol", () => {
   it("encodes a positive fixture through every adopted C2 client request route", () => {
     const fixtures = [
@@ -35,7 +37,7 @@ describe("Codex C2 pinned protocol", () => {
       [codexThreadSetNameMethod, { threadId: "thread-1", name: "name" }],
       [codexThreadCompactStartMethod, { threadId: "thread-1" }],
       [codexModelListMethod, {}],
-      [codexExperimentalFeatureListMethod, {}],
+      [codexExperimentalFeatureListMethod, { threadId: "thread-1", names: speedNames }],
       [codexSkillsListMethod, { cwds: ["/workspace"] }],
       [codexPermissionProfileListMethod, {}],
     ] as const;
@@ -267,8 +269,9 @@ describe("Codex C2 pinned protocol", () => {
         cursor: "8",
         limit: 16,
         threadId: "thread-1",
+        names: speedNames,
       }),
-    ).toEqual({ cursor: "8", limit: 16, threadId: "thread-1" });
+    ).toEqual({ cursor: "8", limit: 16, threadId: "thread-1", names: speedNames });
     expect(
       codexExperimentalFeatureListMethod.decodeResult({
         data: [
@@ -303,6 +306,7 @@ describe("Codex C2 pinned protocol", () => {
     expect(() =>
       codexExperimentalFeatureListMethod.encodeParams({
         threadId: "thread-1",
+        names: speedNames,
         unknown: true,
       } as never),
     ).toThrow();

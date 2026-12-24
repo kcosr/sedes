@@ -310,7 +310,7 @@ function resolvedConfiguration(
         },
         executable: {
           path: "/usr/bin/false",
-          version: "0.179.0",
+          version: "0.180.0",
           newerThanTested: false,
         },
         workingDirectory: input.connection.channel.workingDirectory,
@@ -549,13 +549,13 @@ describe("CodexBackendModule", () => {
     expect(fakes.createTransportFactory).toHaveBeenCalledOnce();
     expect(fakes.starts[0]).toHaveBeenCalledOnce();
     expect(fakes.supervisorInputs[0]!.expectedRuntimeVersion?.()).toBe(
-      "0.179.0",
+      "0.180.0",
     );
     expect(runtime.installationAdvisories.active()).toEqual([]);
     const advisoryListener = vi.fn();
     runtime.installationAdvisories.subscribe(advisoryListener);
     fakes.supervisorInputs[0]!.onRuntimeVersionAssessment({
-      version: "0.180.0",
+      version: "0.181.0",
       newerThanTested: true,
     });
     expect(runtime.installationAdvisories.active()).toEqual([
@@ -569,7 +569,7 @@ describe("CodexBackendModule", () => {
     expect(runtime.installationAdvisories.active()).toEqual([]);
     expect(advisoryListener).toHaveBeenCalledTimes(2);
     fakes.supervisorInputs[0]!.onRuntimeVersionAssessment({
-      version: "0.180.0",
+      version: "0.181.0",
       newerThanTested: true,
     });
     expect(runtime.installationAdvisories.active()).toHaveLength(1);

@@ -10,7 +10,7 @@ const releaseRoot = path.join(
   repositoryRoot,
   "protocol",
   "codex-app-server",
-  "0.179.0",
+  "0.180.0",
 );
 const codexBinary = path.join(
   repositoryRoot,
@@ -23,7 +23,7 @@ function readJson(filename: string): unknown {
   return JSON.parse(readFileSync(filename, "utf8"));
 }
 
-describe("Codex 0.179.0 release contract", () => {
+describe("Codex 0.180.0 release contract", () => {
   it("pins the exact package, source release, and installed native executable", () => {
     const packageJson = readJson(path.join(repositoryRoot, "package.json")) as {
       devDependencies: Record<string, string>;
@@ -71,18 +71,18 @@ describe("Codex 0.179.0 release contract", () => {
       >;
     };
 
-    expect(packageJson.devDependencies["@openai/codex"]).toBe("0.179.0");
+    expect(packageJson.devDependencies["@openai/codex"]).toBe("0.180.0");
     expect(release).toMatchObject({
-      release: "0.179.0",
+      release: "0.180.0",
       git: {
-        tag: "rust-v0.179.0",
-        tagObject: "d87013953bd3d917a546894a1c92ad5926d7f200",
-        commit: "def35dcf1e9d26e96d542cbe87d9db15d088cb6b",
+        tag: "rust-v0.180.0",
+        tagObject: "3faccb326e929ab5f813ba00237b1b598b3fc618",
+        commit: "cc8ab2ea5654c15673ca3095fee461c88429a0c3",
       },
       npm: {
-        version: "0.179.0",
+        version: "0.180.0",
         tarballSha256:
-          "5d4c949982396e7cdab06646913bd7b45349021d533658bc35adb5c0ab638363",
+          "e901cbeba1224d545f653b84c7e15c105f0d20e249834c0ab6e525b0cbac6524",
       },
       generation: {
         supportedPlatforms: [
@@ -90,48 +90,48 @@ describe("Codex 0.179.0 release contract", () => {
             nodePlatform: "linux",
             nodeArch: "x64",
             nativePackage: "@openai/codex-linux-x64",
-            nativePackageVersion: "0.179.0-linux-x64",
+            nativePackageVersion: "0.180.0-linux-x64",
             nativePackageTarballSha256:
-              "d30846a4ec4cf6176887936b204af7cf2125c06869958194856a4cc5d08e4810",
+              "237ce4730665925c4d49d870daf3a26605a24fdc60987abc939c47085ab44571",
             executableRelativePath:
               "vendor/x86_64-unknown-linux-musl/bin/codex",
             executableSha256:
-              "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+              "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b",
           },
           {
             nodePlatform: "darwin",
             nodeArch: "arm64",
             nativePackage: "@openai/codex-darwin-arm64",
-            nativePackageVersion: "0.179.0-darwin-arm64",
+            nativePackageVersion: "0.180.0-darwin-arm64",
             nativePackageTarballSha256:
-              "0877c27c872a62c2eddf45f7d55653fea678608c65bf58393450a11d54eaf93f",
+              "d1aceda1320d5ef95be559d97745e5d3c9034989377f0840efa3bd6b3c5c0e94",
             executableRelativePath: "vendor/aarch64-apple-darwin/bin/codex",
             executableSha256:
-              "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf",
+              "80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c",
           },
           {
             nodePlatform: "darwin",
             nodeArch: "x64",
             nativePackage: "@openai/codex-darwin-x64",
-            nativePackageVersion: "0.179.0-darwin-x64",
+            nativePackageVersion: "0.180.0-darwin-x64",
             nativePackageTarballSha256:
-              "435e2cfd63a5e50002163291f85cc0652fd6891bede8051c634fabd685caf02a",
+              "d02fed5ece3dce52df303440474dc1a747327a5c7e490541ed13a5652902daa7",
             executableRelativePath: "vendor/x86_64-apple-darwin/bin/codex",
             executableSha256:
-              "0dc1100426aba1eaa168a979a71940ee48cdae25e7faa22d1ab2513b70eefc7b",
+              "7ce6b3eb5897d4606b5640a6ebafd35ff8dc991108843feff05ce29abb081eaa",
           },
         ],
         profiles: ["stable", "experimental"],
         rawJsonSchemaInventories: {
           stable: {
-            count: 333,
+            count: 335,
             pathSetSha256:
-              "15fc27a3ce081254f3d4f6f1af22cb0620c960b6b45f494e18dcc4e7e7082c5b",
+              "ae76808d1c280422be1c84840eb561e559eae7e7a7d13eab419fad7918bcecbf",
           },
           experimental: {
-            count: 499,
+            count: 501,
             pathSetSha256:
-              "560a107236f958c95150e92421435d31a5938146c5b8607fc89025086832e734",
+              "2a6547f7e32632bd072d313c2605c01c580a9630be4fca88a4f4bf0d1d62572c",
           },
         },
       },
@@ -157,7 +157,7 @@ describe("Codex 0.179.0 release contract", () => {
     }
     expect(
       execFileSync(codexBinary, ["--version"], { encoding: "utf8" }).trim(),
-    ).toBe("codex-cli 0.179.0");
+    ).toBe("codex-cli 0.180.0");
 
     const platform = release.generation.supportedPlatforms.find(
       (candidate) =>
@@ -191,7 +191,7 @@ describe("Codex 0.179.0 release contract", () => {
       },
     );
     expect(output).toContain(
-      "Codex 0.179.0 stable and experimental protocol artifacts are current.",
+      "Codex 0.180.0 stable and experimental protocol artifacts are current.",
     );
   }, 15_000);
 
@@ -212,10 +212,11 @@ describe("Codex 0.179.0 release contract", () => {
     expect(manifest.experimentalApi).toBe(false);
     expect(manifest.artifacts).toHaveLength(2);
     expect(manifest.treeSha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(manifest.methods.clientRequests).toHaveLength(113);
+    expect(manifest.methods.clientRequests).toHaveLength(114);
     expect(manifest.methods.serverRequests).toHaveLength(10);
     expect(manifest.methods.serverNotifications).toHaveLength(90);
     expect(manifest.methods.clientNotifications).toEqual(["initialized"]);
+    expect(manifest.methods.clientRequests).toContain("account/organizationMessages/dismiss");
     expect(manifest.methods.clientRequests).toContain("thread/start");
     expect(manifest.methods.clientRequests).toContain("turn/start");
     expect(manifest.methods.clientRequests).toContain("thread/items/list");
@@ -288,7 +289,7 @@ describe("Codex 0.179.0 release contract", () => {
       officialGenerationEnvironment:
         "fresh empty temporary CODEX_HOME for each generation pass",
     });
-    expect(stable.officialArtifacts).toHaveLength(1176);
+    expect(stable.officialArtifacts).toHaveLength(1184);
     expect(stable.officialTreeSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(experimental).toMatchObject({
       profile: "experimental",
@@ -297,7 +298,7 @@ describe("Codex 0.179.0 release contract", () => {
       officialGenerationEnvironment:
         "fresh empty temporary CODEX_HOME for each generation pass",
     });
-    expect(experimental.officialArtifacts).toHaveLength(1532);
+    expect(experimental.officialArtifacts).toHaveLength(1541);
     expect(experimental.artifacts).toHaveLength(2);
     expect(experimental.officialTreeSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(experimental.methods.clientRequests).toContain(

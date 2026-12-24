@@ -399,7 +399,7 @@ function fakeCodexDependencies(
             },
             executable: {
               path: "/usr/bin/false",
-              version: "0.179.0",
+              version: "0.180.0",
               newerThanTested: false,
             },
             workingDirectory: input.connection.channel.workingDirectory,

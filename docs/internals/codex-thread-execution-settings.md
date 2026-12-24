@@ -133,9 +133,9 @@ transport. Replaying the pair prevents an inherited `config.toml` effort, such
 as `none`, from conflicting with the selected model. The turn still sends its
 own frozen effort. These overrides never rewrite operator configuration.
 
-On Codex 0.179.0, a prewarmed session can retain its initial request-level
+On Codex 0.180.0, a prewarmed session can retain its initial request-level
 effort for the same model when `turn/start` selects another effort. The
-[runtime probe](../../protocol/codex-app-server/0.179.0/runtime-compatibility/0.179.0-linux-x64.json)
+[runtime probe](../../protocol/codex-app-server/0.180.0/runtime-compatibility/0.180.0-linux-x64.json)
 reproduced an inherited `none` baseline on a turn that selected `high`. Resuming
 a session that another native subscriber retains preserves the live session.
 If its baseline remains invalid, settle active work and cold-reload the native
@@ -220,9 +220,13 @@ Sedes supplies `config["features.step_model_switching"] = true` on native
 thread creation and fork, and normal cold resume of a thread whose Sedes
 creation provenance still matches its binding. It does not edit global TOML
 or hot-enable a loaded session. Experimental API negotiation remains separate.
-Native under-development warnings remain visible. Discovery uses the native
-thread ID and recognizes this exact under-development flag; Fast and Ultrafast
-also require their independent stable feature flags and advertised model tiers.
+Native under-development warnings remain visible. Each page request for
+`experimentalFeature/list` includes the native thread ID and filters `names`
+to `fast_mode`, `ultrafast_mode` and `step_model_switching`. Sedes reads
+the regular `data` response and checks all pages for duplicate names, including
+on servers that ignore the filter. Active changes require the exact
+under-development switching flag. Fast and Ultrafast also require their
+independent stable feature flags and advertised model tiers.
 A loaded-session gate rejection latches active Speed unavailable until native
 generation changes, even if discovery rereads enabled configuration.
 

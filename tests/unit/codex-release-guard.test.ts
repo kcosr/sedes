@@ -75,7 +75,7 @@ describe("Codex runtime version policy", () => {
 
   it("publishes independent runtime floor and tested-through thresholds", () => {
     expect(CODEX_RUNTIME_MINIMUM_SUPPORTED_RELEASE).toBe("0.177.1");
-    expect(CODEX_RUNTIME_TESTED_THROUGH_RELEASE).toBe("0.179.0");
+    expect(CODEX_RUNTIME_TESTED_THROUGH_RELEASE).toBe("0.180.0");
   });
 
   it("accepts the exact generated runtime version", async () => {
@@ -99,13 +99,15 @@ describe("Codex runtime version policy", () => {
       "0.178.0+vendor.7",
       "0.179.0",
       "0.179.0+vendor.7",
+      "0.180.0",
+      "0.180.0+vendor.7",
     ]) {
       expect(verifyCodexRuntimeVersion(version)).toEqual({
         version,
         newerThanTested: false,
       });
     }
-    for (const version of ["0.179.1", "0.180.0", "0.999.999+build.1", "1.0.0"]) {
+    for (const version of ["0.180.1", "0.181.0", "0.999.999+build.1", "1.0.0"]) {
       expect(verifyCodexRuntimeVersion(version)).toEqual({
         version,
         newerThanTested: true,

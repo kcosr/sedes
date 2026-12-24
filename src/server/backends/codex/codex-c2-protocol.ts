@@ -37,6 +37,11 @@ import {
 export const CODEX_C2_MAX_TEXT_BYTES = 7 * 1024 * 1024;
 export const CODEX_C2_MAX_COLLECTION_ITEMS = 10_000;
 export const CODEX_C2_MAX_CATALOG_ITEMS = 1_000;
+export const CODEX_SPEED_FEATURES = Object.freeze({
+  fast: "fast_mode",
+  ultrafast: "ultrafast_mode",
+  stepSwitching: "step_model_switching",
+});
 const CODEX_C2_MAX_AUTH_RECOVERY_MESSAGE_CHARACTERS = 4_096;
 const CODEX_C2_MAX_IMAGE_GENERATION_RESULT_CHARACTERS =
   maximumBase64Characters(MAXIMUM_OUTPUT_IMAGE_BYTES);
@@ -531,6 +536,8 @@ function projectExperimentalFeatureList(
 ) {
   asRecord(value);
   assertBounds(value);
+  // Compact responses leave data empty. Never treat them as disabled Speed.
+  if (value.states !== undefined) throw new Error("feature_compact_unsupported");
   if (value.data.length > CODEX_C2_MAX_CATALOG_ITEMS) throw new Error("catalog_bound");
   return {
     data: value.data.map((feature) => {
@@ -603,9 +610,20 @@ export const codexModelListMethod = method(
 );
 export const codexExperimentalFeatureListMethod = method(
   "experimentalFeature/list",
-  (value: OfficialCodexClientRequestParams<"experimentalFeature/list">) => {
-    refinePaginatedParams(value, ["cursor", "limit", "threadId"]);
-    if (value.threadId != null) assertNativeId(value.threadId);
+  (value: Pick<OfficialCodexClientRequestParams<"experimentalFeature/list">, "cursor" | "limit"> & {
+    threadId: string;
+    names: string[];
+  }) => {
+    refinePaginatedParams(value, ["cursor", "limit", "threadId", "names"]);
+    assertNativeId(value.threadId);
+    const expected = Object.values(CODEX_SPEED_FEATURES);
+    if (
+      !Array.isArray(value.names) ||
+      value.names.length !== expected.length ||
+      !expected.every(name => value.names.includes(name))
+    ) {
+      throw new Error("feature_names_invalid");
+    }
     return value;
   },
   projectExperimentalFeatureList,

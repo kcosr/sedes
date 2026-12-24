@@ -191,8 +191,11 @@ Pi SDK, native Pi, Codex, Claude, OpenCode, and Antigravity share this applicati
 path without provider-specific changes. Grok intentionally does not advertise
 Steer; the lookup grants no new delivery capability.
 
-The Codex 0.179.0 compatibility update is provider-private. Its single generated
-profile validates caller turn IDs, item revisions, paginated turn metadata and
+The Codex 0.180.0 compatibility update is provider-private. Its single generated
+profile accepts assistant file environments and standalone tool output metadata
+in live and saved items. These fields confer no path or delivery authority.
+Thread-scoped Speed discovery filters the catalog without changing authorization.
+The profile validates caller turn IDs, item revisions, paginated turn metadata and
 current account plan types alongside moderation, MCP registration scope,
 completion-token, executor-environment and audio-reference metadata. A replayed
 item start after a managed TUI settings readback must preserve streamed text

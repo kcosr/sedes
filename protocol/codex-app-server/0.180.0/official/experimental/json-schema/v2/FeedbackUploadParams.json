@@ -1,0 +1,75 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "FeedbackModelRequestShare": {
+      "properties": {
+        "chatgptAccountId": {
+          "type": "string"
+        },
+        "userId": {
+          "description": "The user and workspace from account/read when the customer opened feedback.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "chatgptAccountId",
+        "userId"
+      ],
+      "type": "object"
+    }
+  },
+  "properties": {
+    "classification": {
+      "type": "string"
+    },
+    "extraLogFiles": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "includeLogs": {
+      "type": "boolean"
+    },
+    "modelRequestShare": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/FeedbackModelRequestShare"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Direct CLI /feedback submission requesting access to available model requests and responses through tags.turn_id in threadId. Sharing is best effort and requires includeLogs to be true and the thread to be loaded. tags.turn_id must be the UUID of a turn that is running or in the available recent history."
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tags": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "threadId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "classification"
+  ],
+  "title": "FeedbackUploadParams",
+  "type": "object"
+}

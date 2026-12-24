@@ -41,7 +41,7 @@ function runtime(
       label,
       enabled: true,
       configurationRevision: 1,
-      protocolRelease: "0.179.0",
+      protocolRelease: "0.180.0",
     },
     installationAdvisories: source,
   };
