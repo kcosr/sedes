@@ -573,6 +573,7 @@ export async function createInMemoryThreadRuntimeHarness(options: {
       options.isAutomaticModelRetryPending?.(eventScope, threadId) === true);
   const mutations = new ThreadMutationGateway({
     onQueueHeld: (eventScope, threadId) => completionCallbackDispatcher.onQueueHeld(eventScope, threadId),
+    onInteractionResponseSettled: (eventScope, threadId) => completionCallbackDispatcher.onInputStateChanged(eventScope, threadId),
     bindings,
     actors,
     inventory: inventoryRepository,

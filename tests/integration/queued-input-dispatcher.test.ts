@@ -1006,9 +1006,11 @@ describe("queue dispatch and existing conversation Stop control", () => {
       });
       const ids = [randomUUID(), randomUUID()].sort();
       let admittedAtInterrupt: string[] = [];
+      const activity: string[] = [];
       const gateway = stopGateway(fixture, queue, native, {
         interrupt: async (_input, onDispatch) => {
           onDispatch?.();
+          activity.push("interrupt");
           admittedAtInterrupt = repository.listActive(scope, caller).map(row => row.id);
           // The acknowledgement wins the race against the first actor state change.
         },
@@ -1022,11 +1024,13 @@ describe("queue dispatch and existing conversation Stop control", () => {
         await reports.deliverReady(scope);
         expect(repository.listActive(scope, caller)).toEqual([]);
         expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);
+        native.onWithConversationBoundary = () => activity.push("projection");
         if (scenario === "admission failure") {
           vi.spyOn(queue, "enqueueAdmitted").mockImplementationOnce(() => { throw new Error("injected admission failure"); });
         }
         const operationId = randomUUID();
         expect(await gateway.mutate(scope, caller, { kind: "interrupt", operationId })).toMatchObject({ status: "accepted" });
+        expect(activity[0]).toBe("interrupt");
         if (scenario === "admission failure") {
           expect(errors).toEqual([new Error("injected admission failure")]);
           expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);
@@ -7997,6 +8001,33 @@ describe("deferred completion callbacks", () => {
       expect(repository.get(scope, caller, "later").state).toBe("pending");
     },
   );
+
+  it("keeps reports steerable when the caller resumes before the response receipt commits", async () => {
+    const h = await setup();
+    const operations = new ConversationOperationRepository(h.fixture.database);
+    const operationId = randomUUID();
+    h.live.state = { ...running, runState: "waiting_for_input" };
+    const first = h.ready();
+    await h.deliver();
+    operations.prepareRecoverableInteractionResponse(h.scope, h.caller, {
+      operationId, interactionId: "choice", response: { kind: "text_input", value: "continue" },
+      backendResponse: {
+        applicationOperationId: operationId, interactionId: "native-choice", kind: "text_input", value: "continue",
+      },
+      now: 712,
+    });
+    operations.markInteractionResponseStarted(h.scope, operationId);
+    h.live.state = running;
+    const second = h.ready();
+    await h.deliver();
+    expect(h.repository.listActive(h.scope, h.caller)).toEqual([]);
+    operations.acceptInteractionResponse(h.scope, operationId);
+    h.wake();
+    await vi.waitFor(() => expect(h.gateway.steered).toHaveLength(1));
+    expect(h.repository.resolveDelivery(h.scope, h.caller, first).batchMembers?.map(m => m.queuedInputId).sort())
+      .toEqual([first, second].sort());
+    expect(h.gateway.submitted).toEqual([]);
+  });
 
   it("rechecks a resume signaled while reading the pending decision", async () => {
     const h = await setup();

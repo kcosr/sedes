@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DatabaseApplicationThreadSummaryReader } from "../../src/server/application/database-application-summary-reader.js";
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { QueuePauseRepository } from "../../src/server/db/repositories/queue-pause-repository.js";
+import { ThreadForceResetRepository } from "../../src/server/db/repositories/thread-force-reset-repository.js";
 import { MAXIMUM_ACTIVE_QUEUED_INPUTS } from "../../src/shared/queued-input-order.js";
 import { threadApplicationMutationResultSchema, threadApplicationOperationSchema } from "../../src/shared/protocol/api.js";
 import { createInMemoryThreadRuntimeHarness } from "../support/in-memory-thread-runtime-harness.js";
@@ -134,6 +135,34 @@ describe("user Stop and paused composer Send", { timeout: 30_000 }, () => {
     } finally { await h.close(); }
   });
 
+  it("replays an older Send without releasing a later Stop or touching new edits", async () => {
+    const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
+    try {
+      const { scope } = h;
+      const { threadId, pause, thread, queue, write, interrupt, resume, submits, stop } = await running(h);
+      await queue("First correction");
+      await interrupt();
+      write("Second correction");
+      submits.mockImplementationOnce(() => undefined);
+      const original = resume("append");
+      const sent = await h.mutations.mutate(scope, threadId, original);
+      await vi.waitFor(() => expect(h.actors.observeInputRuntime(scope, threadId)?.runState).toBe("running"));
+      const waiting = await queue("Next turn");
+      const nextStop = { ...stop, operationId: randomUUID() };
+      await h.mutations.mutate(scope, threadId, nextStop);
+      await vi.waitFor(() => expect(pause.summary(scope, threadId)?.canResume).toBe(true));
+      write("Still editing");
+      await expect(h.mutations.mutate(scope, threadId, original)).resolves.toEqual(sent);
+      await expect(h.mutations.mutate(scope, threadId, {
+        ...original, pauseId: nextStop.operationId,
+      })).rejects.toMatchObject({ code: "conflict" });
+      expect(pause.summary(scope, threadId)).toEqual({ id: nextStop.operationId, canResume: true });
+      expect(thread().draft.text).toBe("Still editing");
+      expect(h.queueRepository.listActive(scope, threadId).map(item => item.id)).toEqual([waiting]);
+      expect(submits).toHaveBeenCalledTimes(2);
+    } finally { await h.close(); }
+  });
+
   it("rejects appending to a full queue but permits an empty Send", async () => {
     const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
     try {
@@ -215,6 +244,30 @@ describe("user Stop and paused composer Send", { timeout: 30_000 }, () => {
       await interrupt();
       expect(pause.isHeld(h.scope, threadId)).toBe(false);
       expect((await h.threads.snapshot(h.scope, threadId)).thread.queuePause).toBeUndefined();
+    } finally { await h.close(); }
+  });
+
+  it("clears holds on force reset even after Stop acknowledgement and before settlement", async () => {
+    const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
+    try {
+      const { scope } = h;
+      const { pause, threadId, queue, stop } = await running(h);
+      await queue("Work to abandon");
+      const ops = new ConversationOperationRepository(h.database);
+      h.database.transaction(() => {
+        ops.prepareInterrupt(scope, threadId, { operationId: stop.operationId, now: Date.now() });
+        pause.hold(scope, threadId, stop.operationId);
+        ops.markInterruptStarted(scope, stop.operationId);
+        ops.acceptInterrupt(scope, stop.operationId);
+      })();
+      expect(pause.summary(scope, threadId)).toEqual({ id: stop.operationId, canResume: false });
+      const resets = new ThreadForceResetRepository(h.database);
+      resets.forceReset(scope, threadId, {
+        expectedBlockerFingerprint: resets.impact(scope, threadId).blockerFingerprint,
+        mutationId: randomUUID(), now: Date.now(),
+      });
+      expect(pause.isHeld(scope, threadId)).toBe(false);
+      expect(pause.onSettled(scope, threadId)).toBe(false);
     } finally { await h.close(); }
   });
 });

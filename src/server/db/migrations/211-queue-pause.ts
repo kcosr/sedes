@@ -19,18 +19,8 @@ CREATE TABLE thread_queue_pauses (
     ON DELETE CASCADE
 ) STRICT;
 
--- A force reset retires the corresponding Stop even before settlement.
-CREATE TRIGGER thread_queue_pause_abandoned
-AFTER UPDATE OF result_code ON mutation_receipts
-WHEN NEW.operation_kind = 'conversation_interrupt' AND NEW.result_code = 'abandoned'
-BEGIN
-  DELETE FROM thread_queue_pauses
-    WHERE tenant_id = NEW.tenant_id AND owner_principal_id = NEW.principal_id
-      AND application_thread_id = NEW.thread_id AND stop_id = NEW.mutation_id;
-END;
-
--- Removing the final waiting input via Restore, Delete, Dismiss, or force
--- reset restores ordinary idle behavior in the same transaction. An in-flight
+-- Removing the final waiting input via Restore, Delete or Dismiss
+-- restores ordinary idle behavior in the same transaction. An in-flight
 -- Stop still fences arrivals until its own outcome and settlement are known.
 CREATE TRIGGER thread_queue_pause_empty
 AFTER UPDATE OF state, failure_acknowledged_at ON queued_inputs

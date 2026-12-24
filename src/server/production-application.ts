@@ -2180,6 +2180,7 @@ export async function startProductionApplication(
     });
     mutations = new ThreadMutationGateway({
       onQueueHeld: (eventScope, threadId) => completionCallbackDispatcher.onQueueHeld(eventScope, threadId),
+      onInteractionResponseSettled: (eventScope, threadId) => completionCallbackDispatcher.onInputStateChanged(eventScope, threadId),
       isAutomaticModelRetryPending: (eventScope, threadId) => automaticModelRetries?.isPending(eventScope, threadId) === true,
       cancelAutomaticModelRetry: (eventScope, threadId, mode) => {
         if (mode === "native_only") return automaticModelRetries?.cancelNativeRecovery(eventScope, threadId) ?? false;

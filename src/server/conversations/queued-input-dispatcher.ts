@@ -2097,21 +2097,23 @@ export class QueuedInputDispatcher {
         if (!deferredRetryScheduled && !this.#closing && !this.#closed) {
           const next = this.#steerCandidate(scope, item.applicationThreadId);
           if (!next) return;
-          const delivery = this.#repository.resolveDelivery(scope, item.applicationThreadId, item.id);
+          // A reservation can have replaced the scheduled head with a
+          // parent. Its first member identifies that exact original intent.
+          const sameIntent = next.id === item.id || next.batchMembers?.[0]?.queuedInputId === item.id;
           // A failed durable transition can leave the same intent pending.
           // Yield through the retry scheduler instead of recursively filling
           // the microtask queue and starving every HTTP request.
-          if (this.#steerWaits.get(key)?.id === delivery.id && next.id === delivery.id) {
+          if (sameIntent && this.#steerWaits.get(key)?.id === next.id) {
             // A decision or transition may have completed while the unsent
             // reservation was restored. Recheck once per actor notification.
-            if (wait?.id !== delivery.id) this.#recheckSteerWait(scope, delivery);
-          } else if (next.id === delivery.id) {
+            if (wait?.id !== next.id) this.#recheckSteerWait(scope, next);
+          } else if (sameIntent) {
             this.schedulePendingDispatch(scope, item.applicationThreadId);
           } else {
-            this.#scheduleRequestedSteerHead(scope, item.applicationThreadId);
+            this.#scheduleRequestedSteer(scope, next);
           }
         }
-      });
+      }).catch(this.#onBackgroundError);
   }
 
   #recheckSteerWait(scope: RequestScope, item: QueuedInputRecord): void {

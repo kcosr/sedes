@@ -5440,6 +5440,7 @@ async function main(): Promise<void> {
   });
   const mutations = new ThreadMutationGateway({
     onQueueHeld: (eventScope, threadId) => completionCallbackDispatcher.onQueueHeld(eventScope, threadId),
+    onInteractionResponseSettled: (eventScope, threadId) => completionCallbackDispatcher.onInputStateChanged(eventScope, threadId),
     cancelAutomaticModelRetry(eventScope, threadId) {
       if (!automaticModelRetries?.isPending(eventScope, threadId)) return false;
       automaticModelRetries.cancel(eventScope, threadId);
@@ -5570,6 +5571,10 @@ async function main(): Promise<void> {
     }
   });
 
+  app.get("/__e2e/agent-completion-callbacks/ready/:callerThreadId", (request, response) => {
+    response.json(completionCallbacks.listReadyForMaterialization(scope, request.params.callerThreadId)
+      .map(({ callback }) => callback.id));
+  });
   app.post(
     "/__e2e/agent-completion-callbacks/send/:callerThreadId/:targetThreadId",
     async (request, response) => {

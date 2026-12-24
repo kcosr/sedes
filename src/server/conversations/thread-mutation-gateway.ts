@@ -423,6 +423,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       ) => void | Promise<void>;
       /** Admit ready callbacks into a fresh Stop hold before interrupting. */
       readonly onQueueHeld?: (scope: RequestScope, threadId: string) => void;
+      /** Reconsider waiting callbacks once the decision receipt has committed. */
+      readonly onInteractionResponseSettled?: (scope: RequestScope, threadId: string) => void;
       /** Cancels a scheduled follow-up before it reaches native admission. */
       readonly cancelAutomaticModelRetry?: (scope: RequestScope, applicationThreadId: string, mode?: "native_only") => boolean;
       readonly isAutomaticModelRetryPending?: (scope: RequestScope, applicationThreadId: string) => boolean;
@@ -1690,6 +1692,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           scope,
           operation.operationId,
         );
+        this.input.onInteractionResponseSettled?.(scope, applicationThreadId);
         throw error;
       }
       if (error instanceof BackendError && error.lateMutationReconciliation) {
@@ -1780,6 +1783,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           },
         );
       if (!accepted) return;
+      this.input.onInteractionResponseSettled?.(scope, applicationThreadId);
       await this.#publishThreadSnapshot(scope, applicationThreadId);
       await this.#changed(scope, applicationThreadId);
     });
@@ -1790,6 +1794,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     applicationThreadId: string,
   ): void {
     this.#ownDetachedPublication(async () => {
+      this.input.onInteractionResponseSettled?.(scope, applicationThreadId);
       await this.#publishThreadSnapshot(scope, applicationThreadId);
       await this.#changed(scope, applicationThreadId);
     });

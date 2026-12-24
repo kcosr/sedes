@@ -372,8 +372,13 @@ export class ThreadCompletionCallbackDispatcher {
     this.#waiting.set(key, wait);
     const head = this.#repository.findDispatchHead(scope, threadId);
     if (head?.state === "dispatching" && head.deliveryMode === "submit") return "deferred";
+    if (this.#operations.hasUncertainNonSteerOperation(scope, threadId)) {
+      // The provider can resume the turn while the response receipt still
+      // says uncertain. Wait for the committed decision so reports don't
+      // become next-turn work during this interval.
+      return this.#operations.findUncertainInteractionResponseForThread(scope, threadId) ? "deferred" : queued;
+    }
     if (this.#repository.hasSteerBlockingInput(scope, threadId) ||
-        this.#operations.hasUncertainNonSteerOperation(scope, threadId) ||
         this.#operations.hasPendingMaterializationDraftSteer(scope, threadId)) return queued;
 
     try {
