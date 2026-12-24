@@ -48,15 +48,18 @@ User-facing changes are collected here before release. See the
   ([#143](https://github.com/kcosr/sedes/pull/143))
 
 - Codex app-servers, managed TUI and Codex CLI research still support stable
-  **0.177.1 or newer**. Sedes is tested through **0.179.0**. Settle active
-  work, then upgrade the Sedes server and execution sidecars together for
-  Codex runtime protocol **6**. Existing supported Codex installs can stay in place.
-  Managed TUI requires `codex_managed_tui@3`. Remove retired native Guardian
-  and search settings before startup. See
+  **0.177.1 or newer**. Sedes is tested through **0.180.0**. It handles the
+  new reply and history fields and requests only the three Speed flags.
+  Settle active work and update the Sedes server and execution sidecars
+  together before upgrading Codex. Existing supported Codex installations
+  can stay in place. Remote execution
+  requires Codex runtime protocol **6** and managed TUI requires
+  `codex_managed_tui@3`. Remove retired Guardian and search settings, plus
+  `features.incremental_tools_legacy_gcp` for 0.180.0. See
   [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility),
   [Persistent Speed](docs/operator/backends/codex.md#persistent-speed) and
   [Codex archival](docs/operator/backends/codex.md#archiving-conversations).
-  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112), [#136](https://github.com/kcosr/sedes/pull/136), [#164](https://github.com/kcosr/sedes/pull/164), [#235](https://github.com/kcosr/sedes/pull/235), [#255](https://github.com/kcosr/sedes/pull/255))
+  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112), [#136](https://github.com/kcosr/sedes/pull/136), [#164](https://github.com/kcosr/sedes/pull/164), [#235](https://github.com/kcosr/sedes/pull/235), [#255](https://github.com/kcosr/sedes/pull/255), [#267](https://github.com/kcosr/sedes/pull/267))
 
 - Android now requires Android 10 (API 29) or newer for native Opus encoding.
   ([#128](https://github.com/kcosr/sedes/pull/128))

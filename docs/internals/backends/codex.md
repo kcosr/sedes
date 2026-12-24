@@ -68,16 +68,16 @@ Claude also contributes [subscription quota](claude.md#account-quota). Antigravi
 
 ## Protocol and release admission
 
-Sedes pins `@openai/codex` 0.179.0 as its development-time generated protocol
+Sedes pins `@openai/codex` 0.180.0 as its development-time generated protocol
 baseline. Generated TypeScript, JSON Schema, the method
 inventory, hashes, and release evidence live under
-`protocol/codex-app-server/0.179.0`.
+`protocol/codex-app-server/0.180.0`.
 
 Owned Codex processes support Linux x64 and macOS arm64/x64. External
 topologies retain their separate transport and execution-environment
 requirements.
 
-The compiled Codex backend supplies exactly one `0.179.0` generated parser
+The compiled Codex backend supplies exactly one `0.180.0` generated parser
 profile and persists that value for diagnostics and runtime-generation
 integrity. It is not operator configuration and remains separate from
 executable admission. Owned and external runtimes admit stable releases at or
@@ -85,9 +85,9 @@ above 0.177.1. Build metadata is allowed. Prereleases, malformed versions,
 versions below the floor, and explicitly excluded known-bad releases are
 rejected.
 
-Releases newer than the 0.179.0 tested-through threshold receive a
+Releases newer than the 0.180.0 tested-through threshold receive a
 provider-private `newerThanTested` assessment for the installation advisory.
-They still use only the pinned 0.179.0 stable and experimental validators and
+They still use only the pinned 0.180.0 stable and experimental validators and
 gain no capabilities from their version. Managed TUI uses the same
 operator-installed command policy in every deployment: an optional canonical
 `tuiExecutablePath` override, otherwise the first `codex` on `PATH`, with the
@@ -162,13 +162,20 @@ identity within the Codex backend. The browser's provider identifier names the
 Sedes connection. Operators install app-servers and managed TUI commands
 separately from Sedes.
 
-The [runtime qualification](../../../protocol/codex-app-server/0.179.0/runtime-compatibility/README.md)
+The [runtime qualification](../../../protocol/codex-app-server/0.180.0/runtime-compatibility/README.md)
 records release artifacts, isolated runtime checks, and verification limits
-for both 0.177.1 and 0.179.0. The same parser handles the absent
-`itemsRevision` on 0.177.1 and validates the value when sent on 0.179.0.
-The [offline MCP history probe](../../../protocol/codex-app-server/0.179.0/runtime-compatibility/0.179.0-mcp-history-linux-x64.json)
-also verified that the 0.179.0 runtime and parser could read legacy and
-paginated MCP histories created with Codex 0.177.1.
+for 0.177.1, 0.179.0 and 0.180.0. The same parser handles the absent
+`itemsRevision` on 0.177.1 and validates the value when sent on newer releases.
+The [offline MCP history probe](../../../protocol/codex-app-server/0.180.0/runtime-compatibility/0.180.0-mcp-history-linux-x64.json)
+also verified that the 0.180.0 runtime and parser could read legacy and
+paginated MCP histories created with Codex 0.177.1 and 0.179.0.
+
+Codex 0.180.0 sends `agentMessage.fileEnvironment` even when the value is null.
+Older replies can omit it. The live and history decoders validate the native
+environment ID, optional working directory and workspace roots as private
+metadata. These paths never grant file access or change link resolution.
+Standalone `functionCallOutput` items can carry a nullable `kind` and optional
+`isSteer` flag. They stay private and supply no Sedes delivery evidence.
 
 Sedes opts into the contracted experimental `thread/settings/update` and
 `turn/settings/update` methods. Unknown experimental methods are rejected.

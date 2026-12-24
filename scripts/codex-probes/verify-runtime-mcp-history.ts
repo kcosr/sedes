@@ -22,7 +22,7 @@ import {
   startMockResponsesServer,
   type MockResponseEvent,
 } from "./mock-responses-server.mjs";
-import { assertPinnedCodexRelease, codexBinary } from "./pinned-codex-release.mjs";
+import { assertPinnedCodexRelease, codexBinary, codexProbeReleaseRoot } from "./pinned-codex-release.mjs";
 import {
   probeEnvironment,
   RawCodexAppServerClient,
@@ -34,8 +34,7 @@ type Model = Awaited<ReturnType<typeof startMockResponsesServer>>;
 type McpItem = Extract<CodexThreadItem, { type: "mcpToolCall" }>;
 
 const LIST_LIMIT = 30;
-const PREVIOUS_RELEASE = "0.177.1";
-const PREVIOUS_LINUX_X64_SHA256 = "601d7a778446c76f8d1df3521d5a72b4a302fd758785f07d533e6ae185230b40";
+const PREVIOUS_RELEASES = ["0.177.1", "0.179.0"] as const;
 const TOOL_MARKERS = Array.from({ length: 14 }, (_, index) => `fixture-mcp-${index + 1}`);
 const SUMMARY = "Fixture conversation summary from manual compaction.";
 const MCP_FIXTURE = fileURLToPath(new URL("./mcp-history-fixture.mjs", import.meta.url));
@@ -316,32 +315,46 @@ required = true
   }
 }
 
-const previousBinary = process.argv[2];
-assert(process.argv.length <= 3 && (!previousBinary || path.isAbsolute(previousBinary)),
-  `Usage: verify:codex-mcp-history -- [/absolute/path/to/codex-${PREVIOUS_RELEASE}]`);
+const previousBinaries = process.argv.slice(2);
+assert((previousBinaries.length === 0 || previousBinaries.length === PREVIOUS_RELEASES.length) &&
+    previousBinaries.every(path.isAbsolute),
+  `Usage: verify:codex-mcp-history -- [${PREVIOUS_RELEASES.map(version => `/absolute/path/to/codex-${version}`).join(" ")}]`);
 const pinned = assertPinnedCodexRelease();
 const historyModes = ["legacy", "paginated"] as const;
+const previousStores = [];
+for (const [index, executable] of previousBinaries.entries()) {
+  previousStores.push(await verifyPreviousStore(executable, PREVIOUS_RELEASES[index]!));
+}
 const evidence = {
   ...pinned,
   platform: `${process.platform}/${process.arch}`,
   native: await runScenarios(),
-  previousStore: previousBinary ? await verifyPreviousStore(previousBinary) : null,
+  previousStores,
   liveProviderVerified: false,
 };
 console.log(JSON.stringify(evidence, null, 2));
 
-async function verifyPreviousStore(executable: string) {
+async function verifyPreviousStore(executable: string, release: string) {
   assert.equal(process.platform, "linux");
   assert.equal(process.arch, "x64");
+  const metadata = JSON.parse(await readFile(
+    path.join(codexProbeReleaseRoot, "runtime-compatibility", `${release}.json`), "utf8",
+  ));
+  assert.equal(metadata.release, release);
+  assert.equal(metadata.protocolRelease, pinned.release);
+  const artifact = metadata.platforms.find(
+    (entry: { nodePlatform: string; nodeArch: string }) => entry.nodePlatform === process.platform && entry.nodeArch === process.arch,
+  );
+  assert(artifact);
   const hash = createHash("sha256").update(await readFile(executable)).digest("hex");
-  assert.equal(hash, PREVIOUS_LINUX_X64_SHA256);
+  assert.equal(hash, artifact.executableSha256);
   const version = execFileSync(executable, ["--version"], {
     encoding: "utf8",
     timeout: 10_000,
   }).trim();
-  assert.equal(version, `codex-cli ${PREVIOUS_RELEASE}`);
+  assert.equal(version, `codex-cli ${release}`);
   return {
-    release: PREVIOUS_RELEASE,
+    release,
     nativeExecutableSha256: hash,
     histories: await runScenarios(executable),
   };

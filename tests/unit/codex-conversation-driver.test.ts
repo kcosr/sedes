@@ -127,7 +127,7 @@ import {
 } from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
 import { createInMemoryOutputArtifactPublisher } from "../helpers/output-artifact-publisher.js";
 import * as codexBindingModule from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
-import { codexServerNotificationRegistry } from "../../src/server/provider-protocol/bindings/codex-app-server/generated/0.179.0/route-registry.js";
+import { codexServerNotificationRegistry } from "../../src/server/provider-protocol/bindings/codex-app-server/generated/0.180.0/route-registry.js";
 
 const scope = { tenantId: "tenant-1", principalId: "principal-1" };
 const instance: AgentBackendInstance = {
@@ -137,7 +137,7 @@ const instance: AgentBackendInstance = {
   label: "Codex",
   enabled: true,
   configurationRevision: 1,
-  protocolRelease: "0.179.0",
+  protocolRelease: "0.180.0",
 };
 const toolProvenanceKey = new Uint8Array(32).fill(0x43);
 const agentToolSourceCapability =
@@ -310,7 +310,7 @@ function nativeThread(
       status: { type: "idle" },
       path: "/private/rollout.jsonl",
       cwd: "/workspace",
-      cliVersion: "0.179.0",
+      cliVersion: "0.180.0",
       source: "appServer",
       canAcceptDirectInput: true,
       threadSource: null,
@@ -3604,7 +3604,7 @@ describe("CodexConversationBackendDriver", () => {
     const harness = new RpcHarness();
     const target = driver(harness);
     const liveAgentItem = {
-      type: "agentMessage" as const, moderation: null,
+      type: "agentMessage" as const, moderation: null, fileEnvironment: null,
       id: "live-agent-item",
       text: "partial answer",
       phase: "commentary" as const,
@@ -3919,6 +3919,7 @@ describe("CodexConversationBackendDriver", () => {
     const assistant = {
       type: "agentMessage" as const, id: "streaming-message", text: "",
       phase: "final_answer" as const, moderation: null, memoryCitation: null,
+      fileEnvironment: { environmentId: "private-machine", workspaceRoots: ["/private/repo"] },
       delivery: null, questions: null, startedAtMs, completedAtMs: null,
     };
     const start = { ...ids, item: assistant, startedAtMs };
@@ -3983,7 +3984,7 @@ describe("CodexConversationBackendDriver", () => {
       await handle.close();
     });
 
-    it.each(["unmarked", "stale response", "twice in one batch", "changed time", "changed phase", "completed"])(
+    it.each(["unmarked", "stale response", "twice in one batch", "changed time", "changed phase", "changed file environment", "completed"])(
       "rejects a conflicting duplicate start (%s)", async conflict => {
         const { harness, handle, events, replay } = await attachStreaming();
         if (conflict === "completed") {
@@ -3995,6 +3996,9 @@ describe("CodexConversationBackendDriver", () => {
         else if (conflict === "stale response") replay(batch - 1, start);
         else if (conflict === "changed time") replay(batch, { ...start, startedAtMs: startedAtMs + 1 });
         else if (conflict === "changed phase") replay(batch, { ...start, item: { ...assistant, phase: "commentary" } });
+        else if (conflict === "changed file environment") replay(batch, {
+          ...start, item: { ...assistant, fileEnvironment: { ...assistant.fileEnvironment, workspaceRoots: ["/another/repo"] } },
+        });
         else replay(batch, start);
         await vi.waitFor(() => expect(events).toContainEqual({
           type: "resnapshot_required", reason: "contradictory_state",
@@ -11031,7 +11035,7 @@ describe("CodexConversationHandle", () => {
     const turns: ReturnType<typeof nativeThread>["turns"] =
       Array.from({ length: 12 }, (_, index) => nativeTurn(index));
     turns[2] = { ...turns[2]!, items: [{
-      type: "agentMessage", moderation: null, id: "oversized-message",
+      type: "agentMessage", moderation: null, fileEnvironment: null, id: "oversized-message",
       text: "\u0000".repeat(3 * 1024 * 1024), phase: null,
       memoryCitation: null, delivery: null, questions: null,
     }] };
@@ -12992,7 +12996,11 @@ describe("CodexConversationHandle", () => {
     expect(
       harness.calls.find(({ method }) => method === "experimentalFeature/list")
         ?.params,
-    ).toEqual({ threadId: "thread-1", limit: 1_000 });
+    ).toEqual({
+      threadId: "thread-1",
+      limit: 1_000,
+      names: ["fast_mode", "ultrafast_mode", "step_model_switching"],
+    });
     expect(
       harness.calls.find(({ method }) => method === "thread/resume")?.params,
     ).not.toHaveProperty("serviceTier");

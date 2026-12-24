@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "release": "0.180.0",
+  "protocolRelease": "0.180.0",
+  "reviewedOn": "2026-12-24",
+  "source": {
+    "repository": "https://github.com/openai/codex",
+    "release": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
+    "tag": "rust-v0.180.0",
+    "tagObject": "3faccb326e929ab5f813ba00237b1b598b3fc618",
+    "commit": "cc8ab2ea5654c15673ca3095fee461c88429a0c3"
+  },
+  "platforms": [
+    {
+      "nodePlatform": "linux",
+      "nodeArch": "x64",
+      "nativePackage": "@openai/codex-linux-x64",
+      "version": "0.180.0-linux-x64",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-x64.tgz",
+      "integrity": "sha512-J4NDVus5omTCK+onN+a8KFUcXmP2ddc3FB/FPikrGQfIU5eJyMZ/5gu5bvp49+9pbbvx2YwO6VDMqmT+arcyQg==",
+      "tarballSha256": "237ce4730665925c4d49d870daf3a26605a24fdc60987abc939c47085ab44571",
+      "executableRelativePath": "vendor/x86_64-unknown-linux-musl/bin/codex",
+      "executableSha256": "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b",
+      "verification": "offline_runtime_and_interactions"
+    },
+    {
+      "nodePlatform": "darwin",
+      "nodeArch": "arm64",
+      "nativePackage": "@openai/codex-darwin-arm64",
+      "version": "0.180.0-darwin-arm64",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-darwin-arm64.tgz",
+      "integrity": "sha512-19IG8fNGmwNPqdkP9EusfDJKCP1iexr+WqpgUMSBD5fSstK25p4G+g4w43G1Mlu286PI+nFEDWyA1bjVSTxAJA==",
+      "tarballSha256": "d1aceda1320d5ef95be559d97745e5d3c9034989377f0840efa3bd6b3c5c0e94",
+      "executableRelativePath": "vendor/aarch64-apple-darwin/bin/codex",
+      "executableSha256": "80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c",
+      "verification": "artifact_integrity_only"
+    },
+    {
+      "nodePlatform": "darwin",
+      "nodeArch": "x64",
+      "nativePackage": "@openai/codex-darwin-x64",
+      "version": "0.180.0-darwin-x64",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-darwin-x64.tgz",
+      "integrity": "sha512-ActayWiZ1sOVQCZkZEMFzRB5eEYi8Baiesav+QLZSkwjH8ZTPMRVVM/9mRkHRXv0LYdsjYrEr8okKSPNiqmHCA==",
+      "tarballSha256": "d02fed5ece3dce52df303440474dc1a747327a5c7e490541ed13a5652902daa7",
+      "executableRelativePath": "vendor/x86_64-apple-darwin/bin/codex",
+      "executableSha256": "7ce6b3eb5897d4606b5640a6ebafd35ff8dc991108843feff05ce29abb081eaa",
+      "verification": "artifact_integrity_only"
+    }
+  ],
+  "npm": {
+    "package": "@openai/codex",
+    "version": "0.180.0",
+    "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0.tgz",
+    "integrity": "sha512-zzTQhaseqFwVMeOSQmZEsNfdB/WfNwntpu2AQ9LBpolgdCPJswsdPSbjqT4e4jzrUjM/bcNyCtzoVEfk3UUNXA==",
+    "tarballSha256": "e901cbeba1224d545f653b84c7e15c105f0d20e249834c0ab6e525b0cbac6524"
+  },
+  "readStateMetadata": true,
+  "itemLocalTimestamps": true,
+  "itemsRevision": true,
+  "replaysInProgressItems": true,
+  "agentMessageFileEnvironment": true,
+  "featureNameFilter": true,
+  "functionCallOutputMetadata": true
+}

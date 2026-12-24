@@ -740,7 +740,10 @@ child.on('exit', code => process.exit(code ?? 1));
     const featureEnabled = async (threadId: string) => {
       let cursor: string | undefined;
       do {
-        const page = await supervisor!.client.request(codexExperimentalFeatureListMethod, { threadId, limit: 100, ...(cursor ? { cursor } : {}) }, options);
+        const page = await supervisor!.client.request(codexExperimentalFeatureListMethod, {
+          threadId, limit: 100, names: ["fast_mode", "ultrafast_mode", "step_model_switching"],
+          ...(cursor ? { cursor } : {}),
+        }, options);
         const feature = page.data.find(item => item.name === "step_model_switching");
         if (feature) return feature.enabled;
         cursor = page.nextCursor ?? undefined;

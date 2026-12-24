@@ -1,0 +1,541 @@
+{
+  "schemaVersion": 1,
+  "release": "0.179.0",
+  "parserRelease": "0.180.0",
+  "profiles": {
+    "stable/typescript": {
+      "baselineFiles": 849,
+      "candidateFiles": 843,
+      "changes": [
+        {
+          "path": "ClientRequest.ts",
+          "baselineSha256": "1c5667cd777719134e2e156af6a025b9c979657a1b5c1849f5109a980f8e19ae",
+          "candidateSha256": "88d6afce16fa27d5b6823599a1d09fae8de35a7489b760ad092b0cc9304ca2fd"
+        },
+        {
+          "path": "v2/ConfigReadParams.ts",
+          "baselineSha256": "e07ca37b22e51efcf450d6841f22590d072fa5eecfea0941d5f50db9ad62d5ac",
+          "candidateSha256": "3bf81d288ea2d597f8977114d726e5554de97e3a164b56a692b772132efdafad"
+        },
+        {
+          "path": "v2/DismissOrganizationMessageParams.ts",
+          "baselineSha256": "633f76e2734e6aa133d778a9d8269f021bcfd710badd40573c91dfda616476b4",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/DismissOrganizationMessageResponse.ts",
+          "baselineSha256": "040dcc694678c42f4cf89ccffd93f844a77144ac7fa38d66c1eaf4f7715d8463",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/ExperimentalFeatureListParams.ts",
+          "baselineSha256": "d4d7003f5e1b4cfce1ebb507ab9808dc08eaf9c9a3a003d96776679e8c623155",
+          "candidateSha256": "a559812d9b8cf625941c19be35814b9403a20b12bc737a1982fea5870dfbde1e"
+        },
+        {
+          "path": "v2/ExperimentalFeatureListResponse.ts",
+          "baselineSha256": "6123f574bb768e5e25232cc41e6acc2b4c5fd08e5e681e514788d33b28053585",
+          "candidateSha256": "f8bf394784271cbef32b95435bb2af986bb15e5a11e831c090993685ea6ca035"
+        },
+        {
+          "path": "v2/ExperimentalFeatureState.ts",
+          "baselineSha256": "667bc948f705ec63f08b9ca19073c71ce1ff0723d01496e4ebe7f4e29c25e822",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/FeedbackUploadParams.ts",
+          "baselineSha256": "425983e2e113e3fa55057383fa4cb55a9e6268d3d8449b821252f28b5c875173",
+          "candidateSha256": "dd3521c0a29df269612126b131ce1e812caddcba8b406c73873af468ff7af1f9"
+        },
+        {
+          "path": "v2/FunctionCallOutputKind.ts",
+          "baselineSha256": "0b69775564393a57fcda7985c371b8d0429e6df1fc2f72dab16469617438d82b",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/GatewayOrganizationMessageState.ts",
+          "baselineSha256": "9121342afd5a4336deb05d71647cef9ee6a4383f470232abc557737179e708ec",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/GetWorkspaceMessagesResponse.ts",
+          "baselineSha256": "e4dedb12b6bc40542b8496c6b70737d698f082a483f9d7bf46c3d06e03212fe3",
+          "candidateSha256": "2f687f94985b8f2cf4c6fb1a0dc7a6f82ed3fc0d77774880695255cef5ed90ff"
+        },
+        {
+          "path": "v2/MessageFileEnvironment.ts",
+          "baselineSha256": "77612a8e158f3cb6b987bf4997250c39bb90aaec98382e21e5cfa85616628a3b",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/OtelRequirements.ts",
+          "baselineSha256": "484a51b4bc8659e269fab679473143d9f910e1f24e3a24c83a610fba333dd579",
+          "candidateSha256": "d2612c9fc0cee97947805120e54309f1deb3cbf6d18b5b595793d085c4e9b564"
+        },
+        {
+          "path": "v2/ThreadItem.ts",
+          "baselineSha256": "90281f41cc5ea27984279b382dc2ae808dbb2210e67e0a529ea9c237bb2ae0ac",
+          "candidateSha256": "c9f5a0230b945c0e3507bc2e8d62dc3d4780fcfdcb079cad5adb10df4e575997"
+        },
+        {
+          "path": "v2/TurnToolOutput.ts",
+          "baselineSha256": "5b08b7729efafad5d73ab5ac6b8466e1d907f153c020bd8ab6fe95a6d45d00b8",
+          "candidateSha256": "37c668368fa9cf32b9d10a8befc4b8c6e7d85f5a6c4c4c0091bdbd9058debff2"
+        },
+        {
+          "path": "v2/index.ts",
+          "baselineSha256": "6bb8dddd369643fcdaf56fa8b2e366e3547476eac17c52bd26a657cfcf1982ef",
+          "candidateSha256": "6ca752e50300874c61ae90680e43440db71e00ff25cac173e4461b04008ed8a5"
+        }
+      ]
+    },
+    "stable/json-schema": {
+      "baselineFiles": 335,
+      "candidateFiles": 333,
+      "changes": [
+        {
+          "path": "ClientRequest.json",
+          "baselineSha256": "ef806d192bea8455159adf6168c09ddb390e9cfd86cf0ea8329a2f1485db3203",
+          "candidateSha256": "7cd844aed36deb8cf1692e6a7b826ecfa831837297ce1f83f408976c4e849141"
+        },
+        {
+          "path": "ServerNotification.json",
+          "baselineSha256": "24c75d1dc5cb3531c9ce12e94903e25446e45af27264b76cbf4a12c5ea62a5d4",
+          "candidateSha256": "22b41aad3cc5579462c8065aedc9a22b5aaa2dc2cd77c43420e6e822ef3ed635"
+        },
+        {
+          "path": "codex_app_server_protocol.schemas.json",
+          "baselineSha256": "71641d03f8c648d0138a37f45dd4874ca2949c9c5afa607e83b0f916966b49fd",
+          "candidateSha256": "bf079d645b8caa20fcecc7ba21bb3699b7522e1c4d814016744014193728f46d"
+        },
+        {
+          "path": "codex_app_server_protocol.v2.schemas.json",
+          "baselineSha256": "68b720a428fddd590266098214a1c7708ffdab8c9ca26e57c4af2e118e03ad57",
+          "candidateSha256": "9d6e129226b769314b881529e52056686d6072a0d2addd9be269912f09e3a67c"
+        },
+        {
+          "path": "v2/ConfigReadParams.json",
+          "baselineSha256": "e899813af9aeda69c9036c6204d4e6ffc0506f88ca9b5fd94342a3f4a452d8e6",
+          "candidateSha256": "257c54a423b47c1d209ff1076765a1564d82322fd5161670fd489a2874de1bac"
+        },
+        {
+          "path": "v2/ConfigRequirementsReadResponse.json",
+          "baselineSha256": "0d1f9a069c0381f2f6ba86a447756a7c082624f29258813cd708d0c8b84d9e62",
+          "candidateSha256": "62083d7a113993c4a9104f7231f4f43757503911a7839fb3a9ac2df6afc5f07b"
+        },
+        {
+          "path": "v2/DismissOrganizationMessageParams.json",
+          "baselineSha256": "0ec5b4b23a48349fdb2180ad47f3541c4995bdebb372107d615331c31a981d60",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/DismissOrganizationMessageResponse.json",
+          "baselineSha256": "2b40b5a1cf79fa3353b7f9f2ff4365a3686d42c70d48492346ea3371d4f940ec",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/ExperimentalFeatureListParams.json",
+          "baselineSha256": "a62970d35b089e6d97d2d5b82e8d334fe32b24e2729b566c39a89c16f754773d",
+          "candidateSha256": "4db92977e59fea4125710babb4cd2128dc2cebef8292e3619d0844089e7fc1f5"
+        },
+        {
+          "path": "v2/ExperimentalFeatureListResponse.json",
+          "baselineSha256": "e96a75ceca16c3504d942c833d28a7a996c475c05e2cfa26b720b4425c5f97c6",
+          "candidateSha256": "4084a25f32333b3f58eb5e9803a5983739b57f945c4e7e4002e85851622ce597"
+        },
+        {
+          "path": "v2/FeedbackUploadParams.json",
+          "baselineSha256": "2da0f162ad5dc314dfefabb6383c3fa9a3e9475ff8000c57e681b14b16adcccb",
+          "candidateSha256": "aa958cd74b37fb28cc49ce22345a1efcda9d4cf5fa47e7cce6949e5366ff8b2e"
+        },
+        {
+          "path": "v2/GetWorkspaceMessagesResponse.json",
+          "baselineSha256": "620071716d8e20ab5066ce55cecba7b9f12eddb77183c190b09795fddebfb3ac",
+          "candidateSha256": "3ebd00f0acca088e5ee0309ec09b9a571e7f2eea5b63a32cda67be01c6886d67"
+        },
+        {
+          "path": "v2/ItemCompletedNotification.json",
+          "baselineSha256": "3dc902da96753935acbef0c071d58b45f2ab94e6486df4569dcf10bce419aa14",
+          "candidateSha256": "2fe21fe93fd6b199199be238dcdd5d0208b6c574f8092ebe2ba82a8bc6399b79"
+        },
+        {
+          "path": "v2/ItemStartedNotification.json",
+          "baselineSha256": "08f5c06c455149571ae038cddda7369a56e50b32c3f263d1b37cd8f769ceb519",
+          "candidateSha256": "f4c074eeef39b88a19f7b180cf7a57c9d8441d02320344519d09bfbeee508c0c"
+        },
+        {
+          "path": "v2/ReviewStartResponse.json",
+          "baselineSha256": "6bc2666811aaf3d73d6a4274d7a6fc0dc51cae93259c8d889609b39c2c924990",
+          "candidateSha256": "7a293852b539cfb4c73fc6e195bca352be88605b348d322308a6e32a44575294"
+        },
+        {
+          "path": "v2/ThreadForkResponse.json",
+          "baselineSha256": "e1bce6e634ed932b913391c8a8c6fa39cc6bfadb1ec731e5c3b1e10ba0cfeaf7",
+          "candidateSha256": "630d41a6fda96a161095c56079bcf6f76f58d199da415dac2719d80fa3dd042a"
+        },
+        {
+          "path": "v2/ThreadItemsListResponse.json",
+          "baselineSha256": "c29558da1693c7241cf538dce9b9e1de78c9885af660b96853387977892157cd",
+          "candidateSha256": "c889d04379ca1ca8907c08372f02faaad4d42204bdcd20e1808ef34f67930563"
+        },
+        {
+          "path": "v2/ThreadListResponse.json",
+          "baselineSha256": "bb940858c60f6d97740bdd95e1099a34602bdf242cf6bb7e74eb52213d328157",
+          "candidateSha256": "7658a2f44184183024a19750366de76b8c6538ced87371c3ae2d253feb988c76"
+        },
+        {
+          "path": "v2/ThreadMetadataUpdateResponse.json",
+          "baselineSha256": "97071c0732ce526e92fa014245df92261ad1ea03175c3bd81effa51ffb21b111",
+          "candidateSha256": "f4f40d3f6c67ff62b0e896e3316aa11af0d5450c830329a93076e3297901b5ad"
+        },
+        {
+          "path": "v2/ThreadReadResponse.json",
+          "baselineSha256": "924596b55a24c3c04023d82aba47cd594ddad51c2e401878c552a5d57389588e",
+          "candidateSha256": "bd2db0e5277ff0866f43ea8809b6686b9bcb3f1569e481afaeb4989e856ddc99"
+        },
+        {
+          "path": "v2/ThreadResumeResponse.json",
+          "baselineSha256": "6d203075658d986f235bca6a331d45ba034556c4bccf9a305149f9485a970686",
+          "candidateSha256": "c90af3cb2a0c2b1e679fb16cd5f72a49b6b7341910fb67ea5a5e9895f24ffc9b"
+        },
+        {
+          "path": "v2/ThreadRevertResponse.json",
+          "baselineSha256": "1cfb3a3c466e984cf0bf78e89cac47aa3fbaa0da78804ab392a0a7620f4e59b5",
+          "candidateSha256": "6c23110dcb33884c28362d547b70a554e48109e0faeb91423b668be63ab90703"
+        },
+        {
+          "path": "v2/ThreadSearchPartialNotification.json",
+          "baselineSha256": "f2b2d0753276148dd27710abaf7fac9c7e7baa8fd94afbcff8eb8c7eb5a39fd3",
+          "candidateSha256": "457667b1438e66d961429d80c83b5f4517665db63bf14bff9998ae4915ec59ac"
+        },
+        {
+          "path": "v2/ThreadStartResponse.json",
+          "baselineSha256": "f9291e3dccddefe94508cc8a51570a974639f1d156f3dcde0be7f5e07082f95f",
+          "candidateSha256": "f2bd2da41e9a3f11ee668d1a683bdb567336fd7eb8150e36fd248bd3cddafbc8"
+        },
+        {
+          "path": "v2/ThreadStartedNotification.json",
+          "baselineSha256": "63931cd03a951e69f84c221bbee0764becb0087ff2a40b7e753f9f26d4ab68f8",
+          "candidateSha256": "f30a3db34e0fa057cc48dec691eada373872e390932f849154cc087c8a797466"
+        },
+        {
+          "path": "v2/ThreadTurnsListResponse.json",
+          "baselineSha256": "b219b6593fc20251fe4a7e70199d327f80c143a788b626c044378cd489d2554c",
+          "candidateSha256": "aba2aebb4debe043d76f35856c7f6e5da8cd4dd06bfa58f2108b2f9e3580eb67"
+        },
+        {
+          "path": "v2/ThreadUnarchiveResponse.json",
+          "baselineSha256": "97914fdb9b9395a2538eca1fb18b5660cdbc4762a9c66cc3d98faf03add6c929",
+          "candidateSha256": "3cce8ae51b802cee1771cb8a93334b0702050897b8ea9fcb436cd32ff15ca8cc"
+        },
+        {
+          "path": "v2/TurnCompletedNotification.json",
+          "baselineSha256": "9b6b3b19ed79260088f53989e7df749820a0429d3539e9aa33ef978d5706dd2a",
+          "candidateSha256": "ac53b2a6b93888d687a161ea35176c81cf398b9a14dbc7ab2c5893fbc15d076d"
+        },
+        {
+          "path": "v2/TurnStartParams.json",
+          "baselineSha256": "47b1754b1722e2337275e0a35b78e307d704f729a823abd64d5b5298cae87296",
+          "candidateSha256": "606203c364ec1d37c2327a2109713bb581db2320ab7c862f870d765a57e54b0f"
+        },
+        {
+          "path": "v2/TurnStartResponse.json",
+          "baselineSha256": "e9c1c61c043f105dbeed74f94f91b600c46a2678fef5a6fc39ccd9ab5ec95d40",
+          "candidateSha256": "a55347e4e03df3639b2a14da41a17206e4430a16481300049f2765cb7018de18"
+        },
+        {
+          "path": "v2/TurnStartedNotification.json",
+          "baselineSha256": "66f6cf22a61a358b9a60ac1284f60fdd46c404ec40587f8dfde58fdef7bd82bf",
+          "candidateSha256": "0d10751b764d228b3b7088e381ae7c7d7d39815725add6a431c50563240d8092"
+        }
+      ]
+    },
+    "experimental/typescript": {
+      "baselineFiles": 1040,
+      "candidateFiles": 1033,
+      "changes": [
+        {
+          "path": "ClientRequest.ts",
+          "baselineSha256": "97031a490b503b7ad43fd9985f91ca18a932b3edfe725f7be24fb6c8fafef38a",
+          "candidateSha256": "f21ef83579fa4829f8c2a2de2dd96675ffaf47dec2b60b72f43758bfacffe30d"
+        },
+        {
+          "path": "v2/ConfigReadParams.ts",
+          "baselineSha256": "e07ca37b22e51efcf450d6841f22590d072fa5eecfea0941d5f50db9ad62d5ac",
+          "candidateSha256": "3bf81d288ea2d597f8977114d726e5554de97e3a164b56a692b772132efdafad"
+        },
+        {
+          "path": "v2/DismissOrganizationMessageParams.ts",
+          "baselineSha256": "633f76e2734e6aa133d778a9d8269f021bcfd710badd40573c91dfda616476b4",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/DismissOrganizationMessageResponse.ts",
+          "baselineSha256": "040dcc694678c42f4cf89ccffd93f844a77144ac7fa38d66c1eaf4f7715d8463",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/ExperimentalFeatureListParams.ts",
+          "baselineSha256": "d4d7003f5e1b4cfce1ebb507ab9808dc08eaf9c9a3a003d96776679e8c623155",
+          "candidateSha256": "a559812d9b8cf625941c19be35814b9403a20b12bc737a1982fea5870dfbde1e"
+        },
+        {
+          "path": "v2/ExperimentalFeatureListResponse.ts",
+          "baselineSha256": "6123f574bb768e5e25232cc41e6acc2b4c5fd08e5e681e514788d33b28053585",
+          "candidateSha256": "f8bf394784271cbef32b95435bb2af986bb15e5a11e831c090993685ea6ca035"
+        },
+        {
+          "path": "v2/ExperimentalFeatureState.ts",
+          "baselineSha256": "667bc948f705ec63f08b9ca19073c71ce1ff0723d01496e4ebe7f4e29c25e822",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/FeedbackModelRequestShare.ts",
+          "baselineSha256": "41f855529201ed8ea3b7190bf302e7b2d4796442130b8b66ca842125f9e770a1",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/FeedbackUploadParams.ts",
+          "baselineSha256": "5c04d27dcba78a09ebb6f95082c0306894cb033c5ff6870d1f8e1b5d22bfc924",
+          "candidateSha256": "dd3521c0a29df269612126b131ce1e812caddcba8b406c73873af468ff7af1f9"
+        },
+        {
+          "path": "v2/FunctionCallOutputKind.ts",
+          "baselineSha256": "0b69775564393a57fcda7985c371b8d0429e6df1fc2f72dab16469617438d82b",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/GatewayOrganizationMessageState.ts",
+          "baselineSha256": "9121342afd5a4336deb05d71647cef9ee6a4383f470232abc557737179e708ec",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/GetWorkspaceMessagesResponse.ts",
+          "baselineSha256": "e4dedb12b6bc40542b8496c6b70737d698f082a483f9d7bf46c3d06e03212fe3",
+          "candidateSha256": "2f687f94985b8f2cf4c6fb1a0dc7a6f82ed3fc0d77774880695255cef5ed90ff"
+        },
+        {
+          "path": "v2/MessageFileEnvironment.ts",
+          "baselineSha256": "77612a8e158f3cb6b987bf4997250c39bb90aaec98382e21e5cfa85616628a3b",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/OtelRequirements.ts",
+          "baselineSha256": "484a51b4bc8659e269fab679473143d9f910e1f24e3a24c83a610fba333dd579",
+          "candidateSha256": "d2612c9fc0cee97947805120e54309f1deb3cbf6d18b5b595793d085c4e9b564"
+        },
+        {
+          "path": "v2/Thread.ts",
+          "baselineSha256": "b250effafd8c58e1c202ac55da5bcbeeb48465918fa2dcac1e796721489661a2",
+          "candidateSha256": "3ab4735a31f72d8273dba9f076c74a9e38bc614156235527dff058ff331e05f9"
+        },
+        {
+          "path": "v2/ThreadItem.ts",
+          "baselineSha256": "90281f41cc5ea27984279b382dc2ae808dbb2210e67e0a529ea9c237bb2ae0ac",
+          "candidateSha256": "c9f5a0230b945c0e3507bc2e8d62dc3d4780fcfdcb079cad5adb10df4e575997"
+        },
+        {
+          "path": "v2/ThreadStartParams.ts",
+          "baselineSha256": "3435d2b436dc529a296169f061b6dab9e25b7eb75230f6d88941bed9fda6c391",
+          "candidateSha256": "f1e2538af81fba3020ecbfa35e28a02f7095336c315cc402200c621d277d7e6f"
+        },
+        {
+          "path": "v2/TurnToolOutput.ts",
+          "baselineSha256": "5b08b7729efafad5d73ab5ac6b8466e1d907f153c020bd8ab6fe95a6d45d00b8",
+          "candidateSha256": "37c668368fa9cf32b9d10a8befc4b8c6e7d85f5a6c4c4c0091bdbd9058debff2"
+        },
+        {
+          "path": "v2/index.ts",
+          "baselineSha256": "f5f028bcfdf835345a4385345b9d20fd9aaf9fb6511eef3a27687548f8f43708",
+          "candidateSha256": "d30ad4594a36a66c454eeaa1b0ac189f9af84655c59523ef7f3cd416809d4583"
+        }
+      ]
+    },
+    "experimental/json-schema": {
+      "baselineFiles": 501,
+      "candidateFiles": 499,
+      "changes": [
+        {
+          "path": "ClientRequest.json",
+          "baselineSha256": "799647340b5ba7bbf45647feb70795a57c19aa5bf01b6a4793e181ba01eb6f48",
+          "candidateSha256": "5851566096cb36aca43d565e88ba76c277c3367d9aebae677c27eed34693d7a0"
+        },
+        {
+          "path": "ServerNotification.json",
+          "baselineSha256": "666d5447e8e3c826d9d340e62f67d88349b31932f33a88648a2f2ca74c6aa280",
+          "candidateSha256": "3755b18dfd03dba971e7d3d16c0c3a09eb40117bc37e2c8f4268125f08ff579b"
+        },
+        {
+          "path": "codex_app_server_protocol.schemas.json",
+          "baselineSha256": "361f85af12e3e9bc0f4246f1cc59ce05f2fad11f6b37f0c232eeb77f485ca4a0",
+          "candidateSha256": "895d72fb172077ddbc34df6d64b662844b59ca22e1e7440978e83d53958cbf5b"
+        },
+        {
+          "path": "codex_app_server_protocol.v2.schemas.json",
+          "baselineSha256": "76a81ac2946adc6f39acb42473766bb0e76259750551fd9533421df49c7812ba",
+          "candidateSha256": "2773388af67c0cf1ef643ea789b4358e614e7b3ed51712c1561ad03d1022590f"
+        },
+        {
+          "path": "v2/ConfigReadParams.json",
+          "baselineSha256": "e899813af9aeda69c9036c6204d4e6ffc0506f88ca9b5fd94342a3f4a452d8e6",
+          "candidateSha256": "257c54a423b47c1d209ff1076765a1564d82322fd5161670fd489a2874de1bac"
+        },
+        {
+          "path": "v2/ConfigRequirementsReadResponse.json",
+          "baselineSha256": "9275804fd85f13632e1f5ed107649f006832a7b168a9f71c7fe5cbc873e1aa6c",
+          "candidateSha256": "5c5f5d6d02387dc3c59e964c0f2844d79cd63073f9aeed88da2654ed8924257f"
+        },
+        {
+          "path": "v2/DismissOrganizationMessageParams.json",
+          "baselineSha256": "0ec5b4b23a48349fdb2180ad47f3541c4995bdebb372107d615331c31a981d60",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/DismissOrganizationMessageResponse.json",
+          "baselineSha256": "2b40b5a1cf79fa3353b7f9f2ff4365a3686d42c70d48492346ea3371d4f940ec",
+          "candidateSha256": null
+        },
+        {
+          "path": "v2/ExperimentalFeatureListParams.json",
+          "baselineSha256": "a62970d35b089e6d97d2d5b82e8d334fe32b24e2729b566c39a89c16f754773d",
+          "candidateSha256": "4db92977e59fea4125710babb4cd2128dc2cebef8292e3619d0844089e7fc1f5"
+        },
+        {
+          "path": "v2/ExperimentalFeatureListResponse.json",
+          "baselineSha256": "e96a75ceca16c3504d942c833d28a7a996c475c05e2cfa26b720b4425c5f97c6",
+          "candidateSha256": "4084a25f32333b3f58eb5e9803a5983739b57f945c4e7e4002e85851622ce597"
+        },
+        {
+          "path": "v2/FeedbackUploadParams.json",
+          "baselineSha256": "62563e9c9d85497092784297d28fc29b554fc81374c0c9c0e62afe21ce85b887",
+          "candidateSha256": "aa958cd74b37fb28cc49ce22345a1efcda9d4cf5fa47e7cce6949e5366ff8b2e"
+        },
+        {
+          "path": "v2/GetWorkspaceMessagesResponse.json",
+          "baselineSha256": "620071716d8e20ab5066ce55cecba7b9f12eddb77183c190b09795fddebfb3ac",
+          "candidateSha256": "3ebd00f0acca088e5ee0309ec09b9a571e7f2eea5b63a32cda67be01c6886d67"
+        },
+        {
+          "path": "v2/ItemCompletedNotification.json",
+          "baselineSha256": "3dc902da96753935acbef0c071d58b45f2ab94e6486df4569dcf10bce419aa14",
+          "candidateSha256": "2fe21fe93fd6b199199be238dcdd5d0208b6c574f8092ebe2ba82a8bc6399b79"
+        },
+        {
+          "path": "v2/ItemStartedNotification.json",
+          "baselineSha256": "08f5c06c455149571ae038cddda7369a56e50b32c3f263d1b37cd8f769ceb519",
+          "candidateSha256": "f4c074eeef39b88a19f7b180cf7a57c9d8441d02320344519d09bfbeee508c0c"
+        },
+        {
+          "path": "v2/ReviewStartResponse.json",
+          "baselineSha256": "6bc2666811aaf3d73d6a4274d7a6fc0dc51cae93259c8d889609b39c2c924990",
+          "candidateSha256": "7a293852b539cfb4c73fc6e195bca352be88605b348d322308a6e32a44575294"
+        },
+        {
+          "path": "v2/ThreadForkResponse.json",
+          "baselineSha256": "e6a075bcd7b8289e6287fc7bdb82f096503e0e477308db4261e78ef7138f800f",
+          "candidateSha256": "857ef3248b6706b9ebdb884478453d23df7909983c37aa902516fff9bc68d1a9"
+        },
+        {
+          "path": "v2/ThreadItemsListResponse.json",
+          "baselineSha256": "7608357fa50724c31750e4bdb5f7d0afa98a2de3ae7074e50e5939cb7cf35142",
+          "candidateSha256": "dbec82050d6cc10b39b0f326e4dce7710d8acd6e09d145362b303fb50c42c415"
+        },
+        {
+          "path": "v2/ThreadItemsReadResponse.json",
+          "baselineSha256": "2730d0682e617d2659e291147a308bbbb45f05b0390f7df8cd84cb5d13139638",
+          "candidateSha256": "a2fb2dce197f3efd537b7237471101889600ce4371a54ae1087d5258d7467c52"
+        },
+        {
+          "path": "v2/ThreadListResponse.json",
+          "baselineSha256": "13871f2046f83072dcab2ab61b5897c4aec0add5956d359d812ac44b329a9237",
+          "candidateSha256": "5f82411f386a9b04d7a022bef204fc19e80d2c2096516cc4ba751c29fe184eb2"
+        },
+        {
+          "path": "v2/ThreadMetadataUpdateResponse.json",
+          "baselineSha256": "97fa6c0c5ed644c6405ed73e1c91224f5e6905032a0e80c2edfb8c1b2b248447",
+          "candidateSha256": "cfcab8c3d8398906a8f12165b9f7fe6fc3a5f702eaed4fc4b6bcffe74321e5f1"
+        },
+        {
+          "path": "v2/ThreadQueueStartResponse.json",
+          "baselineSha256": "1e8b3b08a577f8d903e12bff15956b19574bc79aafea5e020b3e3ab784a67eda",
+          "candidateSha256": "8dec71c95a2999042ab2cd8983821a3cecf4dc5552688a0daad19d77de539bff"
+        },
+        {
+          "path": "v2/ThreadReadResponse.json",
+          "baselineSha256": "11dd8b5876bee8bed01b1a7b9ecb7926030f86f9f3a07bbe34c7764e0fe25f95",
+          "candidateSha256": "56adaf71e00804b9802a7da4e868bb33a719cafbd66d177131178ffc44e01216"
+        },
+        {
+          "path": "v2/ThreadResumeResponse.json",
+          "baselineSha256": "1641950e1ecd1ff1392081fb706ba032f8b4766d54e1ee1fb8c7e82c95f75e89",
+          "candidateSha256": "bccdf30ecc1e5943f25e13865171d7ccfd9d8d93bad122b6186491c2babf0228"
+        },
+        {
+          "path": "v2/ThreadRevertResponse.json",
+          "baselineSha256": "6829176f787accb8b5680e01418078e400a78bb824f5db8967146ea4ab7aab1c",
+          "candidateSha256": "7d96a1b0606ac44506a4690c2437076d3f7f0cc16948240b6a3ab86e626ee130"
+        },
+        {
+          "path": "v2/ThreadSearchPartialNotification.json",
+          "baselineSha256": "c8b9b74f8436cec8aa3e4076d8b9935919806f377dce5f7f82db05610e8b591a",
+          "candidateSha256": "9379362b13a6177fb2d73af7ca7b1273a1476e945ae1335d07e8caf53b9d5221"
+        },
+        {
+          "path": "v2/ThreadSearchResponse.json",
+          "baselineSha256": "c341e027bf2a2f03f4c67038990fd3186153a35df15532e6a6a0491757bfad8e",
+          "candidateSha256": "2bc60a1db24de7ad1c7920a78f8824215bf1325de76a0257bc677365f7a021c0"
+        },
+        {
+          "path": "v2/ThreadStartParams.json",
+          "baselineSha256": "337b2a853d85baf9ac9dadffdc3ca52c589674f05668c17ebd261a6dc25aba33",
+          "candidateSha256": "1515d966005695183f09a10a7707ad3e1d0c3da9f72a174937790c7dfb451aad"
+        },
+        {
+          "path": "v2/ThreadStartResponse.json",
+          "baselineSha256": "7a1308a79691c77423adcc7245290f300bbeee3caa3c04fc4876350219d9a620",
+          "candidateSha256": "348b9a33f19ccaa0139d96ec6ce2707d191fbd0402770a346f42f0095b1ba072"
+        },
+        {
+          "path": "v2/ThreadStartedNotification.json",
+          "baselineSha256": "9004f11ae1d1ca209debdd4f6e6852348470c776b47749f613b34e101bc51f1c",
+          "candidateSha256": "19cf7a45ae891e529981136dec9dda72240700eb022b0e9855e045997ea52c6d"
+        },
+        {
+          "path": "v2/ThreadTimelineListResponse.json",
+          "baselineSha256": "400a6f07390e85d6738545ae9d7f114df49e503a733ee64b8babcd240ab88ab6",
+          "candidateSha256": "5ebc98c5df941d8c72989e0ebb37d100ebd9ae65f15c7a07191f541d6fc13c88"
+        },
+        {
+          "path": "v2/ThreadTurnsListResponse.json",
+          "baselineSha256": "7e1af4b3528564ae75bae5b27bea2086c806291b3cc077af9c8ce1c0ad31defa",
+          "candidateSha256": "e4870319cc87f627a18c9beff631036ff0bec9230ae72cbed8d31ea67042e48d"
+        },
+        {
+          "path": "v2/ThreadUnarchiveResponse.json",
+          "baselineSha256": "a842968896368d4b3b652d437620901a78c49da7b2a2c76f1eeb94573875a43a",
+          "candidateSha256": "33116312a34483b3ce872cb7c5e0c89da69bc8f7320129a298b0e3de30d8eb36"
+        },
+        {
+          "path": "v2/TurnCompletedNotification.json",
+          "baselineSha256": "9b6b3b19ed79260088f53989e7df749820a0429d3539e9aa33ef978d5706dd2a",
+          "candidateSha256": "ac53b2a6b93888d687a161ea35176c81cf398b9a14dbc7ab2c5893fbc15d076d"
+        },
+        {
+          "path": "v2/TurnStartParams.json",
+          "baselineSha256": "6e96cd40e7a914ad62cdefc60a465cbad09e20e8cfe8e8d2bca6984ab843ce23",
+          "candidateSha256": "ff6d384ae5d69cd5eee0bca67bf58bf707dbc8759499f0e23ad224617bb2611b"
+        },
+        {
+          "path": "v2/TurnStartResponse.json",
+          "baselineSha256": "e9c1c61c043f105dbeed74f94f91b600c46a2678fef5a6fc39ccd9ab5ec95d40",
+          "candidateSha256": "a55347e4e03df3639b2a14da41a17206e4430a16481300049f2765cb7018de18"
+        },
+        {
+          "path": "v2/TurnStartedNotification.json",
+          "baselineSha256": "66f6cf22a61a358b9a60ac1284f60fdd46c404ec40587f8dfde58fdef7bd82bf",
+          "candidateSha256": "0d10751b764d228b3b7088e381ae7c7d7d39815725add6a431c50563240d8092"
+        }
+      ]
+    }
+  }
+}

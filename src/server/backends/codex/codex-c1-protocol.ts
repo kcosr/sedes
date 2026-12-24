@@ -144,6 +144,9 @@ export type CodexThreadTokenUsage = OfficialThreadTokenUsage;
 export type CodexThreadTokenUsageUpdatedNotification = OfficialTokenUsageNotification;
 type OfficialAgentMessage = Extract<OfficialThreadItem, { type: "agentMessage" }>;
 type OfficialAgentMessageModeration = NonNullable<OfficialAgentMessage["moderation"]>;
+const messageFileEnvironmentKeys = Object.keys({
+  environmentId: true, cwd: true, workspaceRoots: true,
+} satisfies Record<keyof NonNullable<OfficialAgentMessage["fileEnvironment"]>, true>);
 type CodexNativeAsyncQuestions = {
   readonly questions: NonNullable<OfficialAgentMessage["questions"]>;
 };
@@ -322,9 +325,19 @@ function assertAgentMessageModerationClosed(moderation: OfficialAgentMessageMode
   }
 }
 
+function assertMessageFilePath(path: string): void {
+  // Paths belong to the originating machine. Never resolve them on this host.
+  if (path.length === 0 || path.length > 32_768 || path.includes("\0")) {
+    throw new Error("agent_message_file_path_invalid");
+  }
+}
+
 function assertThreadItemClosed(item: OfficialThreadItem): void {
   const keysByType = {
-    userMessage: ["type", "id", "clientId", "content"], hookPrompt: ["type", "id", "fragments"], agentMessage: ["type", "id", "text", "phase", "memoryCitation", "delivery", "questions", "moderation"], functionCallOutput: ["type", "id", "name", "namespace", "output"], plan: ["type", "id", "text"], reasoning: ["type", "id", "summary", "content"],
+    userMessage: ["type", "id", "clientId", "content"], hookPrompt: ["type", "id", "fragments"],
+    agentMessage: ["type", "id", "text", "phase", "memoryCitation", "delivery", "questions", "moderation", "fileEnvironment"],
+    functionCallOutput: ["type", "id", "name", "namespace", "kind", "isSteer", "output"],
+    plan: ["type", "id", "text"], reasoning: ["type", "id", "summary", "content"],
     commandExecution: ["type", "id", "pluginId", "scriptPath", "command", "cwd", "processId", "source", "status", "commandActions", "aggregatedOutput", "exitCode", "durationMs"], fileChange: ["type", "id", "changes", "status"],
     mcpToolCall: ["type", "id", "server", "environmentId", "tool", "status", "arguments", "appContext", "mcpAppResourceUri", "mcpAppUi", "pluginId", "readOnlyHint", "result", "error", "durationMs"], dynamicToolCall: ["type", "id", "namespace", "tool", "arguments", "status", "contentItems", "success", "durationMs"],
     collabAgentToolCall: ["type", "id", "tool", "status", "senderThreadId", "receiverThreadIds", "prompt", "model", "reasoningEffort", "agentsStates"], subAgentActivity: ["type", "id", "kind", "agentThreadId", "agentPath", "model", "reasoningEffort"], webSearch: ["type", "id", "query", "action", "results"], imageView: ["type", "id", "path"], sleep: ["type", "id", "durationMs"],
@@ -336,6 +349,9 @@ function assertThreadItemClosed(item: OfficialThreadItem): void {
     case "userMessage": item.content.forEach(assertUserInputClosed); break;
     case "hookPrompt": item.fragments.forEach((fragment) => assertExactKeys(fragment, ["text", "hookRunId"], "hook_prompt_fragment")); break;
     case "agentMessage":
+      if (item.fileEnvironment != null) {
+        assertExactKeys(item.fileEnvironment, messageFileEnvironmentKeys, "agent_message_file_environment");
+      }
       // These are native Chat presentation hints, not Sedes instructions or
       // authority to invoke account/contact actions. Validate them as metadata;
       // the normalized transcript continues to project the authored text only.
@@ -496,6 +512,13 @@ function assertThreadItem(item: OfficialThreadItem): void {
       item.fragments.forEach((fragment) => assertNativeId(fragment.hookRunId, "hook_run_id"));
       break;
     case "agentMessage":
+      if (item.fileEnvironment != null) {
+        const { environmentId, cwd, workspaceRoots } = item.fileEnvironment;
+        assertNativeId(environmentId, "agent_message_environment_id");
+        if (workspaceRoots.length > 1_000) throw new Error("agent_message_workspace_roots_invalid");
+        if (cwd != null) assertMessageFilePath(cwd);
+        workspaceRoots.forEach(assertMessageFilePath);
+      }
       if (item.memoryCitation !== null && (item.memoryCitation.entries.length > 1_000 || item.memoryCitation.threadIds.length > 1_000)) throw new Error("memory_citation_count_exceeded");
       item.memoryCitation?.entries.forEach((entry) => {
         assertSafeCount(entry.lineStart, "citation_line_start");

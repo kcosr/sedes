@@ -34,7 +34,7 @@ describe("Codex research boundary", () => {
     expect(runProcess).not.toHaveBeenCalled();
   });
 
-  it.each(["0.177.1", "0.178.0", "0.179.0", "0.179.0+vendor.1", "0.180.0"])("uses the normal Codex runtime policy for %s with a curated environment and configured home", async (release) => {
+  it.each(["0.177.1", "0.178.0", "0.179.0", "0.180.0", "0.180.0+vendor.1", "0.181.0"])("uses the normal Codex runtime policy for %s with a curated environment and configured home", async (release) => {
     const root = await mkdtemp(path.join(tmpdir(), "sedes-search-provider-"));
     const runProcess = vi.fn<typeof runCodexProcess>()
       .mockResolvedValueOnce(success(`codex-cli ${release}\n`));

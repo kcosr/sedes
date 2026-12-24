@@ -522,6 +522,10 @@ In TUI view, the normal durable composer remains visible:
 - **Send** pastes plain text and sends exactly one Enter.
 - The mobile key bar supplies Esc, Tab, Control+C, and arrow keys.
 
+Check the visible Codex session before using **Stage** or **Send**. With
+Codex 0.180.0 you can switch sessions in the terminal even during a reply.
+Terminal input follows that switch. The Sedes chat stays on its original thread.
+
 Each terminal action uses one atomic paste frame and accepts at most 64 KiB
 including framing. An oversized draft remains intact and can still be sent in
 Chat under the ordinary 256 KiB composer bound. Context excerpts, attachments,

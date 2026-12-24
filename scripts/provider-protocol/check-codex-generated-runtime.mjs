@@ -6,7 +6,7 @@ const modulePath = path.resolve(
 );
 const binding = await import(pathToFileURL(modulePath).href);
 
-if (binding.CODEX_APP_SERVER_RELEASE !== "0.179.0") {
+if (binding.CODEX_APP_SERVER_RELEASE !== "0.180.0") {
   throw new Error("Built Codex binding selected the wrong release.");
 }
 if (binding.CODEX_CLIENT_REQUEST_METHODS.length !== 28) {
@@ -86,6 +86,11 @@ for (const planType of ["sci", "sci_plus", "hc_consumption", "law", "finserv"]) 
   });
 }
 for (const item of [
+  { type: "agentMessage", id: "reply", text: "Done", fileEnvironment: {
+    environmentId: "remote", cwd: null, workspaceRoots: ["/project"],
+  } },
+  { type: "functionCallOutput", id: "result", name: "tool", output: "ok",
+    kind: "toolResult", isSteer: true },
   { type: "plan", id: "item-1", text: "Plan", startedAtMs: 1, completedAtMs: null },
   { type: "imageGeneration", id: "item-1", status: "in_progress", revisedPrompt: null,
     result: "", failure: null, generationId: null, startedAtMs: 1, completedAtMs: null },
@@ -142,5 +147,5 @@ if (!rejected) {
 }
 
 console.log(
-  "Built Codex 0.179.0 production binding executes stable and experimental profiles as ESM.",
+  "Built Codex 0.180.0 production binding executes stable and experimental profiles as ESM.",
 );

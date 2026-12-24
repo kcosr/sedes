@@ -713,7 +713,9 @@ describe("CodexDaemonSupervisor", () => {
   it.each([
     ["0.177.1", false],
     ["0.178.0", false],
-    ["0.180.0+vendor.1", true],
+    ["0.179.0", false],
+    ["0.180.0+vendor.1", false],
+    ["0.180.1", true],
   ] as const)("accepts and assesses stable external runtime %s", async (version, newerThanTested) => {
     const onRuntimeVersionAssessment = vi.fn();
     const { supervisor } = fixture(

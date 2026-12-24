@@ -21,6 +21,7 @@ import { startMockResponsesServer } from "./mock-responses-server.mjs";
 import {
   CODEX_APP_SERVER_RELEASE,
   decodeCodexServerNotificationParams,
+  type OfficialCodexClientRequestResult,
 } from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
 import {
   codexThreadListMethod,
@@ -30,7 +31,11 @@ import {
   codexThreadItemsListMethod,
 } from "../../src/server/backends/codex/codex-c1-protocol.js";
 import {
+  CODEX_C2_MAX_CATALOG_ITEMS,
+  CODEX_SPEED_FEATURES,
+  codexExperimentalFeatureListMethod,
   decodeCodexC2Notification,
+  type CodexC2NotificationMethod,
   codexModelListMethod,
   codexThreadStartMethod,
   codexTurnStartMethod,
@@ -52,6 +57,9 @@ type CandidateMetadata = {
   readStateMetadata: boolean;
   itemLocalTimestamps: boolean;
   itemsRevision: boolean;
+  agentMessageFileEnvironment: boolean;
+  functionCallOutputMetadata: boolean;
+  featureNameFilter: boolean;
   platforms: {
     nodePlatform: string;
     nodeArch: string;
@@ -63,7 +71,7 @@ const baselineRoot = path.join(
   repositoryRoot,
   `protocol/codex-app-server/${CODEX_APP_SERVER_RELEASE}`,
 );
-const candidate = process.argv[2];
+const candidate = process.argv[2] ?? "";
 assert(
   candidate && path.isAbsolute(candidate),
   "Supply the absolute candidate executable path.",
@@ -143,13 +151,18 @@ class QualificationClient extends RawCodexAppServerClient {
     this.experimental = experimental;
     this.observedNotifications = observedNotifications;
   }
-  async request(method: string, params: any, timeoutMs?: number) {
+  override request<Result>(method: string, params: unknown, timeoutMs?: number) {
     if (method === "initialize")
       params = {
-        ...params,
+        ...Object(params),
         capabilities: { experimentalApi: this.experimental },
       };
-    return super.request(method, params, timeoutMs);
+    return super.request<Result>(method, params, timeoutMs);
+  }
+
+  async nextDecoded<Method extends CodexC2NotificationMethod>(method: Method) {
+    const { params } = await this.nextNotification(method);
+    return decodeCodexC2Notification(method, params);
   }
 }
 async function call<Params, Result>(
@@ -161,7 +174,9 @@ async function call<Params, Result>(
     codec.method,
     codec.encodeParams(params),
   );
-  // Check native receipt presence before Sedes projects these responses.
+  const result = codec.decodeResult(wireResult);
+  assert(wireResult && typeof wireResult === "object");
+  // Check the validated wire fields that the Sedes projections may discard.
   for (const [method, field] of [
     ["thread/list", "readStates"],
     ["thread/read", "readState"],
@@ -171,19 +186,21 @@ async function call<Params, Result>(
     }
   }
   if (codec.method === "turn/start") {
-    assert.equal(wireResult.turn.clientTurnId, null);
+    const start = wireResult as OfficialCodexClientRequestResult<"turn/start">;
+    assert.equal(start.turn.clientTurnId, null);
   } else if (codec.method === "thread/turns/list") {
-    for (const turn of wireResult.data) {
+    const page = wireResult as OfficialCodexClientRequestResult<"thread/turns/list">;
+    for (const turn of page.data) {
       assert.equal(turn.clientTurnId, null);
       assert.equal(turn.metadata, null);
     }
   }
-  const result = codec.decodeResult(wireResult);
   if (codec.method === "thread/resume" || codec.method === "thread/turns/list") {
     // These fixture threads have persisted, paginated items. The revision
     // describes native storage and must stay out of the projected response.
     assert.equal(Object.hasOwn(wireResult, "itemsRevision"), metadata.itemsRevision);
     if (metadata.itemsRevision) {
+      assert("itemsRevision" in wireResult);
       const revision = wireResult.itemsRevision;
       assert(typeof revision === "string" && revision.length > 0, `Missing ${codec.method} itemsRevision`);
     }
@@ -204,6 +221,75 @@ async function tree(root: string, prefix = ""): Promise<Map<string, Buffer>> {
     else result.set(relative, await readFile(path.join(root, relative)));
   }
   return result;
+}
+
+async function verifySpeedDiscovery(client: QualificationClient, threadId: string) {
+  const params = { threadId, limit: CODEX_C2_MAX_CATALOG_ITEMS };
+  const names = Object.values(CODEX_SPEED_FEATURES);
+  // Only the control query bypasses the production three-name request gate.
+  const control = codexExperimentalFeatureListMethod.decodeResult(
+    await client.request("experimentalFeature/list", params),
+  );
+  const result = await call(client, codexExperimentalFeatureListMethod, { ...params, names });
+  assert.equal(control.nextCursor, null);
+  assert.equal(result.nextCursor, null);
+  const expected = control.data.filter(feature => names.some(name => name === feature.name));
+  assert.deepEqual(expected.map(feature => feature.name).sort(), [...names].sort());
+  assert(control.data.length > expected.length);
+  assert.deepEqual(result.data, metadata.featureNameFilter ? expected : control.data);
+  return { unfilteredRows: control.data.length, requestedRows: result.data.length };
+}
+
+/** Another caller can deliver tool output on a shared app-server. Sedes only reads it. */
+async function verifyStandaloneOutputs(model: Awaited<ReturnType<typeof startMockResponsesServer>>) {
+  const client = new QualificationClient(true);
+  clients.push(client);
+  await client.start();
+  const { thread } = await call(client, codexThreadStartMethod, {
+    cwd: workspace, ephemeral: false, historyMode: "paginated",
+  });
+  const threadId = thread.id;
+  const input = { threadId, input: [] };
+  const releaseResponse = model.hold([
+    { type: "response.created", response: { id: "held" } },
+    { type: "response.output_item.done", item: { type: "message", role: "assistant",
+      id: "held-message", content: [{ type: "output_text", text: "fixture" }] } },
+    { type: "response.completed", response: { id: "held", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+  ]);
+  let turnId: string;
+  try {
+    const started = codexTurnStartMethod.decodeResult(await client.request("turn/start", {
+      ...input, toolOutput: { name: "fixture", output: "opening", retain: true },
+    }));
+    turnId = started.turn.id;
+    const turnStarted = await client.nextDecoded("turn/started");
+    assert.equal(turnStarted.turn.id, turnId);
+    const steered = codexTurnStartMethod.decodeResult(await client.request("turn/start", {
+      ...input, toolOutput: { name: "fixture", output: "steer", kind: "automation", retain: true },
+    }));
+    assert.equal(steered.turn.id, turnId);
+  } finally {
+    releaseResponse();
+  }
+  const completed = await client.nextDecoded("turn/completed");
+  assert.equal(completed.turn.id, turnId);
+  assert.equal(completed.turn.status, "completed");
+  const page = await call(client, codexThreadItemsListMethod, { threadId, turnId, limit: 10 });
+  const expected = metadata.functionCallOutputMetadata
+    ? [["opening", null, undefined], ["steer", "automation", true]]
+    : [["opening", undefined, undefined], ["steer", undefined, undefined]];
+  const saved = page.data.flatMap(({ item }) => item.type === "functionCallOutput"
+    ? [[item.output, item.kind, item.isSteer]] : []);
+  assert.deepEqual(saved, expected);
+  for (const method of ["item/started", "item/completed"] as const) {
+    const live = [];
+    for (let index = 0; index < page.data.length && live.length < expected.length; index++) {
+      const { item } = await client.nextDecoded(method);
+      if (item.type === "functionCallOutput") live.push([item.output, item.kind, item.isSteer]);
+    }
+    assert.deepEqual(live, saved);
+  }
+  await client.close();
 }
 
 /** Exercise the request baseline fixed by session config, not only RPC readback. */
@@ -295,9 +381,9 @@ reasoning_effort_override = true
     const request = await nextRequest();
     assert.notEqual(request.generate, false);
     assert.equal(request.reasoning.effort, expectedBaseline);
-    const completed = await client.nextNotification("turn/completed");
-    assert.equal(completed.params.turn.id, turn.turn.id);
-    assert.equal(completed.params.turn.status, "completed");
+    const completed = await client.nextDecoded("turn/completed");
+    assert.equal(completed.turn.id, turn.turn.id);
+    assert.equal(completed.turn.status, "completed");
     return request;
   };
   const baselineClients: QualificationClient[] = [];
@@ -359,7 +445,7 @@ try {
     for (const [format, command] of [
       ["typescript", "generate-ts"],
       ["json-schema", "generate-json-schema"],
-    ]) {
+    ] as const) {
       const output = path.join(temporaryRoot, `${profile}-${format}`);
       await mkdir(output);
       execFileSync(
@@ -419,19 +505,19 @@ try {
     historyMode: "paginated",
   });
   const threadId = started.thread.id;
+  const speedDiscovery = await verifySpeedDiscovery(client, threadId);
   const notification = await client.nextNotification("thread/started");
-  decodeCodexServerNotificationParams("thread/started", notification.params);
-  assert.equal(notification.params.thread.id, threadId);
+  const threadStarted = decodeCodexServerNotificationParams("thread/started", notification.params);
+  assert.equal(threadStarted.thread.id, threadId);
   await call(client, codexThreadSettingsUpdateMethod, {
     threadId,
     model: "sedes-fixture",
     effort: "high",
   });
-  const settings = await client.nextNotification("thread/settings/updated");
-  decodeCodexC2Notification("thread/settings/updated", settings.params);
-  assert.equal(settings.params.threadId, threadId);
-  assert.equal(settings.params.threadSettings.effort, "high");
-  assert.deepEqual(settings.params.threadSettings.disabledPluginIds, []);
+  const settings = await client.nextDecoded("thread/settings/updated");
+  assert.equal(settings.threadId, threadId);
+  assert.equal(settings.threadSettings.effort, "high");
+  assert.deepEqual(settings.threadSettings.disabledPluginIds, []);
   fixture.enqueue([
     { type: "response.created", response: { id: "qualification-response" } },
     {
@@ -476,38 +562,37 @@ try {
     ],
   });
   assert.equal(turn.turn.rootTurnId, turn.turn.id);
-  const turnStarted = await client.nextNotification("turn/started");
-  decodeCodexC2Notification("turn/started", turnStarted.params);
-  assert.equal(turnStarted.params.turn.clientTurnId, null);
-  assert.equal(turnStarted.params.turn.rootTurnId, turn.turn.id);
-  const completed = await client.nextNotification("turn/completed");
-  decodeCodexC2Notification("turn/completed", completed.params);
-  assert.equal(completed.params.turn.clientTurnId, null);
-  assert.equal(completed.params.turn.rootTurnId, turn.turn.id);
+  const turnStarted = await client.nextDecoded("turn/started");
+  assert.equal(turnStarted.turn.clientTurnId, null);
+  assert.equal(turnStarted.turn.rootTurnId, turn.turn.id);
+  const completed = await client.nextDecoded("turn/completed");
+  assert.equal(completed.turn.clientTurnId, null);
+  assert.equal(completed.turn.rootTurnId, turn.turn.id);
   for (const method of ["item/started", "item/completed"] as const) {
     let assistantSeen = false;
     for (let index = 0; index < 2; index++) {
-      const event = await client.nextNotification(method);
-      decodeCodexC2Notification(method, event.params);
-      assert.equal(event.params.threadId, threadId);
+      const event = await client.nextDecoded(method);
+      assert.equal(event.threadId, threadId);
       for (const field of ["startedAtMs", "completedAtMs"] as const) {
-        assert.equal(Object.hasOwn(event.params.item, field), metadata.itemLocalTimestamps);
+        assert.equal(Object.hasOwn(event.item, field), metadata.itemLocalTimestamps);
       }
       if (metadata.itemLocalTimestamps) {
         const field = method === "item/started" ? "startedAtMs" : "completedAtMs";
-        assert.equal(event.params.item[field], event.params[field]);
+        assert.equal(event.item[field], "startedAtMs" in event ? event.startedAtMs : event.completedAtMs);
       }
-      assistantSeen ||= event.params.item.type === "agentMessage";
+      if (event.item.type === "agentMessage") {
+        assert.equal(event.item.fileEnvironment, metadata.agentMessageFileEnvironment ? null : undefined);
+        assistantSeen = true;
+      }
     }
     assert(assistantSeen);
   }
-  const delta = await client.nextNotification("item/agentMessage/delta");
-  decodeCodexC2Notification("item/agentMessage/delta", delta.params);
-  assert.equal(delta.params.delta, "fixture complete");
-  assert.equal(delta.params.threadId, threadId);
-  assert.equal(completed.params.threadId, threadId);
-  assert.equal(completed.params.turn.id, turn.turn.id);
-  assert.equal(completed.params.turn.status, "completed");
+  const delta = await client.nextDecoded("item/agentMessage/delta");
+  assert.equal(delta.delta, "fixture complete");
+  assert.equal(delta.threadId, threadId);
+  assert.equal(completed.threadId, threadId);
+  assert.equal(completed.turn.id, turn.turn.id);
+  assert.equal(completed.turn.status, "completed");
   const receiptIndex = client.observedNotifications.indexOf(
     "thread/readState/changed",
   );
@@ -527,9 +612,9 @@ try {
     includeTurns: true,
   });
   assert.equal(read.thread.turns.length, 1);
-  assert.equal(read.thread.turns[0].rootTurnId, turn.turn.id);
+  assert.equal(read.thread.turns[0]?.rootTurnId, turn.turn.id);
   assert(
-    read.thread.turns[0].items.some(
+    read.thread.turns[0]?.items.some(
       (item) =>
         item.type === "agentMessage" && item.text === "fixture complete",
     ),
@@ -550,7 +635,7 @@ try {
     itemsView: "notLoaded",
   });
   assert.equal(turns.data.length, 1);
-  assert.equal(turns.data[0].rootTurnId, turn.turn.id);
+  assert.equal(turns.data[0]?.rootTurnId, turn.turn.id);
   const items = await call(resumedClient, codexThreadItemsListMethod, {
     threadId,
     turnId: turn.turn.id,
@@ -558,6 +643,9 @@ try {
   });
   assert(items.data.length > 0);
   for (const entry of items.data) {
+    if (entry.item.type === "agentMessage") {
+      assert.equal(entry.item.fileEnvironment, metadata.agentMessageFileEnvironment ? null : undefined);
+    }
     for (const field of ["startedAtMs", "completedAtMs"] as const) {
       assert.equal(Object.hasOwn(entry.item, field), metadata.itemLocalTimestamps);
       if (metadata.itemLocalTimestamps) assert.equal(entry.item[field], entry[field]);
@@ -573,13 +661,14 @@ try {
     includeTurns: true,
   });
   assert.equal(forkRead.thread.turns.length, 1);
-  assert.equal(forkRead.thread.turns[0].rootTurnId, turn.turn.id);
+  assert.equal(forkRead.thread.turns[0]?.rootTurnId, turn.turn.id);
   assert(
-    forkRead.thread.turns[0].items.some(
+    forkRead.thread.turns[0]?.items.some(
       (item) =>
         item.type === "agentMessage" && item.text === "fixture complete",
     ),
   );
+  await verifyStandaloneOutputs(fixture);
   const reasoningSessionBaseline = await verifyReasoningSessionBaseline();
   console.log(
     JSON.stringify(
@@ -590,6 +679,9 @@ try {
         executableSha256: sha256,
         reviewedOfficialArtifactInventories: inventories,
         schemaDeltaVerified: true,
+        speedDiscovery,
+        localAgentMessageFileEnvironment: metadata.agentMessageFileEnvironment ? "null" : "omitted",
+        standaloneOutputKindAndSteerPresent: metadata.functionCallOutputMetadata,
         experimentalGateRejected: true,
         readStateMetadataPresent: metadata.readStateMetadata,
         itemLocalTimestampsPreserved: metadata.itemLocalTimestamps,

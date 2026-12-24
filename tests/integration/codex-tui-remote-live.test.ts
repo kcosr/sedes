@@ -530,7 +530,7 @@ describe.runIf(tmuxAvailable)("Codex TUI remote live compatibility", () => {
         "narrow PTY resize",
       );
       const narrow = await capturePane(tmuxServer);
-      expect(narrow).toContain("GPT-5.6-Luna");
+      expect(narrow).toContain("GPT-5.6 Luna");
       await execFile("tmux", [
         "-L",
         tmuxServer,
@@ -546,7 +546,7 @@ describe.runIf(tmuxAvailable)("Codex TUI remote live compatibility", () => {
         "wide PTY resize",
       );
       const wide = await capturePane(tmuxServer);
-      expect(wide).toContain("GPT-5.6-Luna");
+      expect(wide).toContain("GPT-5.6 Luna");
       expect(wide).not.toBe(narrow);
 
       const settingsNotification = client.nextNotification(
@@ -1017,7 +1017,7 @@ describe.runIf(tmuxAvailable)("Codex TUI remote live compatibility", () => {
         "active authenticated WebSocket TUI resume",
         () => capturePane(tmuxServer!),
       );
-      expect(await capturePane(tmuxServer)).toContain("GPT-5.6-Luna low");
+      expect(await capturePane(tmuxServer)).toContain("GPT-5.6 Luna low");
       const activeAttachRead = asRecord(
         await client.request("thread/read", { threadId, includeTurns: true }),
       );
@@ -1282,7 +1282,7 @@ describe.runIf(tmuxAvailable)("Codex TUI remote live compatibility", () => {
         "trusted WSS TUI resume",
         () => capturePane(tmuxServer!),
       );
-      expect(await capturePane(tmuxServer)).toContain("GPT-5.6-Luna low");
+      expect(await capturePane(tmuxServer)).toContain("GPT-5.6 Luna low");
       expect(proxy.authenticatedConnections()).toBeGreaterThanOrEqual(1);
       await stopTmuxServer(tmuxServer);
       tmuxServer = undefined;
@@ -1577,7 +1577,7 @@ describe.runIf(tmuxAvailable)("Codex TUI remote live compatibility", () => {
         );
         const finalPane = await capturePane(tmuxServer);
         if (
-          !finalPane.includes("GPT-5.6-Luna low") ||
+          !finalPane.includes("GPT-5.6 Luna low") ||
           !finalPane.includes("DISPOSABLE_LUNA_TUI_READY") ||
           !finalPane.includes("DISPOSABLE_LUNA_TUI_CONVERGED")
         ) {

@@ -207,8 +207,8 @@ async function nativeRun(mode: "progressive" | "individual", prompt: string | ((
         "gpt-5.6-luna",
         "--sandbox",
         "workspace-write",
-        "--config",
-        'model_reasoning_effort="low"',
+        "--effort",
+        "low",
         "--config",
         'approval_policy="never"',
         ...Object.entries(server).flatMap(([key, value]) => [

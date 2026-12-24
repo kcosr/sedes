@@ -4,8 +4,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { expect } from "vitest";
-import minimum from "../../protocol/codex-app-server/0.179.0/runtime-compatibility/0.177.1.json" with { type: "json" };
-import testedThrough from "../../protocol/codex-app-server/0.179.0/runtime-compatibility/0.179.0.json" with { type: "json" };
+import minimum from "../../protocol/codex-app-server/0.180.0/runtime-compatibility/0.177.1.json" with { type: "json" };
+import previous from "../../protocol/codex-app-server/0.180.0/runtime-compatibility/0.179.0.json" with { type: "json" };
+import testedThrough from "../../protocol/codex-app-server/0.180.0/runtime-compatibility/0.180.0.json" with { type: "json" };
 import { probeEnvironment } from "../../scripts/codex-probes/raw-app-server-client.mjs";
 import {
   CODEX_APP_SERVER_RELEASE,
@@ -19,7 +20,7 @@ export async function verifyCodexTestRuntime(candidate: string) {
   expect(minimum.release).toBe(CODEX_RUNTIME_MINIMUM_SUPPORTED_RELEASE);
   expect(testedThrough.release).toBe(CODEX_RUNTIME_TESTED_THROUGH_RELEASE);
   const sha256 = createHash("sha256").update(await readFile(candidate)).digest("hex");
-  const metadata = [minimum, testedThrough].find(record => record.platforms.some(
+  const metadata = [minimum, previous, testedThrough].find(record => record.platforms.some(
     entry => entry.nodePlatform === process.platform && entry.nodeArch === process.arch &&
       entry.executableSha256 === sha256,
   ));

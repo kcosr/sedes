@@ -1,6 +1,7 @@
 import type { CodexSharedClientFacade } from "./codex-client-facade.js";
 import {
   CODEX_C2_MAX_CATALOG_ITEMS,
+  CODEX_SPEED_FEATURES,
   codexExperimentalFeatureListMethod,
   type CodexExperimentalFeatureListResponse,
 } from "./codex-c2-protocol.js";
@@ -8,8 +9,6 @@ import {
 const REQUEST_TIMEOUT_MILLISECONDS = 10_000;
 const MAXIMUM_FEATURE_PAGES = 32;
 const MAXIMUM_CURSOR_BYTES = 4_096;
-const FAST_MODE_FEATURE_NAME = "fast_mode";
-const ULTRAFAST_MODE_FEATURE_NAME = "ultrafast_mode";
 
 /** Stateless native discovery shared by server sessions and execution-host TUI checks. */
 export async function readCodexSpeedEnablement(input: {
@@ -19,7 +18,7 @@ export async function readCodexSpeedEnablement(input: {
   readonly signal?: AbortSignal;
 }): Promise<{ fastEnabled: boolean; ultrafastEnabled: boolean; stepSwitchingEnabled: boolean }> {
   let cursor: string | null = null;
-  const names = new Set<string>();
+  const seenNames = new Set<string>();
   const cursors = new Set<string>();
   let fastModeEnabled: boolean | undefined;
   let ultrafastModeEnabled: boolean | undefined;
@@ -32,6 +31,8 @@ export async function readCodexSpeedEnablement(input: {
       codexExperimentalFeatureListMethod,
       {
         threadId: input.nativeThreadId,
+        // Older servers ignore the filter and return a paginated full catalog.
+        names: Object.values(CODEX_SPEED_FEATURES),
         limit: CODEX_C2_MAX_CATALOG_ITEMS,
         ...(cursor ? { cursor } : {}),
       },
@@ -49,22 +50,22 @@ export async function readCodexSpeedEnablement(input: {
       throw new Error("codex_fast_mode_generation_changed");
     }
     for (const feature of response.result.data) {
-      if (names.has(feature.name)) {
+      if (seenNames.has(feature.name)) {
         throw new Error("codex_feature_catalog_duplicate");
       }
-      names.add(feature.name);
-      if (feature.name === "step_model_switching") {
+      seenNames.add(feature.name);
+      if (feature.name === CODEX_SPEED_FEATURES.stepSwitching) {
         // An unfamiliar active-step contract must not withdraw idle Speed.
         stepSwitchingEnabled = feature.stage === "underDevelopment" && feature.enabled;
       }
       if (
-        feature.name === FAST_MODE_FEATURE_NAME ||
-        feature.name === ULTRAFAST_MODE_FEATURE_NAME
+        feature.name === CODEX_SPEED_FEATURES.fast ||
+        feature.name === CODEX_SPEED_FEATURES.ultrafast
       ) {
         if (feature.stage !== "stable") {
           throw new Error("codex_fast_mode_stage_invalid");
         }
-        if (feature.name === FAST_MODE_FEATURE_NAME) {
+        if (feature.name === CODEX_SPEED_FEATURES.fast) {
           fastModeEnabled = feature.enabled;
         } else {
           ultrafastModeEnabled = feature.enabled;
