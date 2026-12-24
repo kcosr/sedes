@@ -1935,6 +1935,33 @@ describe("Composer delivery guards", () => {
     return paused;
   }
 
+  it.each(["click", "Enter"])("queues a draft via %s without resuming during a provider-initiated turn", async action => {
+    const active = snapshot("running");
+    const paused = pausedSnapshot();
+    active.thread = { ...paused.thread, deliveryPreference: { mode: "steer", revision: 3 } };
+    active.queue = paused.queue;
+    active.capabilities.deliveryModes = [
+      { id: "steer", steerTarget: "conversation", label: { text: "Steer" }, available: true },
+      { id: "queue", steerTarget: null, label: { text: "Queue" }, available: true },
+    ];
+    const store = new FakeComposerStore(active, "");
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent(/^Paused$/);
+    pressEnter(store);
+    expect(store.resumeQueue).not.toHaveBeenCalled();
+    await type("Later correction");
+    const send = screen.getByRole("button", { name: "Send as Queue" });
+    expect(send).toBeEnabled();
+    if (action === "click") fireEvent.click(send);
+    else pressEnter(store);
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledExactlyOnceWith(
+      "queue", expect.objectContaining({ text: "Later correction" }), expect.any(String),
+      { kind: "preference", revision: 3 },
+    ));
+    expect(store.resumeQueue).not.toHaveBeenCalled();
+    expect(store.updateDeliveryPreference).not.toHaveBeenCalled();
+  });
+
   it.each(["click", "Enter"])("resumes a paused queue via %s without staging a blank message", async action => {
     const store = new FakeComposerStore(pausedSnapshot(), "");
     const onImmediateSend = vi.fn();

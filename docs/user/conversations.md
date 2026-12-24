@@ -671,8 +671,10 @@ If messages are waiting, they stay above the composer with a **Paused**
 indicator. Once the turn settles, press **Send** with the composer empty
 to resume delivery. Or type another message and press **Send** to add it
 at the end. One press resumes the whole queue, including any later batches.
-The pause also applies on other devices and survives a restart. With no
-waiting work, Send behaves as usual.
+The pause also applies on other devices and survives a restart. If the
+provider starts a turn on its own during the pause, **Send** adds your
+draft to the queue. You can resume once that turn ends. With no waiting
+work, Send behaves as usual.
 
 Check any inputs that need attention before resuming.
 

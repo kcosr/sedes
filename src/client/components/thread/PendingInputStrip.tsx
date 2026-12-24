@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Forward, Trash2, Undo } from "lucide-react";
 import type { QueuedInputSummary } from "../../../shared/index.js";
 import { isSteerRow } from "../../../shared/queued-input-order.js";
-import { pausingFailure } from "../../stores/queued-delivery.js";
+import { canResumeQueue, pausingFailure } from "../../stores/queued-delivery.js";
 import {
   useThreadStore,
   type PendingComposerTransfer,
@@ -717,7 +717,7 @@ export function PendingInputStrip({
       {state.snapshot?.thread.queuePause && !uncertainHead && !pausedFailure && (
         <div className="pending-input-paused" role="status" data-testid="queue-paused">
           <strong>Paused</strong>
-          {state.snapshot.thread.queuePause.canResume && " · Press Send to resume"}
+          {canResumeQueue(state.snapshot, false) && " · Press Send to resume"}
         </div>
       )}
       {uncertainHead && (
@@ -745,7 +745,7 @@ export function PendingInputStrip({
             : restorableUserInput(pausedFailure)
               ? "Restore this input to the composer or dismiss it."
               : "Dismiss this input."}
-            {state.snapshot?.thread.queuePause && " Press Send to resume the remaining messages."}</p>
+            {state.snapshot?.thread.queuePause && " Once idle, press Send to resume the remaining messages."}</p>
           <button
             type="button"
             className="pending-input-reconcile pending-input-review"

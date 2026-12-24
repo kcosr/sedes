@@ -1643,11 +1643,16 @@ export function Composer({
   });
   const attachmentUploadPending = attachmentUploads.uploads.length > 0;
   const hasDraftContent = hasStashableDraft || attachmentUploadPending;
-  const promptDeliveryMode = busyForDelivery ? deliveryMode : "submit";
+  // A provider can start its own turn while paused. During that turn Send
+  // adds to the queue, even if Steer is preferred, and cannot lift the pause.
   const queuePause = snapshot?.thread.queuePause;
-  const waitingCount = useMemo(() => queuePause && snapshot
+  const resumePause = busy ? undefined : queuePause;
+  const promptDeliveryMode = busy && queuePause
+    ? "queue"
+    : busyForDelivery ? deliveryMode : "submit";
+  const waitingCount = useMemo(() => resumePause && snapshot
     ? queuedMessageCount(snapshot.queue.filter(item => item.state === "pending" || item.state === "retry_wait"))
-    : 0, [queuePause, snapshot?.queue]);
+    : 0, [resumePause, snapshot?.queue]);
   const promptSendDisabled =
     state.actionPending ||
     state.pendingDeliveryThreadRevision !== undefined ||
@@ -2416,8 +2421,8 @@ export function Composer({
     }
     // Only the user's Send button or shortcut can release the observed pause.
     // Voice, excerpt and canned prompt submissions keep their own admission paths.
-    const resume = queuePause && snapshot && candidate === undefined && requestedMode === undefined
-      ? { kind: "resume_queue" as const, pauseId: queuePause.id, expectedThreadRevision: snapshot.thread.threadRevision }
+    const resume = resumePause && snapshot && candidate === undefined && requestedMode === undefined
+      ? { kind: "resume_queue" as const, pauseId: resumePause.id, expectedThreadRevision: snapshot.thread.threadRevision }
       : undefined;
     const mode = resume ? "queue" : requestedMode ?? promptDeliveryMode;
     const value = candidate ?? currentDraftValue();
@@ -3205,15 +3210,15 @@ export function Composer({
   const promptsInToolbar = promptsPlacement === "toolbar";
   const selectedDeliveryMode = busyForDelivery ? deliveryMode : preferredDeliveryMode;
   const selectedDeliveryLabel = DELIVERY_LABELS[selectedDeliveryMode];
-  const sendActionLabel = queuePause && waitingCount
+  const sendActionLabel = resumePause && waitingCount
     ? `Send ${hasDeliverableInput ? "draft with " : ""}${waitingCount} waiting message${waitingCount === 1 ? "" : "s"}`
     : promptDeliveryMode === "submit"
       ? DELIVERY_LABELS.submit
       : `Send as ${DELIVERY_LABELS[promptDeliveryMode]}`;
-  const sendActionTitle = queuePause
+  const sendActionTitle = resumePause
     ? sendActionLabel
     : deliveryModes.find(mode => mode.id === promptDeliveryMode)?.unavailableReason?.text ?? sendActionLabel;
-  const showSend = snapshot.runState !== "stopping" && (!busy || hasDraftContent || queuePause?.canResume);
+  const showSend = snapshot.runState !== "stopping" && (!busy || hasDraftContent);
 
   const renderDeliveryMenu = () => (
     <DropdownMenu>
@@ -4342,7 +4347,7 @@ export function Composer({
                             className="send-button"
                             aria-label={sendActionLabel}
                             title={sendActionTitle}
-                            disabled={!canDeliver(promptDeliveryMode, undefined, Boolean(queuePause))}
+                            disabled={!canDeliver(promptDeliveryMode, undefined, Boolean(resumePause))}
                             onPointerDown={() => traceComposerInput("send_pointerdown")}
                             onClick={() => {
                               traceComposerInput("send_click");
