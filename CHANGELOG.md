@@ -59,7 +59,7 @@ User-facing changes are collected here before release. See the
   [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility),
   [Persistent Speed](docs/operator/backends/codex.md#persistent-speed) and
   [Codex archival](docs/operator/backends/codex.md#archiving-conversations).
-  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112), [#136](https://github.com/kcosr/sedes/pull/136), [#164](https://github.com/kcosr/sedes/pull/164), [#235](https://github.com/kcosr/sedes/pull/235), [#255](https://github.com/kcosr/sedes/pull/255))
+  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112), [#136](https://github.com/kcosr/sedes/pull/136), [#164](https://github.com/kcosr/sedes/pull/164), [#235](https://github.com/kcosr/sedes/pull/235), [#255](https://github.com/kcosr/sedes/pull/255), [#267](https://github.com/kcosr/sedes/pull/267))
 
 - Android now requires Android 10 (API 29) or newer for native Opus encoding.
   ([#128](https://github.com/kcosr/sedes/pull/128))
