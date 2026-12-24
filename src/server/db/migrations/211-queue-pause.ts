@@ -5,12 +5,14 @@ export const queuePauseMigration = {
 -- Several Stop requests may overlap. A proven rejection deletes only that
 -- operation's receipt, so the other holds continue to fence dispatch.
 CREATE TABLE thread_queue_pauses (
+  -- A durable insertion order also disambiguates Stops with identical timestamps.
+  hold_sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL,
   owner_principal_id TEXT NOT NULL,
   application_thread_id TEXT NOT NULL,
   stop_id TEXT NOT NULL,
   settled INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0, 1)),
-  PRIMARY KEY (tenant_id, owner_principal_id, application_thread_id, stop_id),
+  UNIQUE (tenant_id, owner_principal_id, application_thread_id, stop_id),
   FOREIGN KEY (tenant_id, owner_principal_id, application_thread_id)
     REFERENCES thread_principal_state(tenant_id, principal_id, thread_id)
     ON DELETE CASCADE,

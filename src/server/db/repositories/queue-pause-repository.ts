@@ -24,7 +24,8 @@ function fingerprint(threadId: string, operation: ResumeRequest): string {
  * Correlated against the scoped application_threads AS thread row. Consult
  * the bounded queue only for held threads. A failed ordinary or withdrawn
  * automated input blocks its position and later work. A failed correction
- * and an unresolved write block the whole queue.
+ * and an unresolved write block the whole queue. The latest outstanding
+ * Stop names the pause. All overlapping Stops must settle before Send.
  */
 export const queuePauseSql = `(
   SELECT (
@@ -41,11 +42,11 @@ export const queuePauseSql = `(
     HAVING count(*) > 0
   )
   FROM (
-    SELECT min(p.stop_id) AS id, min(p.settled) AS settled
+    SELECT p.stop_id AS id, min(p.settled) OVER () AS settled
     FROM thread_queue_pauses AS p
     WHERE p.tenant_id = thread.tenant_id AND p.owner_principal_id = thread.owner_principal_id
       AND p.application_thread_id = thread.id
-    HAVING count(*) > 0
+    ORDER BY p.hold_sequence DESC LIMIT 1
   ) AS hold
 )`;
 
@@ -78,6 +79,12 @@ export class QueuePauseRepository {
       .get(scope.tenantId, scope.principalId, threadId) !== undefined;
   }
 
+  isStopping(scope: RequestScope, threadId: string): boolean {
+    return prepareCached(this.database, `SELECT 1 FROM thread_queue_pauses
+      WHERE ${scopePredicate} AND settled = 0 LIMIT 1`)
+      .get(scope.tenantId, scope.principalId, threadId) !== undefined;
+  }
+
   summary(scope: RequestScope, threadId: string): QueuePause | undefined {
     const row = prepareCached(this.database, `SELECT ${queuePauseSql} AS pause
       FROM application_threads AS thread
@@ -103,7 +110,7 @@ export class QueuePauseRepository {
 
   /** The dispatcher has confirmed idle and reconciled earlier input. A
    * still-running interrupt keeps its own hold until it too has a result. */
-  onSettled(scope: RequestScope, threadId: string): boolean {
+  onSettled(scope: RequestScope, threadId: string, admitReady?: () => void): boolean {
     return this.database.transaction(() => {
       const updated = prepareCached(this.database, `UPDATE thread_queue_pauses SET settled = 1
         WHERE ${scopePredicate} AND settled = 0 AND EXISTS (
@@ -116,6 +123,9 @@ export class QueuePauseRepository {
             AND receipt.result_code IN ('accepted', 'failed_unknown')
         )`).run(scope.tenantId, scope.principalId, threadId);
       if (!updated.changes) return false;
+      // Include reports already complete in SQLite, even before the normal
+      // callback wake. A rejected interrupt never gets here.
+      if (!this.isStopping(scope, threadId)) admitReady?.();
       if (!this.summary(scope, threadId)) {
         // Keep fencing arrivals between ACK and authoritative idle, even
         // when the queue was empty as Stop was issued.

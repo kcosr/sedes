@@ -1638,6 +1638,7 @@ export async function startProductionApplication(
     queueDispatcher = new QueuedInputDispatcher({
       repository: queueRepository,
       gateway: queueGateway,
+      onQueueSettling: (eventScope, threadId) => completionCallbackDispatcher.admitOnSettlement(eventScope, threadId),
       onDurableQueueChanged: (eventScope, threadId) => {
         completionCallbackDispatcher.onInputStateChanged(eventScope, threadId);
         automaticModelRetries?.onQueueChanged(eventScope, threadId);
@@ -2179,7 +2180,6 @@ export async function startProductionApplication(
       },
     });
     mutations = new ThreadMutationGateway({
-      onQueueHeld: (eventScope, threadId) => completionCallbackDispatcher.onQueueHeld(eventScope, threadId),
       onInteractionResponseSettled: (eventScope, threadId) => completionCallbackDispatcher.onInputStateChanged(eventScope, threadId),
       isAutomaticModelRetryPending: (eventScope, threadId) => automaticModelRetries?.isPending(eventScope, threadId) === true,
       cancelAutomaticModelRetry: (eventScope, threadId, mode) => {

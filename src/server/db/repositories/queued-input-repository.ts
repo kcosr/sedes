@@ -2,7 +2,7 @@ import { formatInlineThreadReferenceText, hasInlineThreadReferenceBody } from ".
 import { assertAutomationDispatchClaim } from "./automation-dispatch-claim.js";
 import { z } from "zod";
 import { AutomationDeferredError } from "../../domain/automation-deferred.js";
-import { steerTargetSchema, type SteerTarget } from "../../../shared/protocol/conversation.js";
+import { steerTargetSchema, type QueuePause, type SteerTarget } from "../../../shared/protocol/conversation.js";
 import {
   blocksSteerAdmission,
   failedInputPausesAll,
@@ -2470,10 +2470,12 @@ export class QueuedInputRepository {
   ): {
     readonly threadRevision: number;
     readonly records: QueuedInputRecord[];
+    readonly queuePause?: QueuePause;
   } {
     return this.database.transaction(() => ({
       threadRevision: this.#threadRevision(scope, applicationThreadId),
       records: this.listActive(scope, applicationThreadId),
+      queuePause: new QueuePauseRepository(this.database).summary(scope, applicationThreadId),
     }))();
   }
 

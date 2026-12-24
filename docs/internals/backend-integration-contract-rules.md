@@ -3832,8 +3832,13 @@ Steer. No Sedes Queue row that has not crossed its provider boundary is removed.
   transaction. Recheck it before claim and inside the native effect fence.
   Reconcile previous calls even during a hold. A proven rejection releases
   only that hold. After authoritative settlement, return unsent exact-turn
-  Steers to Queue in place. With work remaining, retain the pause across
-  clients and restarts. Natural completion alone never creates a pause.
+  Steers to Queue in place. Do the same for conversation targets unless
+  the backend supports steering a settled conversation. Admit ready reports
+  before clearing an empty hold. With work remaining, retain the pause
+  across clients and restarts. Natural completion alone never creates a pause.
+- The newest outstanding Stop identifies the pause. All overlapping Stops
+  must settle before Send becomes available. Return the current pause and
+  queue in the same projection for HTTP mutations and stream events.
 - **Send** resumes after checking pause identity, scope, revisions, draft
   and eligibility. Appending a draft, clearing it and releasing the pause
   share one transaction and replay receipt. An empty composer only resumes.

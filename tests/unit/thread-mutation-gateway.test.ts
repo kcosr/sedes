@@ -105,7 +105,6 @@ function unpausedDatabase() {
 }
 
 function fixture(input?: {
-  onQueueHeld?: (scope: RequestScope, threadId: string) => void;
   cancelAutomaticModelRetry?: (scope: RequestScope, threadId: string) => boolean;
   discardFork?: (scope: RequestScope, threadId: string) => Promise<{
     status: "aborted"; childThreadId: string; diagnostic: string; restartable: boolean;
@@ -439,7 +438,6 @@ function fixture(input?: {
       },
     }) } as never,
     cancelAutomaticModelRetry: input?.cancelAutomaticModelRetry,
-    onQueueHeld: input?.onQueueHeld,
     bindings: {
       database,
       isUnboundThreadWorkspaceMoveReplay,
@@ -561,8 +559,7 @@ function fixture(input?: {
 describe("ThreadMutationGateway scheduled model retry Stop", () => {
   it("cancels a pending retry with a durable replayable Stop receipt and no native request", async () => {
     const cancel = vi.fn(() => true);
-    const onQueueHeld = vi.fn();
-    const subject = fixture({ runState: "failed", cancelAutomaticModelRetry: cancel, onQueueHeld });
+    const subject = fixture({ runState: "failed", cancelAutomaticModelRetry: cancel });
     const operation = { kind: "interrupt" as const, operationId: "stop-scheduled-retry" };
     try {
       const result = await subject.gateway.mutate(scope, "thread-1", operation);
@@ -570,7 +567,6 @@ describe("ThreadMutationGateway scheduled model retry Stop", () => {
       expect(subject.getRecord()?.state).toBe("accepted");
       expect(subject.operations.markInterruptStarted).toHaveBeenCalledOnce();
       expect(subject.actor.interrupt).not.toHaveBeenCalled();
-      expect(onQueueHeld).not.toHaveBeenCalled();
       expect(subject.actor.reconcileInterrupt).not.toHaveBeenCalled();
       expect(subject.publishThreadSnapshot).toHaveBeenCalledOnce();
       expect(cancel).toHaveBeenCalledWith(scope, "thread-1");
@@ -1316,8 +1312,7 @@ describe("ThreadMutationGateway Stop receipts", () => {
   });
 
   it("replays an accepted Stop without aborting the backend twice", async () => {
-    const onQueueHeld = vi.fn();
-    const subject = fixture({ onQueueHeld });
+    const subject = fixture();
     const operation = {
       kind: "interrupt" as const,
       operationId: "stop-operation-1",
@@ -1338,8 +1333,6 @@ describe("ThreadMutationGateway Stop receipts", () => {
     });
 
     expect(subject.actor.interrupt).toHaveBeenCalledTimes(1);
-    expect(onQueueHeld).toHaveBeenCalledExactlyOnceWith(scope, "thread-1");
-    expect(onQueueHeld.mock.invocationCallOrder[0]).toBeLessThan(subject.actor.interrupt.mock.invocationCallOrder[0]!);
     expect(subject.getRecord()?.state).toBe("accepted");
   });
 

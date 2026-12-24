@@ -1,7 +1,5 @@
 import type { ClassifiedAssistantResult } from "../../shared/protocol/completion-result.js";
-import type { SteerTarget } from "../../shared/protocol/conversation.js";
-import type { NormalizedThreadEvent } from "../../shared/protocol/conversation.js";
-import type { QueuedInputSummary } from "../../shared/protocol/conversation.js";
+import type { NormalizedThreadEvent, QueuePause, QueuedInputSummary, SteerTarget } from "../../shared/protocol/conversation.js";
 import type { BoundedText } from "../../shared/protocol/payload.js";
 import { BackendError, type SubmitTurnResult } from "../backends/contracts.js";
 import { DirectInputRepository, type ImmediateDirectInputRequest } from "../db/repositories/direct-input-repository.js";
@@ -12,7 +10,6 @@ import {
 } from "../db/repositories/conversation-operation-repository.js";
 import {
   isResolvedSteer,
-  MAXIMUM_ACTIVE_QUEUED_INPUTS,
   SteerBlockedByEarlierInputError,
   type QueuedInputRecord,
   type QueuedInputRepository,
@@ -49,6 +46,12 @@ type QueueChangedEvent = Extract<
   NormalizedThreadEvent,
   { readonly type: "queue_changed" }
 >;
+
+type QueueProjection = {
+  readonly threadRevision: number;
+  readonly queue: QueuedInputSummary[];
+  readonly queuePause?: QueuePause;
+};
 
 export interface QueueEventPublisher {
   publish(
@@ -159,6 +162,7 @@ export class QueuedInputDispatcher {
   readonly #publisher: QueueEventPublisher;
   readonly #onDurableInputChanged: QueueDurableInputObserver;
   readonly #onDurableQueueChanged?: (scope: RequestScope, threadId: string) => void;
+  readonly #onQueueSettling?: (scope: RequestScope, threadId: string) => (() => void) | undefined;
   readonly #onBackgroundError: (error: unknown) => void;
   readonly #retryPolicy: QueueRetryPolicy;
   readonly #clock: QueueDispatchClock;
@@ -181,6 +185,7 @@ export class QueuedInputDispatcher {
     readonly publisher: QueueEventPublisher;
     readonly onDurableInputChanged: QueueDurableInputObserver;
     readonly onDurableQueueChanged?: (scope: RequestScope, threadId: string) => void;
+    readonly onQueueSettling?: (scope: RequestScope, threadId: string) => (() => void) | undefined;
     readonly onBackgroundError?: (error: unknown) => void;
     readonly retryPolicy: QueueRetryPolicy;
     readonly isDispatchBlocked: QueueDispatchBlockCheck;
@@ -199,6 +204,7 @@ export class QueuedInputDispatcher {
     this.#publisher = input.publisher;
     this.#onDurableInputChanged = input.onDurableInputChanged;
     this.#onDurableQueueChanged = input.onDurableQueueChanged;
+    this.#onQueueSettling = input.onQueueSettling;
     this.#onBackgroundError =
       input.onBackgroundError ??
       reportBackgroundError("Queued input observation or publication");
@@ -462,9 +468,6 @@ export class QueuedInputDispatcher {
           }
         }
         await this.#dispatchThread(scope, applicationThreadId);
-        if (this.#pauses.isHeld(scope, applicationThreadId)) {
-          await this.#settlePausedQueue(scope, applicationThreadId);
-        }
         this.#scheduleRequestedSteerHead(scope, applicationThreadId);
       });
     });
@@ -474,15 +477,39 @@ export class QueuedInputDispatcher {
   async #settlePausedQueue(scope: RequestScope, threadId: string): Promise<void> {
     await this.#gateway.withConversation(scope, threadId, conversation => {
       if (!conversation.authoritativelySettled || !this.#pauses.isHeld(scope, threadId)) return;
-      const changed = this.#repository.database.transaction(() => {
+      let publishReports: (() => void) | undefined;
+      const settle = this.#repository.database.transaction(() => {
         let demoted = false;
         for (const row of this.#repository.listActive(scope, threadId)) {
-          if (row.state !== "pending" || row.resolvedSteerTarget?.kind !== "turn") continue;
+          if (row.state !== "pending" || !row.resolvedSteerTarget) continue;
+          if (row.resolvedSteerTarget.kind === "conversation" && conversation.supportsSettledConversationSteer) continue;
           this.#repository.demotePendingRequestedSteer(scope, threadId, row.id, { now: this.#clock.now() });
           demoted = true;
         }
-        return this.#pauses.onSettled(scope, threadId) || demoted;
-      }).immediate();
+        return this.#pauses.onSettled(scope, threadId, () => {
+          publishReports = this.#onQueueSettling?.(scope, threadId);
+        }) || demoted;
+      });
+      let changed: boolean;
+      try {
+        changed = settle.immediate();
+      } catch (error) {
+        // The whole settlement rolled back. Leave the Stop barrier in place
+        // until the ready reports can be admitted on a fresh idle check.
+        this.#onBackgroundError(error);
+        const key = threadKey(scope, threadId);
+        if (this.#closing || this.#closed || this.#retryTimers.has(key)) return;
+        const handle = this.#scheduler.schedule(this.#retryPolicy.baseDelayMilliseconds, () => {
+          if (this.#retryTimers.get(key) !== handle) return;
+          this.#retryTimers.delete(key);
+          if (!this.#closing && !this.#closed && this.#pauses.isStopping(scope, threadId)) {
+            void this.onAuthoritativeSettled(scope, threadId).catch(this.#onBackgroundError);
+          }
+        });
+        this.#retryTimers.set(key, handle);
+        return;
+      }
+      publishReports?.();
       if (changed) this.#publishQueueChanged(scope, threadId, conversation.generation);
     });
   }
@@ -563,10 +590,7 @@ export class QueuedInputDispatcher {
     id: string,
     input: Parameters<QueuedInputRepository["cancelIdempotently"]>[3],
   ): Promise<
-    ReturnType<QueuedInputRepository["cancelIdempotently"]> & {
-      readonly threadRevision: number;
-      readonly queue: readonly QueuedInputSummary[];
-    }
+    ReturnType<QueuedInputRepository["cancelIdempotently"]> & QueueProjection
   > {
     return this.#track(async () => {
       await this.whenRecovered(scope);
@@ -598,10 +622,7 @@ export class QueuedInputDispatcher {
     id: string,
     input: Parameters<QueuedInputRepository["restoreIdempotently"]>[3],
   ): Promise<
-    ReturnType<QueuedInputRepository["restoreIdempotently"]> & {
-      readonly threadRevision: number;
-      readonly queue: readonly QueuedInputSummary[];
-    }
+    ReturnType<QueuedInputRepository["restoreIdempotently"]> & QueueProjection
   > {
     return this.#track(async () => {
       await this.whenRecovered(scope);
@@ -642,10 +663,7 @@ export class QueuedInputDispatcher {
       | { readonly status: "dispatched" | "pending_materialization" }
       | { readonly status: "restored" }
       | { readonly status: "recovery_required"; readonly retryable: boolean }
-    ) & {
-      readonly threadRevision: number;
-      readonly queue: readonly QueuedInputSummary[];
-    }
+    ) & QueueProjection
   > {
     return this.#track(async () => {
       await this.whenRecovered(scope);
@@ -1025,10 +1043,7 @@ export class QueuedInputDispatcher {
   #captureQueueProjection(
     scope: RequestScope,
     applicationThreadId: string,
-  ): {
-    readonly threadRevision: number;
-    readonly queue: readonly QueuedInputSummary[];
-  } {
+  ): QueueProjection {
     const state = this.#repository.readProjectionState(
       scope,
       applicationThreadId,
@@ -1036,6 +1051,7 @@ export class QueuedInputDispatcher {
     return {
       threadRevision: state.threadRevision,
       queue: projectQueuedInputSummaries(state.records),
+      queuePause: state.queuePause,
     };
   }
 
@@ -1241,7 +1257,7 @@ export class QueuedInputDispatcher {
     applicationThreadId: string,
     id: string,
     now = this.#clock.now(),
-  ): Promise<QueuedInputRecord> {
+  ): Promise<QueuedInputRecord & QueueProjection> {
     return this.#track(async () => {
       await this.whenRecovered(scope);
       return this.#serialize(scope, applicationThreadId, async () => {
@@ -1253,7 +1269,7 @@ export class QueuedInputDispatcher {
         );
         await this.#emitQueueChanged(scope, applicationThreadId);
         await this.#dispatchAfterDurableTransition(scope, applicationThreadId);
-        return item;
+        return { ...item, ...this.#captureQueueProjection(scope, applicationThreadId) };
       });
     });
   }
@@ -1264,10 +1280,7 @@ export class QueuedInputDispatcher {
     failedId: string,
     input: Parameters<QueuedInputRepository["retryFailed"]>[3],
   ): Promise<
-    ReturnType<QueuedInputRepository["retryFailed"]> & {
-      readonly threadRevision: number;
-      readonly queue: readonly QueuedInputSummary[];
-    }
+    ReturnType<QueuedInputRepository["retryFailed"]> & QueueProjection
   > {
     return this.#track(async () => {
       await this.whenRecovered(scope);
@@ -1541,6 +1554,12 @@ export class QueuedInputDispatcher {
       this.#cancelRetryTimer(scope, applicationThreadId);
       if (activeHead?.state === "uncertain" && activeHead.deliveryMode === "submit") {
         await this.#reconcile(scope, activeHead, { acceptanceOnly: true });
+      }
+      // A late "not accepted" reconciliation can restore authoritative
+      // idle without a new run-state event. Recheck on durable transitions
+      // as well as on the original Stop notification.
+      if (this.#pauses.isStopping(scope, applicationThreadId)) {
+        await this.#settlePausedQueue(scope, applicationThreadId);
       }
       return;
     }
@@ -2356,21 +2375,14 @@ export class QueuedInputDispatcher {
     applicationThreadId: string,
     generation: string,
   ): void {
-    const state = this.#repository.readProjectionState(
-      scope,
-      applicationThreadId,
-    );
-    const items = projectQueuedInputSummaries(state.records).slice(
-      0,
-      MAXIMUM_ACTIVE_QUEUED_INPUTS,
-    );
+    const { threadRevision, queuePause, queue } = this.#captureQueueProjection(scope, applicationThreadId);
     try {
       this.#publisher.publish(scope, applicationThreadId, {
         type: "queue_changed",
         generation,
-        threadRevision: state.threadRevision,
-        queuePause: this.#pauses.summary(scope, applicationThreadId),
-        items,
+        threadRevision,
+        queuePause,
+        items: queue,
       });
     } catch (error) {
       // One transport subscriber cannot poison durable queue progression.

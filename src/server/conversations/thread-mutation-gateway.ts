@@ -97,7 +97,10 @@ function queuedSteerMutationResult(
   queuedInputId: string,
   operationId: string,
 ): ThreadQueueMutationResult {
-  const receipt = { queuedInputId, operationId, threadRevision: result.threadRevision, queue: [...result.queue] };
+  const receipt = {
+    queuedInputId, operationId, threadRevision: result.threadRevision,
+    queue: result.queue, queuePause: result.queuePause,
+  };
   switch (result.status) {
     case "accepted": return { ...receipt, status: "queue_steer_accepted" };
     case "restored": return { ...receipt, status: "queue_steer_restored" };
@@ -421,8 +424,6 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         scope: RequestScope,
         applicationThreadId: string,
       ) => void | Promise<void>;
-      /** Admit ready callbacks into a fresh Stop hold before interrupting. */
-      readonly onQueueHeld?: (scope: RequestScope, threadId: string) => void;
       /** Reconsider waiting callbacks once the decision receipt has committed. */
       readonly onInteractionResponseSettled?: (scope: RequestScope, threadId: string) => void;
       /** Cancels a scheduled follow-up before it reaches native admission. */
@@ -1353,7 +1354,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         queuedInputId: operation.queuedInputId,
         mutationId: operation.mutationId,
         threadRevision: result.threadRevision,
-        queue: [...result.queue],
+        queue: result.queue,
+        queuePause: result.queuePause,
       };
     }
     const unresolvedOperation =
@@ -1481,7 +1483,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       queuedInputId: result.item.id,
       mutationId: operation.mutationId,
       threadRevision: result.threadRevision,
-      queue: [...result.queue],
+      queue: result.queue,
+      queuePause: result.queuePause,
     };
   }
 
@@ -1541,7 +1544,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       queuedInputId: result.item.id,
       mutationId: operation.mutationId,
       threadRevision: result.threadRevision,
-      queue: [...result.queue],
+      queue: result.queue,
+      queuePause: result.queuePause,
       draft: authoritativeDeliveryDraft(result.draft),
     };
   }
@@ -2419,7 +2423,6 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
     if (receipt?.state === "accepted") return { status: "accepted", operationId: receipt.applicationOperationId };
     if (receipt?.state === "failed_unknown") return this.#interruptUnconfirmed(scope, operation.operationId);
-    const fresh = !receipt;
     receipt ??= this.input.operations.database.transaction(() => {
       const prepared = this.input.operations.prepareInterrupt(scope, applicationThreadId, {
         operationId: operation.operationId, now: this.#now(),
@@ -2452,10 +2455,6 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         catch (error) { this.#reportPublicationError(error); }
         return { status: "accepted", operationId: accepted.applicationOperationId };
       }
-    }
-    if (fresh) {
-      try { this.input.onQueueHeld?.(scope, applicationThreadId); }
-      catch (error) { this.#reportPublicationError(error); }
     }
     const key = operationKey(scope, operation.operationId);
     let deadline = this.#interruptDeadlines.get(key);

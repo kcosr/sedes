@@ -23,6 +23,9 @@ import type {
 export interface QueuedInputConversation {
   readonly generation: string;
   readonly authoritativelySettled: boolean;
+  /** Only a backend that explicitly permits it may keep a conversation
+   * Steer eligible after the original turn has ended. */
+  readonly supportsSettledConversationSteer?: boolean;
   inputState?(): Promise<{
     readonly authoritative: boolean;
     readonly runState: ThreadRunState;
@@ -131,6 +134,9 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
         },
         get authoritativelySettled() {
           return acquired.actor.authoritativelySettled;
+        },
+        get supportsSettledConversationSteer() {
+          return acquired.actor.supportsSettledConversationSteer;
         },
         inputState: async () => {
           const observed = acquired.actor.peekInputRuntime();

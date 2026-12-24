@@ -61,7 +61,9 @@ type CallbackDeliveryPlan = {
 
 type CallbackAdmission = {
   readonly materialized: readonly ReadyThreadCompletionCallback[];
-  readonly dispatch: CallbackDeliveryPlan["mode"] | undefined;
+  readonly wait: boolean;
+  readonly retry: boolean;
+  readonly dispatch: "queue" | "steer" | undefined;
 };
 
 /**
@@ -150,24 +152,18 @@ export class ThreadCompletionCallbackDispatcher {
     }
   }
 
-  /**
-   * Reports waiting for a decision have no queue row yet. Admit them under
-   * the Stop hold before a fast acknowledgement can release an empty queue.
-   * A planner already reading the actor will recheck these registrations
-   * before committing. Only publication waits for the caller's mailbox.
-   */
-  onQueueHeld(scope: RequestScope, threadId: string): void {
-    if (this.#closed || !this.#waiting.has(waitKey(scope, threadId))) return;
-    try {
-      if (!this.#pauses.isHeld(scope, threadId)) return;
-      const admission = this.#commitReady(scope, threadId, undefined);
+  /** Called inside Stop settlement. Inspect committed reports even if the
+   * caller has no listener yet, and publish only after the outer commit. */
+  admitOnSettlement(scope: RequestScope, threadId: string): (() => void) | undefined {
+    if (this.#closed) return;
+    if (!this.#callbacks.database.inTransaction) throw new Error("callback_settlement_requires_transaction");
+    const admission = this.#admitReady(scope, threadId, undefined);
+    return () => {
+      this.#afterAdmission(scope, threadId, admission);
       void this.#serializeCaller(scope, threadId, () =>
         this.#publishAdmission(scope, threadId, admission),
       ).catch(this.#onRetryError);
-    } catch (error) {
-      // A failed admission leaves the registrations and their wake intact.
-      this.#onRetryError(error);
-    }
+    };
   }
 
   /** The queue and actor signal changes without awaiting work on their own mailboxes. */
@@ -227,9 +223,13 @@ export class ThreadCompletionCallbackDispatcher {
     const admission = this.#callbacks.database.transaction(() =>
       this.#admitReady(scope, threadId, plan),
     ).immediate();
+    this.#afterAdmission(scope, threadId, admission);
+    return admission;
+  }
+
+  #afterAdmission(scope: RequestScope, threadId: string, admission: CallbackAdmission): void {
     if (!admission.wait) this.#clearWait(waitKey(scope, threadId));
     if (admission.retry) this.#scheduleRetry(scope);
-    return admission;
   }
 
   async #publishAdmission(scope: RequestScope, threadId: string, admission: CallbackAdmission): Promise<void> {
@@ -256,13 +256,15 @@ export class ThreadCompletionCallbackDispatcher {
     // admission. The caller or a source may have changed during #plan.
     const ready = this.#callbacks.listReadyForMaterialization(scope, threadId);
     const materialized: ReadyThreadCompletionCallback[] = [];
-    let dispatch: CallbackDeliveryPlan["mode"] | undefined;
+    let dispatch: CallbackAdmission["dispatch"];
     let wait = false;
     let retry = false;
     const current = this.#inventory.getThread(scope, threadId);
     const active = current.thread.backingState === "bound" &&
       current.inventory.inventoryState !== "snoozed" && current.inventory.inventoryState !== "archived";
-    const delivery = !active ? undefined : this.#pauses.isHeld(scope, threadId)
+    const delivery = !active ? undefined
+      : this.#pauses.isStopping(scope, threadId) ? "deferred"
+      : this.#pauses.isHeld(scope, threadId)
       ? { mode: "queue" as const, expectedThreadRevision: current.thread.revision }
       : plan;
     // A prior Steer's evidence may advance the revision. The queue verifies
@@ -282,6 +284,9 @@ export class ThreadCompletionCallbackDispatcher {
       }
       const source = this.#inventory.getThread(scope, callback.targetThreadId);
       const sourceThreadLabel = boundDisplayText(source.thread.title);
+      // An idle caller requests immediate Submit. The queue still owns
+      // that delivery so any overflow can join reports arriving mid-turn.
+      const resolvedDeliveryMode = delivery.mode === "submit" ? "queue" : delivery.mode;
       try {
         const { replayed } = this.#queue.enqueueAdmitted(scope, threadId, {
           id: callback.id,
@@ -298,14 +303,14 @@ export class ThreadCompletionCallbackDispatcher {
             sourceThreadLabel,
             outcome,
             requestedDeliveryMode: delivery.mode,
-            resolvedDeliveryMode: delivery.mode,
+            resolvedDeliveryMode,
             ...(delivery.mode === "steer" ? { requestedSteerTarget: delivery.target, resolvedSteerTarget: delivery.target } : {}),
           },
           now: this.#now(),
         });
         materialized.push(item);
         if (!replayed) {
-          dispatch = delivery.mode;
+          dispatch = resolvedDeliveryMode;
           revision = this.#repository.getThreadRevision(scope, threadId);
         }
       } catch (error) {
@@ -360,7 +365,6 @@ export class ThreadCompletionCallbackDispatcher {
     if (caller.thread.backingState !== "bound") return undefined;
     const base = { expectedThreadRevision: caller.thread.revision };
     const queued = { ...base, mode: "queue" } as const;
-    if (caller.thread.availability !== "available" || this.#pauses.isHeld(scope, threadId)) return queued;
 
     const key = waitKey(scope, threadId);
     const prior = this.#waiting.get(key);
@@ -370,6 +374,8 @@ export class ThreadCompletionCallbackDispatcher {
     // Arm first, then inspect both the durable claim and the live state. A
     // signal during either read schedules another pass for this caller only.
     this.#waiting.set(key, wait);
+    if (this.#pauses.isStopping(scope, threadId)) return "deferred";
+    if (caller.thread.availability !== "available" || this.#pauses.isHeld(scope, threadId)) return queued;
     const head = this.#repository.findDispatchHead(scope, threadId);
     if (head?.state === "dispatching" && head.deliveryMode === "submit") return "deferred";
     if (this.#operations.hasUncertainNonSteerOperation(scope, threadId)) {

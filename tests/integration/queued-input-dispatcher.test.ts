@@ -418,6 +418,7 @@ type SteerBehavior = SteerTurnResult | Error | Promise<SteerTurnResult> |
   ((input: SteerTurnInput) => SteerTurnResult);
 
 class FakeGateway implements QueuedInputConversationGateway {
+  supportsSettledConversationSteer = false;
   authoritativelySettled = true;
   inputState?: QueuedInputConversation["inputState"];
   readonly withConversationFailures: Error[] = [];
@@ -467,6 +468,7 @@ class FakeGateway implements QueuedInputConversationGateway {
     return operation({
       generation: `generation-${applicationThreadId}`,
       get authoritativelySettled() { return gateway.authoritativelySettled; },
+      supportsSettledConversationSteer: gateway.supportsSettledConversationSteer,
       inputState: gateway.inputState,
       materializeAttachments: async (attachments) => ({
         attachments: attachments.map((attachment) => ({
@@ -596,6 +598,7 @@ function createDispatcher(
     readonly now: { value: number };
     readonly scheduler?: ManualScheduler;
     readonly onDurableInputChanged?: QueueDurableInputObserver;
+    readonly onQueueSettling?: (scope: RequestScope, threadId: string) => (() => void) | undefined;
     readonly onDurableQueueChanged?: (scope: RequestScope, threadId: string) => void;
     readonly onBackgroundError?: (error: unknown) => void;
     readonly publish?: QueueEventPublisher["publish"];
@@ -625,6 +628,7 @@ function createDispatcher(
       gateway,
       onDurableInputChanged: input.onDurableInputChanged ?? (() => undefined),
       onDurableQueueChanged: input.onDurableQueueChanged,
+      onQueueSettling: input.onQueueSettling,
       ...(input.onBackgroundError ? { onBackgroundError: input.onBackgroundError } : {}),
       publisher: {
         publish(scope, threadId, event) {
@@ -968,10 +972,8 @@ describe("queue dispatch and existing conversation Stop control", () => {
       readonly interrupt: (input: unknown, onDispatch?: () => void) => Promise<void>;
       readonly reconcileInterrupt: () => Promise<{ readonly outcome: "unknown" | "not_applied" | "applied" }>;
     },
-    reports?: ThreadCompletionCallbackDispatcher,
   ): ThreadMutationGateway {
     return new ThreadMutationGateway({
-      onQueueHeld: (scope, threadId) => reports?.onQueueHeld(scope, threadId),
       actors: {} as never,
       bindings: new ConversationBindingRepository(fixture.database), inventory: new InventoryRepository(fixture.database),
       operations: new ConversationOperationRepository(fixture.database),
@@ -986,7 +988,7 @@ describe("queue dispatch and existing conversation Stop control", () => {
     });
   }
 
-  it.each(["waiting_for_approval", "waiting_for_input", "admission failure"] as const)(
+  it.each(["waiting_for_approval", "waiting_for_input", "before first scan", "admission failure", "rejected Stop"] as const)(
     "interrupts without awaiting callback publication during %s", async scenario => {
       const fixture = createFixture();
       const { scope, database, threadIds: [caller, source] } = fixture;
@@ -994,13 +996,18 @@ describe("queue dispatch and existing conversation Stop control", () => {
       native.authoritativelySettled = false;
       native.inputState = async () => ({
         authoritative: true, steerSupported: true, ownerGeneration: "owner-1",
-        runState: scenario === "admission failure" ? "waiting_for_approval" : scenario,
+        runState: scenario === "waiting_for_input" ? "waiting_for_input" : "waiting_for_approval",
       });
       const repository = new QueuedInputRepository(database);
-      const { dispatcher: queue } = createDispatcher(repository, native, { now: { value: 700 } });
-      const callbacks = new ThreadCompletionCallbackRepository(database);
       const errors: unknown[] = [];
-      const reports = new ThreadCompletionCallbackDispatcher({
+      let reports!: ThreadCompletionCallbackDispatcher;
+      const { dispatcher: queue } = createDispatcher(repository, native, {
+        now: { value: 700 }, scheduler: new ManualScheduler(),
+        onBackgroundError: error => errors.push(error),
+        onQueueSettling: (scope, id) => reports.admitOnSettlement(scope, id),
+      });
+      const callbacks = new ThreadCompletionCallbackRepository(database);
+      reports = new ThreadCompletionCallbackDispatcher({
         callbacks, inventory: new InventoryRepository(database), repository, gateway: native, queue,
         now: () => 700, onRetryError: error => errors.push(error),
       });
@@ -1012,16 +1019,21 @@ describe("queue dispatch and existing conversation Stop control", () => {
           onDispatch?.();
           activity.push("interrupt");
           admittedAtInterrupt = repository.listActive(scope, caller).map(row => row.id);
+          if (scenario === "rejected Stop") {
+            await reports.deliverReady(scope);
+            throw new BackendError({ category: "invalid_state", crossedSubmissionBoundary: false,
+              retryable: false, safeMessage: "Stop was not applied" });
+          }
           // The acknowledgement wins the race against the first actor state change.
         },
         reconcileInterrupt: async () => ({ outcome: "applied" }),
-      }, reports);
+      });
       try {
         await queue.recover(scope);
         for (const id of ids) {
           readyCallback(fixture, { callerThreadId: caller, targetThreadId: source, operationId: id, callbackId: id });
         }
-        await reports.deliverReady(scope);
+        if (scenario !== "before first scan") await reports.deliverReady(scope);
         expect(repository.listActive(scope, caller)).toEqual([]);
         expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);
         native.onWithConversationBoundary = () => activity.push("projection");
@@ -1029,19 +1041,31 @@ describe("queue dispatch and existing conversation Stop control", () => {
           vi.spyOn(queue, "enqueueAdmitted").mockImplementationOnce(() => { throw new Error("injected admission failure"); });
         }
         const operationId = randomUUID();
-        expect(await gateway.mutate(scope, caller, { kind: "interrupt", operationId })).toMatchObject({ status: "accepted" });
+        const stop = gateway.mutate(scope, caller, { kind: "interrupt", operationId });
+        if (scenario === "rejected Stop") {
+          await expect(stop).rejects.toThrow("Stop was not applied");
+          expect(repository.listActive(scope, caller)).toEqual([]);
+          native.inputState = async () => ({ authoritative: true, steerSupported: true,
+            ownerGeneration: "owner-1", runState: "running" });
+          reports.onInputStateChanged(scope, caller);
+          await vi.waitFor(() => expect(native.steered).toHaveLength(1));
+          expect(native.submitted).toEqual([]);
+          return;
+        }
+        expect(await stop).toMatchObject({ status: "accepted" });
         expect(activity[0]).toBe("interrupt");
+        expect(admittedAtInterrupt).toEqual([]);
+        await queue.onAuthoritativeSettled(scope, caller);
+        expect(repository.listActive(scope, caller)).toEqual([]);
+        native.authoritativelySettled = true;
+        native.activeTurnId = null;
+        await queue.onAuthoritativeSettled(scope, caller);
         if (scenario === "admission failure") {
           expect(errors).toEqual([new Error("injected admission failure")]);
           expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);
-          return;
-        }
-        expect(errors).toEqual([]);
-        expect(admittedAtInterrupt).toEqual(ids);
-        native.authoritativelySettled = true;
-        native.activeTurnId = null;
-        reports.onInputStateChanged(scope, caller);
-        await queue.onAuthoritativeSettled(scope, caller);
+          expect(new QueuePauseRepository(database).isStopping(scope, caller)).toBe(true);
+          await queue.onAuthoritativeSettled(scope, caller);
+        } else expect(errors).toEqual([]);
         await reports.deliverReady(scope);
         expect(new QueuePauseRepository(database).summary(scope, caller)).toEqual({ id: operationId, canResume: true });
         expect(repository.listActive(scope, caller)).toMatchObject(ids.map(id => ({ id, state: "pending", resolvedDeliveryMode: "queue" })));
@@ -2193,9 +2217,9 @@ describe("ThreadCompletionCallbackDispatcher", () => {
           sourceThreadLabel: { text: "Second" },
         },
       });
-      expect(
-        repository.get(fixture.scope, callerThreadId, callbackId).state,
-      ).toBe("accepted");
+      expect(repository.get(fixture.scope, callerThreadId, callbackId)).toMatchObject({
+        state: "accepted", requestedDeliveryMode: "submit", resolvedDeliveryMode: "queue",
+      });
       expect(callbacks.get(fixture.scope, callbackId).state).toBe(
         "materialized",
       );
@@ -2653,6 +2677,76 @@ describe("automatic batching at the dispatch boundary", () => {
       expect(gateway.steered).toEqual([]);
       const parent = repository.resolveDelivery(scope, threadId, "a");
       expect(parent.batchMembers?.map(member => member.queuedInputId)).toEqual(["a", "b", "c", "d"]);
+    } finally { await close(); }
+  });
+
+  it("settles a Stop when late nonacceptance restores idle without a new actor event", async () => {
+    const { repository, scope, database, threadId, gateway, dispatcher, enqueue, close } = setup();
+    try {
+      gateway.submitBehaviors.push(new Error("acknowledgement lost"));
+      enqueue("uncertain");
+      await dispatcher.recover(scope);
+      expect(repository.get(scope, threadId, "uncertain").state).toBe("uncertain");
+      gateway.authoritativelySettled = false;
+      enqueue("next");
+      const operations = new ConversationOperationRepository(database);
+      const pauses = new QueuePauseRepository(database);
+      const operationId = randomUUID();
+      database.transaction(() => {
+        operations.prepareInterrupt(scope, threadId, { operationId, now: 1_505 });
+        pauses.hold(scope, threadId, operationId);
+        operations.markInterruptStarted(scope, operationId);
+        operations.acceptInterrupt(scope, operationId);
+      }).immediate();
+      await dispatcher.onAuthoritativeSettled(scope, threadId);
+      expect(pauses.isStopping(scope, threadId)).toBe(true);
+      gateway.reconciliationBehaviors.push({ status: "not_accepted", retryable: false });
+      gateway.onReconciliation = () => { gateway.authoritativelySettled = true; };
+      await dispatcher.reconcileUncertain(scope, threadId, "uncertain");
+      expect(pauses.isStopping(scope, threadId)).toBe(false);
+      expect(pauses.summary(scope, threadId)?.canResume).toBe(false);
+      await dispatcher.acknowledgeFailure(scope, threadId, "uncertain");
+      expect(pauses.summary(scope, threadId)).toEqual({ id: operationId, canResume: true });
+      expect(gateway.submitted).toHaveLength(1);
+    } finally { await close(); }
+  });
+
+  it.each([true, false])("uses the backend's settled conversation Steer capability (%s) before resuming", async supported => {
+    const { repository, scope, database, threadId, gateway, dispatcher, enqueue, close } = setup({ kind: "conversation" });
+    try {
+      await dispatcher.recover(scope);
+      enqueue("a", true);
+      enqueue("b");
+      gateway.activeTurnId = null;
+      gateway.supportsSettledConversationSteer = supported;
+      const operations = new ConversationOperationRepository(database);
+      const pauses = new QueuePauseRepository(database);
+      const operationId = randomUUID();
+      database.transaction(() => {
+        operations.prepareInterrupt(scope, threadId, { operationId, now: 1_505 });
+        pauses.hold(scope, threadId, operationId);
+        operations.markInterruptStarted(scope, operationId);
+        operations.acceptInterrupt(scope, operationId);
+      }).immediate();
+      await dispatcher.onAuthoritativeSettled(scope, threadId);
+      expect(pauses.summary(scope, threadId)).toEqual({ id: operationId, canResume: true });
+      expect(repository.get(scope, threadId, "a").resolvedDeliveryMode).toBe(supported ? "steer" : "queue");
+      expect(gateway.submitted).toHaveLength(0);
+      expect(gateway.steered).toHaveLength(0);
+      database.transaction(() => pauses.resume(scope, threadId, {
+        kind: "resume_queue", action: "resume", mutationId: randomUUID(), pauseId: operationId,
+        expectedThreadRevision: repository.getThreadRevision(scope, threadId),
+        expectedDraftRevision: new ConversationDraftRepository(database).get(scope, threadId).revision,
+      }, 1_506, () => { throw new Error("unexpected append"); }))();
+      await dispatcher.dispatchAdmitted(scope, threadId);
+      if (supported) {
+        await vi.waitFor(() => expect(gateway.steered).toHaveLength(1));
+        expect(gateway.steered[0]?.text).toBe("message a");
+      } else {
+        expect(gateway.steered).toEqual([]);
+        expect(gateway.submitted).toHaveLength(1);
+        expect(gateway.submitted[0]?.text).toMatch(/message a[\s\S]*message b/);
+      }
     } finally { await close(); }
   });
 
@@ -7762,6 +7856,43 @@ describe("deferred completion callbacks", () => {
       expect(gateway.submitted).toHaveLength(1);
     },
   );
+
+  it("combines the remainder of an oversized idle burst with a later report on a busy caller without Steer", async () => {
+    const h = await setup();
+    const { gateway, scope, caller, target, repository, queue } = h;
+    gateway.steerAvailable = false;
+    gateway.activeTurnId = null;
+    gateway.authoritativelySettled = true;
+    h.live.state = { ...running, steerSupported: false, runState: "idle" };
+    // Each quote takes two bytes in the escaped report. Eight sections fit
+    // under 256 KiB, leaving the ninth waiting for the next Submit.
+    const ids = Array.from({ length: 9 }, () => randomUUID()).sort();
+    for (const callbackId of ids) {
+      readyCallback(h.fixture, {
+        callerThreadId: caller, targetThreadId: target, operationId: `burst-${callbackId}`,
+        callbackId, resultText: '"'.repeat(15_000),
+      });
+    }
+    await h.deliver();
+    expect(gateway.submitted).toHaveLength(1);
+    const first = acceptedReportBatch(repository, scope, caller, ids.slice(0, 8));
+    expect(gateway.submitted[0]?.applicationOperationId).toBe(first.mutationId);
+    gateway.authoritativelySettled = false;
+    h.live.state = { ...running, steerSupported: false };
+    const later = h.ready();
+    await h.deliver();
+    expect(gateway.submitted).toHaveLength(1);
+    expect(repository.listActive(scope, caller)).toMatchObject([
+      { id: ids[8], requestedDeliveryMode: "submit", resolvedDeliveryMode: "queue" },
+      { id: later, requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue" },
+    ]);
+    gateway.authoritativelySettled = true;
+    await queue.onAuthoritativeSettled(scope, caller);
+    const second = acceptedReportBatch(repository, scope, caller, [ids[8]!, later]);
+    expect(gateway.submitted.map(input => input.applicationOperationId)).toEqual([first.mutationId, second.mutationId]);
+    expect(repository.listActive(scope, caller)).toEqual([]);
+    expect(gateway.steered).toEqual([]);
+  });
 
   it("rolls back all reports on a failed admission transaction and wakes only after commit", async () => {
     const h = await setup();

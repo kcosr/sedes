@@ -161,6 +161,7 @@ import {
   threadApplicationMutationResultSchema,
   threadDeliveryMutationResultSchema,
   threadQueueMutationResultSchema,
+  dismissQueueFailureResultSchema,
   threadApplicationOperationSchema,
   threadArchiveImpactSchema,
   bulkInventoryImpactRequestSchema,
@@ -2710,15 +2711,13 @@ export class ApiClient {
       | { kind: "unseen_completion"; operationId: string }
       | { kind: "queue_failure"; queuedInputId: string },
     mutationId: string,
-  ): Promise<void> {
-    await this.#mutation(
-      `/api/threads/${encodeURIComponent(threadId)}/attention/dismiss`,
-      z.unknown(),
-      {
-        method: "POST",
-        body: JSON.stringify({ ...attention, mutationId }),
-      },
-    );
+  ) {
+    const path = `/api/threads/${encodeURIComponent(threadId)}/attention/dismiss`;
+    const options = { method: "POST" as const, body: JSON.stringify({ ...attention, mutationId }) };
+    if (attention.kind === "queue_failure") {
+      return this.#mutation(path, dismissQueueFailureResultSchema, options);
+    }
+    await this.#mutation(path, z.unknown(), options);
   }
 
   listAutomations(input: { threadId?: string; cursor?: string; limit?: number; signal?: AbortSignal } = {}) {

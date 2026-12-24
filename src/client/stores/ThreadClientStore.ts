@@ -33,6 +33,7 @@ import type {
   ThreadLoadError,
   TurnBookmark,
   QueuedInputSummary,
+  QueuePause,
 } from "../../shared/index.js";
 import {
   hasDeliverableComposerInput,
@@ -1030,11 +1031,12 @@ export class ThreadClientStore {
   }
 
   dismissQueueFailure(queuedInputId: string): Promise<void> {
-    return this.#queueMutation(async () => {
+    return this.#queueMutation(async (_snapshot, generation) => {
       const requestKey = `dismiss_failure\0${queuedInputId}`;
       const mutationId = this.#queuedInputMutationId(requestKey);
+      let result;
       try {
-        await this.#api.dismissThreadAttention(
+        result = await this.#api.dismissThreadAttention(
           this.threadId,
           { kind: "queue_failure", queuedInputId },
           mutationId,
@@ -1045,7 +1047,11 @@ export class ThreadClientStore {
         }
         throw error;
       }
+      if (result?.queuedInputId !== queuedInputId || result.mutationId !== mutationId) {
+        throw new Error("Queue failure dismissal returned an invalid receipt.");
+      }
       this.#queuedInputMutationIds.delete(requestKey);
+      this.#applyQueueMutationResult(generation, result);
     });
   }
 
@@ -4017,6 +4023,7 @@ export class ThreadClientStore {
     result: {
       readonly threadRevision: number;
       readonly queue: NormalizedThreadSnapshot["queue"];
+      readonly queuePause?: QueuePause;
       readonly draft?: NormalizedDraft;
     },
   ): void {
@@ -4024,6 +4031,7 @@ export class ThreadClientStore {
       generation,
       threadRevision: result.threadRevision,
       queue: result.queue,
+      queuePause: result.queuePause,
       ...(result.draft ? { draft: result.draft } : {}),
     });
     if (applied.kind !== "resnapshot_required") return;

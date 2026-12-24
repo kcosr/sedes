@@ -11,6 +11,7 @@ import {
   type NormalizedDraft,
   type NormalizedThreadSnapshot,
   type QueuedInputSummary,
+  type QueuePause,
   type RuntimeNotice,
   type ThreadEventEnvelope,
 } from "../../shared/index.js";
@@ -35,6 +36,7 @@ export type NormalizedThreadApplyResult =
 type QueueProjection = {
   readonly threadRevision: number;
   readonly queue: NormalizedThreadSnapshot["queue"];
+  readonly queuePause?: QueuePause;
 };
 
 type StreamApplicationProjection = QueueProjection & {
@@ -214,6 +216,7 @@ export class NormalizedThreadStore {
     readonly generation: string;
     readonly threadRevision: number;
     readonly queue: readonly QueuedInputSummary[];
+    readonly queuePause?: QueuePause;
     readonly draft?: NormalizedDraft;
   }): NormalizedThreadApplyResult {
     const snapshot = this.#state.snapshot;
@@ -266,6 +269,7 @@ export class NormalizedThreadStore {
     this.#queueReceipt = {
       threadRevision: input.threadRevision,
       queue: [...input.queue],
+      queuePause: input.queuePause,
     };
     if (input.draft && input.draft.revision > snapshot.draft.revision) {
       this.#draftReceipt = input.draft;
@@ -280,6 +284,7 @@ export class NormalizedThreadStore {
         ...snapshot.thread,
         threadRevision: input.threadRevision,
         queuedInputCount: queuedMessageCount(input.queue),
+        queuePause: input.queuePause,
       },
       queue: this.#queueReceipt.queue,
       draft:
@@ -533,6 +538,7 @@ export class NormalizedThreadStore {
             ...visible.thread,
             threadRevision: stream.threadRevision,
             queuedInputCount: queuedMessageCount(stream.queue),
+            queuePause: stream.queuePause,
           },
           queue: stream.queue,
           draft: stream.draft,
@@ -984,6 +990,7 @@ export class NormalizedThreadStore {
     this.#streamApplication = {
       threadRevision: snapshot.thread.threadRevision,
       queue: snapshot.queue,
+      queuePause: snapshot.thread.queuePause,
       draft: snapshot.draft,
     };
     this.#queueReceipt = undefined;
@@ -1032,6 +1039,7 @@ export class NormalizedThreadStore {
                     receipt.threadRevision,
                   ),
                   queuedInputCount: queuedMessageCount(receipt.queue),
+                  queuePause: receipt.queuePause,
                 },
                 queue: receipt.queue,
               }
@@ -1046,6 +1054,7 @@ export class NormalizedThreadStore {
       {
         threadRevision: snapshot.thread.threadRevision,
         queue: snapshot.queue,
+        queuePause: snapshot.thread.queuePause,
         draft: snapshot.draft,
       },
     );

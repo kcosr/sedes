@@ -3,14 +3,16 @@ import { describe, expect, it, vi } from "vitest";
 import { DatabaseApplicationThreadSummaryReader } from "../../src/server/application/database-application-summary-reader.js";
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { QueuePauseRepository } from "../../src/server/db/repositories/queue-pause-repository.js";
+import { DEFAULT_QUEUE_RETRY_POLICY } from "../../src/server/db/repositories/queued-input-repository.js";
+import { ThreadAttentionService } from "../../src/server/domain/thread-attention-service.js";
 import { ThreadForceResetRepository } from "../../src/server/db/repositories/thread-force-reset-repository.js";
 import { MAXIMUM_ACTIVE_QUEUED_INPUTS } from "../../src/shared/queued-input-order.js";
-import { threadApplicationMutationResultSchema, threadApplicationOperationSchema } from "../../src/shared/protocol/api.js";
+import { dismissQueueFailureResultSchema, threadApplicationMutationResultSchema, threadApplicationOperationSchema } from "../../src/shared/protocol/api.js";
 import { createInMemoryThreadRuntimeHarness } from "../support/in-memory-thread-runtime-harness.js";
 
 type Harness = Awaited<ReturnType<typeof createInMemoryThreadRuntimeHarness>>;
 
-async function running(h: Harness) {
+async function running(h: Harness, stopId: string = randomUUID()) {
   const { scope } = h;
   const pause = new QueuePauseRepository(h.database);
   const origin = { clientId: randomUUID() };
@@ -41,7 +43,7 @@ async function running(h: Harness) {
     if (result.status !== "delivery_queued") throw new Error("expected_queue");
     return result.queuedInputId;
   };
-  const stop = { kind: "interrupt", operationId: randomUUID() } as const;
+  const stop = { kind: "interrupt", operationId: stopId } as const;
   const interrupt = async () => {
     expect(await h.mutations.mutate(scope, threadId, stop)).toMatchObject({ status: "accepted" });
     await vi.waitFor(() => expect(h.actors.observeInputRuntime(scope, threadId)?.settled).toBe(true));
@@ -193,6 +195,47 @@ describe("user Stop and paused composer Send", { timeout: 30_000 }, () => {
     } finally { await h.close(); }
   });
 
+  it("requires the newest Stop even with a fresh revision and restores its identity after rejection", async () => {
+    const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
+    try {
+      const { scope } = h;
+      const older = "10000000-0000-4000-8000-000000000001";
+      const unresolved = "20000000-0000-4000-8000-000000000003";
+      const newer = "f0000000-0000-4000-8000-000000000002";
+      const rejected = "00000000-0000-4000-8000-000000000003";
+      const { threadId, queue, pause, interrupt, resume, submits, thread } = await running(h, older);
+      await queue("Still waiting");
+      await interrupt();
+      const firstRevision = thread().thread.revision;
+      const ops = new ConversationOperationRepository(h.database);
+      const now = Date.now();
+      const prepare = (id: string) => h.database.transaction(() => {
+        ops.prepareInterrupt(scope, threadId, { operationId: id, now });
+        pause.hold(scope, threadId, id);
+        ops.markInterruptStarted(scope, id);
+      })();
+      prepare(unresolved);
+      prepare(newer);
+      expect(pause.summary(scope, threadId)).toEqual({ id: newer, canResume: false });
+      ops.acceptInterrupt(scope, newer);
+      expect(pause.onSettled(scope, threadId)).toBe(true);
+      expect(pause.summary(scope, threadId)).toEqual({ id: newer, canResume: false });
+      ops.rejectInterruptProvenNotApplied(scope, unresolved);
+      expect(pause.summary(scope, threadId)).toEqual({ id: newer, canResume: true });
+      const stale = resume("resume");
+      expect(stale.expectedThreadRevision).toBeGreaterThan(firstRevision);
+      expect(stale.pauseId).toBe(older);
+      await expect(h.mutations.mutate(scope, threadId, stale)).rejects.toMatchObject({ code: "conflict" });
+      prepare(rejected);
+      expect(pause.summary(scope, threadId)).toEqual({ id: rejected, canResume: false });
+      ops.rejectInterruptProvenNotApplied(scope, rejected);
+      expect((await h.threads.snapshot(scope, threadId)).thread.queuePause).toEqual({ id: newer, canResume: true });
+      expect(submits).toHaveBeenCalledTimes(1);
+      await expect(h.mutations.mutate(scope, threadId, { ...stale, pauseId: newer }))
+        .resolves.toMatchObject({ status: "queue_resumed" });
+    } finally { await h.close(); }
+  });
+
   it("drops an empty hold, releases proven rejections and retains an unknown Stop until Send", async () => {
     const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
     try {
@@ -234,6 +277,43 @@ describe("user Stop and paused composer Send", { timeout: 30_000 }, () => {
       expect(pause.summary(scope, threadId)?.canResume).toBe(true);
       expect(pause.recover(scope)).toEqual([]);
       expect(pause.isHeld(scope, threadId)).toBe(true);
+    } finally { await h.close(); }
+  });
+
+  it("returns the current pause on Dismiss and Delete and clears it when the final input is restored", async () => {
+    const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
+    try {
+      const { scope, queueRepository } = h;
+      const { threadId, queue, interrupt, stop, revisions, pause } = await running(h);
+      const failed = await queue("Failed input");
+      expect(queueRepository.claimHead(scope, threadId, "test-retry", Date.now())?.id).toBe(failed);
+      queueRepository.handleCleanFailure(scope, threadId, failed, {
+        expectedState: "dispatching", retryable: false, diagnostic: "Rejected",
+        retryPolicy: DEFAULT_QUEUE_RETRY_POLICY, now: Date.now(),
+      });
+      const remove = await queue("Remove this");
+      const restore = await queue("Edit this");
+      await interrupt();
+      expect(pause.summary(scope, threadId)).toEqual({ id: stop.operationId, canResume: false });
+      const attention = new ThreadAttentionService({
+        inventory: h.inventoryRepository, queue: h.queueDispatcher, completions: h.completion,
+        acknowledgeAutomationRun: () => undefined, publish: () => undefined,
+      });
+      const dismissed = dismissQueueFailureResultSchema.parse(await attention.dismiss(scope, threadId, {
+        kind: "queue_failure", queuedInputId: failed, mutationId: randomUUID(),
+      }));
+      const ready = { id: stop.operationId, canResume: true };
+      expect(dismissed).toMatchObject({ queuePause: ready, queue: [{ id: remove }, { id: restore }] });
+      const deleted = threadApplicationMutationResultSchema.parse(await h.mutations.mutate(scope, threadId, {
+        kind: "cancel_queued_input", mutationId: randomUUID(), queuedInputId: remove,
+        expectedThreadRevision: dismissed.threadRevision,
+      }));
+      expect(deleted).toMatchObject({ status: "queue_cancelled", queuePause: ready, queue: [{ id: restore }] });
+      const restored = threadApplicationMutationResultSchema.parse(await h.mutations.mutate(scope, threadId, {
+        kind: "restore_queued_input", mutationId: randomUUID(), queuedInputId: restore, ...revisions(),
+      }));
+      expect(restored).toMatchObject({ status: "queue_restored", queue: [], draft: { text: "Edit this" } });
+      expect(restored.status === "queue_restored" && restored.queuePause).toBeUndefined();
     } finally { await h.close(); }
   });
 

@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type ApiClient } from "../../src/client/api/ApiClient.js";
+import { canResumeQueue } from "../../src/client/stores/queued-delivery.js";
 import type {
   ConnectionState,
   EventStreamTransport,
@@ -613,6 +614,38 @@ describe("ThreadClientStore normalized operations", () => {
     expect(store.getSnapshot().pendingComposerTransfers[0]).toMatchObject({ rollbackRequired: true, captured: draft });
   });
 
+  it.each(["cancel", "restore"] as const)("clears the final pause on %s before older queue events arrive", async action => {
+    const transport = new FakeTransport();
+    const current = pausedQueue();
+    const restored = { ...composerDraft("Restored"), revision: 5 };
+    const operateThread = vi.fn(async (_thread, request) => ({
+      status: action === "restore" ? "queue_restored" : "queue_cancelled", queuedInputId: request.queuedInputId,
+      mutationId: request.mutationId, queue: [], threadRevision: 9, ...(action === "restore" ? { draft: restored } : {}),
+    }));
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    await store.start();
+    installSnapshot(transport, current);
+    const id = current.queue[0]!.id;
+    if (action === "restore") await store.restoreQueuedInput(id, current.draft);
+    else await store.cancelQueuedInput(id);
+    const expectCleared = () => {
+      expect(store.getSnapshot().snapshot?.thread.queuePause).toBeUndefined();
+      expect(store.getSnapshot().snapshot?.queue).toEqual([]);
+      expect(store.getSnapshot().snapshot?.draft).toEqual(action === "restore" ? restored : current.draft);
+    };
+    expectCleared();
+    transport.thread!.onEnvelope({
+      eventId: `${hubId}.1`, projectionGeneration: "projection-1",
+      event: { type: "queue_changed", generation: "projection-1", threadRevision: 8,
+        items: current.queue, queuePause: current.thread.queuePause },
+    });
+    await vi.waitFor(() => expect(transport.thread!.getReplayCursor?.()).toBe(`${hubId}.1`));
+    expectCleared();
+    emitServerQueue(transport, 2, []);
+    await vi.waitFor(() => expect(transport.thread!.getReplayCursor?.()).toBe(`${hubId}.2`));
+    expectCleared();
+  });
+
   it("requeues only the inspected agent delivery with an idempotent queue mutation", async () => {
     const transport = new FakeTransport();
     const current = pausedQueue();
@@ -629,7 +662,8 @@ describe("ThreadClientStore normalized operations", () => {
       origin: "agent_result", state: "failed", inputOrigin: origin, content: [{ kind: "text", text: { text: "A report" } }],
     }));
     const operateThread = vi.fn(async (_thread, request) => ({ status: "agent_results_requeued",
-      queuedInputId: failed.id, mutationId: request.mutationId, queue: [requeued], threadRevision: 8 }));
+      queuedInputId: failed.id, mutationId: request.mutationId, queue: [requeued], threadRevision: 8,
+      queuePause: { id: "stop-1", canResume: true } }));
     const store = new ThreadClientStore("thread-1", { readQueuedInput, operateThread } as unknown as ApiClient, transport);
     await store.start();
     installSnapshot(transport, current);
@@ -642,6 +676,7 @@ describe("ThreadClientStore normalized operations", () => {
     });
     expect(store.getSnapshot().snapshot?.queue).toEqual([requeued]);
     expect(store.getSnapshot().snapshot?.thread.queuePause?.id).toBe("stop-1");
+    expect(canResumeQueue(store.getSnapshot().snapshot!, false)).toBe(true);
   });
 
   it.each(["existing", "overtaking"] as const)("hands a blocked Send to its queue card with an %s Steer", async order => {
@@ -2945,8 +2980,17 @@ describe("ThreadClientStore normalized operations", () => {
     });
   });
 
-  it("dismisses a queue failure without setting global action state", async () => {
-    const dismissThreadAttention = vi.fn(async () => undefined);
+  it("enables paused Send after dismissal without waiting for SSE or setting global action state", async () => {
+    const current = pausedQueue();
+    const waiting = current.queue[0]!;
+    current.queue = [{ ...serverQueueRow("failed"), id: "queued-1", deliveryOperationId: "failed-send",
+      resolvedDeliveryMode: "steer", failureReason: "not_sent" }, { ...waiting, isHead: false, sequence: 2 }];
+    current.thread.queuedInputCount = 2;
+    current.thread.queuePause!.canResume = false;
+    const dismissThreadAttention = vi.fn(async (_thread, _input, mutationId) => ({
+      queuedInputId: "queued-1", mutationId, threadRevision: 8, queue: [{ ...waiting, sequence: 2 }],
+      queuePause: { id: "stop-1", canResume: true },
+    }));
     const transport = new FakeTransport();
     const store = new ThreadClientStore(
       "thread-1",
@@ -2954,11 +2998,12 @@ describe("ThreadClientStore normalized operations", () => {
       transport,
     );
     await store.start();
-    installSnapshot(transport);
-
+    installSnapshot(transport, current);
+    expect(canResumeQueue(store.getSnapshot().snapshot!, false)).toBe(false);
     await expect(
       store.dismissQueueFailure("queued-1"),
     ).resolves.toBeUndefined();
+    expect(canResumeQueue(store.getSnapshot().snapshot!, false)).toBe(true);
     expect(store.getSnapshot()).toMatchObject({
       actionPending: false,
     });

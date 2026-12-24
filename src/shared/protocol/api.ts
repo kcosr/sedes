@@ -54,6 +54,7 @@ import {
   MAXIMUM_USER_MESSAGE_CONTENT_PARTS,
   queuedInputSummariesSchema,
   queuedInputSummarySchema,
+  queuePauseSchema,
   threadEventIdSchema,
 } from "./conversation.js";
 import {
@@ -1445,57 +1446,57 @@ export const queuedInputRouteParametersSchema = z.strictObject({
   queuedInputId: queuedInputSummarySchema.shape.id,
 });
 
+// A receipt can reach the browser before the queue event at this revision.
+// Absence of a pause is authoritative, including when the final item leaves.
+const queueMutationProjection = {
+  queuedInputId: queuedInputSummarySchema.shape.id,
+  threadRevision: z.number().int().nonnegative(),
+  queue: queuedInputSummariesSchema,
+  queuePause: queuePauseSchema.optional(),
+};
+export const dismissQueueFailureResultSchema = z.strictObject({
+  ...queueMutationProjection,
+  mutationId: mutationIdSchema,
+});
+export type DismissQueueFailureResult = z.infer<typeof dismissQueueFailureResultSchema>;
+
 export const threadQueueMutationResultSchema = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("agent_results_requeued"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     mutationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: queuedInputSummariesSchema,
   }),
   z.strictObject({
     status: z.literal("queue_cancelled"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     mutationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: queuedInputSummariesSchema,
   }),
   z.strictObject({
     status: z.literal("queue_restored"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     mutationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: queuedInputSummariesSchema,
     draft: normalizedDraftSchema,
   }),
   z.strictObject({
     status: z.literal("queue_steer_accepted"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     operationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: queuedInputSummariesSchema,
   }),
   z.strictObject({
     status: z.literal("queue_steer_in_progress"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     operationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: queuedInputSummariesSchema,
   }),
   z.strictObject({
     status: z.literal("queue_steer_recovery_required"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     operationId: mutationIdSchema,
     retryable: z.boolean(),
-    threadRevision: z.number().int().nonnegative(),
-    queue: queuedInputSummariesSchema,
   }),
   z.strictObject({
     status: z.literal("queue_steer_restored"),
-    queuedInputId: z.string().min(1).max(160),
+    ...queueMutationProjection,
     operationId: mutationIdSchema,
-    threadRevision: z.number().int().nonnegative(),
-    queue: queuedInputSummariesSchema,
   }),
 ]);
 export type ThreadQueueMutationResult = z.infer<

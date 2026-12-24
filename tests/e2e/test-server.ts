@@ -5036,6 +5036,7 @@ async function main(): Promise<void> {
   queue = new QueuedInputDispatcher({
     repository: queueRepository,
     gateway: queueGateway,
+    onQueueSettling: (eventScope, threadId) => completionCallbackDispatcher.admitOnSettlement(eventScope, threadId),
     onDurableQueueChanged: (eventScope, threadId) => {
       completionCallbackDispatcher.onInputStateChanged(eventScope, threadId);
       automaticModelRetries?.onQueueChanged(eventScope, threadId);
@@ -5439,7 +5440,6 @@ async function main(): Promise<void> {
       snapshots.publish(eventScope, applicationThreadId),
   });
   const mutations = new ThreadMutationGateway({
-    onQueueHeld: (eventScope, threadId) => completionCallbackDispatcher.onQueueHeld(eventScope, threadId),
     onInteractionResponseSettled: (eventScope, threadId) => completionCallbackDispatcher.onInputStateChanged(eventScope, threadId),
     cancelAutomaticModelRetry(eventScope, threadId) {
       if (!automaticModelRetries?.isPending(eventScope, threadId)) return false;
