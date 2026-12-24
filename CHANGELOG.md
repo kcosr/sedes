@@ -590,6 +590,7 @@ User-facing changes are collected here before release. See the
   consecutive compatible messages together. Chat keeps each message and
   agent result separate. **Stop** pauses waiting work. Press **Send** to
   resume, optionally adding a new message.
+  ([#268](https://github.com/kcosr/sedes/pull/268))
 
 - While a turn runs, you can [queue a follow-up and still send a Steer](docs/user/conversations.md#work-with-queued-input).
   Steers go first in the order they arrive. Queued messages keep their order
