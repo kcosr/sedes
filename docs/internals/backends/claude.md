@@ -1567,8 +1567,10 @@ runtimes fail the common admission guard; there is no separate compatibility
 path or version-specific Steer capability.
 The target contains no turn ID. Reconciliation keeps an enqueued Steer in
 `pending_materialization` while its local observer is live after a successful
-send or the persistent owner reports the exact Steer as `submitted`. A local
-observer alone cannot prove admission after a lost send reply. Claude's own
+send or the persistent owner reports the exact Steer as `submitted`. The
+owner records a refusal before enqueue as `cancelled` so a reconnecting
+controller can also see that the Steer never started. A local observer
+alone cannot prove admission after a lost send reply. Claude's own
 `started` lifecycle frame or a consumption stamp proves the Steer started.
 Stream order then associates it with the actual
 receiving turn, as described under

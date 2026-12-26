@@ -45,7 +45,7 @@ type Session = {
    * starts meanwhile joins this turn; otherwise it starts one.
    */
   turnRoot?: string;
-  /** Sends Claude withdrew with a `cancelled` lifecycle before starting them; they never ran. */
+  /** Inputs cancelled before starting, including Steers refused before enqueue. */
   withdrawnInputs: Set<string>;
   evicted?: boolean;
   /** Claude Code's own run state; work it starts itself keeps it non-idle. */
@@ -1214,6 +1214,11 @@ export class ClaudePersistentRuntimeHost {
     const started = lifecycle?.state === "started" ? lifecycle.commandUuid : undefined;
     // Claude declined this input before queueing it; it never runs here.
     if (lifecycle?.state === "refused" && session.pendingInputs.has(lifecycle.commandUuid)) {
+      // A reconnecting controller sees the send journal without necessarily
+      // seeing this frame. It must not wait for a refused Steer to start.
+      if (session.pendingInputs.get(lifecycle.commandUuid)?.priority === "next") {
+        session.withdrawnInputs.add(lifecycle.commandUuid);
+      }
       this.#forgetPendingInput(session, lifecycle.commandUuid);
       session.active.delete(lifecycle.commandUuid);
     }
