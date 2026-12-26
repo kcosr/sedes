@@ -219,6 +219,9 @@ test("Antigravity production connection streams, stops, requests permission and 
   await expect(reconcile).toBeHidden();
   await expect(pendingSteer).toContainText("Not sent");
   await expect(pendingSteer).toContainText("Antigravity withdrew this input when the execution was cancelled.");
+  // The withdrawal can reach the browser one revision before the turn
+  // settles. Restore must use the idle revision we verified on the server.
+  await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeVisible();
   await pendingSteer.getByRole("button", { name: `Restore queued input to composer: ${steerText}` }).click();
   await expect(pendingSteer).toBeHidden();
   await expect(page.getByText("Steer unconfirmed", { exact: true })).toBeHidden();

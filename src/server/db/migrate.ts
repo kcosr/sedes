@@ -1,3 +1,6 @@
+import { deliveryBatchSnapshotsMigration } from "./migrations/213-delivery-batch-snapshots.js";
+import { queuePauseMigration } from "./migrations/212-queue-pause.js";
+import { queueBatchingMigration } from "./migrations/211-queue-batching.js";
 import { agentResultRetryMigration } from "./migrations/210-agent-result-retry.js";
 import { textHighlightBoldMigration } from "./migrations/209-text-highlight-bold.js";
 import { principalTextHighlightsMigration } from "./migrations/208-principal-text-highlights.js";
@@ -435,6 +438,9 @@ export const backendNormalizedMigrations = [
   principalTextHighlightsMigration,
   textHighlightBoldMigration,
   agentResultRetryMigration,
+  queueBatchingMigration,
+  queuePauseMigration,
+  deliveryBatchSnapshotsMigration,
 ] as const;
 
 export type DatabaseMigration = {

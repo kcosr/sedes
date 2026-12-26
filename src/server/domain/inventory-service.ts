@@ -523,12 +523,14 @@ export class InventoryService {
           }
         }
       } catch (error) {
+        // Keep one publication together on the next wake, even across a clock tick.
+        const retryAt = Date.now() + PUBLICATION_RETRY_MILLISECONDS;
         for (const entry of ready) {
           const key =
             `${entry.scope.tenantId}\0${entry.scope.principalId}` +
             `\0${entry.state.threadId}`;
           if (this.#pendingPublications.get(key) === entry) {
-            entry.retryAt = Date.now() + PUBLICATION_RETRY_MILLISECONDS;
+            entry.retryAt = retryAt;
           }
         }
         failed = true;

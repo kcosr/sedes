@@ -92,6 +92,7 @@ import {
   deleteThreadExecutionWorkspaceResultSchema,
   deleteAutomationRequestSchema,
   dismissThreadAttentionRequestSchema,
+  dismissQueueFailureResultSchema,
   dismissRuntimeNoticeRequestSchema,
   forkThreadRequestSchema,
   forkThreadResultSchema,
@@ -1823,7 +1824,7 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
       const requestScope = await scope(request);
       const { threadId } = threadRouteParametersSchema.parse(request.params);
       if (request.body?.origin !== undefined) throw new ApiError(400, "bad_request", "Input attribution comes from client registration.");
-      const operation = threadApplicationOperationSchema.parse(request.body?.kind === "deliver"
+      const operation = threadApplicationOperationSchema.parse(request.body?.kind === "deliver" || request.body?.kind === "resume_queue"
         ? { ...request.body, origin: registeredOrigin(request, requestScope) } : request.body);
       const result = await dependencies.threads.mutate(
         requestScope,
@@ -3242,10 +3243,12 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
       const requestScope = await scope(request);
       const { threadId } = threadRouteParametersSchema.parse(request.params);
       const body = dismissThreadAttentionRequestSchema.parse(request.body);
-      await dependencies.attention.dismiss(requestScope, threadId, body);
-      // The dismissal already publishes its incremental update through the
-      // thread stream; the client discards this response, so a full snapshot
-      // capture here would be pure waste on every visible completion.
+      const result = await dependencies.attention.dismiss(requestScope, threadId, body);
+      if (body.kind === "queue_failure") {
+        response.json(dismissQueueFailureResultSchema.parse(result));
+        return;
+      }
+      // Ordinary attention acknowledgements only need the incremental event.
       response.status(204).end();
     },
   );

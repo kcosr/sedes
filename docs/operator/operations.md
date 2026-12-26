@@ -718,12 +718,20 @@ Migration 208 creates a per-user rule library. Migration 209 sets bold to off
 on existing rules, preserving their order and revisions. Question highlighting
 stays on each client.
 
-Client protocol 223 adds [Retry for failed agent results](../user/conversations.md#work-with-queued-input).
-Upgrade the server and clients together. Migration 210 preserves existing
-failure barriers, records the original callback for each new retry,
-tracks connection attempts separately from delivery retries and links
-both attempts of a timed-out Codex Steer. The provider
-wire protocols and Codex timeout are unchanged.
+Upgrade the server and clients together for client protocol 224, which adds
+[automatic input batching and paused delivery after Stop](../user/conversations.md#work-with-queued-input).
+Migration 210 records the original callback for a retried report, tracks
+connection attempts separately from delivery retries and links both
+attempts of a timed-out Codex Steer. Migrations 211–213 preserve those
+records and existing failure barriers while adding batch membership, thread
+pauses and delivery snapshots. Entries without a recorded admission source
+continue individually. Provider wire protocols and the Codex timeout stay
+unchanged.
+
+A database opened by the reverted build from PR #268 has a different
+migration 210. Check the recorded migration names before upgrading such a
+server. Keep the database and its matching backup together. Do not edit
+migration checksums to force startup.
 
 The **Quota** tool group requires version 9 of the local Sedes agent-tool
 protocol and `agent_tools_cli@9` on remote execution hosts. The OpenCode MCP

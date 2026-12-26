@@ -117,6 +117,7 @@ export async function prepareDetachedVoiceSubmission(
         ...voiceDraftCounts(saved), draftRevision: saved.revision });
       result = await api.operateThread(event.threadId, {
         kind: "deliver",
+        voiceRecording: true,
         mutationId: operationId,
         expectedThreadRevision: snapshot.thread.threadRevision,
         expectedDraftRevision: saved.revision,

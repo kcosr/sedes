@@ -23,14 +23,18 @@ describe("ApiClient registered client connection", () => {
     const readOrigin = vi.fn(() => origin);
     const client = new ApiClient(undefined, undefined, readOrigin);
     const deliver = { kind: "deliver", mode: "submit", mutationId, expectedThreadRevision: 1, expectedDraftRevision: 1 } as const;
+    const resume = { kind: "resume_queue", action: "append", pauseId: "pause", mutationId,
+      expectedThreadRevision: 1, expectedDraftRevision: 1 } as const;
     const cancel = { kind: "cancel_queued_input", queuedInputId: "queued-1", mutationId, expectedThreadRevision: 1 } as const;
     await expect(client.operateThread(threadId, deliver)).rejects.toBeInstanceOf(ApiError);
     origin = { clientId: "30000000-0000-4000-8000-000000000001", connectionToken: "first-connection" };
     await expect(client.operateThread(threadId, deliver)).rejects.toBeInstanceOf(ApiError);
     origin = { clientId: "30000000-0000-4000-8000-000000000002", connectionToken: "second-connection" };
     await expect(client.operateThread(threadId, { ...deliver, origin: { clientId: "30000000-0000-4000-8000-000000000003" } } as never)).rejects.toBeInstanceOf(ApiError);
+    await expect(client.operateThread(threadId, { ...resume, origin: { clientId: "30000000-0000-4000-8000-000000000003" } } as never)).rejects.toBeInstanceOf(ApiError);
+    await expect(client.operateThread(threadId, resume)).rejects.toBeInstanceOf(ApiError);
     await expect(client.operateThread(threadId, cancel)).rejects.toBeInstanceOf(ApiError);
-    expect(bodies).toEqual([deliver, deliver, cancel]);
-    expect(tokens).toEqual([null, "first-connection", "second-connection"]);
+    expect(bodies).toEqual([deliver, deliver, resume, cancel]);
+    expect(tokens).toEqual([null, "first-connection", "second-connection", "second-connection"]);
   });
 });

@@ -1,5 +1,5 @@
 import { hasOutstandingBackgroundActivity } from "../../shared/protocol/background-activity.js";
-import { isNonBlockingFailure } from "../../shared/queued-input-order.js";
+import { isNonBlockingFailure, queuedMessageCount } from "../../shared/queued-input-order.js";
 import { initialThreadSettingsReady, threadInputDeliveryAvailability } from "./thread-input-readiness.js";
 import { turnSummaryReserveBytes } from "./turn-summary-budget.js";
 import { serializedUtf8Bytes, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES } from "../../shared/protocol/payload.js";
@@ -795,7 +795,7 @@ export class ThreadApplicationService {
       thread: {
         ...inventory.thread,
         runState,
-        queuedInputCount: queue.length,
+        queuedInputCount: queuedMessageCount(queue),
       },
       executionWorkspace: inventory.executionWorkspace,
       ...(inventory.createdWithAgent
@@ -907,7 +907,7 @@ export class ThreadApplicationService {
       thread: {
         ...inventory.thread,
         runState,
-        queuedInputCount: queue.length,
+        queuedInputCount: queuedMessageCount(queue),
       },
       executionWorkspace: inventory.executionWorkspace,
       ...(inventory.createdWithAgent
@@ -1119,7 +1119,7 @@ function composeCapabilities(input: {
     exclusivePendingSteer: input.exclusivePendingSteer,
     runState: input.actualRunState,
     submitSupported: input.backendCapabilities.deliveryModes.includes("submit"),
-    queuedInputCount: input.queue.length,
+    queuedInputCount: queuedMessageCount(input.queue),
   });
   const settingsMutationQueueBlocked = input.queue.some(
     ({ state }) => state !== "failed",

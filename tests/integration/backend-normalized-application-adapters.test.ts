@@ -1068,6 +1068,13 @@ describe("backend-normalized application adapters", () => {
           steer_resend_allowed: null,
           steer_queue_allowed: null,
           steer_resend_id: null,
+          // Old rows lack a recorded admission source and stay individual.
+          admission_source: null,
+          callback_outcome: null,
+          combined_into_id: null,
+          prior_claim: null,
+          batch_size: 1,
+          batch_origin_id: null,
         };
       });
       const beforeCompletion = current.database.prepare("SELECT * FROM submission_completion_observations").all();
@@ -1884,9 +1891,16 @@ describe("backend-normalized application adapters", () => {
         .mockRejectedValueOnce(new Error("first wake publication failed"))
         .mockResolvedValue(undefined);
 
-      await expect(service.wakeDue(1_000)).rejects.toThrow(
-        "One or more inventory publications failed.",
-      );
+      // A single failed publication can span multiple clock ticks.
+      let tick = 1_000;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => ++tick);
+      try {
+        await expect(service.wakeDue(1_000)).rejects.toThrow(
+          "One or more inventory publications failed.",
+        );
+      } finally {
+        clock.mockRestore();
+      }
       expect(publish).toHaveBeenCalledTimes(1);
       expect(publish).toHaveBeenLastCalledWith(
         current.scope,

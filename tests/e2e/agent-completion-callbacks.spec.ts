@@ -187,7 +187,7 @@ test("a returning result survives overload and a lost Steer reply while the foll
   await expect(composer).toHaveText(draft);
 });
 
-test("Retry sends a result withdrawn by Stop once with its original agent attribution", async ({
+test("Retry keeps a withdrawn result paused until Send delivers it once with its original agent attribution", async ({
   page,
 }, testInfo) => {
   const { strip, result, holdResult } = await startReview(page);
@@ -215,6 +215,16 @@ test("Retry sends a result withdrawn by Stop once with its original agent attrib
   const receipt = await (await retried).json();
   expect(receipt).toMatchObject({ status: "agent_result_retried", queuedInputId, mutationId: expect.any(String) });
   expect(receipt.mutationId).not.toBe(originalId);
+  expect(receipt.queuePause).toMatchObject({ canResume: true });
+  await expect(result).toHaveAttribute("data-delivery-operation-id", receipt.mutationId);
+  await expect(page.getByTestId("queue-paused")).toContainText("Paused");
+  await expect(messages).toHaveCount(0);
+
+  const resumed = page.waitForResponse(response => operationKind(response) === "resume_queue");
+  await page.getByRole("button", { name: "Send 1 waiting message", exact: true }).click();
+  const response = await resumed;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON()).toMatchObject({ action: "resume", pauseId: receipt.queuePause.id });
   await expect(strip).toHaveCount(0);
   await expect(messages).toHaveCount(1);
   await expect(messages.locator("summary")).toContainText("Reviewer");

@@ -13,6 +13,7 @@ import { serializedUtf8Bytes } from "../../src/shared/protocol/payload.js";
 import type {
   ConversationItem,
   ConversationTurn,
+  DeliveryBatchMember,
   HistoryPage,
 } from "../../src/shared/protocol/conversation.js";
 import type { RequestScope } from "../../src/server/identity/identity-provider.js";
@@ -311,6 +312,47 @@ function historyPage(
 }
 
 describe("ThreadMessagesService", () => {
+  it("preserves the order and distinct authors of a mixed batch in active and settled reads", async () => {
+    const batchMembers: DeliveryBatchMember[] = ["Neon", "Claude Opus"].map((label, i) => ({
+      queuedInputId: `queue-${i}`, deliveryOperationId: `report-${i}`, text: "identical",
+      origin: { kind: "agent_result" as const, sourceThreadId: `thread-${i}`,
+        sourceThreadLabel: { text: label }, callbackId: `callback-${i}` },
+      outcome: "completed" as const,
+    }));
+    batchMembers.splice(1, 0, { queuedInputId: "user-queue", deliveryOperationId: "human", text: "identical" });
+    const batch: ConversationItem = {
+      kind: "user_message", turnId: "t", id: "batch", status: "completed", revision: 0,
+      deliveryOperationId: "parent", content: [], batchMembers,
+    };
+    const h = fixture(state([turn("t", "in_progress", 0, [batch.id])], [batch]));
+    const active = await h.service.list(scope, "thread-1");
+    const messages = batchMembers.map(member => ({
+      role: "user", ...(member.origin ? { origin: member.origin } : {}), text: { text: member.text },
+    }));
+    expect(active.activeTurn?.messages).toEqual(messages.map((message, i) => ({
+      ...message, id: `batch_member_parent_${i}`,
+    })));
+    h.setState(state([turn("t", "completed", 0, [batch.id])], [batch]));
+    expect((await h.service.list(scope, "thread-1")).turns[0]?.messages).toEqual(messages);
+  });
+
+  it("counts human batch members individually before limiting the tool response", async () => {
+    const batch: ConversationItem = {
+      kind: "user_message", turnId: "t", id: "batch", status: "completed", revision: 0,
+      deliveryOperationId: "parent", content: [],
+      batchMembers: Array.from({ length: 18 }, (_, i) => ({
+        queuedInputId: `queue-${i}`, deliveryOperationId: `input-${i}`, text: `message ${i}`,
+      })),
+    };
+    const older = historyPage([turn("t", "completed", 0, [batch.id])], [batch]);
+    const h = fixture(state([], [], { previousCursor: "older" }), { older });
+    const [result] = (await h.service.list(scope, "thread-1")).turns;
+    expect(result?.messagesTruncation?.omittedCount).toBe(2);
+    expect(result?.messages).toEqual(batch.batchMembers!.slice(0, 16).map(({ text }) => ({
+      role: "user", text: { text },
+    })));
+  });
+
   it("denies transcript disclosure when its project changes during capture",async()=>{
     const harness=fixture(state([turn("one","completed",0,["answer"])],[item("answer","one","assistant","private") ]));
     const initial=await harness.inventory.getAuthorized(scope,"thread-1");

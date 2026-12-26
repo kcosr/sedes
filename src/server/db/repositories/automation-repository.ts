@@ -614,7 +614,7 @@ export class AutomationRepository {
       return { reason: "source_recovery", eligibleAt: null };
     const targetThreadId = run.childThreadId ?? run.anchorThreadId;
     const pending = prepareCached(this.database,
-        `SELECT count(*) AS count FROM queued_inputs
+        `SELECT coalesce(sum(batch_size), 0) AS count FROM queued_inputs
       WHERE tenant_id=? AND owner_principal_id=? AND application_thread_id=?
       AND (state IN ('pending','retry_wait','dispatching','uncertain') OR (state='failed' AND failure_acknowledged_at IS NULL))`,
       )

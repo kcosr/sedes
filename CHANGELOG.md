@@ -19,7 +19,7 @@ User-facing changes are collected here before release. See the
   [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
-- Upgrade server and clients together for client protocol **223**, native voice bridge **34** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **224**, native voice bridge **34** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231), [#255](https://github.com/kcosr/sedes/pull/255), [#256](https://github.com/kcosr/sedes/pull/256))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -594,6 +594,13 @@ User-facing changes are collected here before release. See the
   checks across Sedes restarts. **Start** resumes automatic connections.
   **Disconnect** can now pause an offline outbound host without revoking its pairing.
   ([#269](https://github.com/kcosr/sedes/pull/269))
+
+- [Steer and Queue](docs/user/conversations.md#work-with-queued-input) send
+  compatible follow-ups and agent results together in order. Chat keeps
+  each message separate with its selected thread references intact.
+  **Stop** pauses waiting work. Press **Send** to
+  resume, optionally adding a new message.
+  ([#272](https://github.com/kcosr/sedes/pull/272))
 
 - While a turn runs, you can [queue a follow-up and still send a Steer](docs/user/conversations.md#work-with-queued-input).
   Steers go first in the order they arrive. Queued messages keep their order

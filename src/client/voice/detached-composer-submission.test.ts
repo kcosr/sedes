@@ -82,7 +82,7 @@ describe("detached composer voice submission", () => {
       { ...draft, text: "Please explain this\n\nExisting composer text" });
     expect(context.beginSave).toHaveBeenCalledOnce();
     expect(api.operateThread).toHaveBeenCalledExactlyOnceWith(event.threadId, {
-      kind: "deliver", mode: "submit", mutationId: expect.any(String), expectedThreadRevision: 42, expectedDraftRevision: 8,
+      kind: "deliver", mode: "submit", voiceRecording: true, mutationId: expect.any(String), expectedThreadRevision: 42, expectedDraftRevision: 8,
     }, { signal: context.signal });
     expect(draft.text).toBe("Existing composer text");
   });
@@ -96,7 +96,7 @@ describe("detached composer voice submission", () => {
     await expect(adopted?.submission).resolves.toBe("submit");
     expect(api.saveDraft).toHaveBeenCalledOnce();
     expect(api.operateThread).toHaveBeenCalledExactlyOnceWith(event.threadId, {
-      kind: "deliver", mode: "submit", mutationId: expect.any(String), expectedThreadRevision: 42, expectedDraftRevision: 8,
+      kind: "deliver", mode: "submit", voiceRecording: true, mutationId: expect.any(String), expectedThreadRevision: 42, expectedDraftRevision: 8,
     }, { signal: context.signal });
   });
 
