@@ -804,6 +804,7 @@ User-facing changes are collected here before release. See the
   failures retry in order. An unsent agent result can be [retried from the
   pending list](docs/user/conversations.md#work-with-queued-input) without
   copying it into your draft. Uncertain deliveries stay paused for review.
+  ([#271](https://github.com/kcosr/sedes/pull/271))
 
 - Upgrading a remote sidecar with an open [Antigravity session](docs/operator/backends/antigravity.md#sessions-and-lifecycle)
   no longer leaves other backends on that host blocked. After an interrupted
