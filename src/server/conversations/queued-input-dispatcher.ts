@@ -1945,6 +1945,7 @@ export class QueuedInputDispatcher {
         item.applicationThreadId,
         {
           applicationOperationId: item.mutationId,
+          ...(options?.acceptanceOnly ? { preserveUnknownOutcome: true as const } : {}),
           ...(item.reconciliationToken
             ? { reconciliationToken: item.reconciliationToken }
             : {}),

@@ -5515,9 +5515,11 @@ describe("QueuedInputDispatcher", () => {
         // The automatic dispatch check recognizes only acceptance.
         gateway.reconciliationBehaviors.push({ status: "failed_unknown", diagnostic: { text: "Tracking ended" } });
         await dispatcher.onAuthoritativeSettled(fixture.scope, threadId);
+        expect(gateway.reconciled.at(-1)).toMatchObject({ preserveUnknownOutcome: true });
         expect(repository.get(fixture.scope, threadId, "unknown-submit")).toMatchObject({ state: "uncertain", deliveryMode: "submit" });
         gateway.reconciliationBehaviors.push({ status: "failed_unknown", diagnostic: { text: "Tracking ended" } });
         await dispatcher.reconcileUncertain(fixture.scope, threadId, "unknown-submit");
+        expect(gateway.reconciled.at(-1)).not.toHaveProperty("preserveUnknownOutcome");
         const failed = repository.get(fixture.scope, threadId, "unknown-submit");
         expect(queuedSendDisposition(failed)).toBe("unconfirmed");
         expect(failed).toMatchObject({

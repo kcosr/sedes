@@ -949,16 +949,34 @@ describe("Antigravity driver authority and projection", () => {
     expect(f.port.request).toHaveBeenCalledTimes(1);
     await expect(f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken })).resolves.toMatchObject({ status: "unresolved" });
   });
-  it("retains unclassified input rejections without asserting nonacceptance during submission or recovery", async () => {
+  it("preserves an ambiguous rejection until a quiet prompt can be handed to the user for review", async () => {
     const f = fixture(); const handle = await f.driver.attach(f.attached);
     const receipt = { status: "failed" as const, failure: { code: "antigravity_request_rejected", delivery: "rejected" as const } };
     f.receipts.set("send", receipt);
     vi.mocked(f.port.request).mockResolvedValueOnce(receipt);
     await expect(handle.submit(submit)).rejects.toMatchObject({ category: "submission_unknown", crossedSubmissionBoundary: true });
+    const request = { ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken };
+    await expect(f.driver.reconcileSubmission({ ...request, preserveUnknownOutcome: true })).resolves.toMatchObject({ status: "unresolved" });
+    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+    await expect(f.driver.reconcileSubmission(request)).resolves.toMatchObject({
+      status: "failed_unknown", diagnostic: { text: expect.stringContaining("whether this input was used") },
+    });
+    expect(f.port.acknowledgeOperation).toHaveBeenCalledExactlyOnceWith({ handleId: "handle", operationId: "send" });
+    expect(f.port.request).toHaveBeenCalledOnce();
+  });
+  it.each(["active", "unavailable", "lost acknowledgement"])("keeps an ambiguous prompt unresolved after a quiet pre-receipt read (%s)", async kind => {
+    const f = fixture();
+    f.receipts.set("send", { status: "failed", failure: { code: "failed", delivery: "sent_outcome_unknown" } });
+    const read = vi.mocked(f.port.readHistory).mockResolvedValueOnce({ ...identity, native: structuredClone(f.native) });
+    if (kind === "active") {
+      f.native.steps.push({ index: 0, type: 14, status: 3, hasSubtrajectory: false, user: { text: "Other work" }, executionId: "other" });
+    } else if (kind === "unavailable") read.mockRejectedValueOnce(new Error("offline"));
+    else vi.mocked(f.port.acknowledgeOperation).mockRejectedValueOnce(new Error("lost reply"));
     await expect(f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken }))
       .resolves.toMatchObject({ status: "unresolved" });
-    expect(f.port.request).toHaveBeenCalledOnce();
-    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(f.port.acknowledgeOperation).toHaveBeenCalledTimes(kind === "lost acknowledgement" ? 1 : 0);
+    expect(f.port.request).not.toHaveBeenCalled();
   });
   it.each(["not_sent", "rejected", "sent_outcome_unknown", "missing"] as const)(
     "only reports proof of non-dispatch for an exact not-sent receipt (%s)", async delivery => {
@@ -968,6 +986,7 @@ describe("Antigravity driver authority and projection", () => {
       const result = await f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken });
       if (delivery === "not_sent") expect(result).toEqual({ status: "not_accepted", retryable: true, delivery: "not_sent" });
       else if (delivery === "rejected") expect(result).toEqual({ status: "not_accepted", retryable: false });
+      else if (delivery === "sent_outcome_unknown") expect(result).toMatchObject({ status: "failed_unknown" });
       else expect(result).toMatchObject({ status: "unresolved" });
       expect(f.port.request).not.toHaveBeenCalled();
     });
@@ -1004,18 +1023,21 @@ describe("Antigravity driver authority and projection", () => {
     expect(f.port.acknowledgeOperation).toHaveBeenCalledWith({ handleId: "handle", operationId: "send" });
     expect(f.port.request).not.toHaveBeenCalled();
   });
-  it("gives fresh native consumption precedence over a cancelled queued callback", async () => {
+  it.each(["cancelled", "unknown"] as const)("gives fresh native consumption precedence over callback status %s", async kind => {
     const f = fixture();
-    const prompt = await buildAntigravityPrompt({ binding: f.driver.nativeBinding(identity.sessionId, identity.cwd), key: Buffer.alloc(32, 7) }, submit, "", "steer");
+    const prompt = await buildAntigravityPrompt({ binding: f.driver.nativeBinding(identity.sessionId, identity.cwd), key: Buffer.alloc(32, 7) },
+      submit, "", kind === "cancelled" ? "steer" : "submit");
     if (prompt[0]?.type !== "text") throw new Error();
     const consumed: AntigravityNativeHistory = { ...f.native, steps: [
       { index: 0, type: 14, status: 3, hasSubtrajectory: false, user: { text: prompt[0].text }, executionId: "escaped" },
       { index: 1, type: 15, status: 6, hasSubtrajectory: false, response: { text: "Started then interrupted", thinking: "", stopReason: 16, toolCalls: [] }, executionId: "escaped" },
     ] };
-    // The first acquisition precedes provider settlement. Drain receipt lookup
-    // must be followed by a fresh native acquisition before claiming withdrawal.
+    // The first acquisition precedes provider settlement. Terminal receipt lookup
+    // must be followed by a fresh native acquisition before deciding delivery.
     vi.mocked(f.port.readHistory).mockResolvedValueOnce({ ...identity, native: f.native }).mockResolvedValueOnce({ ...identity, native: consumed });
-    f.receipts.set("send", { status: "completed", result: { stopReason: "cancelled" }, cancelledAtNativeRevision: f.native.revision });
+    f.receipts.set("send", kind === "cancelled"
+      ? { status: "completed", result: { stopReason: "cancelled" }, cancelledAtNativeRevision: f.native.revision }
+      : { status: "failed", failure: { code: "lost", delivery: "sent_outcome_unknown" } });
     expect(await f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken }))
       .toMatchObject({ status: "accepted", backendTurn: { status: "interrupted", completionCorrelations: ["send"] } });
   });

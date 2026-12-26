@@ -398,6 +398,14 @@ confirms delivery. The handle observes changes in history, receipts and host
 authority and wakes reconciliation for the affected operation. Reattaching to
 the retained host also rechecks tracked operations. Elapsed time
 alone never changes delivery state or triggers a resend.
+
+For an ordinary prompt with an ambiguous terminal failure, reconciliation
+reads native history again after the receipt. Exact consumption wins. A
+fresh, quiet inventory without the input ends tracking with an unknown
+outcome and lets the user review the message. Automatic checks retain
+the receipt for recovery. While the inventory is active or unavailable,
+delivery remains uncertain. Sedes never automatically resends an input with an unknown outcome.
+
 Stop fences new admission and
 drains its captured prompt set with repeated native cancellation until native
 quiescence is proved. Only then can a retained cancelled outcome plus a fresh

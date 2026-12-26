@@ -5704,7 +5704,7 @@ describe("ConversationActorManager", () => {
     await manager.close();
   });
 
-  it("clears a boundary-crossing submission latch after non-acceptance is proven", async () => {
+  it.each(["not accepted", "tracking lost"])("clears a boundary-crossing submission latch after reconciliation (%s)", async resolution => {
     const remove = vi.fn(() => true);
     const deliveryInputSnapshots = {
       prepare: vi.fn(),
@@ -5748,14 +5748,17 @@ describe("ConversationActorManager", () => {
     expect(acquired.actor.canEvict).toBe(false);
     expect(remove).not.toHaveBeenCalled();
 
-    await acquired.actor.reconcileSubmissionNotAccepted("uncertain-submit");
+    expect(acquired.actor.startingSubmitId).toBeUndefined();
+    await acquired.actor.reconcileSubmissionTrackingEnded("different-submit");
+    expect(acquired.actor.canEvict).toBe(false);
+    if (resolution === "not accepted") {
+      await acquired.actor.reconcileSubmissionNotAccepted("uncertain-submit");
+      expect(remove).toHaveBeenCalledExactlyOnceWith(scope, binding.applicationThreadId, "uncertain-submit");
+    } else {
+      await acquired.actor.reconcileSubmissionTrackingEnded("uncertain-submit");
+      expect(remove).not.toHaveBeenCalled();
+    }
     expect(acquired.actor.canEvict).toBe(true);
-    expect(remove).toHaveBeenCalledOnce();
-    expect(remove).toHaveBeenCalledWith(
-      scope,
-      binding.applicationThreadId,
-      "uncertain-submit",
-    );
     acquired.release();
     await manager.close();
   });

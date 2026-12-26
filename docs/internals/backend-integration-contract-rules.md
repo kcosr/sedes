@@ -3733,7 +3733,10 @@ nonretryable withdrawal proof. A retryable rejection never authorizes an
 automatic resend. Tracking is
 terminal, so there is no late-acceptance path for a failed Submit. `unresolved`
 keeps the head uncertain. Claude returns `failed_unknown` for Submit when its remote delivery owner
-ended and tip-correct history shows no acceptance. OpenCode returns it after
+ended and tip-correct history shows no acceptance. Antigravity requires an
+ambiguous terminal failure and a fresh, quiet native inventory after the
+receipt with no evidence of consumption. Automatic checks preserve that
+receipt for explicit recovery. OpenCode returns it after
 losing the original continuous input tracker when a ready replacement
 subscription, pending-inbox read, then exact-message read cannot recover
 positive evidence. Stock OpenCode has no default durable event replay, and

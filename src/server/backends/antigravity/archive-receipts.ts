@@ -40,7 +40,6 @@ export class AntigravityArchiveReceipts {
   }
 
   apply(input: ReceiptInput, operation: AntigravityArchiveOperation, outcome: TerminalOutcome, terminalTurn: boolean, setup: AntigravitySetup): boolean {
-    if (operation.kind === "prompt" || operation.kind === "steer") outcome = antigravityInputOutcome(outcome);
     const { scope, binding } = input;
     const threadId = binding.applicationThreadId;
     // Acknowledgement can lose its reply after a proven rejection deleted
@@ -70,6 +69,9 @@ export class AntigravityArchiveReceipts {
     const threadId = binding.applicationThreadId, id = operation.operationId;
     if (this.#operations.isOperationAbandoned(scope, threadId, id)) return true;
     const inputCommand = operation.kind === "prompt" || operation.kind === "steer";
+    // Replay identifies the original receipt. Interpret delivery proof only
+    // when applying a disposition for the first time.
+    if (inputCommand) outcome = antigravityInputOutcome(outcome);
     if (inputCommand && terminalTurn) {
       const completed = this.#completions.find(scope, threadId, id);
       // The signed native turn and its durable result resolve a lost ACP

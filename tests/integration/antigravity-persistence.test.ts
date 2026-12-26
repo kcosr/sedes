@@ -413,6 +413,11 @@ describe("Antigravity persistence", () => {
         finalized: { applicationTurnId: randomUUID(), outcome: "completed", result: { text: "Done" }, classifiedResult: null } });
       expect(store.apply(target, uncertainInput, lostReply, false, setup)).toBe(false);
       expect(store.apply(target, uncertainInput, lostReply, true, setup)).toBe(true);
+      // Reinterpreting an unclassified rejection as ambiguous for delivery
+      // does not turn it into the receipt already committed for this operation.
+      expect(store.apply(target, uncertainInput, { status: "failed", failure: {
+        code: "antigravity_request_rejected", delivery: "rejected",
+      } }, true, setup)).toBe(false);
 
       const stop = randomUUID();
       f.operations.prepareInterrupt(f.scope, f.thread.id, { operationId: stop, now: 250 });

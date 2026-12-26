@@ -458,6 +458,8 @@ export type BranchConversationInput = BranchConversationInputBase & {
 
 export interface ReconcileSubmissionInput {
   readonly scope: ExecutionScope;
+  /** An automatic queue check cannot close unknown outcomes. Retain the evidence for recovery. */
+  readonly preserveUnknownOutcome?: true;
   readonly binding?: ConversationBinding;
   readonly opaqueBindingDetail?: string;
   readonly workspace: ValidatedWorkspace;

@@ -239,7 +239,7 @@ export class AntigravityDriver implements ConversationBackendDriver {
     const operationId = input.applicationOperationId;
     const steer = input.steerTarget?.kind === "conversation";
     const unresolved = { status: "unresolved" as const, diagnostic: boundDisplayText("Antigravity has not yet provided exact durable acceptance evidence. The message has not been resent.") };
-    const trackingLost = { status: "failed_unknown" as const, diagnostic: boundDisplayText("Antigravity can no longer confirm whether this steer was used. Review the conversation before sending it again.") };
+    const trackingLost = { status: "failed_unknown" as const, diagnostic: boundDisplayText("Antigravity can no longer confirm whether this input was used. Review the conversation before sending it again.") };
     const read = () => this.input.port.readHistory(identity).then(requireHistory);
     const tag = input.reconciliationToken && antigravityReconciliationTag(scope, operationId, input.reconciliationToken);
     const evidence = (history: AntigravityHistory): SubmissionReconciliation | undefined => {
@@ -269,7 +269,8 @@ export class AntigravityDriver implements ConversationBackendDriver {
       if (retained) receipt = antigravityInputOutcome(await this.input.port.outcome({ handleId: retained.handleId, operationId }));
     } catch (error) { operationMissing = error instanceof AntigravityError && error.code === "antigravity_operation_unknown"; }
     const cancelled = receipt?.status === "completed" && !!receipt.cancelledAtNativeRevision && (receipt.result as { stopReason?: string })?.stopReason === "cancelled";
-    const history = steer || cancelled ? await read().catch(() => undefined) : undefined;
+    const unknownFailure = receipt?.status === "failed" && receipt.failure.delivery === "sent_outcome_unknown";
+    const history = steer || cancelled || unknownFailure ? await read().catch(() => undefined) : undefined;
     const observed = history && evidence(history);
     if (observed?.status === "accepted") return observed;
     const acknowledge = async () => {
@@ -289,7 +290,15 @@ export class AntigravityDriver implements ConversationBackendDriver {
         await acknowledge();
         return { status: "not_accepted", retryable: false, diagnostic: boundDisplayText("Antigravity withdrew this input when the execution was cancelled.") };
       }
-      if (!steer) return unresolved;
+      if (!steer) {
+        // A failed callback can race native consumption. Require a new quiet
+        // inventory after the receipt, and keep the proof for explicit recovery
+        // when the queue is only checking for acceptance or withdrawal.
+        if (!unknownFailure || input.preserveUnknownOutcome || !history ||
+            !projectAntigravityHistory(history.native, scope).quiescent) return unresolved;
+        await acknowledge();
+        return trackingLost;
+      }
       // A pinned sidecar cannot read history through its successor. Explicit
       // service replacement nevertheless proves that every old tracker ended.
       if (this.input.port.serviceReplaced || history && (retained === null || operationMissing || retained?.closed && receipt && receipt.status !== "pending")) {

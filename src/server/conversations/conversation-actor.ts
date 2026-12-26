@@ -380,7 +380,7 @@ export class ConversationActor {
   #lastProjectionReconnect?: AbortSignal;
   #cancelReconnectRecovery?: () => void;
   #handleReplacementRequired = false;
-  #awaitingAuthoritativeIdle?: { readonly recipientSubmitId?: string; readonly submitId?: string };
+  #awaitingAuthoritativeIdle?: { readonly recipientSubmitId?: string; readonly submitId?: string; readonly uncertainSubmitId?: string };
   #synchronousCoalescerOutputs?: ProjectionCoalescerOutput[];
   #snapshotState?: ConversationActorSnapshotState;
   #snapshotTimelineDirty = false;
@@ -855,6 +855,15 @@ export class ConversationActor {
       if (this.#handleReplacementRequired) {
         throw new Error("conversation_actor_handle_replacement_required");
       }
+    });
+  }
+
+  /** Release only this lost Submit's wait. It may have run, so retain the delivery snapshot. */
+  reconcileSubmissionTrackingEnded(applicationOperationId: string): Promise<void> {
+    return this.#enqueue(() => {
+      if (this.#awaitingAuthoritativeIdle?.uncertainSubmitId !== applicationOperationId) return;
+      this.#awaitingAuthoritativeIdle = undefined;
+      this.#notifyInputStateChanged();
     });
   }
 
@@ -2679,7 +2688,7 @@ export class ConversationActor {
           this.#awaitingAuthoritativeIdle = undefined;
           this.#notifyInputStateChanged();
         } else if (this.#awaitingAuthoritativeIdle?.submitId) {
-          this.#awaitingAuthoritativeIdle = {};
+          this.#awaitingAuthoritativeIdle = { uncertainSubmitId: this.#awaitingAuthoritativeIdle.submitId };
           this.#notifyInputStateChanged();
         }
         throw error;

@@ -201,6 +201,9 @@ Before any prompt traffic, a JSON-RPC request validation error, the reviewed
 An internal handler error such as `-32603` can follow a native write even
 when no live echo arrived. Unclassified errors and refusals after prompt
 traffic require reconciliation before any further delivery.
+If authoritative recovery finds no matching submission and the transcript
+still matches the pre-submit fingerprint, the ordinary Queue retry policy
+allows up to five retries. A changed transcript without a match stays uncertain.
 
 Sedes retains its normalized application title (up to 240 UTF-16 code
 units). Grok's native title is a deterministic presentation projection: unsafe
