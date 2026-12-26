@@ -629,6 +629,10 @@ composer without sending. **Dismiss** removes the entry.
 If an agent result fails before delivery, it stays visible and later work can
 proceed. **Retry** adds the report to the end of the queue under the original
 agent's name and leaves your draft alone. **Dismiss** removes the report.
+You can delete a waiting group that contains your text and reports. This
+removes the whole group. If delivery fails, **Inspect messages** shows
+each message in full, even if Sedes cannot confirm delivery.
+
 When a failed delivery contains both your text and reports, it keeps the
 same protections as your own input. **Retry** sends the group together
 with the original names. You can also dismiss it. **Restore** is available

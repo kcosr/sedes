@@ -712,7 +712,11 @@ describe("ThreadClientStore normalized operations", () => {
       { operationId: "first", text: "My correction" },
       { operationId: "second", text: "Report", origin },
     ]);
-    await expect(store.readQueuedInputText(failed.id)).rejects.toThrow("full text");
+    await expect(store.readQueuedInputText(failed.id)).resolves.toBe("My correction\n\n---\n\nReport");
+    await expect(store.readQueuedDelivery({ ...failed, failureReason: undefined })).resolves.toEqual([
+      { operationId: "first", text: "My correction" },
+      { operationId: "second", text: "Report", origin },
+    ]);
     await store.retryAgentResult(failed.id);
     expect(operateThread).toHaveBeenCalledExactlyOnceWith("thread-1", {
       kind: "retry_agent_result", queuedInputId: failed.id, mutationId: expect.any(String), expectedThreadRevision: 7,

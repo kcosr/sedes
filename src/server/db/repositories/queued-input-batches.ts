@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { deliveryBatchSeparator } from "../../../shared/delivery-batch.js";
+import { deliveryBatchSeparator, renderBatchText } from "../../../shared/delivery-batch.js";
 import {
   deliveryBatchMembersSchema,
   type DeliveryBatchMember,
@@ -60,10 +60,6 @@ function member(row: MemberRow): DeliveryBatchMember {
       callbackId: row.callbackId,
     },
   };
-}
-
-export function renderBatchText(members: readonly DeliveryBatchMember[]): string {
-  return members.map((input, index) => deliveryBatchSeparator(members[index - 1], input) + input.text).join("");
 }
 
 /** A fresh delivery (including an explicit retry) uses its immutable originals. */

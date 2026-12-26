@@ -190,10 +190,9 @@ export function isResolvedSteer(
 }
 
 /** The trigger kind alone also covers callbacks and other application input. */
-function isManualUserInput(item: QueuedInputRecord): boolean {
+function hasManualUserInput(item: QueuedInputRecord): boolean {
   return item.isUserInput === 1 && item.triggerKind === "user" &&
-    item.initiatingAgentThreadId === null && item.initiatingToolClientId === null &&
-    !hasAgentResult(item);
+    item.initiatingAgentThreadId === null && item.initiatingToolClientId === null;
 }
 
 /** A human member keeps the whole input subject to human delivery barriers. */
@@ -1457,7 +1456,8 @@ export class QueuedInputRepository {
           "The thread changed before the queued input could be cancelled.",
         );
       }
-      if (!isManualUserInput(this.get(scope, applicationThreadId, id))) {
+      const current = this.get(scope, applicationThreadId, id);
+      if (!hasManualUserInput(current) || (current.state === "failed" && hasAgentResult(current))) {
         throw new DomainError(
           "invalid_transition",
           "Only browser-origin user queued input can be cancelled.",
@@ -1603,7 +1603,7 @@ export class QueuedInputRepository {
         if (item.inputOrigin?.kind === "automatic_retry" || item.inputOrigin?.kind === "thread_notification") {
           throw new DomainError("invalid_transition", "This application-generated input cannot replace the composer draft.");
         }
-        if (!isManualUserInput(item)) {
+        if (!hasManualUserInput(item) || hasAgentResult(item)) {
           throw new DomainError(
             "invalid_transition",
             "Only browser-origin user queued input can be restored.",
@@ -1813,7 +1813,7 @@ export class QueuedInputRepository {
             !isDeepStrictEqual(input.target, current.resolvedSteerTarget)) {
           throw new DomainError("invalid_transition", "The Steer operation or target differs from the admitted input.");
         }
-      } else if (input.target !== undefined || current.batchMembers || !isManualUserInput(current)) {
+      } else if (input.target !== undefined || current.batchMembers || !hasManualUserInput(current)) {
         throw new DomainError("invalid_transition", "This queued input cannot be steered manually.");
       }
       if (current.state !== "pending" && current.state !== "retry_wait") {

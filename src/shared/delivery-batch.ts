@@ -6,6 +6,10 @@ export function deliveryBatchSeparator(previous: DeliveryBatchMember | undefined
   return previous.origin || current.origin ? "\n\n---\n\n" : "\n\n";
 }
 
+export function renderBatchText(members: readonly DeliveryBatchMember[]): string {
+  return members.map((input, index) => deliveryBatchSeparator(members[index - 1], input) + input.text).join("");
+}
+
 /** Any human contribution keeps the parent subject to user-input protections. */
 export function deliveryBatchOrigin(
   members: readonly Pick<DeliveryBatchMember, "origin">[],

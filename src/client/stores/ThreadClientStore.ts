@@ -1,3 +1,4 @@
+import { renderBatchText } from "../../shared/delivery-batch.js";
 import { ThreadTurnSummaries } from "./ThreadTurnSummaries.js";
 import { UsageQueryCache } from "./UsageQueryCache.js";
 import type { EnvironmentVariableOverrides } from "../../shared/protocol/environment-variables.js";
@@ -65,7 +66,7 @@ import {
 import { ServerSubmissionTracker } from "./ServerSubmissionTracker.js";
 import { deliveryOperationIds, materializedDeliveries, queuedDeliveries } from "./delivery-identities.js";
 import { SteerAbandonmentLookup } from "./SteerAbandonmentLookup.js";
-import { canResumeQueue, canRetryAgentResult, firstQueuedWork, submitWaitsForQueue } from "./queued-delivery.js";
+import { canResumeQueue, canRetryAgentResult, containsAgentResult, firstQueuedWork, submitWaitsForQueue } from "./queued-delivery.js";
 import type { NativeVoiceInputSubmitted } from "../voice/native-voice-plugin.js";
 export type { PendingServerSubmission } from "./ServerSubmissionTracker.js";
 
@@ -1417,8 +1418,8 @@ export class ThreadClientStore {
   async readQueuedInputText(queuedInputId: string): Promise<string> {
     const input = await this.#api.readQueuedInput(this.threadId, queuedInputId);
     if (input.threadId === this.threadId && input.queuedInputId === queuedInputId &&
-        input.origin === "user" && input.batchMembers && !input.batchMembers.some(member => member.origin)) {
-      return input.batchMembers.map(member => member.text).join("\n\n");
+        input.origin === "user" && input.batchMembers) {
+      return renderBatchText(input.batchMembers);
     }
     const textParts = input.content.filter(part => part.kind === "text" || part.kind === "thread_reference_body");
     if (input.threadId !== this.threadId || input.queuedInputId !== queuedInputId ||
@@ -1433,7 +1434,7 @@ export class ThreadClientStore {
     const input = await this.#api.readQueuedInput(this.threadId, item.id);
     if (input.threadId !== this.threadId || input.queuedInputId !== item.id ||
         input.deliveryOperationId !== item.deliveryOperationId || input.origin !== item.origin ||
-        input.state !== "failed" || !canRetryAgentResult(item)) {
+        input.state !== "failed" || item.state !== "failed" || !containsAgentResult(item)) {
       throw new Error("The agent results changed. Refresh the thread before reviewing them.");
     }
     if (input.batchMembers) {

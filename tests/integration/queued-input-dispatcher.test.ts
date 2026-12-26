@@ -1286,7 +1286,7 @@ describe("queue dispatch and existing conversation Stop control", () => {
     },
   );
 
-  it.each(["report", "report batch", "mixed batch"] as const)("retries a withdrawn %s once without releasing a Stop pause", async kind => {
+  it.each(["report", "report batch", "mixed batch", "mixed batch then Delete"] as const)("retries a withdrawn %s once without releasing a Stop pause", async kind => {
     const fixture = createFixture();
     const { scope, database, threadIds: [caller, source] } = fixture;
     const native = new FakeGateway();
@@ -1308,7 +1308,7 @@ describe("queue dispatch and existing conversation Stop control", () => {
     });
     try {
       await queue.recover(scope);
-      const mixed = kind === "mixed batch";
+      const mixed = kind.startsWith("mixed batch");
       if (mixed) enqueueUser(fixture, repository, caller, "correction", 630, "Use the results", {
         clientId: randomUUID(), steerTarget: { kind: "turn", turnId: "active-turn-1" },
       });
@@ -1389,6 +1389,19 @@ describe("queue dispatch and existing conversation Stop control", () => {
       expect(repository.listActive(scope, caller)).toHaveLength(1);
       const pause = pauses.summary(scope, caller);
       expect(pause?.canResume).toBe(true);
+      if (kind === "mixed batch then Delete") {
+        const cancel = {
+          kind: "cancel_queued_input" as const, queuedInputId: attempt.id,
+          expectedThreadRevision: revision(fixture, caller), mutationId: randomUUID(),
+        };
+        const removed = await gateway.mutate(scope, caller, cancel);
+        expect(removed).toMatchObject({ status: "queue_cancelled", queue: [] });
+        expect(await gateway.mutate(scope, caller, cancel)).toEqual(removed);
+        expect(pauses.isHeld(scope, caller)).toBe(false);
+        expect(repository.get(scope, caller, attempt.id).state).toBe("cancelled");
+        expect(native.submitted).toEqual([]);
+        return;
+      }
       database.transaction(() => pauses.resume(scope, caller, {
         kind: "resume_queue", action: "resume", mutationId: randomUUID(), pauseId: pause!.id,
         expectedThreadRevision: revision(fixture, caller),

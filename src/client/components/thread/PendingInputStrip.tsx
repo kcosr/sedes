@@ -496,9 +496,9 @@ export function PendingInputStrip({
   const renderQueueItem = (item: QueuedInputSummary): React.JSX.Element => {
     // Delete cancels pending work. Failed rows have separate recovery actions
     // determined by who sent the input and what the server can prove.
-    const humanOnly = item.origin === "user" && !containsAgentResult(item);
+    const hasReports = containsAgentResult(item);
     const userMutable =
-      humanOnly &&
+      item.origin === "user" &&
       (item.state === "pending" || item.state === "retry_wait");
     const userRestorable = restorableUserInput(item);
     const failed = item.state === "failed";
@@ -506,8 +506,9 @@ export function PendingInputStrip({
       item.batchMembers?.some(member => member.preview.truncation?.truncated);
     const notSent = failed && item.failureReason === "not_sent";
     const unconfirmed = isUnconfirmedSteer(item);
-    const canCopy = humanOnly && (failed ||
+    const canCopy = item.origin === "user" && (failed ||
       ((userMutable || item.inputOrigin?.kind === "page_response") && truncated));
+    const canInspect = hasReports && failed;
     const retryable = canRetryAgentResult(item);
     const pendingAction = pendingActions[item.id];
     const rowPending = pendingAction !== undefined;
@@ -589,13 +590,13 @@ export function PendingInputStrip({
             {stateLabel}
           </span>
         )}
-        <span className="pending-input-actions" data-agent-recovery={retryable || undefined}>
+        <span className="pending-input-actions" data-agent-recovery={canInspect || undefined}>
           {userMutable && (
             <button
               type="button"
               className="pending-input-action pending-input-delete"
-              aria-label={`Delete queued input: ${item.preview.text}`}
-              title="Delete queued input"
+              aria-label={`${item.batchMembers ? "Delete all queued messages" : "Delete queued input"}: ${item.preview.text}`}
+              title={item.batchMembers ? "Delete all messages in this group" : "Delete queued input"}
               disabled={disabled || awaitingProjection || rowPending}
               onClick={(event) =>
                 void runAction(item, "delete", event.currentTarget)
@@ -655,30 +656,30 @@ export function PendingInputStrip({
               <Forward size={15} strokeWidth={1.9} aria-hidden="true" />
             </button>
           )}
+          {canInspect && (
+            <button
+              type="button"
+              className="pending-input-action"
+              disabled={awaitingProjection || rowPending}
+              aria-expanded={inspected?.id === item.id}
+              onClick={(event) => void runAction(item, "inspect", event.currentTarget)}
+            >
+              {pendingAction === "inspect" ? "Loading…" : inspected?.id === item.id ? "Hide" : item.origin === "user" ? "Inspect messages" : "Inspect results"}
+            </button>
+          )}
           {retryable && (
-            <>
-              <button
-                type="button"
-                className="pending-input-action"
-                disabled={awaitingProjection || rowPending}
-                aria-expanded={inspected?.id === item.id}
-                onClick={(event) => void runAction(item, "inspect", event.currentTarget)}
-              >
-                {pendingAction === "inspect" ? "Loading…" : inspected?.id === item.id ? "Hide" : item.origin === "user" ? "Inspect messages" : "Inspect results"}
-              </button>
-              <button
-                type="button"
-                className="pending-input-action pending-input-retry"
-                aria-label={`${item.batchMembers ? "Retry all messages" : "Retry agent result"}: ${item.preview.text}`}
-                title={retryUnavailableReason ?? (item.batchMembers
-                  ? "Add all messages together to the end of the queue. Waiting messages run first."
-                  : "Add a new attempt to the end of the queue. Waiting messages run first.")}
-                disabled={disabled || retryUnavailableReason !== undefined || awaitingProjection || rowPending}
-                onClick={(event) => void runAction(item, "retry", event.currentTarget)}
-              >
-                {pendingAction === "retry" ? "Retrying…" : item.batchMembers ? "Retry all" : "Retry"}
-              </button>
-            </>
+            <button
+              type="button"
+              className="pending-input-action pending-input-retry"
+              aria-label={`${item.batchMembers ? "Retry all messages" : "Retry agent result"}: ${item.preview.text}`}
+              title={retryUnavailableReason ?? (item.batchMembers
+                ? "Add all messages together to the end of the queue. Waiting messages run first."
+                : "Add a new attempt to the end of the queue. Waiting messages run first.")}
+              disabled={disabled || retryUnavailableReason !== undefined || awaitingProjection || rowPending}
+              onClick={(event) => void runAction(item, "retry", event.currentTarget)}
+            >
+              {pendingAction === "retry" ? "Retrying…" : item.batchMembers ? "Retry all" : "Retry"}
+            </button>
           )}
           {failed && (
             <button
@@ -700,7 +701,7 @@ export function PendingInputStrip({
             </button>
           )}
         </span>
-        {retryable && inspected?.id === item.id && (
+        {canInspect && inspected?.id === item.id && (
           <div className="pending-agent-results">
             {inspected.results.map(result => (
               <div key={result.operationId}>
@@ -766,7 +767,9 @@ export function PendingInputStrip({
                 : pausedFailure.batchMembers
                   ? "Retry all messages together at the end of the queue or dismiss them."
                   : "Retry this result at the end of the queue or dismiss it."
-              : "Dismiss this input."}
+              : containsAgentResult(pausedFailure)
+                ? "Inspect the messages before dismissing this delivery."
+                : "Dismiss this input."}
             {state.snapshot?.thread.queuePause && " Once idle, press Send to resume the remaining messages."}</p>
           <button
             type="button"

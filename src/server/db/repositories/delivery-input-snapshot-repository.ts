@@ -21,7 +21,8 @@ import {
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import { prepareCached } from "../prepared-statements.js";
-import { readQueueBatchMembers, renderBatchText } from "./queued-input-batches.js";
+import { renderBatchText } from "../../../shared/delivery-batch.js";
+import { readQueueBatchMembers } from "./queued-input-batches.js";
 import {
   parseStoredContextExcerpts,
   serializeContextExcerpts,

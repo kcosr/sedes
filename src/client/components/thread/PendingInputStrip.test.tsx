@@ -1572,7 +1572,7 @@ describe("PendingInputStrip", () => {
     expect(screen.queryByTestId("queue-paused")).not.toBeInTheDocument();
   });
 
-  it("protects an unsent mixed correction and retries the whole delivery without moving reports into the composer", async () => {
+  function mixedCorrection() {
     const origin = { kind: "agent_result" as const, callbackId: "callback", sourceThreadId: "worker",
       sourceThreadLabel: { text: "Neon" } };
     const item = queued("mixed", 2, "failed", {
@@ -1582,15 +1582,20 @@ describe("PendingInputStrip", () => {
         { queuedInputId: "b", deliveryOperationId: "second", origin, preview: { text: "Report" } },
       ],
     });
+    return { item, origin };
+  }
+
+  it("protects an unsent mixed correction and retries the whole delivery without moving reports into the composer", async () => {
+    const { item, origin } = mixedCorrection();
     const store = new FakeStripStore(snapshot([queued("earlier", 1, "pending"), item]));
-    store.readQueuedDelivery.mockResolvedValueOnce([
+    store.readQueuedDelivery.mockResolvedValue([
       { operationId: "first", text: "Full correction" },
       { operationId: "second", text: "Full report", origin },
     ]);
     renderStrip(store);
     expect(screen.getByTestId("queue-paused")).toHaveTextContent("Retry all messages together");
     const row = screen.getByText("My correction").closest("li")!;
-    expect(within(row).queryByRole("button", { name: /Restore|Copy|Delete/ })).toBeNull();
+    expect(within(row).queryByRole("button", { name: /Restore|Delete/ })).toBeNull();
     fireEvent.click(within(row).getByRole("button", { name: "Inspect messages" }));
     expect((await within(row).findByText("Full correction")).parentElement).toHaveTextContent("You");
     expect(within(row).getByText("Full report").parentElement).toHaveTextContent("Agent result · Neon");
@@ -1599,13 +1604,37 @@ describe("PendingInputStrip", () => {
     expect(retry.title).toContain("all messages together");
     await act(async () => fireEvent.click(retry));
     expect(store.retryAgentResult).toHaveBeenCalledExactlyOnceWith("mixed");
-    act(() => store.replaceQueue([{ ...item, state: "retry_wait", failureReason: undefined }]));
-    expect(within(row).queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it.each(["pending", "retry_wait"] as const)("deletes a %s mixed group without restoring reports as user text", async state => {
+    const { item } = mixedCorrection();
+    const store = new FakeStripStore(snapshot([{ ...item, state, failureReason: undefined }]));
+    renderStrip(store);
+    const row = screen.getByText("My correction").closest("li")!;
     expect(within(row).getByText("Pending steer")).toBeVisible();
-    act(() => store.replaceQueue([{ ...item, nonBlockingFailure: true, failureReason: undefined }]));
+    expect(within(row).queryByRole("button", { name: /Restore|Retry|Steer queued/ })).toBeNull();
+    await act(async () => fireEvent.click(within(row).getByRole("button", { name: /Delete all queued messages/ })));
+    expect(store.cancelQueuedInput).toHaveBeenCalledExactlyOnceWith("mixed");
+    expect(row).not.toBeInTheDocument();
+  });
+
+  it("shows the full correction and report even if delivery cannot be confirmed", async () => {
+    const { item, origin } = mixedCorrection();
+    const store = new FakeStripStore(snapshot([{ ...item, nonBlockingFailure: true, failureReason: undefined }]));
+    store.readQueuedDelivery.mockResolvedValueOnce([
+      { operationId: "first", text: "Full correction" },
+      { operationId: "second", text: "Full report", origin },
+    ]);
+    renderStrip(store);
+    const row = screen.getByText("My correction").closest("li")!;
     expect(screen.queryByTestId("queue-paused")).toBeNull();
     expect(within(row).getByText("Delivery not confirmed")).toBeVisible();
-    expect(within(row).queryAllByRole("button")).toEqual([within(row).getByRole("button", { name: /Dismiss/ })]);
+    expect(within(row).queryByRole("button", { name: /Restore|Retry|Delete/ })).toBeNull();
+    expect(within(row).getByRole("button", { name: /Dismiss/ })).toBeEnabled();
+    expect(within(row).getByRole("button", { name: /Copy full text/ })).toBeEnabled();
+    fireEvent.click(within(row).getByRole("button", { name: "Inspect messages" }));
+    expect(await within(row).findByText("Full correction")).toBeVisible();
+    expect(within(row).getByText("Full report")).toBeVisible();
   });
 
   it("inspects withdrawn reports individually and explicitly retries their shared delivery", async () => {
