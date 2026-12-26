@@ -1800,6 +1800,22 @@ describe("queue batch persistence", () => {
     } finally { database.close(); }
   });
 
+  it("leaves a malformed pasted character in its original envelope without splitting valid emoji", () => {
+    const current = createFixture();
+    const { database, scope, threadId } = current;
+    try {
+      const { queue, enqueue, claim } = setup(current);
+      const ref = { threadId: randomUUID(), title: "Thread" };
+      const malformed = enqueue(formatInlineThreadReferenceText(["See ", ref, " cut \ud83d off"]));
+      const valid = enqueue(formatInlineThreadReferenceText(["See ", ref, " 😀"]));
+      const next = enqueue("next");
+      const single = claim();
+      expect(single).toMatchObject({ id: malformed.id, text: malformed.text, hasThreadReferenceBody: 1 });
+      queue.markAccepted(scope, threadId, single.id, { expectedState: "dispatching", acceptedAt: 701 });
+      expect(claim().batchMembers?.map(member => member.queuedInputId)).toEqual([valid.id, next.id]);
+    } finally { database.close(); }
+  });
+
   it("takes the longest prefix that still fits as a draft with reference metadata and escaped text", () => {
     const current = createFixture();
     const { database } = current;

@@ -1,4 +1,4 @@
-import { renderBatchText } from "../../shared/delivery-batch.js";
+import { batchMemberDisplayText, renderBatchText } from "../../shared/delivery-batch.js";
 import { ThreadTurnSummaries } from "./ThreadTurnSummaries.js";
 import { UsageQueryCache } from "./UsageQueryCache.js";
 import type { EnvironmentVariableOverrides } from "../../shared/protocol/environment-variables.js";
@@ -1441,7 +1441,7 @@ export class ThreadClientStore {
       return input.batchMembers.map(member => ({
         operationId: member.deliveryOperationId,
         ...(member.origin ? { origin: member.origin } : {}),
-        text: member.text,
+        text: batchMemberDisplayText(member),
       }));
     }
     const [body] = input.content;

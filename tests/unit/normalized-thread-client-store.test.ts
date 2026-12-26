@@ -685,13 +685,16 @@ describe("ThreadClientStore normalized operations", () => {
     const current = pausedQueue();
     const origin = { kind: "agent_result", callbackId: "callback-1", sourceThreadId: "other",
       sourceThreadLabel: { text: "Neon" } } as const;
+    const ref = { threadId: "51ed1648-34a8-4128-a0f2-e7d453ab0997", title: "Review" };
+    const correction = `See [Review](sedes-thread:${ref.threadId})`;
     const members = [
-      { queuedInputId: "a", deliveryOperationId: "first", text: "My correction" },
+      { queuedInputId: "a", deliveryOperationId: "first", text: correction, threadReferenceParts: ["See ", ref] },
       { queuedInputId: "b", deliveryOperationId: "second", text: "Report", origin, outcome: "completed" as const },
     ];
     const failed = queuedInputSummarySchema.parse({
       ...serverQueueRow("failed"), resolvedDeliveryMode: "steer", failureReason: "not_sent",
-      batchMembers: members.map(({ text, outcome: _outcome, ...member }) => ({ ...member, preview: { text } })),
+      batchMembers: members.map(({ text, outcome: _outcome, threadReferenceParts, ...member }) =>
+        ({ ...member, preview: { text: threadReferenceParts ? "See Review" : text } })),
     });
     current.queue = [failed];
     current.thread.queuedInputCount = 2;
@@ -709,12 +712,12 @@ describe("ThreadClientStore normalized operations", () => {
     await store.start();
     installSnapshot(transport, current);
     await expect(store.readQueuedDelivery(failed)).resolves.toEqual([
-      { operationId: "first", text: "My correction" },
+      { operationId: "first", text: "See Review" },
       { operationId: "second", text: "Report", origin },
     ]);
-    await expect(store.readQueuedInputText(failed.id)).resolves.toBe("My correction\n\n---\n\nReport");
+    await expect(store.readQueuedInputText(failed.id)).resolves.toBe(`${correction}\n\n---\n\nReport`);
     await expect(store.readQueuedDelivery({ ...failed, failureReason: undefined })).resolves.toEqual([
-      { operationId: "first", text: "My correction" },
+      { operationId: "first", text: "See Review" },
       { operationId: "second", text: "Report", origin },
     ]);
     await store.retryAgentResult(failed.id);

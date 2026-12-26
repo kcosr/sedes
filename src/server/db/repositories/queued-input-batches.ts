@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { toUSVString } from "node:util";
 import type Database from "better-sqlite3";
 import {
   batchMemberReferenceCount, deliveryBatchSeparator, editableBatchText, renderBatchText,
@@ -176,6 +177,9 @@ export function combineQueuedInputs(
     // A historical leading list retains its own draft and delivery format.
     if (!row.callbackId && !row.hasThreadReferenceBody && splitThreadReferenceText(row.text).references.length) break;
     const input = member(row);
+    // The JSON envelope can preserve an unpaired surrogate that the plain
+    // SQLite parent cannot. Leave that original intact for single delivery.
+    if (input.threadReferenceParts && toUSVString(input.text) !== input.text) break;
     if (input.text.trimStart().startsWith("/")) break;
     references += batchMemberReferenceCount(input);
     if (references > MAXIMUM_THREAD_REFERENCES) break;
