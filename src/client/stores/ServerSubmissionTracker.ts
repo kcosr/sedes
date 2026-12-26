@@ -7,6 +7,7 @@ import type {
 } from "../../shared/index.js";
 import { MAXIMUM_MESSAGE_ITEM_BYTES, serializedUtf8Bytes } from "../../shared/protocol/payload.js";
 import { ApiError } from "../api/ApiClient.js";
+import { deliveryOperationIds, materializedDeliveries, queuedDeliveries } from "./delivery-identities.js";
 import { directInputRequestSchema } from "../../shared/protocol/thread-input.js";
 
 /** Presentation only. These records never participate in composer mutations. */
@@ -57,7 +58,7 @@ type SubmissionSnapshot = Pick<NormalizedThreadSnapshot,
   };
 
 export function isOrdinaryPendingSubmission(input: QueuedInputSummary): boolean {
-  return input.origin === "user" && input.inputOrigin === undefined &&
+  return input.origin === "user" && input.inputOrigin === undefined && !input.batchMembers &&
     input.resolvedDeliveryMode === "submit" && input.deliveryMode !== "steer" &&
     (input.state === "pending" || input.state === "dispatching");
 }
@@ -94,12 +95,12 @@ export class ServerSubmissionTracker {
   ): void {
     if (this.#disposed || this.#retired.has(receipt.operationId) ||
         !directInputRequestSchema.shape.text.safeParse(receipt.text).success) return;
-    const row = snapshot?.queue.find(item => item.deliveryOperationId === receipt.operationId);
+    const row = snapshot?.queue.find(item => deliveryOperationIds(item).includes(receipt.operationId));
     const replacement = receipt.queuedInputId
       ? snapshot?.queue.find(item => item.id === receipt.queuedInputId) : undefined;
     if (composerOperations.has(receipt.operationId) ||
         Object.values(snapshot?.itemsById ?? {}).some(item =>
-          item.kind === "user_message" && item.deliveryOperationId === receipt.operationId) ||
+          item.kind === "user_message" && deliveryOperationIds(item).includes(receipt.operationId)) ||
         (row && !isOrdinaryPendingSubmission(row))) {
       this.#retire(receipt.operationId);
       this.#publish();
@@ -175,20 +176,22 @@ export class ServerSubmissionTracker {
       isOrdinaryPendingSubmission(row) && !this.#retired.has(row.deliveryOperationId)))) {
       if (options?.scanItems !== false) {
         for (const item of Object.values(snapshot.itemsById)) {
-          if (item.kind === "user_message" && item.deliveryOperationId) this.#retire(item.deliveryOperationId);
+          if (item.kind === "user_message") {
+            for (const id of deliveryOperationIds(item)) this.#retire(id);
+          }
         }
       }
       for (const row of snapshot.queue) {
-        if (!isOrdinaryPendingSubmission(row)) this.#retire(row.deliveryOperationId);
+        if (!isOrdinaryPendingSubmission(row)) {
+          for (const id of deliveryOperationIds(row)) this.#retire(id);
+        }
       }
       this.#publish();
       return;
     }
 
-    const materialized = new Map(Object.entries(snapshot.itemsById).flatMap(([id, item]) =>
-      item.kind === "user_message" && item.deliveryOperationId
-        ? [[item.deliveryOperationId, id] as const] : []));
-    const queue = new Map(snapshot.queue.map(item => [item.deliveryOperationId, item]));
+    const materialized = materializedDeliveries(snapshot.itemsById);
+    const queue = queuedDeliveries(snapshot.queue);
     const queueById = new Map(snapshot.queue.map(item => [item.id, item]));
 
     // Resolve earlier placeholders before capturing later submissions' anchors.
@@ -245,7 +248,7 @@ export class ServerSubmissionTracker {
       if (!isOrdinaryPendingSubmission(row)) {
         // Failure demotion is one-way. An automatic retry keeps its strip;
         // an explicit retry has a new operation identity and can be presented.
-        this.#retire(row.deliveryOperationId);
+        for (const id of deliveryOperationIds(row)) this.#retire(id);
         continue;
       }
       if (!authoritative || this.#entries.size >= MAXIMUM_SUBMISSIONS ||
@@ -398,7 +401,7 @@ export class ServerSubmissionTracker {
         throw new Error("Queued input presentation identity mismatch.");
       }
       if (result.deliveryOperationId !== entry.view.operationId || result.resolvedDeliveryMode !== "submit" ||
-          result.origin !== "user" || result.inputOrigin !== undefined) {
+          result.origin !== "user" || result.inputOrigin !== undefined || result.state === "combined" || result.batchMembers) {
         this.#retire(entry.view.operationId);
         return;
       }

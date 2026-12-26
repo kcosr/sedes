@@ -2,7 +2,7 @@ import { formatInlineThreadReferenceText, hasInlineThreadReferenceBody } from ".
 import { assertAutomationDispatchClaim } from "./automation-dispatch-claim.js";
 import { z } from "zod";
 import { AutomationDeferredError } from "../../domain/automation-deferred.js";
-import { steerTargetSchema, type SteerTarget } from "../../../shared/protocol/conversation.js";
+import { steerTargetSchema, type QueuePause, type SteerTarget } from "../../../shared/protocol/conversation.js";
 import {
   blocksSteerAdmission,
   failedInputPausesAll,
@@ -48,12 +48,14 @@ import {
   taskReferencesFromContexts,
 } from "../composer-tasks-json.js";
 import { activateParkedOrSettledThread, supersedeTurnAction } from "./parked-or-settled-thread-activation.js";
-import type { DeliveryInputOrigin, RealtimeVoiceInputOrigin } from "../../../shared/protocol/conversation.js";
+import type { DeliveryBatchMember, DeliveryInputOrigin, RealtimeVoiceInputOrigin } from "../../../shared/protocol/conversation.js";
 import type { BoundedDisplayText } from "../../../shared/protocol/payload.js";
 import { ThreadCompletionCallbackRepository } from "./thread-completion-callback-repository.js";
 import { boundDisplayText } from "../../conversations/payload-policy.js";
 import type { ClientOrigin } from "../../../shared/protocol/thread-input.js";
 import { DirectInputRepository } from "./direct-input-repository.js";
+import { combineQueuedInputs, readQueueBatchMembers } from "./queued-input-batches.js";
+import { QueuePauseRepository } from "./queue-pause-repository.js";
 import type { ConversationCreationAttemptRecord } from "./conversation-creation-repository.js";
 
 export type QueuedInputState =
@@ -63,6 +65,7 @@ export type QueuedInputState =
   | "accepted"
   | "uncertain"
   | "failed"
+  | "combined"
   | "cancelled";
 
 export type QueuedInputRecord = {
@@ -97,6 +100,12 @@ export type QueuedInputRecord = {
   readonly initiatingToolClientId: string | null;
   readonly completionCallbackId: string | null;
   readonly inputOrigin: DeliveryInputOrigin | null;
+  /** Present on a delivery parent, including any new explicit retry. */
+  readonly batchMembers?: DeliveryBatchMember[];
+  /** The first batch owns membership through every explicit retry. */
+  readonly batchOriginId?: string;
+  /** A combined admission still has its own immutable mutation ID. */
+  readonly parentDeliveryOperationId?: string;
   /** Server-only completion identity; never part of normalized input provenance. */
   readonly sourceFailureIdentity?: string;
   readonly sourceThreadRevision?: number;
@@ -184,7 +193,19 @@ export function isResolvedSteer(
 function isManualUserInput(item: QueuedInputRecord): boolean {
   return item.isUserInput === 1 && item.triggerKind === "user" &&
     item.initiatingAgentThreadId === null && item.initiatingToolClientId === null &&
-    item.completionCallbackId === null;
+    !hasAgentResult(item);
+}
+
+/** A human member keeps the whole input subject to human delivery barriers. */
+export function isAgentResultInput(item: QueuedInputRecord): boolean {
+  return item.inputOrigin?.kind === "agent_result" ||
+    item.batchMembers?.every(member => member.origin?.kind === "agent_result") === true;
+}
+
+/** A report must keep its provenance even in a group with human messages. */
+export function hasAgentResult(item: QueuedInputRecord): boolean {
+  return item.inputOrigin?.kind === "agent_result" ||
+    item.batchMembers?.some(member => member.origin?.kind === "agent_result") === true;
 }
 
 /** The Steer was refused before dispatch because another input has priority. */
@@ -220,6 +241,9 @@ const columns = `
   id,
   application_thread_id AS applicationThreadId,
   sequence,
+  combined_into_id AS combinedIntoId,
+  batch_origin_id AS batchOriginId,
+  batch_size AS batchSize,
   is_user_input AS isUserInput,
   mutation_id AS mutationId,
   text,
@@ -276,6 +300,9 @@ const qualifiedColumns = `
   q.id,
   q.application_thread_id AS applicationThreadId,
   q.sequence,
+  q.combined_into_id AS combinedIntoId,
+  q.batch_origin_id AS batchOriginId,
+  q.batch_size AS batchSize,
   q.is_user_input AS isUserInput,
   q.mutation_id AS mutationId,
   q.text,
@@ -379,9 +406,12 @@ type RestoredDraft = {
 
 type QueuedInputRow = Omit<
   QueuedInputRecord,
-  "contextExcerpts" | "attachments" | "taskContexts" | "inputOrigin" | "requestedSteerTarget" | "resolvedSteerTarget" | "immediateSubmitOnly"
+  "contextExcerpts" | "attachments" | "taskContexts" | "inputOrigin" | "requestedSteerTarget" | "resolvedSteerTarget" | "immediateSubmitOnly" | "batchOriginId"
 > & {
   readonly immediateSubmitOnly: 0 | 1;
+  readonly combinedIntoId: string | null;
+  readonly batchOriginId: string | null;
+  readonly batchSize: number;
   readonly requestedSteerTargetJson: string | null;
   readonly resolvedSteerTargetJson: string | null;
   readonly inputOriginJson: string | null;
@@ -394,9 +424,10 @@ function hydrateQueuedInput(
   attachments: ComposerAttachmentDescriptor[],
   inputOrigin: DeliveryInputOrigin | null,
 ): QueuedInputRecord {
-  const { immediateSubmitOnly, ...stored } = row;
+  const { immediateSubmitOnly, combinedIntoId, batchOriginId, batchSize, ...stored } = row;
   return {
     ...stored,
+    ...(batchOriginId !== null ? { batchOriginId } : {}),
     ...(immediateSubmitOnly ? { immediateSubmitOnly: true as const } : {}),
     requestedSteerTarget: row.requestedSteerTargetJson === null ? null : steerTargetSchema.parse(JSON.parse(row.requestedSteerTargetJson)),
     resolvedSteerTarget: row.resolvedSteerTargetJson === null ? null : steerTargetSchema.parse(JSON.parse(row.resolvedSteerTargetJson)),
@@ -514,6 +545,7 @@ export class QueuedInputRepository {
       readonly source:
         | ({
             readonly kind: "composer";
+            readonly voiceRecording?: true;
             readonly expectedDeliveryPreferenceRevision?: number;
             readonly expectedThreadRevision: number;
             readonly expectedDraftRevision: number;
@@ -602,6 +634,7 @@ export class QueuedInputRepository {
           }
         | {
             readonly kind: "completion_callback";
+            readonly outcome: "completed" | "interrupted" | "failed";
             readonly expectedThreadRevision: number;
             readonly callbackId: string;
             readonly completionIdentity: string;
@@ -666,6 +699,9 @@ export class QueuedInputRepository {
     ) {
       throw new DomainError("invalid_transition", "Queued input is empty.");
     }
+    const source = input.source.kind === "composer" && input.source.voiceRecording
+      ? "voice_recording" : input.source.kind;
+    const outcome = input.source.kind === "completion_callback" ? input.source.outcome : null;
     return this.database.transaction(() => {
       const replay = this.findByMutationId(
         scope,
@@ -679,6 +715,7 @@ export class QueuedInputRepository {
           input.mutationId,
         );
         if (
+          !this.#matchesAdmission(scope, applicationThreadId, replay.id, source, outcome) ||
           replay.text !== input.text ||
           JSON.stringify(
             replay.inputOrigin?.kind === "agent_message" || replay.inputOrigin?.kind === "agent_result"
@@ -887,19 +924,7 @@ export class QueuedInputRepository {
           );
         }
       }
-      const sequence = (
-        prepareCached(this.database,
-            `
-              SELECT coalesce(max(sequence), 0) + 1 AS sequence
-              FROM queued_inputs
-              WHERE tenant_id = ? AND owner_principal_id = ?
-                AND application_thread_id = ?
-            `,
-          )
-          .get(scope.tenantId, scope.principalId, applicationThreadId) as {
-          sequence: number;
-        }
-      ).sequence;
+      const sequence = this.#nextSequence(scope, applicationThreadId);
       const id = input.id ?? randomUUID();
       const isUserInput = input.source.kind === "composer" || input.source.kind === "direct_input" ||
         input.source.kind === "question_response" || input.source.kind === "page_response";
@@ -922,9 +947,9 @@ export class QueuedInputRepository {
               resolved_delivery_mode, resolved_steer_target_json,
               requested_thread_revision, requested_draft_revision,
               state, created_at
-              , is_user_input, has_thread_reference_body
+              , is_user_input, has_thread_reference_body, admission_source, callback_outcome
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
           `,
         )
         .run(
@@ -983,6 +1008,8 @@ export class QueuedInputRepository {
           input.now,
           isUserInput ? 1 : 0,
           input.source.kind === "composer" && hasInlineThreadReferenceBody(input.text) ? 1 : 0,
+          source,
+          outcome,
         );
       if (isUserInput) new UserInputRevisionRepository(this.database).advance(scope, applicationThreadId);
       new DirectInputRepository(this.database).recordOrigin(scope, applicationThreadId, input.mutationId, input.origin);
@@ -1079,6 +1106,7 @@ export class QueuedInputRepository {
       throw new Error("immediate_submit_requires_admission_transaction");
     }
     return this.database.transaction(() => {
+      if (new QueuePauseRepository(this.database).isHeld(scope, applicationThreadId)) return undefined;
       const { head } = this.#dispatchOrder(scope, applicationThreadId);
       if (
         !head ||
@@ -1091,13 +1119,17 @@ export class QueuedInputRepository {
       ) {
         return undefined;
       }
+      const batch = immediateInputId === undefined && head.state === "pending"
+        ? combineQueuedInputs(this.database, scope, applicationThreadId, head.id, now)
+        : undefined;
+      const deliveryId = batch?.id ?? head.id;
       const changed = prepareCached(this.database,
           `
             UPDATE queued_inputs
             SET state = 'dispatching', dispatch_started_at = ?,
               next_attempt_at = NULL, diagnostic = NULL,
               reconciliation_token = mutation_id, retry_anchor = ?,
-              delivery_mode = 'submit', immediate_submit_only = ?
+              delivery_mode = 'submit', prior_claim = 'submit', immediate_submit_only = ?
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ? AND state = ?
               AND (
@@ -1120,12 +1152,15 @@ export class QueuedInputRepository {
           scope.tenantId,
           scope.principalId,
           applicationThreadId,
-          head.id,
+          deliveryId,
           head.state,
         );
-      if (changed.changes !== 1) return undefined;
+      if (changed.changes !== 1) {
+        if (batch) throw new DomainError("conflict", "The batch could not be claimed.");
+        return undefined;
+      }
       this.#touchThread(scope, applicationThreadId, now, false);
-      return this.get(scope, applicationThreadId, head.id);
+      return this.get(scope, applicationThreadId, deliveryId);
     })();
   }
 
@@ -1262,6 +1297,8 @@ export class QueuedInputRepository {
       readonly now: number;
       readonly diagnostic: string;
       readonly retryPolicy: QueueRetryPolicy;
+      /** Stop won the fence before the provider call. No attempt was made. */
+      readonly pausedBeforeDispatch?: boolean;
     },
   ): QueuedInputRecord {
     return this.database.transaction(() => {
@@ -1276,7 +1313,7 @@ export class QueuedInputRepository {
         return this.#markFailed(scope, applicationThreadId, item, "dispatching", input.diagnostic, input.now,
           "not_accepted", "not_sent");
       }
-      if (item.invalidStateRequeues === 0) {
+      if (input.pausedBeforeDispatch || item.invalidStateRequeues === 0) {
         prepareCached(this.database,
             `
               UPDATE queued_inputs
@@ -1284,19 +1321,21 @@ export class QueuedInputRepository {
                 reconciliation_token = NULL,
                 retry_anchor = NULL,
                 delivery_mode = NULL,
-                invalid_state_requeues = 1, diagnostic = ?
+                invalid_state_requeues = ?, diagnostic = ?
               WHERE tenant_id = ? AND owner_principal_id = ?
                 AND application_thread_id = ? AND id = ?
                 AND state = 'dispatching' AND delivery_mode = 'submit'
-                AND invalid_state_requeues = 0
+                AND invalid_state_requeues = ?
             `,
           )
           .run(
+            input.pausedBeforeDispatch ? item.invalidStateRequeues : 1,
             input.diagnostic,
             scope.tenantId,
             scope.principalId,
             applicationThreadId,
             id,
+            item.invalidStateRequeues,
           );
         this.#touchThread(scope, applicationThreadId, input.now, false);
         return this.get(scope, applicationThreadId, id);
@@ -1749,6 +1788,9 @@ export class QueuedInputRepository {
     },
   ): QueueSteerReservation {
     return this.database.transaction(() => {
+      if (new QueuePauseRepository(this.database).isHeld(scope, applicationThreadId)) {
+        throw new SteerBlockedByEarlierInputError("The queue is paused.");
+      }
       if (
         this.#boundThreadRevision(scope, applicationThreadId) !==
         input.expectedThreadRevision
@@ -1771,7 +1813,7 @@ export class QueuedInputRepository {
             !isDeepStrictEqual(input.target, current.resolvedSteerTarget)) {
           throw new DomainError("invalid_transition", "The Steer operation or target differs from the admitted input.");
         }
-      } else if (input.target !== undefined || !isManualUserInput(current)) {
+      } else if (input.target !== undefined || current.batchMembers || !isManualUserInput(current)) {
         throw new DomainError("invalid_transition", "This queued input cannot be steered manually.");
       }
       if (current.state !== "pending" && current.state !== "retry_wait") {
@@ -1789,10 +1831,16 @@ export class QueuedInputRepository {
       if (order.head?.id !== id || (!resolved && order.hasSteer)) {
         throw new SteerBlockedByEarlierInputError("Another queued input must be resolved before steering this input.");
       }
+      const batch = resolved && current.state === "pending"
+        ? combineQueuedInputs(this.database, scope, applicationThreadId, id, input.now)
+        : undefined;
+      const deliveryId = batch?.id ?? id;
+      const operationId = batch?.mutationId ?? input.steerOperationId;
       const changed = prepareCached(this.database,
           `
             UPDATE queued_inputs
             SET state = 'dispatching', delivery_mode = 'steer',
+              prior_claim = ?,
               dispatch_started_at = ?, reconciliation_token = ?,
               retry_anchor = ?, next_attempt_at = NULL, diagnostic = NULL,
               steer_acquisition_retry_count = 0
@@ -1802,13 +1850,14 @@ export class QueuedInputRepository {
           `,
         )
         .run(
+          resolved ? "steer" : "manual",
           input.now,
-          input.steerOperationId,
-          input.steerOperationId,
+          operationId,
+          operationId,
           scope.tenantId,
           scope.principalId,
           applicationThreadId,
-          id,
+          deliveryId,
           current.state,
         );
       if (changed.changes !== 1) {
@@ -1816,7 +1865,7 @@ export class QueuedInputRepository {
       }
       this.#touchThread(scope, applicationThreadId, input.now, false);
       return {
-        item: this.get(scope, applicationThreadId, id),
+        item: this.get(scope, applicationThreadId, deliveryId),
         priorState: current.state,
         priorNextAttemptAt: current.nextAttemptAt,
         priorDiagnostic: current.diagnostic,
@@ -1935,7 +1984,7 @@ export class QueuedInputRepository {
             UPDATE queued_inputs
             SET state = 'failed', resolved_at = ?, next_attempt_at = NULL,
               diagnostic = ?, failure_reason = 'not_sent',
-              non_blocking_failure = (completion_callback_id IS NOT NULL)
+              non_blocking_failure = (completion_callback_id IS NOT NULL OR (batch_size > 1 AND is_user_input = 0))
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
               AND state IN ('pending', 'retry_wait')
@@ -1989,7 +2038,7 @@ export class QueuedInputRepository {
           (acquisition && item.state === "retry_wait" && (item.nextAttemptAt === null || item.nextAttemptAt > now))) {
         throw new DomainError("invalid_transition", "The Steer is no longer eligible for retry.");
       }
-      const keepTrying = item.inputOrigin?.kind === "agent_result" && input.reason === "adapter";
+      const keepTrying = isAgentResultInput(item) && input.reason === "adapter";
       if (!acquisition && !keepTrying && item.retryCount >= policy.maximumRetries) {
         return this.demotePendingRequestedSteer(scope, applicationThreadId, id, { now });
       }
@@ -2426,7 +2475,7 @@ export class QueuedInputRepository {
       );
       if (replay) {
         if (replay.retryOfId !== failedId ||
-            (replay.retryOriginId !== null) !== (input.agentResultsOnly === true) ||
+            hasAgentResult(replay) !== (input.agentResultsOnly === true) ||
             replay.retryThreadRevision !== (input.expectedThreadRevision ?? null)) {
           throw new DomainError(
             "conflict",
@@ -2451,8 +2500,9 @@ export class QueuedInputRepository {
           "Only an unacknowledged failed queued input can be retried explicitly.",
         );
       }
-      const report = failed.inputOrigin?.kind === "agent_result";
-      if (report !== (input.agentResultsOnly === true) || (report && failed.failureReason !== "not_sent")) {
+      const report = hasAgentResult(failed);
+      if (report !== (input.agentResultsOnly === true) || (report && failed.failureReason !== "not_sent") ||
+          (failed.batchMembers && !report)) {
         throw new DomainError(
           "invalid_transition",
           "Retry requires an agent report with proof it was not delivered.",
@@ -2462,32 +2512,7 @@ export class QueuedInputRepository {
           this.#boundThreadRevision(scope, applicationThreadId, { requireAvailable: true }) !== input.expectedThreadRevision) {
         throw new DomainError("conflict", "The thread changed before the agent report could be retried.");
       }
-      if (
-        this.#acknowledgeFailure(
-          scope,
-          applicationThreadId,
-          failedId,
-          input.now,
-        ) !== 1
-      ) {
-        throw new DomainError(
-          "invalid_transition",
-          "The failed queued input changed before it could be retried.",
-        );
-      }
-      const sequence = (
-        prepareCached(this.database,
-            `
-              SELECT coalesce(max(sequence), 0) + 1 AS sequence
-              FROM queued_inputs
-              WHERE tenant_id = ? AND owner_principal_id = ?
-                AND application_thread_id = ?
-            `,
-          )
-          .get(scope.tenantId, scope.principalId, applicationThreadId) as {
-          sequence: number;
-        }
-      ).sequence;
+      const sequence = this.#nextSequence(scope, applicationThreadId);
       const id = input.id ?? randomUUID();
       // Keep the composer client identity. A new operation cannot reopen a
       // Realtime call's original request, so its structured origin is omitted below.
@@ -2517,9 +2542,9 @@ export class QueuedInputRepository {
               initiating_agent_thread_id, initiating_tool_client_id,
               input_origin_json,
               resolved_delivery_mode, state, retry_of_id, retry_origin_id, retry_thread_revision,
-              created_at, is_user_input, has_thread_reference_body
+              created_at, is_user_input, has_thread_reference_body, admission_source, batch_origin_id, batch_size
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, 'retry', ?, ?)
           `,
         )
         .run(
@@ -2552,7 +2577,14 @@ export class QueuedInputRepository {
           input.now,
           failed.isUserInput,
           failed.hasThreadReferenceBody ?? 0,
+          failed.batchMembers ? failed.batchOriginId ?? failed.id : null,
+          failed.batchMembers?.length ?? 1,
         );
+      // Resolve only after inserting its replacement so a Stop pause never
+      // observes an empty queue between these two writes.
+      if (this.#acknowledgeFailure(scope, applicationThreadId, failedId, input.now) !== 1) {
+        throw new DomainError("invalid_transition", "The failed queued input changed before it could be retried.");
+      }
       supersedeTurnAction(this.database, scope, applicationThreadId, "new input queued");
       if (report) activateParkedOrSettledThread(this.database, scope, applicationThreadId, input.now);
       this.#touchThread(scope, applicationThreadId, input.now, false);
@@ -2578,6 +2610,22 @@ export class QueuedInputRepository {
         scope.principalId,
         applicationThreadId,
       ) as QueuedInputRow[];
+    return this.#hydrateMany(scope, rows);
+  }
+
+  /** Replay only the inputs that can affect automatic retries, automation
+   * runs or the sending agent's completion. In particular, each publication
+   * must not reconstruct every accepted batch and its original messages. */
+  listForObservers(scope: RequestScope, applicationThreadId: string): QueuedInputRecord[] {
+    const rows = prepareCached(this.database, `
+      SELECT ${columns}
+      FROM queued_inputs INDEXED BY queued_inputs_durable_observation
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+        AND (state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
+          OR trigger_kind = 'automation'
+          OR (initiating_agent_thread_id IS NOT NULL AND state IN ('cancelled', 'failed')))
+      ORDER BY sequence
+    `).all(scope.tenantId, scope.principalId, applicationThreadId) as QueuedInputRow[];
     return this.#hydrateMany(scope, rows);
   }
 
@@ -2620,10 +2668,12 @@ export class QueuedInputRepository {
   ): {
     readonly threadRevision: number;
     readonly records: QueuedInputRecord[];
+    readonly queuePause?: QueuePause;
   } {
     return this.database.transaction(() => ({
       threadRevision: this.#threadRevision(scope, applicationThreadId),
       records: this.listActive(scope, applicationThreadId),
+      queuePause: new QueuePauseRepository(this.database).summary(scope, applicationThreadId),
     }))();
   }
 
@@ -2826,6 +2876,15 @@ export class QueuedInputRepository {
     return this.#hydrateMany(scope, rows);
   }
 
+  /** Resolve a scheduler's pre-claim ID after a reservation created a parent. */
+  resolveDelivery(scope: RequestScope, applicationThreadId: string, id: string): QueuedInputRecord {
+    const row = prepareCached(this.database, `
+      SELECT combined_into_id AS parentId FROM queued_inputs
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND id = ?
+    `).get(scope.tenantId, scope.principalId, applicationThreadId, id) as { parentId: string | null } | undefined;
+    return this.get(scope, applicationThreadId, row?.parentId ?? id);
+  }
+
   get(
     scope: RequestScope,
     applicationThreadId: string,
@@ -2886,6 +2945,7 @@ export class QueuedInputRepository {
     applicationThreadId: string,
     input: {
       readonly mutationId: string;
+      readonly voiceRecording?: true;
       readonly requestedDeliveryMode: "submit" | "queue" | "steer";
       readonly requestedSteerTarget?: SteerTarget;
       readonly expectedThreadRevision: number;
@@ -2899,6 +2959,7 @@ export class QueuedInputRepository {
     );
     if (!item) return undefined;
     if (
+      !this.#matchesAdmission(scope, applicationThreadId, item.id, input.voiceRecording ? "voice_recording" : "composer", null) ||
       item.triggerKind !== "user" ||
       item.initiatingAgentThreadId !== null ||
       item.initiatingToolClientId !== null ||
@@ -2914,6 +2975,22 @@ export class QueuedInputRepository {
       );
     }
     return item;
+  }
+
+  #matchesAdmission(
+    scope: RequestScope,
+    threadId: string,
+    id: string,
+    source: string,
+    outcome: string | null,
+  ): boolean {
+    // Admissions before source tracking are still checked against their
+    // original request fields. A synthetic delivery cannot replay as input.
+    return Boolean(prepareCached(this.database, `
+      SELECT 1 FROM queued_inputs
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND id = ?
+        AND (admission_source IS NULL OR (admission_source = ? AND callback_outcome IS ?))
+    `).get(scope.tenantId, scope.principalId, threadId, id, source, outcome));
   }
 
   #scheduleRetryOrFail(
@@ -2999,6 +3076,22 @@ export class QueuedInputRepository {
     return changes;
   }
 
+  #nextSequence(scope: RequestScope, applicationThreadId: string): number {
+    // A batch has the position of its first member, so the last assigned
+    // sequence can belong to either set. Seek both scoped sequence indexes.
+    const row = prepareCached(this.database, `
+      SELECT max(
+        coalesce((SELECT max(sequence) FROM queued_inputs
+          WHERE tenant_id = @tenant AND owner_principal_id = @principal
+            AND application_thread_id = @thread AND combined_into_id IS NULL), 0),
+        coalesce((SELECT max(sequence) FROM queued_inputs
+          WHERE tenant_id = @tenant AND owner_principal_id = @principal
+            AND application_thread_id = @thread AND combined_into_id IS NOT NULL), 0)
+      ) + 1 AS sequence
+    `).get({ tenant: scope.tenantId, principal: scope.principalId, thread: applicationThreadId }) as { sequence: number };
+    return row.sequence;
+  }
+
   #assertActiveCapacity(
     scope: RequestScope,
     applicationThreadId: string,
@@ -3006,7 +3099,7 @@ export class QueuedInputRepository {
   ): void {
     const active = prepareCached(this.database,
         `
-          SELECT count(*) AS count
+          SELECT coalesce(sum(batch_size), 0) AS count
           FROM queued_inputs
           WHERE tenant_id = ? AND owner_principal_id = ?
             AND application_thread_id = ?
@@ -3071,11 +3164,15 @@ export class QueuedInputRepository {
   ): QueuedInputRecord {
     // Reconciliation may report a Stop withdrawal as nonacceptance. It can
     // release later work only if it also granted retry permission.
-    const report = item.inputOrigin?.kind === "agent_result";
+    const report = isAgentResultInput(item);
     const nonBlocking = report && (acceptance === "retry_exhausted" ||
       (acceptance === "not_accepted" && expectedState === "dispatching"));
     // Like a clean requeue, retire the dispatch claim when nonacceptance is proven.
     // Keep the attempt on an unknown outcome even after tracking ends.
+    // Reports cannot be restored into the composer. Preserve proof of
+    // nonacceptance for an explicit requeue even after retry exhaustion.
+    const reason = acceptance === "unknown" ? null
+      : acceptance === "withdrawn" || hasAgentResult(item) ? "not_sent" : failureReason ?? null;
     const changed = prepareCached(this.database,
         `
           UPDATE queued_inputs
@@ -3094,9 +3191,9 @@ export class QueuedInputRepository {
         now,
         acceptance === "unknown" ? item.dispatchStartedAt : null,
         diagnostic,
-        acceptance === "withdrawn" || (report && acceptance !== "unknown") ? "not_sent" : failureReason ?? null,
+        reason,
         nonBlocking ? 1 : 0,
-        item.immediateSubmitOnly && failureReason === "not_sent" ? now : null,
+        item.immediateSubmitOnly && reason === "not_sent" ? now : null,
         scope.tenantId,
         scope.principalId,
         applicationThreadId,
@@ -3270,6 +3367,20 @@ export class QueuedInputRepository {
         }),
       inputOrigin,
     );
+    if (row.batchSize > 1) {
+      const batchMembers = readQueueBatchMembers(this.database, scope, row.applicationThreadId, row.mutationId);
+      if (!batchMembers) throw new DomainError("conflict", "The delivery batch is unavailable.");
+      return { ...hydrated, batchMembers };
+    }
+    if (row.combinedIntoId !== null) {
+      const parent = prepareCached(this.database, `
+        SELECT mutation_id AS mutationId FROM queued_inputs
+        WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND id = ?
+      `).get(scope.tenantId, scope.principalId, row.applicationThreadId, row.combinedIntoId) as
+        { mutationId: string } | undefined;
+      if (!parent) throw new DomainError("conflict", "The combined delivery is unavailable.");
+      return { ...hydrated, parentDeliveryOperationId: parent.mutationId };
+    }
     return sourceFailureIdentity === undefined ? hydrated : { ...hydrated, sourceFailureIdentity, sourceThreadRevision, automaticRetryExecutionSource, automaticRetryRoutedPolicy };
   }
 

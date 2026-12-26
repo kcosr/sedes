@@ -516,7 +516,7 @@ The composer action changes with thread state and provider capability.
 | **Send** | Start the next turn when the thread is idle. |
 | **Steer** | Send a course correction while a turn is running. |
 | **Queue** | Save input to run at the next safe idle transition. |
-| **Stop** | Ask the provider to interrupt the active turn. |
+| **Stop** | Ask the provider to interrupt the active turn and pause waiting work. |
 
 Pi and Codex steer the exact turn that is running. Claude's Steer goes to the
 conversation: Claude takes it at its next opportunity, usually when the tool
@@ -597,6 +597,24 @@ follow-up stays queued. You do not need to move it back into the composer.
 The pending list groups Steers above next-turn work and keeps each group in
 the order it arrived. Continuing to steer can delay queued work.
 
+When Sedes can deliver the first waiting message, it includes the consecutive
+compatible messages already waiting behind it. For example, queue “Fix the
+sidebar”, “Keep the colors” and “Check mobile” from the same client. When the
+turn ends normally, the provider gets one message containing all three
+instructions in order. Chat shows three separate messages. If a follow-up
+depends on an answer, wait for that answer before sending it.
+
+Plain messages from the same client can travel together with agent
+results. The provider sees a blank line between your messages and a divider
+around each report, which keeps its original label. Each report opens
+separately in chat. Sedes sends whatever is ready, so an agent finishing a
+moment later can still send a separate Steer.
+
+A file, image, skill, slash command, Task, thread reference, excerpt,
+GPT-Live request or ordinary message from another agent keeps its own
+delivery. Sedes stops a batch at the first incompatible message or the
+256 KiB text limit, including separators. The rest follows in order.
+
 Results from another agent and answers to nonblocking questions also try to
 steer a running turn, even when the preference is **Queue**. They take their
 place after earlier Steers. Ordinary incoming messages and notifications use
@@ -611,8 +629,12 @@ composer without sending. **Dismiss** removes the entry.
 If an agent result fails before delivery, it stays visible and later work can
 proceed. **Retry** adds the report to the end of the queue under the original
 agent's name and leaves your draft alone. **Dismiss** removes the report.
-A result withdrawn by **Stop** still holds up later work until you choose
-one of these actions. Retry is unavailable when delivery is uncertain.
+When a failed delivery contains both your text and reports, it keeps the
+same protections as your own input. **Retry** sends the group together
+with the original names. You can also dismiss it. **Restore** is available
+only for your own messages, so reports cannot end up attributed to you.
+A result withdrawn by **Stop** still holds up later work until you decide.
+Retry is unavailable when delivery is uncertain.
 
 Queued input uses the same 256 KiB UTF-8 text limit as the composer. **Copy full
 text** preserves the complete text, including failed or not-sent input, without
@@ -629,11 +651,10 @@ You can steer a running turn several times without waiting. Each Steer gets
 its own card in the pending-input strip, in the order you sent them, and the
 composer stays available for another Steer or Queue.
 
-Sedes still sends Steers to the provider one at a time, in first-in,
-first-out order: each crosses to the provider before the next is sent. A card
-shows **Steering** until its own message appears in history, and then
-disappears, independently of the others. Several steers the provider takes
-together appear in the order you sent them.
+Sedes sends compatible waiting Steers for the same target in one request.
+It sends a lone Steer as soon as possible, without waiting for more. A
+later correction can reach the same turn separately while the provider is
+still working. **Steering** means the input is waiting for confirmation.
 
 If a Steer hits a temporary problem before delivery, Sedes keeps its place
 and tries again. A new Steer wakes the first one so they can continue in
@@ -682,14 +703,24 @@ work already persisted by the provider, and it does not imply that every
 external side effect was rolled back. If the outcome cannot be confirmed, use
 the displayed recovery action rather than repeating Stop.
 
-Stop preserves these input distinctions:
+If messages are waiting, they stay above the composer with a **Paused**
+indicator. Once the turn settles, press **Send** with the composer empty
+to resume delivery. Or type another message and press **Send** to add it
+at the end. One press resumes the whole queue, including any later batches.
+The pause also applies on other devices and survives a restart. If the
+provider starts a turn on its own during the pause, **Send** adds your
+draft to the queue. You can resume once that turn ends. With no waiting
+work, Send behaves as usual.
+
+Check any inputs that need attention before resuming.
 
 - Queued entries keep their order. A Steer that Sedes has yet to send also
   stays in the pending list.
-- A Steer the provider proves it withdrew shows **Not sent**. Sedes never
-  resends it automatically. A failed correction from you pauses even earlier queued work
-  until you restore or dismiss it. For a confirmed unused automated Steer,
-  earlier work can run and later entries wait for your decision.
+- A Steer the provider withdrew shows **Not sent**. Send leaves it alone.
+  Restore your own messages as one editable draft, retry a group containing
+  reports, or dismiss it. A group with a correction from you holds all
+  queued work until you decide. A withdrawn report holds its position
+  and later work.
 - If Sedes cannot confirm whether a Steer arrived, it checks automatically.
   OpenCode may still use the input if withdrawal fails or takes too long.
   An uncertain Stop request itself still requires recovery.

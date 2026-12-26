@@ -40,7 +40,9 @@ import {
   MAXIMUM_NORMALIZED_ITEMS_PER_TURN,
   MAXIMUM_OUTPUT_IMAGE_BYTES,
   MAXIMUM_REASONING_SUMMARY_PARTS,
+  queuedInputPresentationSchema,
   queuedInputSummarySchema,
+  userMessageItemSchema,
   threadApplicationMutationResultSchema,
   threadDeliveryMutationResultSchema,
   threadQueueMutationResultSchema,
@@ -63,6 +65,7 @@ import {
   workspaceFileWriteRequestSchema,
   workspaceFileWriteResultSchema,
 } from "../../src/shared/index.js";
+import { expandDeliveryBatch } from "../../src/shared/delivery-batch.js";
 import { SEDES_VERSION } from "../../src/shared/version.js";
 
 describe("inline thread reference presentation", () => {
@@ -415,6 +418,84 @@ describe("queued input actions", () => {
       createdAt: "2026-08-07T07:00:00.000Z",
     },
   ];
+
+  const human = { queuedInputId: "q-user", deliveryOperationId: "user-op", text: "Same text" };
+  const report = {
+    queuedInputId: "q-report", deliveryOperationId: "report-op", text: "Same text", outcome: "completed" as const,
+    origin: { kind: "agent_result" as const, callbackId: "callback", sourceThreadId: "agent", sourceThreadLabel: { text: "Reviewer" } },
+  };
+
+  it.each([false, true])("protects mixed deliveries regardless of member order (report first %s)", reportFirst => {
+    const members = reportFirst ? [report, human] : [human, report];
+    const summary = {
+      ...queue[0], state: "failed", deliveryMode: undefined, failureReason: "not_sent",
+      batchMembers: members.map(member => ({
+        queuedInputId: member.queuedInputId, deliveryOperationId: member.deliveryOperationId,
+        preview: { text: member.text }, ...("origin" in member ? { origin: member.origin } : {}),
+      })),
+    };
+    expect(queuedInputSummarySchema.parse(summary)).toEqual(summary);
+    for (const invalid of [
+      { origin: "agent_result" }, { inputOrigin: report.origin }, { nonBlockingFailure: true },
+      { attachmentCount: 1 }, { taskCount: 1 }, { deliveryOperationId: human.deliveryOperationId },
+    ]) {
+      expect(queuedInputSummarySchema.safeParse({ ...summary, ...invalid }).success).toBe(false);
+    }
+    // The terminal unconfirmed-Steer rule still applies independently of authorship.
+    expect(queuedInputSummarySchema.parse({ ...summary, failureReason: undefined, nonBlockingFailure: true }))
+      .toMatchObject({ nonBlockingFailure: true });
+    const demoted = { ...summary, state: "pending", failureReason: undefined, resolvedDeliveryMode: "queue", queueOnly: true };
+    expect(queuedInputSummarySchema.parse(demoted)).toEqual(demoted);
+    expect(queuedInputSummarySchema.safeParse({ ...demoted, resolvedDeliveryMode: "steer" }).success).toBe(false);
+    const detail = {
+      threadId: "51ed1648-34a8-4128-a0f2-e7d453ab0997", threadRevision: 2, queuedInputId: summary.id,
+      deliveryOperationId: mutationId, createdAt: summary.createdAt, state: summary.state,
+      resolvedDeliveryMode: "steer", origin: "user", content: [], batchMembers: members,
+    };
+    expect(queuedInputPresentationSchema.parse(detail)).toEqual(detail);
+    expect(queuedInputPresentationSchema.safeParse({ ...detail, origin: "agent_result" }).success).toBe(false);
+    const retryId = "10000000-0000-4000-8000-000000000002";
+    const retry = { kind: "retry_agent_result", queuedInputId: summary.id, mutationId: retryId, expectedThreadRevision: 2 };
+    expect(threadApplicationOperationSchema.parse(retry)).toEqual(retry);
+    expect(threadApplicationOperationSchema.safeParse({ ...retry, batchMembers: members }).success).toBe(false);
+    const receipt = {
+      status: "agent_result_retried", queuedInputId: summary.id, mutationId: retryId, threadRevision: 3,
+      queuePause: { id: "stop", canResume: true },
+      queue: [{ ...summary, id: "retry", deliveryOperationId: retryId, state: "pending",
+        failureReason: undefined, resolvedDeliveryMode: "queue" }],
+    };
+    expect(threadQueueMutationResultSchema.parse(receipt)).toEqual(receipt);
+  });
+
+  it("preserves member identities while distinguishing two consumed attempts in history", () => {
+    const batch = {
+      id: "item", turnId: "turn", revision: 0, kind: "user_message", status: "completed",
+      deliveryOperationId: "first", content: [], batchMembers: [report, human],
+    };
+    const original = expandDeliveryBatch(userMessageItemSchema.parse(batch));
+    const resend = expandDeliveryBatch(userMessageItemSchema.parse({ ...batch, id: "item-2", deliveryOperationId: "resend" }));
+    expect(new Set([...original, ...resend].map(member => member.id)).size).toBe(4);
+    for (const [agent, author] of [original, resend]) {
+      expect(agent).toMatchObject({ deliveryOperationId: report.deliveryOperationId, origin: report.origin });
+      expect(author?.deliveryOperationId).toBe(human.deliveryOperationId);
+      expect(author?.origin).toBeUndefined();
+    }
+    expect(userMessageItemSchema.safeParse({ ...batch, deliveryOperationId: "x".repeat(129) }).success).toBe(false);
+  });
+
+  it("binds Send after Stop to the exact pause and the saved draft, with or without an appended message", () => {
+    const resume = { kind: "resume_queue", pauseId: "stop", action: "resume", mutationId,
+      expectedThreadRevision: 4, expectedDraftRevision: 2 };
+    expect(threadApplicationOperationSchema.parse(resume)).toEqual(resume);
+    const append = { ...resume, action: "append" };
+    expect(threadApplicationOperationSchema.parse(append)).toEqual(append);
+    for (const invalid of [
+      { ...resume, pauseId: undefined }, { ...resume, expectedThreadRevision: undefined },
+      { ...append, expectedDraftRevision: undefined }, { ...append, text: "Unsaved draft" },
+    ]) {
+      expect(threadApplicationOperationSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
 
   it("parses only the closed cancel, Restore, and Steer request shapes", () => {
     expect(
@@ -2557,7 +2638,7 @@ describe("application sidebar background-work wire contract", () => {
     expect(normalizedApplicationEventSchema.parse(event)).toMatchObject({ thread: { inventoryState } });
   });
   it("carries the same counts through snapshot and thread-upsert events without changing run state", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(223);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(224);
     expect(normalizedApplicationEventSchema.parse({ type: "snapshot", generation: "generation-1", snapshot }))
       .toMatchObject({ snapshot: { threads: [{ runState: "idle", backgroundWork }] } });
     expect(normalizedApplicationEventSchema.parse({ type: "thread_upsert", generation: "generation-1", thread }))

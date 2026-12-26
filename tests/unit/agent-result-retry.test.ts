@@ -32,7 +32,7 @@ function fixture(schemaVersion?: number) {
   const report = (mode: "queue" | "steer" = "queue") => queue.enqueue(scope, caller, {
     mutationId: randomUUID(), contextExcerpts: [], attachmentIds: [], taskReferences: [], text, now: 350,
     source: {
-      kind: "completion_callback", callbackId: callback.id, completionIdentity, expectedThreadRevision: revision(),
+      kind: "completion_callback", outcome: "completed", callbackId: callback.id, completionIdentity, expectedThreadRevision: revision(),
       sourceThreadLabel, requestedDeliveryMode: mode, resolvedDeliveryMode: mode,
       ...(mode === "steer" ? { requestedSteerTarget: target, resolvedSteerTarget: target } : {}),
     },
@@ -231,13 +231,15 @@ describe("explicit Retry of an agent result", () => {
         VALUES (?, ?, ?, 'forged', 'forged', 10, 'pending', 500, ?, ?, 1, ?)`);
       const forge = (parent: string, id: string | null, text = original.text) =>
         insert.run(scope.tenantId, scope.principalId, caller, parent, id, text);
-      expect(() => forge(original.id, callbackId)).toThrow(/provenance/);
-      queue.acknowledgeFailure(scope, caller, original.id, 410);
       expect(() => forge(original.id, randomUUID())).toThrow(/provenance/);
       expect(() => forge(original.id, null)).toThrow(/provenance/);
       expect(() => forge(original.id, callbackId, "Changed")).toThrow(/provenance/);
       expect(() => forge(human().id, callbackId)).toThrow(/provenance/);
-      forge(original.id, callbackId);
+      database.transaction(() => {
+        forge(original.id, callbackId);
+        queue.acknowledgeFailure(scope, caller, original.id, 410);
+      })();
+      expect(() => forge(original.id, callbackId)).toThrow(/provenance/);
       expect(() => database.prepare("UPDATE queued_inputs SET retry_origin_id = ? WHERE id = 'forged'").run(randomUUID()))
         .toThrow(/immutable/);
       expect(() => database.prepare("UPDATE queued_inputs SET text = 'Changed' WHERE id = 'forged'").run()).toThrow(/immutable/);
@@ -258,6 +260,60 @@ describe("explicit Retry of an agent result", () => {
       expect(() => database.prepare("UPDATE queued_inputs SET non_blocking_failure = 1 WHERE id = 'legacy'").run())
         .toThrow(/immutable/);
       expect(queue.retryFailed(scope, caller, "legacy", request()).item.inputOrigin).toMatchObject({ kind: "agent_result", callbackId });
+      expect(database.pragma("foreign_key_check")).toEqual([]);
+    } finally { database.close(); }
+  });
+
+  it("preserves released v210 report retries, backoff and both linked Steer identities when enabling batches", () => {
+    const { database, scope, caller, queue, callbacks, callbackId, completionIdentity, sourceThreadLabel, text } = fixture(210);
+    try {
+      const owner = [scope.tenantId, scope.principalId, caller];
+      const retryId = randomUUID(), originalId = randomUUID(), resendId = randomUUID();
+      database.prepare(`INSERT INTO queued_inputs(
+        tenant_id, owner_principal_id, application_thread_id, id, mutation_id, sequence, state, created_at,
+        completion_callback_id, text, resolved_at, diagnostic, failure_reason, non_blocking_failure, failure_acknowledged_at)
+        VALUES (?, ?, ?, 'report-row', 'report-op', 1, 'failed', 350, ?, ?, 400, 'Refused', 'not_sent', 1, 410)`)
+        .run(...owner, callbackId, text);
+      callbacks.markMaterialized(scope, callbackId, {
+        queuedInputId: "report-row", completionIdentity, sourceThreadLabel, materializedAt: 350,
+      });
+      database.prepare(`INSERT INTO queued_inputs(
+        tenant_id, owner_principal_id, application_thread_id, id, mutation_id, sequence, state, created_at,
+        retry_of_id, retry_origin_id, retry_thread_revision, text)
+        VALUES (?, ?, ?, 'retry-row', ?, 2, 'pending', 410, 'report-row', ?, 17, ?)`)
+        .run(...owner, retryId, callbackId, text);
+      database.prepare(`INSERT INTO queued_inputs(
+        tenant_id, owner_principal_id, application_thread_id, id, mutation_id, sequence, state, created_at, text,
+        resolved_delivery_mode, resolved_steer_target_json, steer_acquisition_retry_count, steer_retry_started_at,
+        next_attempt_at, retry_count)
+        VALUES (?, ?, ?, 'backoff', 'backoff-op', 3, 'retry_wait', 420, 'later', 'steer', ?, 3, 430, 600, 2)`)
+        .run(...owner, JSON.stringify(target));
+      database.prepare(`INSERT INTO queued_inputs(
+        tenant_id, owner_principal_id, application_thread_id, id, mutation_id, sequence, state, created_at, text,
+        resolved_delivery_mode, resolved_steer_target_json, delivery_mode, dispatch_started_at, retry_anchor,
+        reconciliation_token, steer_original_operation_id, steer_unknown_at, steer_queue_allowed, steer_resend_allowed, steer_resend_id)
+        VALUES (?, ?, ?, 'uncertain', ?, 4, 'uncertain', 440, 'correction', 'steer', ?, 'steer', 450, 'anchor',
+          ?, ?, 460, 0, 0, ?)`)
+        .run(...owner, originalId, JSON.stringify(target), originalId, originalId, resendId);
+      const rows = () => database.prepare("SELECT * FROM queued_inputs ORDER BY sequence").all();
+      const before = rows();
+      const retainedObjects = () => database.prepare(`SELECT name FROM sqlite_schema
+        WHERE type IN ('trigger', 'index') AND tbl_name = 'queued_inputs' AND name NOT LIKE 'sqlite_%'`).all();
+      const objects = retainedObjects();
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      expect(rows()).toMatchObject(before);
+      expect(retainedObjects()).toEqual(expect.arrayContaining(objects));
+      expect(database.prepare("SELECT batch_origin_id, admission_source FROM queued_inputs WHERE id = 'retry-row'").get())
+        .toEqual({ batch_origin_id: null, admission_source: null });
+      expect(queue.retryFailed(scope, caller, "report-row", {
+        agentResultsOnly: true, expectedThreadRevision: 17, mutationId: retryId, now: 510,
+      })).toMatchObject({ replayed: true, item: {
+        id: "retry-row", retryOriginId: callbackId,
+        inputOrigin: { kind: "agent_result", callbackId, sourceThreadLabel },
+      } });
+      expect(queue.originalSteerId(scope, caller, resendId)).toBe(originalId);
+      expect(() => database.prepare("UPDATE queued_inputs SET steer_resend_id = ? WHERE id = 'uncertain'").run(randomUUID()))
+        .toThrow("Invalid linked Steer attempt");
       expect(database.pragma("foreign_key_check")).toEqual([]);
     } finally { database.close(); }
   });

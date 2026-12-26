@@ -235,6 +235,8 @@ function queueResult(
   item: QueuedInputRecord,
 ): AutomationConversationDispatchResult {
   switch (item.state) {
+    case "combined":
+      throw new Error("automation_input_cannot_be_combined");
     case "accepted":
       return { status: "accepted", targetThreadId };
     case "pending":

@@ -32,6 +32,10 @@ into and out of a prompt stash, follow queued input, retry and first-send
 recovery, and become immutable attachment parts in normalized history after
 delivery.
 
+A queued message with any attachment always has its own delivery. It ends
+the preceding text batch. Preserve its attachment ownership, order and
+provider-specific size checks when resuming the queue after Stop.
+
 Restoring a user-created pending or retry-scheduled queue entry copies its
 exact ordered attachment links back into the same thread's empty draft in the
 same transaction that removes the entry from the active queue. The server

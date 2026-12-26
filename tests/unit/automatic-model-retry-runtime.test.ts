@@ -214,6 +214,40 @@ describe("automatic retry runtime admission", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-22T03:00:00Z")); });
   afterEach(async () => { for (const item of fixtures.splice(0)) await item.close(); vi.useRealTimers(); });
 
+  it("anchors a failed batch to its single accepted delivery and retries the turn once", async () => {
+    const f = fixture();
+    const { scope, threadId, inventory, queue } = f;
+    const origin = { clientId: randomUUID() };
+    const memberIds = ["first", "second"].map(text => {
+      const draft = inventory.saveDraft(scope, threadId, {
+        text, contextExcerpts: [], attachmentIds: [], taskReferenceIds: [],
+        expectedRevision: inventory.getDraft(scope, threadId).revision, now: Date.now(),
+      });
+      return queue.enqueue(scope, threadId, {
+        text, origin, mutationId: randomUUID(), contextExcerpts: [], attachmentIds: [], taskReferences: [],
+        source: {
+          kind: "composer", requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue",
+          expectedThreadRevision: f.revision(threadId), expectedDraftRevision: draft.revision,
+        },
+        now: Date.now(),
+      }).item.mutationId;
+    });
+    const delivery = queue.claimHead(scope, threadId, "batch-anchor", Date.now())!;
+    expect(delivery.batchMembers?.map(member => member.deliveryOperationId)).toEqual(memberIds);
+    queue.markAccepted(scope, threadId, delivery.id, {
+      expectedState: "dispatching", acceptedAt: Date.now(), backendCorrelation: delivery.mutationId,
+    });
+    const completion = f.failAccepted(threadId, delivery.mutationId);
+    for (const memberId of memberIds) expect(f.completions.find(scope, threadId, memberId)).toBeUndefined();
+    f.service.onCompletion(scope, threadId, completion);
+    await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
+    expect(queue.listActive(scope, threadId)).toMatchObject([{
+      inputOrigin: { kind: "automatic_retry" }, sourceFailureIdentity: completion.completionIdentity,
+      automaticRetryExecutionSource: { kind: "user" }, text: AUTOMATIC_MODEL_RETRY_TEXT,
+    }]);
+    expect(f.dispatchAdmitted).toHaveBeenCalledExactlyOnceWith(scope, threadId);
+  });
+
   it("admits one new labeled Send after ten seconds and leaves the failed original intact", async () => {
     const f = fixture();
     const original = f.queue.findByMutationId(f.scope, f.threadId, f.operationId);
@@ -450,7 +484,7 @@ describe("automatic retry runtime admission", () => {
     if (callbackState === "materialized") {
       f.queue.enqueue(f.scope, f.callerThreadId!, {
         mutationId: randomUUID(), text: "The requested work failed: Capacity exhausted", contextExcerpts: [], attachmentIds: [], taskReferences: [],
-        source: { kind: "completion_callback", expectedThreadRevision: f.revision(f.callerThreadId!), callbackId: f.callbackId!,
+        source: { kind: "completion_callback", outcome: "failed", expectedThreadRevision: f.revision(f.callerThreadId!), callbackId: f.callbackId!,
           completionIdentity: f.completion.completionIdentity, sourceThreadLabel: { text: "Worker" },
           requestedDeliveryMode: "submit", resolvedDeliveryMode: "submit" }, now: Date.now(),
       });

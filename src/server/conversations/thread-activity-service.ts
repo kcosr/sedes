@@ -178,7 +178,7 @@ export class ThreadActivityService {
       JOIN projects project ON project.tenant_id = workspace.tenant_id
         AND project.owner_principal_id = workspace.owner_principal_id AND project.id = workspace.project_id
       CROSS JOIN (
-        SELECT count(*) AS pending, count(*) FILTER (WHERE non_blocking_failure = 0) AS blockingInputs
+        SELECT coalesce(sum(batch_size), 0) AS pending, count(*) FILTER (WHERE non_blocking_failure = 0) AS blockingInputs
         FROM queued_inputs WHERE tenant_id = @tenantId AND owner_principal_id = @principalId
           AND application_thread_id = @threadId
           AND (state IN ('pending','retry_wait','dispatching','uncertain')

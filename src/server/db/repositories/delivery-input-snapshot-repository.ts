@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
+  deliveryBatchMembersSchema,
   deliveryInputOriginSchema,
+  type DeliveryBatchMember,
   type DeliveryInputOrigin,
 } from "../../../shared/protocol/conversation.js";
 import {
@@ -19,6 +21,7 @@ import {
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import { prepareCached } from "../prepared-statements.js";
+import { readQueueBatchMembers, renderBatchText } from "./queued-input-batches.js";
 import {
   parseStoredContextExcerpts,
   serializeContextExcerpts,
@@ -73,6 +76,7 @@ export type DeliveryInputSnapshot = {
   readonly taskContexts: readonly MaterializedTaskContext[];
   readonly attachments: readonly DeliveryInputAttachmentEvidence[];
   readonly origin?: DeliveryInputOrigin;
+  readonly batchMembers?: readonly DeliveryBatchMember[];
   readonly fingerprint: string;
   readonly createdAt: number;
 };
@@ -89,6 +93,7 @@ type SnapshotRow = {
   readonly taskContextsJson: string;
   readonly attachmentsJson: string;
   readonly originJson: string | null;
+  readonly batchMembersJson: string | null;
   readonly fingerprint: string;
   readonly createdAt: number;
 };
@@ -105,6 +110,7 @@ const columns = `
   task_contexts_json AS taskContextsJson,
   attachments_json AS attachmentsJson,
   origin_json AS originJson,
+  batch_members_json AS batchMembersJson,
   fingerprint,
   created_at AS createdAt
 `;
@@ -141,7 +147,10 @@ function parseAttachments(value: string): DeliveryInputAttachmentEvidence[] {
   }
 }
 
-function normalizeInput(input: PrepareDeliveryInputSnapshot): {
+function normalizeInput(
+  input: PrepareDeliveryInputSnapshot,
+  members: readonly DeliveryBatchMember[] | undefined,
+): {
   readonly applicationOperationId: string;
   readonly text: string;
   readonly hasThreadReferenceBody?: true;
@@ -150,6 +159,7 @@ function normalizeInput(input: PrepareDeliveryInputSnapshot): {
   readonly taskContexts: readonly MaterializedTaskContext[];
   readonly attachments: readonly DeliveryInputAttachmentEvidence[];
   readonly origin?: DeliveryInputOrigin;
+  readonly batchMembers?: readonly DeliveryBatchMember[];
   readonly createdAt: number;
 } {
   if (
@@ -198,6 +208,15 @@ function normalizeInput(input: PrepareDeliveryInputSnapshot): {
     input.origin === undefined
       ? undefined
       : deliveryInputOriginSchema.parse(input.origin);
+  const batchMembers = members && deliveryBatchMembersSchema.parse(members);
+  if (batchMembers && (
+    origin || input.selectedSkillId || input.hasThreadReferenceBody || attachments.length ||
+    contextExcerpts.length || taskContexts.length ||
+    batchMembers.some(member => member.deliveryOperationId === input.applicationOperationId) ||
+    renderBatchText(batchMembers) !== input.text
+  )) {
+    throw new DomainError("conflict", "The delivery does not match its original batch.");
+  }
   assertMaterializedComposerBytes({
     text: input.text,
     contextExcerpts,
@@ -212,6 +231,7 @@ function normalizeInput(input: PrepareDeliveryInputSnapshot): {
     taskContexts,
     attachments,
     ...(origin === undefined ? {} : { origin }),
+    ...(batchMembers ? { batchMembers } : {}),
     createdAt: input.createdAt,
   };
 }
@@ -220,7 +240,7 @@ function snapshotFingerprint(
   threadId: string,
   input: ReturnType<typeof normalizeInput>,
 ): string {
-  const fingerprintVersion = input.hasThreadReferenceBody ? 3 : input.origin === undefined ? 1 : 2;
+  const fingerprintVersion = input.batchMembers ? 4 : input.hasThreadReferenceBody ? 3 : input.origin === undefined ? 1 : 2;
   return createHash("sha256")
     .update(
       JSON.stringify([
@@ -234,12 +254,23 @@ function snapshotFingerprint(
         input.taskContexts,
         input.attachments,
         ...(input.origin === undefined ? [] : [input.origin]),
+        ...(input.batchMembers ? [input.batchMembers] : []),
       ]),
     )
     .digest("hex");
 }
 
 function present(row: SnapshotRow): DeliveryInputSnapshot {
+  const batchMembers = row.batchMembersJson === null ? undefined : Object.freeze(
+    deliveryBatchMembersSchema.parse(JSON.parse(row.batchMembersJson)).map(member => {
+      if (member.origin) {
+        if (member.origin.sourceThreadLabel.truncation) Object.freeze(member.origin.sourceThreadLabel.truncation);
+        Object.freeze(member.origin.sourceThreadLabel);
+        Object.freeze(member.origin);
+      }
+      return Object.freeze(member);
+    }),
+  );
   const snapshot = {
     tenantId: row.tenantId,
     principalId: row.principalId,
@@ -262,6 +293,7 @@ function present(row: SnapshotRow): DeliveryInputSnapshot {
         }),
       ),
     ),
+    ...(batchMembers ? { batchMembers } : {}),
     ...(row.originJson === null
       ? {}
       : {
@@ -283,6 +315,7 @@ function present(row: SnapshotRow): DeliveryInputSnapshot {
     taskContexts: snapshot.taskContexts,
     attachments: snapshot.attachments,
     origin: snapshot.origin,
+    batchMembers,
     createdAt: snapshot.createdAt,
   });
   if (expected !== row.fingerprint) {
@@ -302,70 +335,79 @@ export class DeliveryInputSnapshotRepository {
     threadId: string,
     input: PrepareDeliveryInputSnapshot,
   ): DeliveryInputSnapshot {
-    return this.database.transaction(() => {
-      const normalized = normalizeInput(input);
-      const fingerprint = snapshotFingerprint(threadId, normalized);
-      const current = this.find(
-        scope,
-        threadId,
-        normalized.applicationOperationId,
-      );
-      if (current) {
-        if (current.fingerprint !== fingerprint) {
-          throw new DomainError(
-            "conflict",
-            "The delivery operation identifier already has different prepared input.",
-          );
-        }
-        return current;
-      }
-      const thread = prepareCached(
-        this.database,
-        `
-          SELECT CASE WHEN i.inventory_state <> 'parked' THEN i.progress_park_revision END AS parkRevision
-          FROM application_threads AS t LEFT JOIN thread_principal_state AS i
-            ON i.tenant_id = t.tenant_id AND i.principal_id = t.owner_principal_id AND i.thread_id = t.id
-            WHERE t.tenant_id = ? AND t.owner_principal_id = ? AND t.id = ?
-          `,
-        )
-        .get(scope.tenantId, scope.principalId, threadId) as {parkRevision: number | null} | undefined;
-      if (!thread) {
+    return this.database.transaction(() =>
+      this.#store(scope, threadId, input, readQueueBatchMembers(
+        this.database, scope, threadId, input.applicationOperationId,
+      )),
+    )();
+  }
+
+  /** Only the original queue or a verified source snapshot can attest membership. */
+  #store(
+    scope: RequestScope,
+    threadId: string,
+    input: PrepareDeliveryInputSnapshot,
+    members: readonly DeliveryBatchMember[] | undefined,
+  ): DeliveryInputSnapshot {
+    const normalized = normalizeInput(input, members);
+    const fingerprint = snapshotFingerprint(threadId, normalized);
+    const current = this.find(
+      scope,
+      threadId,
+      normalized.applicationOperationId,
+    );
+    if (current) {
+      if (current.fingerprint !== fingerprint) {
         throw new DomainError(
-          "not_found",
-          "The application thread was not found.",
+          "conflict",
+          "The delivery operation identifier already has different prepared input.",
         );
       }
-      prepareCached(
-        this.database,
-        `
-          INSERT INTO delivery_input_snapshots(
-            tenant_id, owner_principal_id, application_thread_id,
-            application_operation_id, original_text, selected_skill_id,
-              context_excerpts_json, task_contexts_json, attachments_json,
-              origin_json, fingerprint, created_at, root_submit_park_revision, has_thread_reference_body
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `,
-        )
-        .run(
-          scope.tenantId,
-          scope.principalId,
-          threadId,
-          normalized.applicationOperationId,
-          normalized.text,
-          normalized.selectedSkillId ?? null,
-          serializeContextExcerpts(normalized.contextExcerpts),
-          serializeTaskContexts(normalized.taskContexts),
-          JSON.stringify(normalized.attachments),
-          normalized.origin === undefined
-            ? null
-            : JSON.stringify(normalized.origin),
-          fingerprint,
-          normalized.createdAt,
-          input.rootSubmit ? thread.parkRevision : null,
-          normalized.hasThreadReferenceBody ? 1 : 0,
-        );
-      return this.find(scope, threadId, normalized.applicationOperationId)!;
-    })();
+      return current;
+    }
+    const thread = prepareCached(
+      this.database,
+      `
+        SELECT CASE WHEN i.inventory_state <> 'parked' THEN i.progress_park_revision END AS parkRevision
+        FROM application_threads AS t LEFT JOIN thread_principal_state AS i
+          ON i.tenant_id = t.tenant_id AND i.principal_id = t.owner_principal_id AND i.thread_id = t.id
+        WHERE t.tenant_id = ? AND t.owner_principal_id = ? AND t.id = ?
+      `,
+    ).get(scope.tenantId, scope.principalId, threadId) as { parkRevision: number | null } | undefined;
+    if (!thread) {
+      throw new DomainError(
+        "not_found",
+        "The application thread was not found.",
+      );
+    }
+    prepareCached(
+      this.database,
+      `
+        INSERT INTO delivery_input_snapshots(
+          tenant_id, owner_principal_id, application_thread_id,
+          application_operation_id, original_text, selected_skill_id,
+          context_excerpts_json, task_contexts_json, attachments_json,
+          origin_json, batch_members_json, fingerprint, created_at, root_submit_park_revision, has_thread_reference_body
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+    ).run(
+      scope.tenantId,
+      scope.principalId,
+      threadId,
+      normalized.applicationOperationId,
+      normalized.text,
+      normalized.selectedSkillId ?? null,
+      serializeContextExcerpts(normalized.contextExcerpts),
+      serializeTaskContexts(normalized.taskContexts),
+      JSON.stringify(normalized.attachments),
+      normalized.origin === undefined ? null : JSON.stringify(normalized.origin),
+      normalized.batchMembers ? JSON.stringify(normalized.batchMembers) : null,
+      fingerprint,
+      normalized.createdAt,
+      input.rootSubmit ? thread.parkRevision : null,
+      normalized.hasThreadReferenceBody ? 1 : 0,
+    );
+    return this.find(scope, threadId, normalized.applicationOperationId)!;
   }
 
   find(
@@ -411,7 +453,7 @@ export class DeliveryInputSnapshotRepository {
         ) as SnapshotRow[];
       for (const row of rows) {
         const snapshot = present(row);
-        this.prepare(scope, childThreadId, {
+        this.#store(scope, childThreadId, {
           applicationOperationId: snapshot.deliveryOperationId,
           text: snapshot.text,
           hasThreadReferenceBody: snapshot.hasThreadReferenceBody,
@@ -421,7 +463,7 @@ export class DeliveryInputSnapshotRepository {
           attachments: snapshot.attachments,
           origin: snapshot.origin,
           createdAt: snapshot.createdAt,
-        });
+        }, snapshot.batchMembers);
       }
       return rows.length;
     })();

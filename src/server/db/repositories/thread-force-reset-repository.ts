@@ -401,6 +401,15 @@ export class ThreadForceResetRepository {
 
       this.database
         .prepare(
+          // Reset abandons the work and detaches the actor. A Stop acknowledged
+          // before settlement will no longer receive a terminal idle event.
+          `DELETE FROM thread_queue_pauses WHERE tenant_id = ? AND owner_principal_id = ?
+             AND application_thread_id IN (${placeholders})`,
+        )
+        .run(...scoped);
+
+      this.database
+        .prepare(
           `UPDATE mutation_receipts
            SET result_code = 'abandoned', replayable = 0,
              result_json = json_object(

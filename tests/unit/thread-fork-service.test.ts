@@ -2204,7 +2204,7 @@ describe("ThreadForkService", () => {
           mutationId: uuid(702), contextExcerpts: [], attachmentIds: [], taskReferences: [],
           text: completionCallbackText(sourceThreadLabel, "completed", result), now: 430,
           source: {
-            kind: "completion_callback", callbackId: callback.id, completionIdentity,
+            kind: "completion_callback", callbackId: callback.id, completionIdentity, outcome: "completed",
             expectedThreadRevision: queue.getThreadRevision(scope, source.id), sourceThreadLabel,
             requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue",
           },

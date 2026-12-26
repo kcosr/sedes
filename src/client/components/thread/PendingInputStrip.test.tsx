@@ -95,7 +95,7 @@ function snapshot(
 ): NormalizedThreadSnapshot {
   return {
     queue,
-    thread: { inventoryState: options.snoozed ? "snoozed" : "active" },
+    thread: { id: "thread-1", inventoryState: options.snoozed ? "snoozed" : "active" },
     attention: { automationContexts: [],
       ...(options.failureId
         ? {
@@ -166,6 +166,7 @@ function transfer(
 
 class FakeStripStore {
   state: ThreadClientState;
+  readonly readQueuedDelivery = vi.fn<ThreadClientStore["readQueuedDelivery"]>();
   readonly readQueuedInputText = vi.fn(async (_id: string) => largeDirectInputText);
   readonly cancelQueuedInput = vi.fn(async (id: string) => {
     this.replaceQueue(
@@ -323,6 +324,37 @@ function renderStrip(
 }
 
 describe("PendingInputStrip", () => {
+  it("shows member previews once and gives one batch the recovery controls when a claimed Steer fails", () => {
+    const batch = queued("parent", 1, "failed", {
+      resolvedDeliveryMode: "steer", failureReason: "not_sent", preview: { text: "2 messages" },
+      batchMembers: ["a", "b"].map(id => ({
+        queuedInputId: id, deliveryOperationId: `operation-${id}`, preview: { text: `Original ${id}` },
+      })),
+    });
+    const store = new FakeStripStore(snapshot([batch]));
+    store.setTransfers([transfer("operation-a", "steer"), transfer("operation-b", "steer")]);
+    const { container } = renderStrip(store);
+    expect(container.querySelectorAll(".pending-input-row")).toHaveLength(1);
+    expect(screen.getByText("Original a")).toBeInTheDocument();
+    expect(screen.getByText("Original b")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Restore queued input/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Dismiss not-sent input/ })).toBeInTheDocument();
+  });
+
+  it("hides earlier queue records when a single history item has already materialized their operations", () => {
+    const initial = snapshot([queued("a", 1, "pending"), queued("b", 2, "pending"), queued("untouched", 3, "pending")]);
+    initial.itemsById = {
+      parent: {
+        kind: "user_message", status: "completed", id: "parent", turnId: "turn-1", revision: 1,
+        deliveryOperationId: "delivery", content: [],
+        batchMembers: ["a", "b"].map(id => ({ queuedInputId: id, deliveryOperationId: `operation-${id}`, text: "Prompt untouched" })),
+      },
+    };
+    const { container } = renderStrip(new FakeStripStore(initial));
+    expect(container.querySelectorAll(".pending-input-row")).toHaveLength(1);
+    expect(screen.getByText("Prompt untouched")).toBeInTheDocument();
+  });
+
   it.each(["queue", "steer"] as const)("shows selected-reference bodies and title-only fallbacks in local %s previews", (mode) => {
     const references = [{ threadId: "616946aa-4574-41f7-bd70-d3a9edd56dbd", title: "Related thread" }];
     const value = formatThreadReferenceText("The visible request", references);
@@ -1197,6 +1229,26 @@ describe("PendingInputStrip", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Clipboard access denied.");
   });
 
+  it.each(["pending", "retry_wait"] as const)("copies the full %s batch when a member preview is truncated", async state => {
+    const write = mockClipboard();
+    const item = queued("parent", 1, state, {
+      preview: { text: "2 messages" },
+      batchMembers: [
+        { queuedInputId: "a", deliveryOperationId: "first", preview: { text: "First" } },
+        { queuedInputId: "b", deliveryOperationId: "next", preview: {
+          text: "Next", truncation: { truncated: true, reason: "byte_limit", retainedBytes: 4, originalBytes: 12 },
+        } },
+      ],
+    });
+    const store = new FakeStripStore(snapshot([item]));
+    store.readQueuedInputText.mockResolvedValueOnce("First\n\nNext message");
+    renderStrip(store, false, { available: false });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy full text: 2 messages" })));
+    expect(store.readQueuedInputText).toHaveBeenCalledExactlyOnceWith(item.id);
+    expect(await clipboardText(write.mock.lastCall![0])).toBe("First\n\nNext message");
+    expect(store.state.snapshot!.queue).toEqual([item]);
+  });
+
   it.each(["pending", "retry_wait"] as const)("copies full %s input with a truncated preview while restoring is blocked by another draft", async state => {
     const write = mockClipboard();
     const item = queued("large", 1, state, {
@@ -1518,6 +1570,71 @@ describe("PendingInputStrip", () => {
     expect(screen.getByText("Prompt correction").closest("li")).toHaveFocus();
     act(() => store.replaceQueue([first, result, later]));
     expect(screen.queryByTestId("queue-paused")).not.toBeInTheDocument();
+  });
+
+  it("protects an unsent mixed correction and retries the whole delivery without moving reports into the composer", async () => {
+    const origin = { kind: "agent_result" as const, callbackId: "callback", sourceThreadId: "worker",
+      sourceThreadLabel: { text: "Neon" } };
+    const item = queued("mixed", 2, "failed", {
+      resolvedDeliveryMode: "steer", failureReason: "not_sent", preview: { text: "2 messages" },
+      batchMembers: [
+        { queuedInputId: "a", deliveryOperationId: "first", preview: { text: "My correction" } },
+        { queuedInputId: "b", deliveryOperationId: "second", origin, preview: { text: "Report" } },
+      ],
+    });
+    const store = new FakeStripStore(snapshot([queued("earlier", 1, "pending"), item]));
+    store.readQueuedDelivery.mockResolvedValueOnce([
+      { operationId: "first", text: "Full correction" },
+      { operationId: "second", text: "Full report", origin },
+    ]);
+    renderStrip(store);
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Retry all messages together");
+    const row = screen.getByText("My correction").closest("li")!;
+    expect(within(row).queryByRole("button", { name: /Restore|Copy|Delete/ })).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Inspect messages" }));
+    expect((await within(row).findByText("Full correction")).parentElement).toHaveTextContent("You");
+    expect(within(row).getByText("Full report").parentElement).toHaveTextContent("Agent result · Neon");
+    expect(within(row).getByRole("button", { name: /Dismiss/ })).toBeEnabled();
+    const retry = within(row).getByRole("button", { name: /Retry all messages/ });
+    expect(retry.title).toContain("all messages together");
+    await act(async () => fireEvent.click(retry));
+    expect(store.retryAgentResult).toHaveBeenCalledExactlyOnceWith("mixed");
+    act(() => store.replaceQueue([{ ...item, state: "retry_wait", failureReason: undefined }]));
+    expect(within(row).queryAllByRole("button")).toHaveLength(0);
+    expect(within(row).getByText("Pending steer")).toBeVisible();
+    act(() => store.replaceQueue([{ ...item, nonBlockingFailure: true, failureReason: undefined }]));
+    expect(screen.queryByTestId("queue-paused")).toBeNull();
+    expect(within(row).getByText("Delivery not confirmed")).toBeVisible();
+    expect(within(row).queryAllByRole("button")).toEqual([within(row).getByRole("button", { name: /Dismiss/ })]);
+  });
+
+  it("inspects withdrawn reports individually and explicitly retries their shared delivery", async () => {
+    const results = ["Neon", "Opus"].map((agent, index) => ({
+      operationId: `op-${index}`,
+      text: `Full report by ${agent}`,
+      origin: { kind: "agent_result" as const, callbackId: `callback-${index}`, sourceThreadId: `agent-${index}`,
+        sourceThreadLabel: { text: agent } },
+    }));
+    const item = queued("batch", 1, "failed", {
+      resolvedDeliveryMode: "steer", origin: "agent_result", failureReason: "not_sent",
+      batchMembers: results.map(({ operationId, origin }) => ({
+        queuedInputId: `entry-${operationId}`, deliveryOperationId: operationId, origin, preview: { text: "Report" },
+      })),
+    });
+    const store = new FakeStripStore(snapshot([item]));
+    store.readQueuedDelivery.mockResolvedValueOnce(results);
+    renderStrip(store);
+    fireEvent.click(screen.getByRole("button", { name: "Inspect results" }));
+    expect(await screen.findByText(results[0]!.text)).toBeVisible();
+    expect(screen.getByText(results[1]!.text)).toBeVisible();
+    expect(store.readQueuedDelivery).toHaveBeenCalledExactlyOnceWith(item);
+    expect(store.retryAgentResult).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Retry all messages/ })));
+    expect(store.retryAgentResult).toHaveBeenCalledExactlyOnceWith("batch");
+    expect(store.dismissQueueFailure).not.toHaveBeenCalled();
+    act(() => store.replaceQueue([{ ...item, state: "uncertain", failureReason: undefined }]));
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("reconciliation");
+    expect(screen.queryByRole("button", { name: /Retry all messages/ })).toBeNull();
   });
 
   it("shows several Steering cards in delivery order and clears each by its exact evidence", () => {

@@ -5,6 +5,7 @@ import type {
 } from "../../stores/ThreadClientStore.js";
 import { isOrdinaryPendingSubmission } from "../../stores/ServerSubmissionTracker.js";
 import { submitWaitsForQueue } from "../../stores/queued-delivery.js";
+import { materializedDeliveries, queuedDeliveries } from "../../stores/delivery-identities.js";
 
 /** Delivery presentation stays separate from both composer ownership and history. */
 export type TranscriptSubmission =
@@ -43,24 +44,17 @@ export function selectTranscriptSubmissions(
   ) {
     return [];
   }
-  const materialized = new Set(
-    Object.values(state.snapshot?.itemsById ?? {}).flatMap((item) =>
-      item.kind === "user_message" && item.deliveryOperationId
-        ? [item.deliveryOperationId]
-        : [],
-    ),
-  );
+  const materialized = materializedDeliveries(state.snapshot?.itemsById ?? {});
   const queue = state.snapshot?.queue ?? [];
-  const queueByOperation = new Map(
-    queue.map((item) => [item.deliveryOperationId, item]),
-  );
+  const queueByOperation = queuedDeliveries(queue);
   const queueById = new Map(
     queue.map((item) => [item.id, item]),
   );
   const composer = state.pendingComposerTransfers.filter((transfer) => {
     if (!isVisibleComposerSubmit(transfer) || materialized.has(transfer.operationId)) return false;
     const item = queueByOperation.get(transfer.operationId);
-    return !item || !submitWaitsForQueue(item, queue, state.snapshot?.runState);
+    return !item || (!state.snapshot?.thread.queuePause && !item.batchMembers &&
+      !submitWaitsForQueue(item, queue, state.snapshot?.runState));
   });
   const localOperations = new Set(composer.map(({ operationId }) => operationId));
   const server = state.pendingServerSubmissions.filter((submission) => {
@@ -76,7 +70,8 @@ export function selectTranscriptSubmissions(
     // The server-submission tracker, rather than queue absence, owns retirement.
     return (
       !queued ||
-      ((!submission.queuedInputId || queued.id === submission.queuedInputId) &&
+      (!state.snapshot?.thread.queuePause &&
+        (!submission.queuedInputId || queued.id === submission.queuedInputId) &&
         queued.deliveryOperationId === submission.operationId &&
         isOrdinaryPendingSubmission(queued) &&
         !submitWaitsForQueue(queued, queue, state.snapshot?.runState))

@@ -1,3 +1,4 @@
+import { deliveryBatchOrigin } from "../../shared/delivery-batch.js";
 import { threadReferenceMessagePart } from "../../shared/thread-references.js";
 import type { QueuedInputSummary } from "../../shared/protocol/conversation.js";
 import { threadReferencePreview } from "../../shared/thread-reference-preview.js";
@@ -27,6 +28,10 @@ const projectedQueueStates = new Set<QueuedInputRecord["state"]>([
 ]);
 
 function queuedInputPreview(item: QueuedInputRecord) {
+  if (item.batchMembers) {
+    const label = deliveryBatchOrigin(item.batchMembers) === "agent_result" ? "agent results" : "messages";
+    return boundDisplayText(`${item.batchMembers.length} ${label}`, QUEUE_PREVIEW_LIMITS);
+  }
   const text = queuedInputOrigin(item) === "user" && item.inputOrigin === null
     ? threadReferencePreview(item.text, item.hasThreadReferenceBody === 1 ? "authored" : "legacy")
     : item.text.trim();
@@ -73,6 +78,7 @@ function queuedInputDeliveryMode(
 }
 
 function queuedInputOrigin(item: QueuedInputRecord): QueuedInputSummary["origin"] {
+  if (item.batchMembers) return deliveryBatchOrigin(item.batchMembers);
   return item.inputOrigin?.kind === "automatic_retry" || item.inputOrigin?.kind === "thread_notification"
     ? item.inputOrigin.kind
     : item.inputOrigin?.kind === "agent_result"
@@ -95,12 +101,14 @@ export function projectQueuedInputPresentation(
     threadRevision,
     queuedInputId: item.id,
     deliveryOperationId,
+    ...(item.parentDeliveryOperationId ? { parentDeliveryOperationId: item.parentDeliveryOperationId } : {}),
+    ...(item.batchMembers ? { batchMembers: item.batchMembers } : {}),
     createdAt: new Date(item.createdAt).toISOString(),
     state: item.state,
     resolvedDeliveryMode: item.resolvedDeliveryMode,
     origin: queuedInputOrigin(item),
     ...(item.inputOrigin === null ? {} : { inputOrigin: item.inputOrigin }),
-    content: [
+    content: item.batchMembers ? [] : [
       // The queue stores the selected ID, not a display name. Never present an
       // opaque, potentially provider-owned ID as if it were the skill's name.
       ...(item.selectedSkillId === null
@@ -129,6 +137,11 @@ function queueDiagnostic(item: QueuedInputRecord) {
   if (item.nonBlockingFailure && item.failureReason === null) return boundDisplayText("Delivery not confirmed.");
   // Provider recovery text can direct a human to restore a draft. An agent
   // result keeps its author and cannot be restored to the user's composer.
+  if (item.state === "failed" && !item.nonBlockingFailure && item.batchMembers?.some(member => member.origin)) {
+    return boundDisplayText(item.failureReason === "not_sent"
+      ? "The agent did not use these messages. Nothing was resent."
+      : "Delivery could not be confirmed. Review the conversation before dismissing these messages.");
+  }
   if (item.inputOrigin?.kind === "agent_result" && item.state === "failed" && !item.nonBlockingFailure) {
     return boundDisplayText(item.failureReason === "not_sent"
       ? "The agent did not use this result. Nothing was resent."
@@ -173,6 +186,14 @@ export function projectQueuedInputSummaries(
         }),
     ...queuedInputDeliveryMode(item),
     preview: queuedInputPreview(item),
+    ...(item.batchMembers ? {
+      batchMembers: item.batchMembers.map(member => ({
+        queuedInputId: member.queuedInputId,
+        deliveryOperationId: member.deliveryOperationId,
+        ...(member.origin ? { origin: member.origin } : {}),
+        preview: boundDisplayText(member.text.trim(), QUEUE_PREVIEW_LIMITS),
+      })),
+    } : {}),
     createdAt: new Date(item.createdAt).toISOString(),
     ...(item.nextAttemptAt === null
       ? {}
