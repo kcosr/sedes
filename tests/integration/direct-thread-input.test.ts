@@ -494,6 +494,10 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       const initial = request(largeDirectInputText);
       await h.mutations.admitInput(h.scope, id, initial);
       await vi.waitFor(async () => expect((await h.mutations.inputContext(h.scope, id)).steer.availability).toBe("available"), { timeout: 15_000 });
+      // Hold the foreground at a known point before changing inventory and
+      // queue state. Otherwise the scripted output can race those mutations
+      // and the test can restore its mocks before it has held anything.
+      await vi.waitFor(() => expect(held).toHaveLength(1), { timeout: 15_000 });
       const active = await h.mutations.inputContext(h.scope, id);
       expect(active).toMatchObject({ automaticListenEligible: false, manualListenStatus: "ready" });
       if (active.steer.availability !== "available") throw new Error("missing_test_steer");
