@@ -13,6 +13,57 @@ afterEach(runOutboundCleanups, 60_000);
 
 // These tests start real disposable connector/daemon processes with offline providers.
 describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("outbound production composition", () => {
+  it("can pause an offline outbound host without revoking its pairing", async () => {
+    const fixture = await OutboundFixture.create("offline");
+    cleanups.push(() => fixture.close());
+    await fixture.startBusyHost("outbound");
+    // The freshly paired connector can attach before the first maintenance
+    // pass records its service incarnation. Refresh it before issuing commands.
+    await fixture.json("/api/configuration/lifecycle/impact", "POST", {
+      resourceKind: "environment", resourceId: fixture.environmentId, action: "disconnect",
+      expectedRevision: (await fixture.configuration()).revision,
+    });
+    const act = async (action: "disconnect" | "connect") => {
+      const current = await fixture.configuration();
+      const environment = current.runtimes.find(runtime => runtime.resourceId === fixture.environmentId)!;
+      expect(environment.supportedActions).toContain(action);
+      const result = await fixture.json("/api/configuration/lifecycle", "POST", {
+        resourceKind: "environment", resourceId: fixture.environmentId, action,
+        expectedRevision: current.revision, mutationId: randomUUID(), expectedIncarnation: environment.incarnation, impactToken: null,
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ state: "applied" });
+      return result;
+    };
+    const available = async () => (await fixture.snapshot()).environments.find(host => host.id === fixture.environmentId)?.available;
+    await act("disconnect");
+    expect(await available()).toBe(false);
+    await act("connect");
+    expect(await available()).toBe(true);
+
+    await fixture.stopConnector();
+    await fixture.waitFor(async () => !(await fixture.pairings()).pairings[0]!.connected);
+    expect(await act("disconnect")).toMatchObject({ state: "applied", runtime: {
+      preference: "disconnected", connectionState: "unreachable", supportedActions: [], lastError: expect.stringContaining("select Connect"),
+    } });
+    fixture.startConnector();
+    await fixture.waitFor(async () => (await fixture.pairings()).pairings[0]!.connected);
+    const after = await fixture.configuration();
+    expect(after.runtimes.find(runtime => runtime.resourceId === fixture.environmentId)).toMatchObject({
+      preference: "disconnected", supportedActions: expect.arrayContaining(["connect"]),
+    });
+    expect(await available()).toBe(false);
+    await act("connect");
+    expect(await available()).toBe(true);
+
+    const pairing = (await fixture.pairings()).pairings[0]!;
+    await fixture.json("/api/host-pairings/revoke", "POST", {
+      mutationId: randomUUID(), pairingId: pairing.id, expectedPairingRevision: pairing.revision,
+      expectedConfigurationRevision: (await fixture.configuration()).revision,
+    });
+    expect((await fixture.configuration()).runtimes.find(runtime => runtime.resourceId === fixture.environmentId))
+      .toMatchObject({ supportedActions: [], lastError: expect.stringContaining("Reapprove") });
+  }, 60_000);
+
   it("keeps the same Claude worker and pending permission through outbound reconnect and main restart", async () => {
     const fixture = await OutboundFixture.create("offline");
     cleanups.push(() => fixture.close());

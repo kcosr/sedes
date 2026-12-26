@@ -61,6 +61,7 @@ import {
   setSidebarInventoryScope,
   setSidebarScopeCollapsed,
   setSidebarShowBackendIcons,
+  setSidebarShowDisconnected,
   setSidebarShowThreadDetailCards,
   setSidebarShowFilter,
   setSidebarStackBy,
@@ -688,71 +689,63 @@ export function InventorySidebar({
     }
     return summaries;
   }, [snapshot?.tasks]);
+  // A failed or draft thread can keep its own state when its host goes
+  // offline. Prefer fresh inventory over a duplicate from a paged family.
+  const hiddenDisconnectedIds = useMemo(() => {
+    if (viewPreferences.showDisconnected) return undefined;
+    const offlineHosts = new Set(environments.filter(host => !host.available).map(host => host.id));
+    const offlineWorkspaces = new Set(workspaces.filter(workspace => offlineHosts.has(workspace.environmentId)).map(workspace => workspace.id));
+    const hidden = new Set<string>();
+    const record = (thread: NormalizedApplicationThreadSummary) => {
+      if (thread.runState === "disconnected" || offlineWorkspaces.has(thread.workspaceId)) hidden.add(thread.id);
+      else hidden.delete(thread.id);
+    };
+    for (const { thread } of allDescendants) record(thread);
+    for (const thread of state.snapshot?.threads ?? []) record(thread);
+    if (defaultSummary) record(defaultSummary);
+    return hidden.size ? hidden : undefined;
+  }, [viewPreferences.showDisconnected, environments, workspaces, allDescendants, state.snapshot?.threads, defaultSummary]);
+  const matchesRowFilters = useCallback(
+    (thread: NormalizedApplicationThreadSummary) =>
+      !hiddenDisconnectedIds?.has(thread.id) &&
+      (!viewPreferences.hasOpenTasks || taskSummaryByThreadId.has(thread.id)),
+    [hiddenDisconnectedIds, viewPreferences.hasOpenTasks, taskSummaryByThreadId],
+  );
   const threads = useMemo(
-    () =>
-      filterThreadsBySidebarScope(state.visibleThreads, workspaces, scope).filter((thread) => thread.id !== displayedDefaultId).filter(
-        (thread) =>
-          !viewPreferences.hasOpenTasks || taskSummaryByThreadId.has(thread.id),
-      ),
-    [
-      scope,
-      state.visibleThreads,
-      displayedDefaultId,
-      workspaces,
-      viewPreferences.hasOpenTasks,
-      taskSummaryByThreadId,
-    ],
+    () => filterThreadsBySidebarScope(state.visibleThreads, workspaces, scope).filter(
+      thread => thread.id !== displayedDefaultId && matchesRowFilters(thread),
+    ),
+    [scope, state.visibleThreads, displayedDefaultId, workspaces, matchesRowFilters],
   );
   const descendants = useMemo(
-    () =>
-      allDescendants.filter(
-        ({ thread }) =>
-          thread.id !== displayedDefaultId &&
-          filterThreadsBySidebarScope([thread], workspaces, scope).length > 0 &&
-          (!viewPreferences.hasOpenTasks || taskSummaryByThreadId.has(thread.id)),
-      ),
-    [
-      allDescendants,
-      displayedDefaultId,
-      scope,
-      workspaces,
-      viewPreferences.hasOpenTasks,
-      taskSummaryByThreadId,
-    ],
+    () => allDescendants.filter(
+      ({ thread }) =>
+        thread.id !== displayedDefaultId &&
+        filterThreadsBySidebarScope([thread], workspaces, scope).length > 0 &&
+        matchesRowFilters(thread),
+    ),
+    [allDescendants, displayedDefaultId, scope, workspaces, matchesRowFilters],
   );
+  const inventoryFiltered = scope.activeFilterCount > 0 || viewPreferences.hasOpenTasks || !!hiddenDisconnectedIds;
   const scopedSnapshot = useMemo(() => {
-    if (
-      !snapshot ||
-      (scope.activeFilterCount === 0 && !viewPreferences.hasOpenTasks)
-    ) return snapshot;
+    if (!snapshot || !inventoryFiltered) return snapshot;
     const scopedThreads = filterThreadsBySidebarScope(
       snapshot.threads,
       workspaces,
       scope,
-    ).filter(
-      (thread) =>
-        !viewPreferences.hasOpenTasks || taskSummaryByThreadId.has(thread.id),
-    );
+    ).filter(matchesRowFilters);
     return {
       ...snapshot,
       threads: [...scopedThreads],
-      // Protocol lineage-family totals are global. Under scope or task filters,
-      // expose only counts proven by loaded matching rows; global
-      // totals remain available for archive impact and paging discovery.
+      // Show only counts proven by matching loaded rows. Preserve global
+      // totals separately for archive impact and paging discovery.
       lineageFamilies: loadedScopedLineageFamilies(
         scopedThreads.map(({ id }) => id),
         snapshot.forkOrigins,
         descendants,
       ),
     };
-  }, [
-    descendants,
-    scope,
-    snapshot,
-    workspaces,
-    viewPreferences.hasOpenTasks,
-    taskSummaryByThreadId,
-  ]);
+  }, [descendants, scope, snapshot, workspaces, inventoryFiltered, matchesRowFilters]);
   const globalLineageFamilyCounts = useMemo(
     () =>
       new Map(
@@ -1139,7 +1132,7 @@ export function InventorySidebar({
       return sourceTitle ? { isChild: true, sourceTitle } : { isChild: true };
     }
     const descendantCount =
-      (scope.activeFilterCount === 0 && !viewPreferences.hasOpenTasks
+      (!inventoryFiltered
         ? forkContext.familyCounts
         : scopedLineageFamilyCounts
       ).get(thread.id) ?? 0;
@@ -1815,6 +1808,7 @@ export function InventorySidebar({
                   });
                 }
               }}
+              onShowDisconnectedChange={setSidebarShowDisconnected}
               onHasOpenTasksToggle={() =>
                 setSidebarHasOpenTasks(!viewPreferences.hasOpenTasks)
               }
@@ -1845,7 +1839,7 @@ export function InventorySidebar({
           className="inventory-scroll"
           aria-label="Threads and automations"
         >
-          {defaultThreadId && (
+          {defaultThreadId && !hiddenDisconnectedIds?.has(defaultThreadId) && (
             <section className="inventory-shelf default-thread-section" aria-label="Default thread">
               {usableDefault ? (
                 <DefaultThreadRow thread={usableDefault} store={store} threadRegistry={threadRegistry}
@@ -1871,6 +1865,7 @@ export function InventorySidebar({
               density={flatModePreferences!.density}
               mobile={!peekEnabled}
               showBackendBrand={viewPreferences.showBackendIcons}
+              hasHiddenDisconnected={!!hiddenDisconnectedIds}
               hasOpenTasks={viewPreferences.hasOpenTasks}
               searchActive={Boolean(state.search)}
               pinnedOnly={flatModePreferences!.pinnedOnly}
@@ -1931,6 +1926,7 @@ export function InventorySidebar({
                     density="compact"
                     mobile={!peekEnabled}
                     showBackendBrand={viewPreferences.showBackendIcons}
+                    hasHiddenDisconnected={!!hiddenDisconnectedIds}
                     hasOpenTasks={viewPreferences.hasOpenTasks}
                     searchActive={false}
                     pinnedOnly={false}
@@ -2119,8 +2115,9 @@ export function InventorySidebar({
                     <small>
                       {scope.activeFilterCount > 0
                         ? `No active threads in ${scopeSummary}.`
-                        : "Start a thread when an idea is ready."}
+                        : hiddenDisconnectedIds ? "Disconnected threads are hidden." : "Start a thread when an idea is ready."}
                     </small>
+                    {hiddenDisconnectedIds && <ShowDisconnectedThreads />}
                   </div>
                 ))}
               {effectiveStackBy === "none" &&
@@ -2134,6 +2131,7 @@ export function InventorySidebar({
                     <small>
                       Searches titles, projects, environments, and targets.
                     </small>
+                    {hiddenDisconnectedIds && <ShowDisconnectedThreads />}
                   </div>
                 ))}
               {effectiveStackBy === "none" && projectShelves.map((shelf) => shelf.visible && (
@@ -3242,6 +3240,14 @@ function ViewAllAutomations({
   );
 }
 
+function ShowDisconnectedThreads(): React.JSX.Element {
+  return (
+    <Button variant="ghost" size="sm" onClick={() => setSidebarShowDisconnected(true)}>
+      Show disconnected threads
+    </Button>
+  );
+}
+
 function OpenTaskFilterEmptyState({
   activeOnly = false,
 }: {
@@ -3276,6 +3282,7 @@ function FlatGroupList({
   showBackendBrand,
   searchActive,
   hasOpenTasks,
+  hasHiddenDisconnected,
   pinnedOnly,
   projectFilterLabel,
   collapsed,
@@ -3310,6 +3317,7 @@ function FlatGroupList({
   readonly showBackendBrand: boolean;
   readonly searchActive: boolean;
   readonly hasOpenTasks: boolean;
+  readonly hasHiddenDisconnected: boolean;
   readonly pinnedOnly: boolean;
   readonly projectFilterLabel?: string;
   readonly collapsed: Readonly<Record<string, boolean>>;
@@ -3373,10 +3381,11 @@ function FlatGroupList({
             <small>
               {projectFilterLabel
                 ? `No threads in ${projectFilterLabel} match the current Show filters.`
-                : "Adjust the Show filters or start a thread."}
+                : hasHiddenDisconnected ? "Disconnected threads are hidden." : "Adjust the Show filters or start a thread."}
             </small>
           </>
         )}
+        {hasHiddenDisconnected && <ShowDisconnectedThreads />}
       </div>
     );
   }

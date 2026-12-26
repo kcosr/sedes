@@ -497,7 +497,15 @@ operator intent; automatic recovery reports transient transport unavailability
 separately from a persisted disabled preference or explicit Disconnect. Native
 Pi, Codex, Claude, OpenCode, and Antigravity preserve remote sessions and pending decisions through
 that loss; Pi SDK workspace operations become unavailable until connection returns, and Grok
-remains local. Optional native terminal support is a negotiated runtime fact.
+remains local.
+
+Honor a confirmed SSH environment Stop across main restarts in host maintenance,
+backend startup, and passive inventory reads. An inconclusive status check must
+neither confirm a requested Stop nor undo a previously confirmed one. Continue
+observing unconfirmed stops and SSH Disconnect. An offline outbound connector
+can be disconnected without revoking the pairing or stopping the host service.
+
+Optional native terminal support is a negotiated runtime fact.
 A terminal request may initiate the first lazy handshake; retain the last
 verified inventory across idle carrier retirement so opening a terminal can
 reconnect. A known absence of PTY support, explicit disconnect, or unavailable

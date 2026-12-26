@@ -68,6 +68,8 @@ export interface SidebarViewPreferences {
   readonly ungroupedFilter: boolean;
   /** Viewer-local filter for threads with directly assigned open tasks. */
   readonly hasOpenTasks: boolean;
+  /** Persistent visibility choice, independent of transient scope filters. */
+  readonly showDisconnected: boolean;
   /** Collapse the tall Environment / Target / Project scope controls. */
   readonly scopeCollapsed: boolean;
   readonly groupBy: SidebarGroupBy;
@@ -134,6 +136,7 @@ export const SIDEBAR_VIEW_DEFAULTS: SidebarViewPreferences = {
   groupFilterId: null,
   ungroupedFilter: false,
   hasOpenTasks: false,
+  showDisconnected: false,
   scopeCollapsed: false,
   groupBy: "time",
   stackBy: "none",

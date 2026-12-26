@@ -586,6 +586,12 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
+- The sidebar hides disconnected threads and threads on offline hosts by
+  default. Enable **View options → Show → Disconnected threads** to see them.
+- A confirmed [SSH host Stop](docs/operator/operations.md) pauses background
+  checks across Sedes restarts. **Start** resumes automatic connections.
+  **Disconnect** can now pause an offline outbound host without revoking its pairing.
+
 - [Steer and Queue](docs/user/conversations.md#work-with-queued-input) send
   consecutive compatible messages together. Chat keeps each message and
   agent result separate. **Stop** pauses waiting work. Press **Send** to

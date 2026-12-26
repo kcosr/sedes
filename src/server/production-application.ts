@@ -728,11 +728,19 @@ export async function startProductionApplication(
     };
     let publishExecutionEnvironmentChange: ((environmentId: string) => void) | undefined;
     const reportRemoteAvailability = async (environmentId: string, available: boolean, diagnosticCode?: string): Promise<void> => {
+      // Late positive provider observations cannot re-enable a detached host.
+      if (available && configurationRepository.runtime(scope, "environment", environmentId).preference !== "automatic") return;
       const before = inventoryRepository.getEnvironment(scope, environmentId);
       const after = inventoryRepository.updateEnvironmentAvailability(scope, environmentId, {
         available, ...(diagnosticCode ? { diagnosticCode } : {}), now: Date.now(),
       });
       if (after.revision !== before.revision && !drain.isDraining) publishExecutionEnvironmentChange?.(environmentId);
+    };
+    // Commands, recovered receipts and maintenance can each provide the
+    // first confirmation. An older receipt cannot hide a reconnected host.
+    const reportHostDetached = async (id: string): Promise<void> => {
+      if (configurationRepository.runtime(scope, "environment", id).preference === "automatic") return;
+      await reportRemoteAvailability(id, false, "sidecar_automatic_connection_disabled");
     };
     const createEnvironmentRuntime = async (environmentId: string): Promise<ExecutionEnvironmentRuntime> => {
       const configured = desiredConfiguration.configuration.executionEnvironments.find(item => item.id === environmentId);
@@ -803,6 +811,10 @@ export async function startProductionApplication(
       appliedEnvironmentFingerprints.set(id, environmentRuntimeFingerprint(id)!);
       if (desiredConfiguration.configuration.executionEnvironments.find(item => item.id === id)?.kind === "local") {
         inventoryRepository.updateEnvironmentAvailability(scope, id, {available: true, now: Date.now()});
+      } else if (desired.preference !== "automatic" && inventoryRepository.getEnvironment(scope, id).availability === "available") {
+        inventoryRepository.updateEnvironmentAvailability(scope, id, {
+          available: false, diagnosticCode: "sidecar_automatic_connection_disabled", now: Date.now(),
+        });
       }
       environmentPreparationFailures.delete(id);
     };
@@ -972,6 +984,13 @@ export async function startProductionApplication(
     const backendHost = (id: string): string | undefined =>
       desiredConfiguration.configuration.targets.find(target => target.backendInstanceId === id)?.executionEnvironmentId ??
       runtimeModules.executionEnvironmentId(id);
+    // A Stop request alone is insufficient. Unconfirmed shutdowns still need
+    // reconciliation. Read the durable result inside the host queue.
+    const sshStopConfirmed = (id: string | undefined): boolean => {
+      if (!id || !desiredConfiguration.configuration.executionEnvironments.some(item => item.id === id && item.kind === "ssh")) return false;
+      const runtime = configurationRepository.runtime(scope, "environment", id);
+      return runtime.preference === "stopped" && runtime.connectionState === "stopped";
+    };
     const desiredBackendPolicy = (id: string) => {
       const host = backendHost(id);
       return host && desiredConfiguration.configuration.executionEnvironments.some(item => item.id === host)
@@ -1091,6 +1110,7 @@ export async function startProductionApplication(
         appliedBackendRevisions.delete(backendId); appliedBackendFingerprints.delete(backendId); backendIncarnations.delete(backendId);
         return;
       }
+      if (!explicit && sshStopConfirmed(backendHost(backendId))) return;
       const fingerprint = backendRuntimeFingerprint(backendId);
       const pending = backendStartups.get(backendId);
       if (pending) { if (!backendStartupIsCurrent(backendId, pending)) cancelBackendStartup(backendId); return; }
@@ -3129,9 +3149,15 @@ export async function startProductionApplication(
         if (terminalImpact.unknownCount) interruptions.push(`${terminalImpact.unknownCount} terminal(s) have unconfirmed process state.`);
         const remote = definition !== undefined && definition.kind !== "local";
         const outboundOffline = definition?.kind === "outbound" && !outboundConnections.isConnected(scope, id);
+        const revokedOutbound = outboundOffline && hostPairings.getPairing(scope, definition.pairingId).state === "revoked";
+        const pausedOutbound = outboundOffline && record.preference === "disconnected";
         const observed = observedServices.has(id);
         const disconnected = record.preference === "disconnected" && observed && !service?.attached && !observationFailures.has(key);
-        const stopped = record.preference === "stopped" && observed && (!service || service.state === "stopped") && !observationFailures.has(key);
+        // A failed impact preview must not resume background polling. Keep the
+        // last confirmed Stop across restarts, while surfacing the failed check
+        // in applyState and lastError. A live service supersedes older proof.
+        const stopped = record.preference === "stopped" && (!service || service.state === "stopped") &&
+          ((observed && !observationFailures.has(key)) || (definition?.kind === "ssh" && record.connectionState === "stopped"));
         const policyStatus = owner?.policyStatus();
         const installedPolicy = policyStatus?.installed;
         const desiredPolicy = remote && definition ? configurationProjection.hostPolicy(scope, id) : undefined;
@@ -3152,6 +3178,14 @@ export async function startProductionApplication(
         const attachmentCode = !service?.attached ? attachmentBlocks.get(id) : undefined;
         const upgradeBlock = upgradeState === "pending" && record.preference === "automatic" && blockedResources.length
           ? `Automatic upgrade is waiting for ${blockedResources.slice(0, 2).join(" and ")}. ${blockedResources.length > 2 ? `See ${blockedResources.length - 2} more in the impact preview. ` : ""}Use Upgrade and restart to review the impact.` : null;
+        // Disconnect only detaches this controller. An offline connector
+        // can still be paused without claiming its service stopped.
+        const supportedActions: ConfigurationRuntimeState["supportedActions"] =
+          !owner || !definition || revokedOutbound || pausedOutbound ? [] :
+          outboundOffline ? ["disconnect"] :
+          policyConflict ? ["restart", "stop", "disconnect"] :
+          replacementReady ? ["connect", "disconnect", "start"] :
+          ["connect", "disconnect", "start", "stop", "restart", "upgrade"];
         runtime = {...record,
           effectiveRevision: applied ? record.desiredRevision : record.effectiveRevision,
           applyState: policyConflict || outboundOffline || observationFailures.has(key) || environmentPreparationFailures.has(id) ? "unavailable" : applied ? "applied" : "pending",
@@ -3160,8 +3194,12 @@ export async function startProductionApplication(
           softwareVersion: service?.buildId ?? null,
           upgradeState,
           activeResources: Math.max(blockers.length, terminalImpact.liveCount + terminalImpact.unknownCount),
-          supportedActions: owner && definition && !outboundOffline ? policyConflict ? ["restart", "stop", "disconnect"] : replacementReady ? ["connect", "disconnect", "start"] : ["connect", "disconnect", "start", "stop", "restart", "upgrade"] : [],
-          lastError: policyConflict ? "The running service has a conflicting execution policy. Inspect its active work before restarting the service to recover." : outboundOffline ? "The host connector is offline. Start it on the host or wait for it to reconnect; retained work has not been discarded." : recoveryRequired ? sidecarOwnershipRecoveryMessage(recoveryRequired) : observationFailures.has(key) ? "The execution host is unreachable; retained work has not been discarded." : environmentPreparationFailures.has(id) ? "The environment could not apply its configuration. Check its settings and installed sidecar artifacts." : service?.state === "handoff_pending" ? "Final terminal history or operation outcomes must be recovered before this service can stop." : service?.state === "cleanup_unproven" ? "Resource cleanup is unconfirmed; replacement is blocked. Stop the service to retry its cleanup." : attachmentCode && (attachmentCode !== "sidecar_service_upgrade_blocked" || !upgradeBlock) ? attachmentBlockMessage(attachmentCode) : upgradeBlock,
+          supportedActions,
+          lastError: policyConflict ? "The running service has a conflicting execution policy. Inspect its active work before restarting the service to recover."
+            : revokedOutbound ? "The host pairing was revoked. Reapprove the pairing to allow this host to reconnect."
+            : pausedOutbound ? "Automatic attachment is paused. When the host connector is online, select Connect to resume."
+            : outboundOffline ? "The host connector is offline. Start it on the host or wait for it to reconnect; retained work has not been discarded."
+            : recoveryRequired ? sidecarOwnershipRecoveryMessage(recoveryRequired) : observationFailures.has(key) ? "The execution host is unreachable; retained work has not been discarded." : environmentPreparationFailures.has(id) ? "The environment could not apply its configuration. Check its settings and installed sidecar artifacts." : service?.state === "handoff_pending" ? "Final terminal history or operation outcomes must be recovered before this service can stop." : service?.state === "cleanup_unproven" ? "Resource cleanup is unconfirmed; replacement is blocked. Stop the service to retry its cleanup." : attachmentCode && (attachmentCode !== "sidecar_service_upgrade_blocked" || !upgradeBlock) ? attachmentBlockMessage(attachmentCode) : upgradeBlock,
         };
       } else {
         const definition = current.configuration.backends.find(item => item.id === id);
@@ -3176,7 +3214,7 @@ export async function startProductionApplication(
         // Local administration reads the current owned runtime without opening
         // it. Keep lazy startup transitions visible without requiring an impact
         // preview; remote inspection remains cached by service identity.
-        if (refresh || (!remote && owned?.administration) || (owned && remote && !cached?.refreshing && cached?.serviceIdentity !== serviceIdentity())) {
+        if (refresh || (!remote && owned?.administration) || (owned && remote && !cached?.refreshing && cached?.serviceIdentity !== serviceIdentity() && !sshStopConfirmed(backendHost(id)))) {
           // A passive poll serves cached data while an explicit lifecycle inspection is in flight.
           const observation = { serviceIdentity: serviceIdentity(), refreshing: refresh };
           // Module preparation knows desired startup settings, not those of a
@@ -3479,7 +3517,7 @@ export async function startProductionApplication(
       pendingHosts.add(id);
       void hostQueue.run([id], async () => {
         dirtyHosts.delete(id);
-        await reconcileHost(id);
+        if (!sshStopConfirmed(id)) await reconcileHost(id);
       }).catch(reportBackgroundError(`Execution host ${id} settings`)).finally(() => {
         pendingHosts.delete(id);
         if (dirtyHosts.has(id)) scheduleHostReconciliation(id);
@@ -3690,6 +3728,7 @@ export async function startProductionApplication(
       const owner = environmentRuntimes.get(request.resourceId)?.sidecarRuntime;
       if (!owner) return undefined;
       const settledRuntime = async () => {
+        if (request.action === "disconnect" || request.action === "stop") await reportHostDetached(request.resourceId);
         const runtime = (await captureAdministrativeResource(result.runtime, false)).runtime;
         return {...runtime, effectiveRevision: result.runtime.desiredRevision, applyState: "applied" as const, lastError: null};
       };
@@ -3753,6 +3792,7 @@ export async function startProductionApplication(
         const runtime = (await captureAdministrativeResource(result.runtime, false)).runtime;
         if (receipt.state !== "completed") return undefined;
         if (request.action !== "stop" && (!service || service.serviceIncarnation === request.expectedIncarnation || service.state !== "ready" || service.configurationState !== "applied" || service.artifactSha256 !== owner.artifact.artifactSha256)) return undefined;
+        if (request.action === "stop" && (!service || service.state === "stopped")) await reportHostDetached(request.resourceId);
         return {...result, state: "applied", runtime: {...runtime,
           effectiveRevision: result.runtime.desiredRevision, applyState: "applied", lastError: null,
           ...(request.action === "stop" && !service ? {connectionState: "stopped", incarnation: null, activeResources: 0} : {}),
@@ -4075,7 +4115,13 @@ export async function startProductionApplication(
               appliedEnvironmentRevisions.set(id, configurationRepository.runtime(scope, "environment", id).desiredRevision);
             }
             if (!effectConfirmed) observationFailures.delete(key);
-            const after = await captureAdministrativeResource(admitted(), true);
+            const confirmedHost = request.resourceKind === "environment" && effectConfirmed;
+            if (confirmedHost && (request.action === "disconnect" || request.action === "stop")) {
+              await reportHostDetached(id);
+            }
+            // The service may go offline between an acknowledged Stop and this probe.
+            const after = await captureAdministrativeResource(confirmedHost && request.action === "stop"
+              ? {...admitted(), connectionState: "stopped"} : admitted(), true);
             await activeApplicationSnapshots.publishAuthoritativeReplacement(scope);
             if (superseded) return result("rejected", { ...after.runtime,
               lastError: "Configuration changed during backend startup. Inspect the current runtime before retrying." });
@@ -4191,17 +4237,18 @@ export async function startProductionApplication(
         if (maintenanceHosts.has(id)) continue;
         maintenanceHosts.add(id);
         void hostQueue.run([id], async () => {
+          if (sshStopConfirmed(id)) return;
           await reconcileHost(id);
           await Promise.all(configurationRepository.get(scope).runtimes.filter(record => resourceHost(record) === id).map(async record => {
             const key = `${record.resourceKind}:${record.resourceId}`;
             const owner = record.resourceKind === "environment" ? environmentRuntimes.get(record.resourceId)?.sidecarRuntime : undefined;
             if (record.preference !== "automatic") {
-              // Intentional stop/disconnect suppresses attachment, not observation:
-              // the service's own status still proves that preference holds.
+              // Continue observing Disconnect and shutdowns awaiting confirmation.
               if (!owner) return;
               try { observedServices.set(record.resourceId, await owner.inspectService(managementSignal()) ?? null); observationFailures.delete(key); }
               catch (error) { observationFailures.set(key, observationFailure(error)); }
-              configurationRepository.observe(scope, (await captureAdministrativeResource(record, false)).runtime);
+              const observed = configurationRepository.observe(scope, (await captureAdministrativeResource(record, false)).runtime);
+              if (observed.connectionState === "stopped" && observed.preference === "stopped") await reportHostDetached(id);
               return;
             }
             if (owner) {

@@ -2772,7 +2772,7 @@ describe("InventorySidebar view modes", () => {
   });
 
   it("filters from a project stack label and stacks every location of the project together", async () => {
-    seedViewPreferences({ groupBy: "none", stackBy: "project" });
+    seedViewPreferences({ groupBy: "none", stackBy: "project", showDisconnected: true });
     setClickNamesToFilter(true);
     const user = userEvent.setup();
     renderSidebar([
@@ -3402,6 +3402,56 @@ describe("InventorySidebar view modes", () => {
     expect(registry.get).toHaveBeenLastCalledWith("thread-a");
     expect(onSelectThread).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["project", "time", "state", "none"] as const)(
+    "can reveal disconnected threads directly from an empty %s view",
+    async groupBy => {
+      seedViewPreferences({ groupBy });
+      renderSidebar([makeThread("lost", "Lost worker", { runState: "disconnected", available: false })]);
+      expect(screen.queryByText("Lost worker")).toBeNull();
+      await userEvent.setup().click(screen.getByRole("button", { name: "Show disconnected threads" }));
+      expect(screen.getByText("Lost worker")).toBeInTheDocument();
+      expect(JSON.parse(localStorage.getItem(SIDEBAR_VIEW_STORAGE_KEY)!)).toMatchObject({ showDisconnected: true });
+    },
+  );
+
+  it.each(["project", "time", "state", "none"] as const)(
+    "hides disconnected rows in %s until shown and restores them on reconnect",
+    async groupBy => {
+      const user = userEvent.setup();
+      seedViewPreferences({ groupBy });
+      const local = makeThread("local", "Connected work");
+      const idle = makeThread("remote", "Remote idle", { workspaceId: "remote", pinned: true });
+      const lost = makeThread("lost", "Lost worker", { runState: "disconnected", available: false });
+      const options = (available: boolean): StateOptions => ({
+        environments: [
+          { id: "environment-1", kind: "local", label: { text: "Local" }, available: true, directoryBrowsing: "unavailable" },
+          { id: "remote-env", kind: "ssh", label: { text: "Build host" }, available, directoryBrowsing: "unavailable" },
+        ],
+        workspaces: [
+          { id: "workspace-1", environmentId: "environment-1", projectId: "project-sedes", label: { text: "Sedes" }, displayPath: { text: "/code/sedes" }, available: true },
+          { id: "remote", environmentId: "remote-env", projectId: "project-sedes", label: { text: "Sedes" }, displayPath: { text: "/srv/sedes" }, available },
+        ],
+      });
+      const view = renderSidebar([local, idle, lost], options(false));
+      expect(screen.getByText("Connected work")).toBeInTheDocument();
+      expect(screen.queryByText("Remote idle")).toBeNull();
+      expect(screen.queryByText("Lost worker")).toBeNull();
+      await user.click(screen.getByTestId("view-options-trigger"));
+      const toggle = await screen.findByRole("menuitemcheckbox", { name: "Disconnected threads" });
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      await user.click(toggle);
+      expect(JSON.parse(localStorage.getItem(SIDEBAR_VIEW_STORAGE_KEY)!)).toMatchObject({ showDisconnected: true });
+      expect(screen.getByText("Remote idle")).toBeInTheDocument();
+      expect(screen.getByText("Lost worker")).toBeInTheDocument();
+      await user.click(toggle);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByText("Lost worker")).toBeNull();
+      view.rerenderSidebar(makeState([local, idle, makeThread("lost", "Lost worker")], options(true)));
+      expect(screen.getByText("Remote idle")).toBeInTheDocument();
+      expect(screen.getByText("Lost worker")).toBeInTheDocument();
+    },
+  );
 
   it.each(["project", "time", "state", "none"] as const)(
     "filters %s threads by direct open tasks and shares menu, toolbar, and clear-filter state",
@@ -4990,6 +5040,27 @@ describe("InventorySidebar view modes", () => {
 
     expect(screen.getByText("Needle child")).toBeInTheDocument();
     expect(screen.queryByText("Parent haystack")).toBeNull();
+  });
+
+  it("restores a reconnected fork even while its cached page still says disconnected", () => {
+    seedViewPreferences({ groupBy: "time" });
+    const root = makeThread("root", "Root thread");
+    const thread = makeThread("fork", "Remote fork", { runState: "disconnected", available: false });
+    const origin = forkOrigin(thread.id, root.id);
+    const options: StateOptions = {
+      descendantPages: {
+        [root.id]: {
+          descendants: [{ thread, origin, placement: nestedPlacement(thread.id) }],
+          loading: false,
+          loaded: true,
+        },
+      },
+    };
+    const view = renderSidebar([root], options);
+    expect(screen.getByText("Root thread")).toBeInTheDocument();
+    expect(screen.queryByText("Remote fork")).toBeNull();
+    view.rerenderSidebar(makeState([root, makeThread(thread.id, "Remote fork")], { ...options, forkOrigins: [origin] }));
+    expect(screen.getAllByText("Remote fork")).toHaveLength(1);
   });
 
   it("merges paged lineage descendants into the timeline projection", () => {

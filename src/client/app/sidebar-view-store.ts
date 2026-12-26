@@ -232,6 +232,10 @@ function parsePreferences(raw: string): SidebarViewPreferences {
       typeof blob.ungroupedFilter === "boolean" ? blob.ungroupedFilter : false,
     hasOpenTasks:
       typeof blob.hasOpenTasks === "boolean" ? blob.hasOpenTasks : false,
+    showDisconnected:
+      typeof blob.showDisconnected === "boolean"
+        ? blob.showDisconnected
+        : SIDEBAR_VIEW_DEFAULTS.showDisconnected,
     scopeCollapsed:
       typeof blob.scopeCollapsed === "boolean"
         ? blob.scopeCollapsed
@@ -513,6 +517,12 @@ export function setSidebarShowFilter(
 ): void {
   const current = getSidebarViewPreferences();
   persist({ ...current, show: { ...current.show, [key]: value } });
+}
+
+export function setSidebarShowDisconnected(value: boolean): void {
+  const current = getSidebarViewPreferences();
+  if (current.showDisconnected === value) return;
+  persist({ ...current, showDisconnected: value });
 }
 
 export function setSidebarHasOpenTasks(value: boolean): void {

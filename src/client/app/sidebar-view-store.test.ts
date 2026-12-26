@@ -109,6 +109,7 @@ describe("sidebar view preferences read path", () => {
       groupFilterId: null,
       ungroupedFilter: false,
       hasOpenTasks: false,
+      showDisconnected: false,
       scopeCollapsed: false,
       groupBy: "time",
       stackBy: "none",

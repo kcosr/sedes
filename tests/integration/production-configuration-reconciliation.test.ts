@@ -2502,6 +2502,98 @@ describe("production configuration reconciliation", () => {
     }
   });
 
+  it("keeps a confirmed SSH Stop quiet across maintenance and main restart until Start", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { service, scope, snapshot } = await fixture();
+    const environmentId = randomUUID();
+    const configuration = structuredClone(snapshot.configuration);
+    configuration.executionEnvironments.push({ id: environmentId, kind: "ssh", label: "SSH target", hostAlias: "test-target", connectionCompression: true, workspaceRoots: ["/workspace"], operations: { kind: "none" } });
+    const inspect = vi.spyOn(SidecarRuntimeOwner.prototype, "inspectService").mockResolvedValue(undefined);
+    const connect = vi.spyOn(SidecarRuntimeOwner.prototype, "connect").mockRejectedValue(new Error("offline"));
+    vi.spyOn(SidecarRuntimeOwner.prototype, "controlService").mockResolvedValue(undefined);
+    vi.spyOn(SidecarRuntimeOwner.prototype, "synchronizePolicy").mockResolvedValue();
+    vi.spyOn(SidecarRuntimeOwner.prototype, "retryPolicy").mockResolvedValue();
+    await service.save(scope, { mutationId: randomUUID(), expectedRevision: snapshot.revision, configuration });
+    const act = async (admin: ConfigurationAdminService, action: "stop" | "start" | "disconnect") => {
+      const request = { resourceKind: "environment" as const, resourceId: environmentId, action, expectedRevision: (await admin.get(scope)).revision };
+      const impact = await admin.impact(scope, request);
+      return admin.lifecycle(scope, { ...request, mutationId: randomUUID(), expectedIncarnation: impact.incarnation, impactToken: impact.token });
+    };
+    const tick = async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    const inventory = new InventoryRepository(service.repository.database);
+    inventory.updateEnvironmentAvailability(scope, environmentId, { available: true, now: Date.now() });
+    expect(await act(service, "disconnect")).toMatchObject({ state: "applied" });
+    expect(inventory.getEnvironment(scope, environmentId).availability).toBe("unavailable");
+    inspect.mockClear();
+    await tick();
+    expect(inspect).toHaveBeenCalled();
+
+    // A preference alone cannot establish that the host stopped.
+    inspect.mockRejectedValue(new Error("offline"));
+    expect(await act(service, "stop")).toMatchObject({ state: "unavailable", runtime: { connectionState: "unreachable" } });
+    inspect.mockClear();
+    await tick();
+    expect(inspect).toHaveBeenCalled();
+    // Impact, preflight and the admission fence confirm absence. The host
+    // goes offline before the post-command inspection.
+    inventory.updateEnvironmentAvailability(scope, environmentId, { available: true, now: Date.now() });
+    inspect.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
+    expect(await act(service, "stop")).toMatchObject({
+      state: "applied", runtime: { connectionState: "stopped", applyState: "unavailable" },
+    });
+    expect(inventory.getEnvironment(scope, environmentId).availability).toBe("unavailable");
+    inspect.mockResolvedValue(undefined);
+    inspect.mockClear();
+    connect.mockClear();
+
+    // Even an enabled backend that normally connects on startup must wait.
+    const acquire = vi.spyOn(SidecarRuntimeOwner.prototype, "acquireOperation").mockRejectedValue(new Error("offline"));
+    const stopped = await service.get(scope);
+    const updated = structuredClone(stopped.configuration);
+    addBackgroundOpenCode(updated, environmentId);
+    await service.save(scope, { mutationId: randomUUID(), expectedRevision: stopped.revision, configuration: updated });
+    await tick();
+    await application!.close();
+    const next = await openApplication();
+    await tick();
+    expect((await next.service.get(scope)).runtimes.find(item => item.resourceId === environmentId))
+      .toMatchObject({ preference: "stopped", connectionState: "stopped" });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+    // Previewing a restart without confirming it must not re-enable polling.
+    inspect.mockRejectedValue(new Error("offline"));
+    await next.service.impact(scope, { resourceKind: "environment", resourceId: environmentId,
+      action: "restart", expectedRevision: (await next.service.get(scope)).revision });
+    expect(inspect).toHaveBeenCalled();
+    expect((await next.service.get(scope)).runtimes.find(item => item.resourceId === environmentId))
+      .toMatchObject({ preference: "stopped", connectionState: "stopped", applyState: "unavailable", lastError: expect.stringContaining("unreachable") });
+    inspect.mockClear();
+    await tick();
+    expect(inspect).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+    expect(acquire).not.toHaveBeenCalled();
+    inspect.mockResolvedValue(undefined);
+    await act(next.service, "start");
+    expect(inspect).toHaveBeenCalled();
+    expect(connect).toHaveBeenCalled();
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalled());
+
+    // An unconfirmed Stop can settle later through maintenance.
+    const reopened = new InventoryRepository(next.service.repository.database);
+    reopened.updateEnvironmentAvailability(scope, environmentId, { available: true, now: Date.now() });
+    inspect.mockRejectedValue(new Error("offline"));
+    expect(await act(next.service, "stop")).toMatchObject({ state: "unavailable" });
+    expect(reopened.getEnvironment(scope, environmentId).availability).toBe("available");
+    inspect.mockResolvedValue(undefined);
+    await tick();
+    expect(reopened.getEnvironment(scope, environmentId).availability).toBe("unavailable");
+    expect((await next.service.get(scope)).runtimes.find(runtime => runtime.resourceId === environmentId))
+      .toMatchObject({ preference: "stopped", connectionState: "stopped" });
+  }, 30_000);
+
   it("distinguishes stale sidecar ownership from host connectivity and blocks duplicate startup", async () => {
     const { service, scope, snapshot } = await fixture();
     const environmentId = randomUUID();
