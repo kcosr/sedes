@@ -1170,7 +1170,7 @@ describe("queue dispatch and existing conversation Stop control", () => {
 
   it.each([
     "waiting_for_approval", "waiting_for_input", "before first scan", "admission failure",
-    "capacity conflict", "acquisition failure", "overlapping Stops", "rejected Stop",
+    "capacity conflict", "acquisition failure", "lost idle notification", "overlapping Stops", "rejected Stop",
   ] as const)(
     "interrupts without awaiting callback publication during %s", async scenario => {
       const fixture = createFixture();
@@ -1214,12 +1214,17 @@ describe("queue dispatch and existing conversation Stop control", () => {
       });
       try {
         await queue.recover(scope);
-        for (const id of ids) {
-          readyCallback(fixture, { callerThreadId: caller, targetThreadId: source, operationId: id, callbackId: id });
+        const registerReports = () => {
+          for (const id of ids) {
+            readyCallback(fixture, { callerThreadId: caller, targetThreadId: source, operationId: id, callbackId: id });
+          }
+        };
+        if (scenario !== "lost idle notification") {
+          registerReports();
+          if (scenario !== "before first scan") await reports.deliverReady(scope);
+          expect(repository.listActive(scope, caller)).toEqual([]);
+          expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);
         }
-        if (scenario !== "before first scan") await reports.deliverReady(scope);
-        expect(repository.listActive(scope, caller)).toEqual([]);
-        expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);
         native.onWithConversationBoundary = () => activity.push("projection");
         const failure = scenario === "capacity conflict"
           ? new DomainError("conflict", "injected capacity conflict")
@@ -1253,12 +1258,36 @@ describe("queue dispatch and existing conversation Stop control", () => {
             pauses.hold(scope, caller, secondStop);
           }).immediate();
         }
-        native.authoritativelySettled = true;
-        native.activeTurnId = null;
-        if (scenario === "acquisition failure") {
-          native.withConversationFailures.push(failure);
+        if (scenario === "lost idle notification") {
+          // The runtime disappears before publishing idle. The callbacks
+          // arrive after the original check and cannot themselves wake it.
+          native.inputState = async () => ({ authoritative: false, steerSupported: true,
+            ownerGeneration: "owner-1", runState: "running" });
+          registerReports();
+          await reports.deliverReady(scope);
+          expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);
+          expect(pauses.isStopping(scope, caller)).toBe(true);
+          const checks = () => scheduler.scheduled.filter(task => !task.cancelled);
+          expect(checks()).toHaveLength(1);
+          const delay = checks()[0]!.delay;
+          scheduler.runLatest();
+          await vi.waitFor(() => expect(checks().map(task => task.delay)).toEqual([
+            Math.min(delay * 2, fixtureRetryPolicy.maximumDelayMilliseconds),
+          ]));
+          expect(repository.listActive(scope, caller)).toEqual([]);
+          native.onWithConversationBoundary = () => {
+            native.authoritativelySettled = true;
+            native.activeTurnId = null;
+          };
+          scheduler.runLatest();
+          await vi.waitFor(() => expect(pauses.isStopping(scope, caller)).toBe(false));
+          expect(checks()).toHaveLength(0);
+        } else {
+          native.authoritativelySettled = true;
+          native.activeTurnId = null;
+          if (scenario === "acquisition failure") native.withConversationFailures.push(failure);
+          await queue.onAuthoritativeSettled(scope, caller);
         }
-        await queue.onAuthoritativeSettled(scope, caller);
         if (scenario === "admission failure" || scenario === "acquisition failure" || scenario === "capacity conflict") {
           expect(errors).toEqual([failure]);
           expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);

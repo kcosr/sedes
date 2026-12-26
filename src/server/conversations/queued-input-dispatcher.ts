@@ -564,24 +564,24 @@ export class QueuedInputDispatcher {
         if (changed) this.#publishQueueChanged(scope, threadId, conversation.generation);
       });
     } catch (error) {
-      // A failed actor acquisition or admission can lose the only idle
-      // notification. Retry independently of delivery timers, which a held
-      // queue cancels. Never lift the hold without an authoritative read.
       this.#onBackgroundError(error);
-      if (this.#closing || this.#closed || !this.#pauses.isStopping(scope, threadId)) return;
-      const delay = prior
-        ? Math.min(prior.delay * 2, this.#retryPolicy.maximumDelayMilliseconds)
-        : this.#retryPolicy.baseDelayMilliseconds;
-      const timer = this.#scheduler.schedule(delay, () => {
-        if (this.#settlementChecks.get(key)?.timer !== timer) return;
-        if (this.#closing || this.#closed || !this.#pauses.isStopping(scope, threadId)) {
-          this.#settlementChecks.delete(key);
-          return;
-        }
-        void this.onAuthoritativeSettled(scope, threadId).catch(this.#onBackgroundError);
-      });
-      this.#settlementChecks.set(key, { timer, delay });
     }
+    // A live or disconnected runtime may never publish its final idle
+    // event. Check again independently of delivery timers, which Stop
+    // cancels. Only an authoritative read can settle the hold.
+    if (this.#closing || this.#closed || !this.#pauses.isStopping(scope, threadId)) return;
+    const delay = prior
+      ? Math.min(prior.delay * 2, this.#retryPolicy.maximumDelayMilliseconds)
+      : this.#retryPolicy.baseDelayMilliseconds;
+    const timer = this.#scheduler.schedule(delay, () => {
+      if (this.#settlementChecks.get(key)?.timer !== timer) return;
+      if (this.#closing || this.#closed || !this.#pauses.isStopping(scope, threadId)) {
+        this.#settlementChecks.delete(key);
+        return;
+      }
+      void this.onAuthoritativeSettled(scope, threadId).catch(this.#onBackgroundError);
+    });
+    this.#settlementChecks.set(key, { timer, delay });
   }
 
   async onSteerStatusChanged(
