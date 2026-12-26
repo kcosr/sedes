@@ -9070,33 +9070,6 @@ tr.diff-hunk td {
   margin: 6px 0;
 }
 
-.pending-input-paused {
-  padding: 5px 10px;
-  background: var(--secondary);
-  color: var(--muted-foreground);
-  font-size: var(--text-meta);
-}
-
-.pending-input-actions[data-agent-recovery],
-.pending-agent-results {
-  grid-column: 1 / -1;
-}
-
-.pending-input-actions[data-agent-recovery] {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.pending-agent-results {
-  font-size: var(--text-ui);
-  overflow-wrap: anywhere;
-}
-
-.pending-agent-results p {
-  white-space: pre-wrap;
-  margin: 4px 0 10px;
-}
-
 .pending-input-reconcile {
   padding: 5px 9px;
   border: 1px solid var(--border-soft);

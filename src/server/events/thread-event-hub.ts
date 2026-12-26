@@ -1,4 +1,3 @@
-import { queuedMessageCount } from "../../shared/queued-input-order.js";
 import { settleWhenDone } from "../../shared/thread-parking.js";
 import { settleOperation, settlementCapabilityRevision } from "../conversations/thread-settlement-capability.js";
 import { threadPayloadTooLarge } from "../domain/errors.js";
@@ -109,7 +108,6 @@ export class ThreadEventHub {
   #noticeBytesFor?: readonly RuntimeNotice[];
   #noticeBytes = 0;
   #capabilityThreadRevision = 0;
-  #queueThreadRevision = 0;
   #capabilityRunState: NormalizedThreadSnapshot["runState"] = "idle";
 
   constructor(options: EventHubOptions = {}, private readonly readSummaries?: ScopedTurnSummaryProjection) {
@@ -484,17 +482,6 @@ export class ThreadEventHub {
         throw new Error("thread_projection_thread_revision_regressed");
       }
       const source = this.#sourceSnapshot ?? this.#snapshot;
-      if (event.type === "queue_changed" && source) {
-        if (event.threadRevision < source.thread.threadRevision) {
-          throw new Error("thread_projection_thread_revision_regressed");
-        }
-        // Capabilities may already carry the revision of an append-and-resume
-        // before the matching queue reaches this hub. Compare content only
-        // against a projection that actually included the queue.
-        if (event.threadRevision === this.#queueThreadRevision && !sameValue(source.queue, event.items)) {
-          throw new Error("thread_projection_queue_revision_conflict");
-        }
-      }
       const nextSource = applyIncremental(source, event);
       const itemCount = nextItemCount(source!, event, this.#sourceItemCount);
       const sourceBytes = this.#sourceAdmissionBytes + snapshotFieldByteDelta(source!, nextSource, event, this.#sourceItemCount, itemCount);
@@ -576,9 +563,6 @@ export class ThreadEventHub {
         this.#notices = this.#notices.filter(notice => notice.id !== dismissedId);
       }
     }
-    if (event.type === "snapshot") this.#queueThreadRevision = event.snapshot.thread.threadRevision;
-    if (event.type === "application_state_changed") this.#queueThreadRevision = event.state.thread.threadRevision;
-    if (event.type === "queue_changed") this.#queueThreadRevision = event.threadRevision;
     this.#checkpoint = undefined;
     return this.#publishEnvelope(event);
   }
@@ -1119,13 +1103,21 @@ function applyIncremental(
       };
       break;
     case "queue_changed":
+      if (event.threadRevision < snapshot.thread.threadRevision) {
+        throw new Error("thread_projection_thread_revision_regressed");
+      }
+      if (
+        event.threadRevision === snapshot.thread.threadRevision &&
+        !sameValue(snapshot.queue, event.items)
+      ) {
+        throw new Error("thread_projection_queue_revision_conflict");
+      }
       next = {
         ...snapshot,
         thread: {
           ...snapshot.thread,
           threadRevision: event.threadRevision,
-          queuePause: event.queuePause,
-          queuedInputCount: queuedMessageCount(event.items),
+          queuedInputCount: event.items.length,
         },
         queue: event.items,
       };

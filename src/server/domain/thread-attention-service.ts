@@ -1,4 +1,4 @@
-import type { DismissQueueFailureResult, DismissThreadAttentionRequest } from "../../shared/protocol/api.js";
+import type { DismissThreadAttentionRequest } from "../../shared/protocol/api.js";
 import type { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
 import type { InventoryRepository } from "../db/repositories/inventory-repository.js";
 import type { RequestScope } from "../identity/identity-provider.js";
@@ -32,11 +32,10 @@ export class ThreadAttentionService {
     scope: RequestScope,
     applicationThreadId: string,
     request: DismissThreadAttentionRequest,
-  ): Promise<DismissQueueFailureResult | undefined> {
+  ): Promise<void> {
     // Authorization is deliberately established before selecting the
     // attention-specific transition.
     this.input.inventory.getThread(scope, applicationThreadId);
-    let receipt: DismissQueueFailureResult | undefined;
     if (request.kind === "wake") {
       this.input.inventory.acknowledgeWake(
         scope,
@@ -59,19 +58,14 @@ export class ThreadAttentionService {
         this.#now(),
       );
     } else {
-      const { threadRevision, queue, queuePause } = await this.input.queue.acknowledgeFailure(
+      await this.input.queue.acknowledgeFailure(
         scope,
         applicationThreadId,
         request.queuedInputId,
         this.#now(),
       );
-      receipt = {
-        queuedInputId: request.queuedInputId, mutationId: request.mutationId,
-        threadRevision, queue, queuePause,
-      };
     }
     await this.input.publish(scope, applicationThreadId);
-    return receipt;
   }
 
   #now(): number {

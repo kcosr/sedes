@@ -4,18 +4,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Forward, Trash2, Undo } from "lucide-react";
 import type { QueuedInputSummary } from "../../../shared/index.js";
 import { isSteerRow } from "../../../shared/queued-input-order.js";
-import { canResumeQueue, pausingFailure } from "../../stores/queued-delivery.js";
+import { pausingFailure } from "../../stores/queued-delivery.js";
 import {
   useThreadStore,
   type PendingComposerTransfer,
-  type QueuedAgentResult,
   type ThreadClientStore,
 } from "../../stores/ThreadClientStore.js";
 import { selectTranscriptSubmissions } from "./submission-presentation.js";
-import { materializedDeliveries, queuedDeliveries } from "../../stores/delivery-identities.js";
 import { threadReferencePreview } from "../../../shared/thread-reference-preview.js";
 
-type RowAction = "delete" | "restore" | "steer" | "dismiss" | "copy" | "inspect" | "requeue";
+type RowAction = "delete" | "restore" | "steer" | "dismiss" | "copy";
 
 const STATE_LABELS: Readonly<Record<QueuedInputSummary["state"], string>> = {
   pending: "Queued",
@@ -55,10 +53,6 @@ function statusLabel(item: QueuedInputSummary): string | undefined {
 function restorableUserInput(item: QueuedInputSummary): boolean {
   return item.origin === "user" && item.inputOrigin?.kind !== "page_response" &&
     (item.state === "pending" || item.state === "retry_wait" || item.state === "failed");
-}
-
-function withdrawnAgentResult(item: QueuedInputSummary): boolean {
-  return item.origin === "agent_result" && item.state === "failed" && item.failureReason === "not_sent";
 }
 
 function errorMessage(error: unknown): string {
@@ -138,11 +132,25 @@ export function PendingInputStrip({
     return items;
   }, [state.snapshot?.queue, state.pendingQuestionReplies]);
   const authoritativeOperationIds = useMemo(
-    () => queuedDeliveries(authoritativeQueue),
+    () =>
+      new Set(
+        authoritativeQueue.map(
+          ({ deliveryOperationId }) => deliveryOperationId,
+        ),
+      ),
     [authoritativeQueue],
   );
   const materializedUserOperationIds = useMemo(
-    () => materializedDeliveries(state.snapshot?.itemsById ?? {}),
+    () =>
+      new Set(
+        Object.values(state.snapshot?.itemsById ?? {})
+          .filter((item) => item.kind === "user_message")
+          .flatMap((item) =>
+            item.kind === "user_message" && item.deliveryOperationId
+              ? [item.deliveryOperationId]
+              : [],
+          ),
+      ),
     [state.snapshot?.itemsById],
   );
   const sendingQuestionReplies = state.pendingQuestionReplies.filter(
@@ -292,10 +300,6 @@ export function PendingInputStrip({
   );
   const [announcement, setAnnouncement] = useState("");
   const [copiedInputs, setCopiedInputs] = useState<ReadonlySet<string>>(new Set());
-  const [inspected, setInspected] = useState<{
-    readonly id: string;
-    readonly results: readonly QueuedAgentResult[];
-  }>();
   const rows = useRef(new Map<string, HTMLLIElement>());
   const previousQueue = useRef(queue);
   const focusAfterRemoval = useRef<
@@ -308,7 +312,6 @@ export function PendingInputStrip({
 
   useEffect(() => {
     const existingIds = new Set(queue.map(({ id }) => id));
-    setInspected(current => current && existingIds.has(current.id) ? current : undefined);
     setCopiedInputs(current => {
       const next = new Set([...current].filter(id => existingIds.has(id)));
       return next.size === current.size ? current : next;
@@ -365,7 +368,7 @@ export function PendingInputStrip({
   ): Promise<void> => {
     if (pendingItems.current.has(item.id)) return;
     pendingItems.current.add(item.id);
-    if (action !== "restore" && action !== "copy" && action !== "inspect" && document.activeElement === control) {
+    if (action !== "restore" && action !== "copy" && document.activeElement === control) {
       focusAfterRemoval.current = {
         itemId: item.id,
         previousIndex: previousQueue.current.findIndex(
@@ -402,16 +405,6 @@ export function PendingInputStrip({
         setAnnouncement(
           `Steering queued input ${item.sequence}: ${item.preview.text}`,
         );
-      } else if (action === "inspect") {
-        if (inspected?.id === item.id) {
-          setInspected(undefined);
-        } else {
-          const results = await store.readQueuedAgentResults(item);
-          if (rows.current.has(item.id)) setInspected({ id: item.id, results });
-        }
-      } else if (action === "requeue") {
-        await store.requeueAgentResults(item.id);
-        setAnnouncement("Requeued agent results.");
       } else if (action === "copy") {
         if (!navigator.clipboard?.write || typeof ClipboardItem !== "function") throw new Error("Clipboard unavailable. The queued input is still saved.");
         const text = store.readQueuedInputText(item.id).then(value => new Blob([value], { type: "text/plain" }));
@@ -494,8 +487,6 @@ export function PendingInputStrip({
       (item.state === "pending" || item.state === "retry_wait");
     const userRestorable = restorableUserInput(item);
     const failed = item.state === "failed";
-    const truncated = item.preview.truncation?.truncated ||
-      item.batchMembers?.some(member => member.preview.truncation?.truncated);
     const notSent = failed && item.failureReason === "not_sent";
     const pendingAction = pendingActions[item.id];
     const rowPending = pendingAction !== undefined;
@@ -506,8 +497,7 @@ export function PendingInputStrip({
       ? steerCapability?.unavailableReason?.text ?? "Steer is unavailable right now."
       : promotionBlocked ? "Wait for the pending delivery before steering this input." : undefined;
     const canOfferSteer =
-      !state.snapshot?.thread.queuePause &&
-      !item.batchMembers && item.inputOrigin?.kind !== "page_response" &&
+      item.inputOrigin?.kind !== "page_response" &&
       userMutable && item.isHead && item.resolvedDeliveryMode !== "steer";
     const stateLabel = statusLabel(item);
     const preview =
@@ -536,8 +526,7 @@ export function PendingInputStrip({
           className="pending-input-origin"
           title={item.inputOrigin ? inputOriginLabel(item.inputOrigin) : undefined}
         >
-          {item.batchMembers ? item.preview.text
-            : item.inputOrigin ? inputOriginLabel(item.inputOrigin)
+          {item.inputOrigin ? inputOriginLabel(item.inputOrigin)
             : item.origin === "user"
             ? "You"
             : item.origin === "agent_result"
@@ -548,12 +537,8 @@ export function PendingInputStrip({
                 ? "Agent message · Agent"
                 : "Tool client"}
         </span>
-        <span className="pending-input-preview" title={item.batchMembers ? undefined : preview}>
-          {item.batchMembers?.map(member => {
-            const label = member.origin ? inputOriginLabel(member.origin) : undefined;
-            const text = label ? `${label} · ${member.preview.text}` : member.preview.text;
-            return <span key={member.deliveryOperationId} className="block truncate" title={text}>{text}</span>;
-          }) ?? preview}
+        <span className="pending-input-preview" title={preview}>
+          {preview}
         </span>
         {item.attachmentCount > 0 && (
           <span className="pending-input-attachment-count">
@@ -576,7 +561,7 @@ export function PendingInputStrip({
             {stateLabel}
           </span>
         )}
-        <span className="pending-input-actions" data-agent-recovery={withdrawnAgentResult(item) || undefined}>
+        <span className="pending-input-actions">
           {userMutable && (
             <button
               type="button"
@@ -609,7 +594,7 @@ export function PendingInputStrip({
               <Undo size={15} strokeWidth={1.9} aria-hidden="true" />
             </button>
           )}
-          {(userRestorable || item.inputOrigin?.kind === "page_response") && (failed || truncated) && (
+          {(userRestorable || item.inputOrigin?.kind === "page_response") && (item.state === "failed" || item.preview.truncation?.truncated) && (
             <button
               type="button"
               className="pending-input-action pending-input-copy"
@@ -642,27 +627,6 @@ export function PendingInputStrip({
               <Forward size={15} strokeWidth={1.9} aria-hidden="true" />
             </button>
           )}
-          {withdrawnAgentResult(item) && (
-            <>
-              <button
-                type="button"
-                className="pending-input-action"
-                disabled={awaitingProjection || rowPending}
-                aria-expanded={inspected?.id === item.id}
-                onClick={(event) => void runAction(item, "inspect", event.currentTarget)}
-              >
-                {pendingAction === "inspect" ? "Loading…" : inspected?.id === item.id ? "Hide results" : "Inspect results"}
-              </button>
-              <button
-                type="button"
-                className="pending-input-action pending-input-steer"
-                disabled={disabled || awaitingProjection || rowPending}
-                onClick={(event) => void runAction(item, "requeue", event.currentTarget)}
-              >
-                {pendingAction === "requeue" ? "Requeuing…" : "Requeue results"}
-              </button>
-            </>
-          )}
           {failed && (
             <button
               type="button"
@@ -681,16 +645,6 @@ export function PendingInputStrip({
             </button>
           )}
         </span>
-        {withdrawnAgentResult(item) && inspected?.id === item.id && (
-          <div className="pending-agent-results">
-            {inspected.results.map(result => (
-              <div key={result.operationId}>
-                <strong>{inputOriginLabel(result.origin)}</strong>
-                <p>{result.text}</p>
-              </div>
-            ))}
-          </div>
-        )}
         {canOfferSteer && steerCapability && !steerCapability.available && (
           <span className="pending-input-unavailable">
             {steerUnavailableReason}
@@ -714,12 +668,6 @@ export function PendingInputStrip({
       aria-label="Pending inputs"
       data-testid="pending-input-strip"
     >
-      {state.snapshot?.thread.queuePause && !uncertainHead && !pausedFailure && (
-        <div className="pending-input-paused" role="status" data-testid="queue-paused">
-          <strong>Paused</strong>
-          {canResumeQueue(state.snapshot, false) && " · Press Send to resume"}
-        </div>
-      )}
       {uncertainHead && (
         <div className="pending-input-recovery" role="status" data-testid="queue-paused">
           <strong>Queue paused: an earlier delivery needs reconciliation</strong>
@@ -740,12 +688,9 @@ export function PendingInputStrip({
       {pausedFailure && (
         <div className="pending-input-recovery" role="status" data-testid="queue-paused">
           <strong>Queue paused for review</strong>
-          <p>{withdrawnAgentResult(pausedFailure)
-            ? "Requeue these results or dismiss them."
-            : restorableUserInput(pausedFailure)
-              ? "Restore this input to the composer or dismiss it."
-              : "Dismiss this input."}
-            {state.snapshot?.thread.queuePause && " Once idle, press Send to resume the remaining messages."}</p>
+          <p>{restorableUserInput(pausedFailure)
+            ? "Restore this input to the composer or dismiss it to resume delivery."
+            : "Dismiss this input to resume delivery."}</p>
           <button
             type="button"
             className="pending-input-reconcile pending-input-review"

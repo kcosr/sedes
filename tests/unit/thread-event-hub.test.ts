@@ -824,18 +824,9 @@ describe("ThreadEventHub", () => {
     expect(hub.snapshot?.agentTools).toEqual(nextAgentTools);
   });
 
-  it.each([false, true])("rejects conflicting queue projections at one thread revision (capabilities first: %s)", capabilitiesFirst => {
+  it("rejects conflicting queue projections at one thread revision", () => {
     const hub = new ThreadEventHub();
     hub.publish(replacement("projection-1"));
-    if (capabilitiesFirst) {
-      hub.publish({
-        type: "capabilities_changed",
-        generation: "projection-1",
-        threadRevision: 1,
-        capabilities: { ...snapshot().capabilities, revision: "capabilities-2" },
-        providerFeatures: [],
-      });
-    }
     const item = {
       id: "queued-1",
       deliveryOperationId: "queued-operation-1",

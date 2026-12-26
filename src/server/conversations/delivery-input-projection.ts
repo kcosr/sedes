@@ -100,9 +100,6 @@ export function canonicalUserMessageContent(input: {
     { semanticKind: "user_message" }
   >["content"];
 }): readonly MessageContentPart[] {
-  // Member content comes from the same immutable snapshot and is rendered
-  // separately. Never retain the framing or any provider echo in the parent.
-  if (input.snapshot.batchMembers) return [];
   const providerSkill = input.snapshot.origin?.kind === "page_response"
     ? undefined
     : input.providerContent.find(({ kind }) => kind === "skill");

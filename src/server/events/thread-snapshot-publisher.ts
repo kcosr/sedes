@@ -1,4 +1,3 @@
-import { queuedMessageCount } from "../../shared/queued-input-order.js";
 import { DomainError } from "../domain/errors.js";
 import type { ConversationBindingRepository } from "../db/repositories/conversation-binding-repository.js";
 import type { ThreadApplicationService } from "../conversations/thread-application-service.js";
@@ -360,7 +359,7 @@ export class ThreadSnapshotPublisher {
       thread: {
         ...captured.thread,
         runState: current.runState,
-        queuedInputCount: queuedMessageCount(captured.queue),
+        queuedInputCount: captured.queue.length,
       },
       executionWorkspace: captured.executionWorkspace,
       ...(captured.createdWithAgent

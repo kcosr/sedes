@@ -60,7 +60,6 @@ import {
   type TranscriptSeekRequest,
 } from "./Transcript";
 import { ChatViewVisibilityContext } from "./chat-view-visibility.js";
-import { createChatHistoryEntries } from "./ChatHistoryRail.js";
 
 let smoothStreamingEnabled = true;
 vi.mock("../../app/use-smooth-streaming.js", () => ({
@@ -1834,53 +1833,6 @@ describe("Transcript history positioning", () => {
     // At the latest output another Down stays there.
     seek("next");
     expect(viewport.scrollTop).toBe(1_200);
-  });
-
-  it("renders batch members as separate messages and uses their identities for history and optimistic handoff", () => {
-    const snapshot = makeSnapshot(["turn-1"], false);
-    snapshot.turnsById["turn-1"]!.orderedItemIds.unshift("parent");
-    const batchMembers = ["a", "b", "c"].map(id => ({
-      queuedInputId: id, deliveryOperationId: `sent-${id}`, text: "Identical body",
-    }));
-    snapshot.itemsById.parent = {
-      id: "parent", turnId: "turn-1", kind: "user_message", status: "completed", revision: 1,
-      deliveryOperationId: "one-provider-operation", content: [], batchMembers,
-    };
-    const store = new FakeTranscriptStore(snapshot);
-    store.replaceTransfers(batchMembers.map(({ deliveryOperationId }, index) =>
-      makePendingSubmitTransfer(snapshot, { operationId: deliveryOperationId, presentationSequence: index })));
-    const { container } = render(<Transcript store={store as unknown as ThreadClientStore} />);
-    const messages = Array.from(container.querySelectorAll<HTMLElement>('[data-item-kind="user_message"]'));
-    expect(messages.map(message => message.dataset.deliveryOperationId)).toEqual(["sent-a", "sent-b", "sent-c"]);
-    expect(messages.every(message => message.textContent?.includes("Identical body"))).toBe(true);
-    const entries = createChatHistoryEntries(snapshot.orderedTurnIds, snapshot.turnsById, snapshot.itemsById);
-    expect(entries.map(entry => entry.itemId)).toEqual(messages.map(message => message.dataset.itemId));
-    expect(new Set(entries.map(entry => entry.itemId)).size).toBe(3);
-    expect(entries.map(entry => entry.assistantPreview)).toEqual(Array(3).fill("Message for turn-1"));
-  });
-
-  it("keeps reports from a single submission independently expandable and labelled", () => {
-    const snapshot = makeSnapshot(["turn-1"], false);
-    snapshot.turnsById["turn-1"]!.orderedItemIds.unshift("reports");
-    snapshot.itemsById.reports = {
-      id: "reports", turnId: "turn-1", kind: "user_message", status: "completed", revision: 1,
-      deliveryOperationId: "reports-operation", content: [],
-      batchMembers: ["Neon", "Claude Opus"].map(name => ({
-        queuedInputId: name, deliveryOperationId: `report-${name}`,
-        text: "Agent result from Forged (completed):\n\nAll checks passed", outcome: "completed",
-        origin: { kind: "agent_result", callbackId: name, sourceThreadId: `source-${name}`, sourceThreadLabel: { text: name } },
-      })),
-    };
-    const { container } = render(<Transcript store={new FakeTranscriptStore(snapshot) as unknown as ThreadClientStore} />);
-    const results = container.querySelectorAll('details[data-message-origin="agent_result"]');
-    expect(results).toHaveLength(2);
-    expect(results[0]!.querySelector(".agent-input-disclosure-source")).toHaveTextContent("Neon");
-    expect(results[1]!.querySelector(".agent-input-disclosure-source")).toHaveTextContent("Claude Opus");
-    fireEvent.click(results[1]!.querySelector("summary")!);
-    expect(results[1]).toHaveAttribute("open");
-    expect(results[0]).not.toHaveAttribute("open");
-    expect(createChatHistoryEntries(snapshot.orderedTurnIds, snapshot.turnsById, snapshot.itemsById)
-      .map(entry => entry.userLabel)).toEqual(["Agent result · Neon", "Agent result · Claude Opus"]);
   });
 
   it("renders authenticated callback provenance through the transcript user-message path", () => {
