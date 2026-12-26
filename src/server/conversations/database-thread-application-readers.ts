@@ -13,7 +13,6 @@ import type {
   NormalizedThreadSummary,
 } from "../../shared/protocol/conversation.js";
 import type { InventoryRepository } from "../db/repositories/inventory-repository.js";
-import { QueuePauseRepository } from "../db/repositories/queue-pause-repository.js";
 import type { QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
 import type { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
 import type { ThreadAgentToolPolicyRepository } from "../db/repositories/thread-agent-tool-policy-repository.js";
@@ -194,9 +193,7 @@ export class DatabaseThreadApplicationInventoryReader implements ThreadApplicati
       environmentAdmitsForegroundOperation(environment);
     const deliveryPreference = this.#inventory.getDeliveryPreference(scope, applicationThreadId);
     const replyViewPreference = this.#inventory.getReplyViewPreference(scope, applicationThreadId);
-    const queuePause = new QueuePauseRepository(this.#database).summary(scope, applicationThreadId);
     const thread: InventoryThread = {
-      ...(queuePause && { queuePause }),
       ...(deliveryPreference.revision > 0 ? { deliveryPreference } : {}),
       ...(replyViewPreference.revision > 0 ? { replyViewPreference } : {}),
       id: aggregate.thread.id,

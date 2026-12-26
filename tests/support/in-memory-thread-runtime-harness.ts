@@ -528,7 +528,6 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     repository: queueRepository,
     gateway: queueGateway,
     onDurableInputChanged: options.onDurableInputChanged ?? (() => undefined),
-    onQueueSettling: (eventScope, threadId) => completionCallbackDispatcher.admitOnSettlement(eventScope, threadId),
     onDurableQueueChanged: (eventScope, threadId) =>
       completionCallbackDispatcher.onInputStateChanged(eventScope, threadId),
     publisher: {
@@ -573,7 +572,6 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     (eventScope, threadId) => actors.hasWorkPreventingSettle(eventScope, threadId) ||
       options.isAutomaticModelRetryPending?.(eventScope, threadId) === true);
   const mutations = new ThreadMutationGateway({
-    onInteractionResponseSettled: (eventScope, threadId) => completionCallbackDispatcher.onInputStateChanged(eventScope, threadId),
     bindings,
     actors,
     inventory: inventoryRepository,

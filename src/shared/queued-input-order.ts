@@ -2,11 +2,6 @@ import type { QueuedInputSummary } from "./protocol/conversation.js";
 
 export const MAXIMUM_ACTIVE_QUEUED_INPUTS = 500;
 
-/** A batch occupies one dispatch position, but each waiting message still counts. */
-export function queuedMessageCount(queue: readonly QueuedInputSummary[]): number {
-  return queue.reduce((count, row) => count + (row.batchMembers?.length ?? 1), 0);
-}
-
 /** Both stored rows and their normalized summaries carry these delivery facts. */
 type Delivery = {
   readonly resolvedDeliveryMode: QueuedInputSummary["resolvedDeliveryMode"];

@@ -157,7 +157,7 @@ export class ThreadActivityService {
       thread.user_input_revision AS userInputRevision, inventory.progress_park_revision AS progressParkRevision,
       workspace.availability AS workspaceAvailable, workspace.removed_at AS workspaceRemovedAt,
       project.removed_at AS projectRemovedAt,
-      (SELECT coalesce(sum(q.batch_size), 0) FROM queued_inputs q WHERE q.tenant_id = thread.tenant_id
+      (SELECT COUNT(*) FROM queued_inputs q WHERE q.tenant_id = thread.tenant_id
         AND q.owner_principal_id = thread.owner_principal_id AND q.application_thread_id = thread.id
         AND (q.state IN ('pending','retry_wait','dispatching','uncertain')
           OR (q.state = 'failed' AND q.failure_acknowledged_at IS NULL))) AS pending,

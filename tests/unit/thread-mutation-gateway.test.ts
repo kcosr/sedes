@@ -93,17 +93,6 @@ function deliveryHub(
   };
 }
 
-// Delivery-only fixtures have no persisted Stop. Exercise the database
-// lifecycle and receipt races against the real migration in queue-pause.test.
-function unpausedDatabase() {
-  return {
-    prepare: (sql: string) => {
-      if (!sql.includes("thread_queue_pauses")) throw new Error("unexpected_delivery_query");
-      return { get: () => undefined };
-    },
-  };
-}
-
 function fixture(input?: {
   cancelAutomaticModelRetry?: (scope: RequestScope, threadId: string) => boolean;
   discardFork?: (scope: RequestScope, threadId: string) => Promise<{
@@ -184,18 +173,9 @@ function fixture(input?: {
   ) => Promise<boolean>;
 }) {
   const database = {
-    inTransaction: false,
-    transaction(work: () => unknown) {
-      const run = () => {
-        const prior = this.inTransaction;
-        this.inTransaction = true;
-        try { return work(); } finally { this.inTransaction = prior; }
-      };
-      return Object.assign(run, { immediate: run });
-    },
+    transaction: (work: () => unknown) => work,
     prepare: vi.fn((sql: string) => ({
-      run: vi.fn(() => ({ changes: 1 })),
-      all: vi.fn(() => input?.activeQueuedInput && sql.includes("FROM queued_inputs")
+      all: vi.fn(() => input?.activeQueuedInput
         ? [{ id: "earlier", state: input.activeQueuedInput,
             resolvedDeliveryMode: "queue", deliveryMode: null, claimed: 0 }]
         : []),
@@ -1783,7 +1763,7 @@ describe("ThreadMutationGateway queued Steers", () => {
 
 describe("ThreadMutationGateway delivery readiness", () => {
   it("rejects unresolved required settings before durable enqueue", async () => {
-    const database = unpausedDatabase();
+    const database = {};
     const enqueue = vi.fn();
     const getDraft = vi.fn();
     const release = vi.fn();
@@ -1897,7 +1877,7 @@ describe("ThreadMutationGateway delivery readiness", () => {
   });
 
   it("rejects unresolved required settings before durable active-queue enqueue", async () => {
-    const database = unpausedDatabase();
+    const database = {};
     const enqueue = vi.fn();
     const getDraft = vi.fn();
     const release = vi.fn();
@@ -2220,7 +2200,7 @@ describe("ThreadMutationGateway incremental publication", () => {
   });
 
   it("publishes a semantic application change after a bound submit enqueue", async () => {
-    const database = unpausedDatabase();
+    const database = {};
     const publishThreadSnapshot = vi.fn(async () => undefined);
     const publishAuthoritativeReplacement = vi.fn(async () => undefined);
     const enqueue = vi.fn(async () => ({
@@ -2459,7 +2439,7 @@ describe("ThreadMutationGateway incremental publication", () => {
   });
 
   it("returns the queued receipt before post-enqueue publication settles", async () => {
-    const database = unpausedDatabase();
+    const database = {};
     let releasePublication!: () => void;
     const publishThreadSnapshot = vi.fn(
       () =>
@@ -2586,7 +2566,7 @@ describe("ThreadMutationGateway incremental publication", () => {
   });
 
   it("returns the queued receipt when post-enqueue publication fails", async () => {
-    const database = unpausedDatabase();
+    const database = {};
     const publicationFailure = new Error("The Codex daemon is unavailable.");
     const publishThreadSnapshot = vi.fn(async () => {
       throw publicationFailure;
@@ -2708,7 +2688,7 @@ describe("ThreadMutationGateway incremental publication", () => {
   });
 
   it("publishes the lightweight post-deliver overlay without waiting for turn settlement", async () => {
-    const database = unpausedDatabase();
+    const database = {};
     const publishThreadSnapshot = vi.fn(async () => undefined);
     const onThreadChanged = vi.fn(async () => undefined);
     const onPublicationError = vi.fn();
@@ -2822,7 +2802,6 @@ describe("ThreadMutationGateway incremental publication", () => {
 
   it("durably admits Steer before provider delivery and publishes the queue", async () => {
     const database = {
-      ...unpausedDatabase(),
       transaction<T>(operation: () => T) {
         return () => operation();
       },
@@ -3218,7 +3197,6 @@ describe("ThreadMutationGateway incremental publication", () => {
 
   it("clears the draft after durable Steer admission without waiting for Pi materialization", async () => {
     const database = {
-      ...unpausedDatabase(),
       transaction<T>(operation: () => T) {
         return () => operation();
       },
@@ -3376,7 +3354,6 @@ describe("ThreadMutationGateway incremental publication", () => {
 
   it("does not admit a durable Steer when runtime acquisition fails", async () => {
     const database = {
-      ...unpausedDatabase(),
       transaction<T>(operation: () => T) {
         return () => operation();
       },
@@ -3475,7 +3452,6 @@ describe("ThreadMutationGateway incremental publication", () => {
     },
   ])("$name", async ({ priorSource, admitted }) => {
     const database = {
-      ...unpausedDatabase(),
       transaction<T>(operation: () => T) {
         return () => operation();
       },
@@ -4265,7 +4241,7 @@ function backendActionFixture(input?: {
     transaction<T>(operation: () => T) {
       return () => operation();
     },
-    prepare: () => ({ get: () => undefined, all: () => [], run: () => ({ changes: 0 }) }),
+    prepare: () => ({ get: () => undefined }),
   };
   let record:
     | {

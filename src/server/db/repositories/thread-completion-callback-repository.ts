@@ -67,23 +67,6 @@ const columns = `
   callback.source_thread_label_json AS sourceThreadLabelJson
 `;
 
-const readyCallbacks = `
-  FROM thread_completion_callbacks AS callback
-  JOIN submission_completion_observations AS completion
-    ON completion.tenant_id = callback.tenant_id
-    AND completion.owner_principal_id = callback.owner_principal_id
-    AND completion.application_thread_id = callback.target_thread_id
-    AND completion.operation_id = callback.target_operation_id
-  WHERE callback.tenant_id = ? AND callback.owner_principal_id = ?
-    AND callback.state = 'registered'
-    AND completion.application_turn_id IS NOT NULL
-    AND completion.completion_outcome IS NOT NULL
-    AND completion.assistant_result_json IS NOT NULL
-    AND completion.last_completion_identity IS NOT NULL
-    AND completion.completion_observed_at IS NOT NULL
-`;
-const readyOrder = "ORDER BY completion.completion_observed_at, callback.registered_at, callback.id";
-
 function parseJson<T>(
   value: string,
   schema: { readonly parse: (candidate: unknown) => T },
@@ -252,22 +235,8 @@ export class ThreadCompletionCallbackRepository {
     })();
   }
 
-  /** Select callers without loading every report body into the planning pass. */
-  readyCallerHeads(scope: RequestScope): Map<string, string> {
-    const rows = prepareCached(this.database, `
-      SELECT callback.caller_thread_id AS callerThreadId, callback.id
-      ${readyCallbacks} ${readyOrder}
-    `).all(scope.tenantId, scope.principalId) as { callerThreadId: string; id: string }[];
-    const heads = new Map<string, string>();
-    for (const { callerThreadId, id } of rows) {
-      if (!heads.has(callerThreadId)) heads.set(callerThreadId, id);
-    }
-    return heads;
-  }
-
   listReadyForMaterialization(
     scope: RequestScope,
-    callerThreadId?: string,
   ): ReadyThreadCompletionCallback[] {
     const rows = prepareCached(this.database,
         `
@@ -278,12 +247,24 @@ export class ThreadCompletionCallbackRepository {
             completion.classified_result_json AS classifiedJson,
             completion.last_completion_identity AS readyCompletionIdentity,
             completion.completion_observed_at AS completionObservedAt
-          ${readyCallbacks}
-          ${callerThreadId === undefined ? "" : "AND callback.caller_thread_id = ?"}
-          ${readyOrder}
+          FROM thread_completion_callbacks AS callback
+          JOIN submission_completion_observations AS completion
+            ON completion.tenant_id = callback.tenant_id
+            AND completion.owner_principal_id = callback.owner_principal_id
+            AND completion.application_thread_id = callback.target_thread_id
+            AND completion.operation_id = callback.target_operation_id
+          WHERE callback.tenant_id = ? AND callback.owner_principal_id = ?
+            AND callback.state = 'registered'
+            AND completion.application_turn_id IS NOT NULL
+            AND completion.completion_outcome IS NOT NULL
+            AND completion.assistant_result_json IS NOT NULL
+            AND completion.last_completion_identity IS NOT NULL
+            AND completion.completion_observed_at IS NOT NULL
+          ORDER BY completion.completion_observed_at, callback.registered_at,
+            callback.id
         `,
       )
-      .all(scope.tenantId, scope.principalId, ...(callerThreadId === undefined ? [] : [callerThreadId])) as Array<
+      .all(scope.tenantId, scope.principalId) as Array<
       CallbackRow & {
         readonly applicationTurnId: string;
         readonly outcome: "completed" | "interrupted" | "failed";
@@ -303,13 +284,12 @@ export class ThreadCompletionCallbackRepository {
     }));
   }
 
-  /** Match the original report, even after a batch has taken over its delivery.
-   * Materialization means queue admission and never proves provider consumption. */
+  /** Called inside the queue admission transaction. Only finalized operation observations
+   * can establish that the same terminal report reached this caller for this consuming turn. */
   reuseTurnDelivery(scope: RequestScope, callerThreadId: string, callbackId: string,
     completionIdentity: string, now: number): string | undefined {
     const reports = this.database.prepare(`
       SELECT delivered.source_thread_label_json AS labelJson, queued.id AS queuedInputId, queued.text AS queuedText,
-        queued.combined_into_id AS parentId,
         candidate.state, delivered.id = candidate.id AS ownDelivery, consumed.completion_outcome AS outcome,
         consumed.assistant_result_json AS resultJson, consumed.classified_result_json AS classifiedJson
       FROM thread_completion_callbacks AS candidate
@@ -319,6 +299,7 @@ export class ThreadCompletionCallbackRepository {
       JOIN submission_completion_observations AS sibling
         ON sibling.tenant_id = consumed.tenant_id AND sibling.owner_principal_id = consumed.owner_principal_id
         AND sibling.application_thread_id = consumed.application_thread_id AND sibling.application_turn_id = consumed.application_turn_id
+        AND sibling.completion_outcome = consumed.completion_outcome
       JOIN thread_completion_callbacks AS delivered
         ON delivered.tenant_id = sibling.tenant_id AND delivered.owner_principal_id = sibling.owner_principal_id
         AND delivered.target_thread_id = sibling.application_thread_id AND delivered.target_operation_id = sibling.operation_id
@@ -329,15 +310,14 @@ export class ThreadCompletionCallbackRepository {
       WHERE candidate.tenant_id = ? AND candidate.owner_principal_id = ? AND candidate.id = ?
         AND candidate.caller_thread_id = ? AND consumed.last_completion_identity = ?
         AND consumed.application_turn_id IS NOT NULL
-        AND COALESCE(queued.callback_outcome, sibling.completion_outcome) = consumed.completion_outcome
         AND candidate.state IN ('registered', 'materialized')
       ORDER BY ownDelivery DESC, delivered.materialized_at, delivered.id
     `).iterate(scope.tenantId, scope.principalId, callbackId, callerThreadId, completionIdentity) as Iterable<{
-      labelJson: string; queuedInputId: string; parentId: string | null; queuedText: string; state: ThreadCompletionCallbackState;
+      labelJson: string; queuedInputId: string; queuedText: string; state: ThreadCompletionCallbackState;
       ownDelivery: number; outcome: ReadyThreadCompletionCallback["outcome"]; resultJson: string; classifiedJson: string | null;
     }>;
     let result: BoundedText | undefined;
-    let winner: { labelJson: string; queuedInputId: string; parentId: string | null; ownDelivery: number; state: ThreadCompletionCallbackState } | undefined;
+    let winner: { labelJson: string; queuedInputId: string; state: ThreadCompletionCallbackState } | undefined;
     for (const report of reports) {
       if (!report.ownDelivery) {
         result ??= callbackResult(report.resultJson, report.classifiedJson);
@@ -352,18 +332,7 @@ export class ThreadCompletionCallbackRepository {
     if (winner?.state === "registered") {
       this.#recordMaterialized(scope, callbackId, now, completionIdentity, winner.labelJson);
     }
-    if (!winner || winner.ownDelivery) return winner?.queuedInputId;
-    // The original registration keeps its own queue identity for replay.
-    // A sibling inherits the physical delivery's actual state, including a
-    // withdrawal, dismissal, outstanding receipt or explicit requeue.
-    const deliveryId = winner.parentId ?? winner.queuedInputId;
-    const retry = prepareCached(this.database, `
-      SELECT id FROM queued_inputs
-      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
-        AND retry_origin_id = ?
-      ORDER BY sequence DESC LIMIT 1
-    `).get(scope.tenantId, scope.principalId, callerThreadId, deliveryId) as { id: string } | undefined;
-    return retry?.id ?? deliveryId;
+    return winner?.queuedInputId;
   }
 
   markMaterialized(

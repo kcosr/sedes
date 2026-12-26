@@ -1468,11 +1468,7 @@ export class ConversationActor {
     }
   }
 
-  submit(
-    input: ApplicationSubmitTurnInput,
-    canSubmitImmediately?: () => boolean,
-    assertQueueOpen?: () => void,
-  ): Promise<SubmitTurnResult> {
+  submit(input: ApplicationSubmitTurnInput, canSubmitImmediately?: () => boolean): Promise<SubmitTurnResult> {
     const unavailable = () => new BackendError({
       category: "invalid_state", retryable: false, crossedSubmissionBoundary: false,
       safeMessage: "The thread is busy or no longer available for immediate submission.",
@@ -1492,7 +1488,6 @@ export class ConversationActor {
       this.#deliverPreparedInput(input, (prepared) =>
         this.#nativeEffects.run(() => {
           this.#assertWorkspaceCurrent();
-          assertQueueOpen?.();
           assertImmediateAdmission?.();
           input.attachmentEvidence?.assertDeliverable?.();
           return this.#handle.submit(prepared);
@@ -1542,7 +1537,7 @@ export class ConversationActor {
     );
   }
 
-  steer(input: ApplicationSteerTurnInput, assertQueueOpen?: () => void): Promise<SteerTurnResult> {
+  steer(input: ApplicationSteerTurnInput): Promise<SteerTurnResult> {
     return this.#runStartingMutation(async () => {
       const capabilities = await this.#handle.backendCapabilities();
       if (
@@ -1586,7 +1581,6 @@ export class ConversationActor {
         { ...input, target },
         (prepared) => this.#nativeEffects.run(() => {
           this.#assertWorkspaceCurrent();
-          assertQueueOpen?.();
           input.attachmentEvidence?.assertDeliverable?.();
           return this.#handle.steer(prepared);
         }),

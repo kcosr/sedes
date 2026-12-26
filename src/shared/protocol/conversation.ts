@@ -9,7 +9,6 @@ import { questionRequestsResultSchema } from "./questions.js";
 import { nonblockingQuestionsPayloadSchema } from "./questions.js";
 import { z } from "zod";
 import { threadReferencePartsSchema } from "../thread-references.js";
-import { MAXIMUM_ACTIVE_QUEUED_INPUTS, queuedMessageCount } from "../queued-input-order.js";
 import { turnThroughputSchema } from "./turn-throughput.js";
 import {
   allowedImageMimeSchema,
@@ -299,13 +298,6 @@ export const realtimeVoiceInputOriginSchema = z.strictObject({
 });
 export type RealtimeVoiceInputOrigin = z.infer<typeof realtimeVoiceInputOriginSchema>;
 
-const agentResultOriginSchema = z.strictObject({
-  kind: z.literal("agent_result"),
-  callbackId: z.string().min(1).max(160),
-  sourceThreadId: z.string().min(1).max(160),
-  sourceThreadLabel: boundedDisplayTextSchema,
-});
-
 export const deliveryInputOriginSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("automatic_retry") }),
   threadNotificationOriginSchema,
@@ -317,63 +309,14 @@ export const deliveryInputOriginSchema = z.discriminatedUnion("kind", [
     sourceThreadId: z.string().min(1).max(160),
     sourceThreadLabel: boundedDisplayTextSchema,
   }),
-  agentResultOriginSchema,
+  z.strictObject({
+    kind: z.literal("agent_result"),
+    callbackId: z.string().min(1).max(160),
+    sourceThreadId: z.string().min(1).max(160),
+    sourceThreadLabel: boundedDisplayTextSchema,
+  }),
 ]);
 export type DeliveryInputOrigin = z.infer<typeof deliveryInputOriginSchema>;
-
-/** One original admission. Provenance is assigned by the server, never parsed from model text. */
-export const deliveryBatchMemberSchema = z.strictObject({
-  // Reserve space for a stable display ID derived from this queue identity.
-  queuedInputId: z.string().min(1).max(128),
-  deliveryOperationId: z.string().min(1).max(160),
-  text: z.string().max(MAXIMUM_THREAD_INPUT_BYTES).refine(text => text.trim().length > 0),
-  origin: agentResultOriginSchema.optional(),
-  outcome: z.enum(["completed", "interrupted", "failed"]).optional(),
-}).refine(member => Boolean(member.origin) === Boolean(member.outcome), {
-  message: "Only agent results carry a source and outcome, and require both.",
-});
-export type DeliveryBatchMember = z.infer<typeof deliveryBatchMemberSchema>;
-
-type BatchIdentity = Pick<DeliveryBatchMember, "queuedInputId" | "deliveryOperationId" | "origin">;
-
-/** Shared by full delivery snapshots and the smaller queue previews. */
-function requireDistinctBatchMembers(members: readonly BatchIdentity[], context: z.RefinementCtx): void {
-  const reports = Boolean(members[0]?.origin);
-  const ids = new Set<string>();
-  const operations = new Set<string>();
-  const callbacks = new Set<string>();
-  for (const [index, member] of members.entries()) {
-    if (Boolean(member.origin) !== reports || ids.has(member.queuedInputId) ||
-        operations.has(member.deliveryOperationId) ||
-        (member.origin && callbacks.has(member.origin.callbackId))) {
-      context.addIssue({ code: "custom", path: [index],
-        message: "Batch members need unique identities and matching origins." });
-      return;
-    }
-    ids.add(member.queuedInputId);
-    operations.add(member.deliveryOperationId);
-    if (member.origin) callbacks.add(member.origin.callbackId);
-  }
-}
-
-export const deliveryBatchMembersSchema = z.array(deliveryBatchMemberSchema)
-  .min(2).max(MAXIMUM_ACTIVE_QUEUED_INPUTS)
-  .superRefine(requireDistinctBatchMembers)
-  .superRefine((members, context) => {
-    const encoder = new TextEncoder();
-    let totalBytes = 0;
-    for (const [index, member] of members.entries()) {
-      const bytes = encoder.encode(member.text).byteLength;
-      totalBytes += bytes;
-      if ((member.origin && bytes > 65_536) || totalBytes > MAXIMUM_THREAD_INPUT_BYTES) {
-        context.addIssue({
-          code: "custom", path: [index],
-          message: "Batch member text exceeds the input byte limit.",
-        });
-        return;
-      }
-    }
-  });
 
 export const planEntrySchema = z.strictObject({
   id: z.string().min(1).max(160),
@@ -388,25 +331,12 @@ export const userMessageItemSchema = z
     kind: z.literal("user_message"),
     deliveryOperationId: z.string().min(1).max(160).optional(),
     origin: deliveryInputOriginSchema.optional(),
-    batchMembers: deliveryBatchMembersSchema.optional(),
     content: z
       .array(messageContentPartSchema)
+      .min(1)
       .max(MAXIMUM_USER_MESSAGE_CONTENT_PARTS),
   })
   .superRefine((message, context) => {
-    if (message.batchMembers) {
-      // The delivery has one authenticated provider item. Display its members
-      // instead of also exposing the combined provider prompt or a false author.
-      if (message.content.length || message.origin || !message.deliveryOperationId ||
-          message.batchMembers.some(member => member.deliveryOperationId === message.deliveryOperationId)) {
-        context.addIssue({ code: "custom", path: ["batchMembers"],
-          message: "A batch requires a distinct delivery operation and only member content and origins." });
-      }
-      return;
-    }
-    if (!message.content.length) {
-      context.addIssue({ code: "custom", path: ["content"], message: "A message needs content." });
-    }
     requireAuthoredThreadReferenceBody(message.content, message.deliveryOperationId !== undefined && message.origin === undefined, context);
     requireValidContextExcerptContentParts(message.content, context);
     requireUniqueComposerAttachmentContentParts(message.content, context);
@@ -1114,35 +1044,6 @@ function requireBoundedInteraction(
   }
 }
 
-const queuePreviewSchema = boundedDisplayTextSchema.extend({
-  text: boundedDisplayTextSchema.shape.text
-    .min(1)
-    .refine((text) => text.trim().length > 0, {
-      message: "Queued input preview must not be blank.",
-    }),
-});
-
-const queueBatchMemberSchema = z.strictObject({
-  queuedInputId: deliveryBatchMemberSchema.shape.queuedInputId,
-  deliveryOperationId: deliveryBatchMemberSchema.shape.deliveryOperationId,
-  origin: deliveryBatchMemberSchema.shape.origin,
-  preview: queuePreviewSchema,
-});
-
-/** A single queue control may own multiple unambiguously identified sources. */
-export function requireQueuedBatch(
-  members: readonly BatchIdentity[],
-  parent: { readonly queuedInputId: string; readonly deliveryOperationId: string; readonly origin: string },
-  context: z.RefinementCtx,
-): void {
-  if (parent.origin !== (members[0]?.origin ? "agent_result" : "user") ||
-      members.some(member => member.queuedInputId === parent.queuedInputId ||
-        member.deliveryOperationId === parent.deliveryOperationId)) {
-    context.addIssue({ code: "custom", path: ["batchMembers"],
-      message: "A queued batch requires a distinct parent with a matching origin." });
-  }
-}
-
 export const queuedInputSummarySchema = z
   .strictObject({
     id: z.string().min(1).max(160),
@@ -1181,9 +1082,13 @@ export const queuedInputSummarySchema = z
       .int()
       .nonnegative()
       .max(MAXIMUM_COMPOSER_TASK_REFERENCES),
-    preview: queuePreviewSchema,
-    batchMembers: z.array(queueBatchMemberSchema).min(2).max(MAXIMUM_ACTIVE_QUEUED_INPUTS)
-      .superRefine(requireDistinctBatchMembers).optional(),
+    preview: boundedDisplayTextSchema.extend({
+      text: boundedDisplayTextSchema.shape.text
+        .min(1)
+        .refine((text) => text.trim().length > 0, {
+          message: "Queued input preview must not be blank.",
+        }),
+    }),
     createdAt: z.iso.datetime(),
     nextAttemptAt: z.iso.datetime().optional(),
     diagnostic: boundedDisplayTextSchema.optional(),
@@ -1232,12 +1137,7 @@ export const queuedInputSummarySchema = z
                 item.inputOrigin?.kind === "realtime_voice")
             ? item.inputOrigin.kind
             : undefined;
-    if (item.batchMembers) {
-      requireQueuedBatch(item.batchMembers, { ...item, queuedInputId: item.id }, context);
-    }
-    if (item.batchMembers
-      ? item.inputOrigin !== undefined || item.attachmentCount !== 0 || item.taskCount !== 0
-      : item.inputOrigin?.kind !== expectedInputOriginKind) {
+    if (item.inputOrigin?.kind !== expectedInputOriginKind) {
       context.addIssue({
         code: "custom",
         message: "Agent input provenance must match its queued input origin.",
@@ -1256,11 +1156,6 @@ export const queuedInputSummarySchema = z
     }
   });
 export type QueuedInputSummary = z.infer<typeof queuedInputSummarySchema>;
-
-export const queuedInputSummariesSchema = z.array(queuedInputSummarySchema).max(MAXIMUM_ACTIVE_QUEUED_INPUTS)
-  .refine(queue => queuedMessageCount(queue) <= MAXIMUM_ACTIVE_QUEUED_INPUTS, {
-    message: "The combined queue exceeds the active input limit.",
-  });
 
 export const threadSettingsSnapshotSchema = z.strictObject({
   revision: z.number().int().nonnegative(),
@@ -1488,12 +1383,6 @@ export const threadReplyViewPreferenceSchema = z.strictObject({
 export type ThreadReplyViewPreference = z.infer<typeof threadReplyViewPreferenceSchema>;
 export const initialThreadReplyViewPreference: ThreadReplyViewPreference = { view: "default", revision: 0 };
 
-export const queuePauseSchema = z.strictObject({
-  id: z.string().min(1).max(160),
-  canResume: z.boolean(),
-});
-export type QueuePause = z.infer<typeof queuePauseSchema>;
-
 export const normalizedThreadSummarySchema = z.strictObject({
   /** An unset per-thread preference uses Steer at revision zero. */
   deliveryPreference: threadDeliveryPreferenceSchema.optional(),
@@ -1524,7 +1413,6 @@ export const normalizedThreadSummarySchema = z.strictObject({
   threadRevision: z.number().int().nonnegative(),
   runState: threadRunStateSchema,
   queuedInputCount: safeCountSchema,
-  queuePause: queuePauseSchema.optional(),
   available: z.boolean(),
   lastActivityAt: z.iso.datetime(),
   stateChangedAt: z.iso.datetime(),
@@ -1920,7 +1808,7 @@ export const normalizedThreadSnapshotSchema = z
     runState: threadRunStateSchema,
     backgroundActivity: backgroundActivitySchema.optional(),
     activeTurnId: z.string().min(1).max(160).optional(),
-    queue: queuedInputSummariesSchema,
+    queue: z.array(queuedInputSummarySchema).max(500),
     capabilities: threadCapabilityDocumentSchema,
     settings: threadSettingsSnapshotSchema,
     providerFeatures: uniqueProviderFeatures(
@@ -1945,7 +1833,7 @@ export const normalizedThreadSnapshotSchema = z
         path: ["runState"],
       });
     }
-    if (snapshot.thread.queuedInputCount !== queuedMessageCount(snapshot.queue)) {
+    if (snapshot.thread.queuedInputCount !== snapshot.queue.length) {
       context.addIssue({
         code: "custom",
         message: "Thread queue count does not match the queue.",
@@ -1971,7 +1859,7 @@ const normalizedThreadApplicationStateSchema = z
     composerCommands: z.array(composerCommandDescriptorSchema).max(512),
     agentTools: normalizedThreadAgentToolPolicySchema,
     forkSource: threadForkSourceCapabilitySchema,
-    queue: queuedInputSummariesSchema,
+    queue: z.array(queuedInputSummarySchema).max(500),
     capabilities: threadCapabilityDocumentSchema,
     settings: threadSettingsSnapshotSchema,
     providerFeatures: uniqueProviderFeatures(
@@ -2043,8 +1931,7 @@ export const normalizedThreadEventSchema = z.discriminatedUnion("type", [
     type: z.literal("queue_changed"),
     generation: generationSchema,
     threadRevision: safeCountSchema,
-    queuePause: queuePauseSchema.optional(),
-    items: queuedInputSummariesSchema,
+    items: z.array(queuedInputSummarySchema).max(500),
   }),
   z
     .strictObject({

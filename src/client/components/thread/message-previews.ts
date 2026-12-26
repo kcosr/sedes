@@ -1,5 +1,4 @@
 import type { ConversationItem, UserMessageItem } from "../../../shared/index.js";
-import { expandDeliveryBatch } from "../../../shared/delivery-batch.js";
 import { splitThreadReferenceText, threadReferenceDisplayText } from "../../../shared/thread-references.js";
 import { contextExcerptSourceLabel } from "../../context-excerpts/context-excerpt-source-label.js";
 
@@ -7,17 +6,6 @@ const userPreviewLimit = 220;
 export const assistantPreviewLimit = 480;
 
 const userPreviewCache = new WeakMap<UserMessageItem, string>();
-const displayedMessages = new WeakMap<UserMessageItem, UserMessageItem[]>();
-
-/** Keep each message's reference stable while its turn streams. */
-export function displayedUserMessages(item: UserMessageItem): readonly UserMessageItem[] {
-  const cached = displayedMessages.get(item);
-  if (cached) return cached;
-  const messages = expandDeliveryBatch(item);
-  displayedMessages.set(item, messages);
-  return messages;
-}
-
 const assistantPreviewCache = new WeakMap<
   Extract<ConversationItem, { kind: "assistant_message" }>,
   string
@@ -41,40 +29,37 @@ function markdownPreview(value: string): string {
 export function userMessagePreview(item: UserMessageItem): string {
   const cached = userPreviewCache.get(item);
   if (cached !== undefined) return cached;
-  const preview = collapsePreview(messageTextForPreview(item), userPreviewLimit);
+  const preview = collapsePreview(
+    item.origin?.kind === "question_response"
+      ? item.origin.answers
+          .map(({ question, answer }) => `${question}: ${answer}`)
+          .join(" · ")
+      : item.content
+      .map((part) => {
+        if (part.kind === "thread_reference_body") return threadReferenceDisplayText(part.parts);
+        if (part.kind === "text") {
+          if (item.origin) return part.text.text;
+          const { text, references } = splitThreadReferenceText(part.text.text);
+          return text.trim() || (references.length > 0
+            ? `Thread: ${references[0]!.title}${references.length > 1 ? ` (+${references.length - 1})` : ""}`
+            : text);
+        }
+        if (part.kind === "skill") return `/${part.name.text}`;
+        if (part.kind === "context_excerpt") {
+          const path = contextExcerptSourceLabel(part.excerpt.source);
+          const label = path.split("/").at(-1) ?? path;
+          return `Context from ${label}: ${part.excerpt.note ?? part.excerpt.excerpt}`;
+        }
+        if (part.kind === "attachment") return part.attachment.fileName;
+        if (part.kind === "task_context") return `Task: ${part.task.title}`;
+        return part.alt?.text ?? part.fileName?.text ?? "Image attachment";
+      })
+      .join(" "),
+    userPreviewLimit,
+  );
   const resolved = preview || "Message";
   userPreviewCache.set(item, resolved);
   return resolved;
-}
-
-function messageTextForPreview(item: UserMessageItem): string {
-  if (item.batchMembers) return displayedUserMessages(item).map(userMessagePreview).join(" · ");
-  if (item.origin?.kind === "question_response") {
-    return item.origin.answers
-      .map(({ question, answer }) => `${question}: ${answer}`)
-      .join(" · ");
-  }
-  return item.content
-    .map((part) => {
-      if (part.kind === "thread_reference_body") return threadReferenceDisplayText(part.parts);
-      if (part.kind === "text") {
-        if (item.origin) return part.text.text;
-        const { text, references } = splitThreadReferenceText(part.text.text);
-        return text.trim() || (references.length > 0
-          ? `Thread: ${references[0]!.title}${references.length > 1 ? ` (+${references.length - 1})` : ""}`
-          : text);
-      }
-      if (part.kind === "skill") return `/${part.name.text}`;
-      if (part.kind === "context_excerpt") {
-        const path = contextExcerptSourceLabel(part.excerpt.source);
-        const label = path.split("/").at(-1) ?? path;
-        return `Context from ${label}: ${part.excerpt.note ?? part.excerpt.excerpt}`;
-      }
-      if (part.kind === "attachment") return part.attachment.fileName;
-      if (part.kind === "task_context") return `Task: ${part.task.title}`;
-      return part.alt?.text ?? part.fileName?.text ?? "Image attachment";
-    })
-    .join(" ");
 }
 
 export function assistantMessagePreview(

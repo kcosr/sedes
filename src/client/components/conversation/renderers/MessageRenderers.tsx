@@ -1,5 +1,4 @@
 import { notificationEventLabel } from "../../../app/notification-events.js";
-import { expandDeliveryBatch } from "../../../../shared/delivery-batch.js";
 import { inputOriginLabel } from "../input-origin-label.js";
 import { QuestionTranscriptDisclosure } from "../../thread/QuestionInbox.js";
 import { ChevronRight, FileText, MessageCircleQuestion, Sparkles } from "lucide-react";
@@ -27,19 +26,18 @@ import "../page-response.css";
 export const userMessageRenderer: ConversationItemRenderer<UserMessageItem> = {
   kind: "user_message",
   render(item, context) {
-    return expandDeliveryBatch(item).map(message => (
+    return (
       <UserMessagePresentation
-        key={message.id}
-        content={message.content}
+        content={item.content}
         context={context}
-        origin={message.origin}
+        origin={item.origin}
         selection={{
-          enabled: message.status !== "streaming",
-          itemId: message.id,
-          itemRevision: message.revision,
+          enabled: item.status !== "streaming",
+          itemId: item.id,
+          itemRevision: item.revision,
         }}
       />
-    ));
+    );
   },
 };
 
