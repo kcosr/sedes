@@ -1891,9 +1891,16 @@ describe("backend-normalized application adapters", () => {
         .mockRejectedValueOnce(new Error("first wake publication failed"))
         .mockResolvedValue(undefined);
 
-      await expect(service.wakeDue(1_000)).rejects.toThrow(
-        "One or more inventory publications failed.",
-      );
+      // A single failed publication can span multiple clock ticks.
+      let tick = 1_000;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => ++tick);
+      try {
+        await expect(service.wakeDue(1_000)).rejects.toThrow(
+          "One or more inventory publications failed.",
+        );
+      } finally {
+        clock.mockRestore();
+      }
       expect(publish).toHaveBeenCalledTimes(1);
       expect(publish).toHaveBeenLastCalledWith(
         current.scope,
