@@ -6,7 +6,7 @@ import { ConversationOperationRepository } from "../../db/repositories/conversat
 import { DEFAULT_QUEUE_RETRY_POLICY, QueuedInputRepository } from "../../db/repositories/queued-input-repository.js";
 import { SubmissionCompletionRepository } from "../../db/repositories/submission-completion-repository.js";
 import type { PrepareConversationArchiveInput } from "../contracts.js";
-import type { AntigravityArchiveOperation, AntigravityOutcome, AntigravitySetup } from "./port.js";
+import { antigravityInputOutcome, type AntigravityArchiveOperation, type AntigravityOutcome, type AntigravitySetup } from "./port.js";
 import type { AntigravityActionPersistence } from "./action-persistence.js";
 import { antigravityConfigOption, antigravityConfigValue } from "./catalog.js";
 import { decodeAntigravityModelSetting } from "./model-selection.js";
@@ -69,6 +69,9 @@ export class AntigravityArchiveReceipts {
     const threadId = binding.applicationThreadId, id = operation.operationId;
     if (this.#operations.isOperationAbandoned(scope, threadId, id)) return true;
     const inputCommand = operation.kind === "prompt" || operation.kind === "steer";
+    // Replay identifies the original receipt. Interpret delivery proof only
+    // when applying a disposition for the first time.
+    if (inputCommand) outcome = antigravityInputOutcome(outcome);
     if (inputCommand && terminalTurn) {
       const completed = this.#completions.find(scope, threadId, id);
       // The signed native turn and its durable result resolve a lost ACP
@@ -100,7 +103,7 @@ export class AntigravityArchiveReceipts {
       if (queued.deliveryMode !== "submit" || (queued.state !== "dispatching" && queued.state !== "uncertain")) return false;
       const retryable = outcome.status === "failed" && outcome.failure.delivery === "not_sent";
       this.#queue.handleCleanFailure(scope, threadId, queued.id, { expectedState: queued.state, retryable,
-        diagnostic: notDelivered, ...(!retryable ? { failureReason: "not_sent" as const } : {}),
+        diagnostic: notDelivered, ...(!retryable ? { failureReason: "not_sent" as const, withdrawn: true as const } : {}),
         now: Date.now(), retryPolicy: DEFAULT_QUEUE_RETRY_POLICY });
       return true;
     }

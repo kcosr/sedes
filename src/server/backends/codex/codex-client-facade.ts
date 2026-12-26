@@ -10,6 +10,8 @@ import type {
 import { CodexRpcDeliveryError } from "./rpc/errors.js";
 
 export interface CodexPersistentSessionAccess {
+  /** A runtime deadline alone cannot establish a timed-out native write. */
+  confirmTimedOutSteer?(applicationThreadId: string, applicationOperationId: string): boolean;
   reattachThread(threadId: string, options: CodexRpcRequestOptions): Promise<CodexRpcRequestReceipt<CodexThreadResumeResponse> | undefined>;
   detachThread(threadId: string, generation: number, evicted?: boolean): Promise<void>;
 }

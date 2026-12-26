@@ -2465,7 +2465,7 @@ describe("normalized Grok conversation driver", () => {
     }
   });
 
-  it("distinguishes clean prompt rejection from a sent-unknown outcome and never resends unknown", async () => {
+  it("keeps pre-traffic prompt validation errors as clean rejections", async () => {
     const remoteId = "66666666-6666-4666-8666-666666666666";
     const remote = await openDriver([
       { ...session(remoteId, "Remote"), promptBehavior: "remote_error" },
@@ -2485,10 +2485,12 @@ describe("normalized Grok conversation driver", () => {
       await remoteHandle.close();
       await remote.close();
     }
+  });
 
+  it.each(["unknown", "remote_internal_error"])("reconciles %s before any live echo without resending the prompt", async promptBehavior => {
     const unknownId = "77777777-7777-4777-8777-777777777777";
     const unknown = await openDriver([
-      { ...session(unknownId, "Unknown"), promptBehavior: "unknown" },
+      { ...session(unknownId, "Unknown"), promptBehavior },
     ]);
     const unknownHandle = await unknown.driver.attach({
       scope,

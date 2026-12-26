@@ -755,9 +755,9 @@ class PersistentSession implements ClaudeRuntimeSession {
         response.code === "claude_persistent_operation_capacity_exceeded");
       if (response.code === "claude_persistent_query_closed") this.#failure(retainedQueryFailure(response.code));
       throw new BackendError({
-        category: busy ? "invalid_state" : "unavailable", retryable: busy,
+        category: busy ? "invalid_state" : "unavailable", retryable: busy || steerCapacity,
         crossedSubmissionBoundary: false, backendCode: response.code,
-        ...(steerCapacity ? { delivery: "not_sent" as const, steerRejectionReason: "queue_fallback_available" as const } : {}),
+        ...(steerCapacity ? { delivery: "not_sent" as const, steerRejectionReason: "queue_fallback_available" as const, steerRetryAvailable: true as const } : {}),
         safeMessage: busy ? "Claude is still working. The input was not sent."
           : response.code === "claude_persistent_query_closed"
             ? "The retained Claude session has ended. Reopen the thread to start a new Claude session. The input was not sent."

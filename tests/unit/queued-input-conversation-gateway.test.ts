@@ -233,6 +233,26 @@ describe("RuntimeBackedQueuedInputConversationGateway", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it("leaves lost Submit tracking intact on automatic checks and releases it on recovery", async () => {
+    const reconcileSubmissionTrackingEnded = vi.fn(async () => undefined);
+    const actor = { reconcileSubmissionTrackingEnded } as unknown as ConversationActor;
+    const acquire = vi.fn(async () => ({ actor, release: vi.fn() }));
+    const resolved = target();
+    resolved.driver.reconcileSubmission = vi.fn(async () => ({
+      status: "failed_unknown" as const, diagnostic: { text: "Tracking lost" },
+    }));
+    const gateway = new RuntimeBackedQueuedInputConversationGateway({
+      runtimes: { acquire }, targets: { resolve: async () => resolved },
+    });
+    const request = { applicationOperationId: "lost" };
+    await gateway.reconcileSubmission(scope, applicationThreadId, { ...request, preserveUnknownOutcome: true });
+    expect(resolved.driver.reconcileSubmission).toHaveBeenCalledWith(expect.objectContaining({ preserveUnknownOutcome: true }));
+    await gateway.reconcileSubmission(scope, applicationThreadId, { ...request, steerTarget: { kind: "conversation" } });
+    expect(acquire).not.toHaveBeenCalled();
+    await gateway.reconcileSubmission(scope, applicationThreadId, request);
+    expect(reconcileSubmissionTrackingEnded).toHaveBeenCalledExactlyOnceWith("lost");
+  });
+
   it("re-resolves path-free attachment evidence for durable reconciliation", async () => {
     const actor = {
       timeline: { generation: "generation-1", runState: "idle" },

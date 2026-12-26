@@ -472,9 +472,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   }
 
   async checkRealtimeInputTarget(scope: RequestScope, threadId: string): Promise<void> {
-    this.#validateRealtimeInputTarget(scope, threadId);
+    this.#validateRealtimeInputTarget(scope, threadId, true);
     const presentation = await this.input.presentation.readCached(scope, threadId);
-    this.#validateRealtimeInputTarget(scope, threadId);
+    this.#validateRealtimeInputTarget(scope, threadId, true);
     if (!presentation.inputTargetAvailable || presentation.interactionMode !== "interactive" ||
         !initialThreadSettingsReady(presentation)) {
       throw new DomainError("invalid_transition", "The default thread cannot receive Realtime input.");
@@ -497,7 +497,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       let runtime: AcquiredThreadRuntime | undefined;
       let enteredDispatcher = false;
       try {
-        this.#validateRealtimeInputTarget(scope, threadId);
+        // A busy queue can defer this request. The immediate claim below
+        // still checks every unresolved operation before provider dispatch.
+        this.#validateRealtimeInputTarget(scope, threadId, true);
         runtime = await this.#acquireActiveWorkspaceRuntime(scope, threadId);
         const { hub } = runtime;
         const generation = this.input.actors.observeInputRuntime(scope, threadId)?.generation;
@@ -567,9 +569,10 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           if (this.#closing || input.signal.aborted || !input.isCurrent()) {
             throw new DomainError("invalid_transition", "The Realtime call has ended.");
           }
-          this.#validateRealtimeInputTarget(scope, threadId);
+          const deferred = delivery.resolvedDeliveryMode !== "submit";
+          this.#validateRealtimeInputTarget(scope, threadId, deferred);
           const next = queue.findDispatchHead(scope, threadId);
-          if (next?.state === "failed" || next?.state === "uncertain") {
+          if (next?.state === "failed" || (next?.state === "uncertain" && !(deferred && next.deliveryMode === "steer"))) {
             throw new DomainError("operation_outcome_uncertain", "Resolve the pending input before sending a new request.");
           }
           const now = this.#now();
@@ -596,8 +599,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
   }
 
-  #validateRealtimeInputTarget(scope: RequestScope, threadId: string) {
-    const current = this.#validateDirectInputTarget(scope, threadId);
+  #validateRealtimeInputTarget(scope: RequestScope, threadId: string, deferred = false) {
+    const current = this.#validateDirectInputTarget(scope, threadId, deferred);
     const target = this.input.bindings.getTarget(scope, threadId);
     if (target.backingState === "unbound") {
       throw new DomainError("invalid_transition", "Send the first message to the default thread before starting Realtime.");
@@ -606,17 +609,21 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     return current;
   }
 
-  #validateDirectInputTarget(scope: RequestScope, threadId: string) {
+  #validateDirectInputTarget(scope: RequestScope, threadId: string, deferred = false) {
     const current = this.input.inventory.getThread(scope, threadId);
     this.input.inventory.assertWorkspaceActive(scope, current.thread.workspaceId);
     if (current.thread.availability !== "available" || current.inventory.inventoryState === "archived" || current.inventory.inventoryState === "snoozed") {
       throw new DomainError("invalid_transition", "Input cannot be delivered in the current thread state.");
     }
-    if (this.input.operations.findUncertainThreadOperation(scope, threadId) ||
+    this.#assertInputRecovery(scope, threadId, deferred && current.thread.backingState === "bound");
+    return current;
+  }
+
+  #assertInputRecovery(scope: RequestScope, threadId: string, deferred: boolean): void {
+    if (this.input.operations.findUncertainThreadOperation(scope, threadId, deferred ? "manual_recovery" : "all") ||
         this.input.operations.hasPendingMaterializationDraftSteer(scope, threadId)) {
       throw new DomainError("operation_outcome_uncertain", "Resolve the pending thread operation before sending new input.");
     }
-    return current;
   }
 
   async #admitInput(scope: RequestScope, applicationThreadId: string, request: DirectInputRequest): Promise<DirectInputReceipt> {
@@ -636,7 +643,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       if (resumed) this.#publishDirectAdmission(scope, applicationThreadId, true);
       return receipts.present(scope, replay);
     }
-    const validateInventory = () => this.#validateDirectInputTarget(scope, applicationThreadId);
+    const validateInventory = () => this.#validateDirectInputTarget(scope, applicationThreadId, true);
     validateInventory();
     const target = this.input.bindings.getTarget(scope, applicationThreadId);
     const pageOrigin = () => {
@@ -738,7 +745,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             if (!delivery) throw new DomainError("invalid_transition", "This thread does not accept new input.");
             if (!delivery.available) throw transientAdmission("The requested input cannot currently be admitted.");
           }
-          const queued = queue.enqueue(scope, applicationThreadId, {
+          const queued = this.input.queue.enqueueAdmitted(scope, applicationThreadId, {
             mutationId: request.mutationId, text: request.text, origin: request.origin,
             contextExcerpts: [], attachmentIds: [], taskReferences: [],
             source: inputOrigin
@@ -882,10 +889,12 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             inventory.inventoryState === "snoozed") {
           throw new DomainError("invalid_transition", "Input cannot be delivered in the current thread state.");
         }
-        if (this.#uncertainQueueHead(scope, threadId) || this.input.operations.findUncertainThreadOperation(scope, threadId) ||
-            this.input.operations.hasPendingMaterializationDraftSteer(scope, threadId)) {
+        // The queue may accept more work behind a Steer awaiting an automatic
+        // check. The uncertain write still blocks actual provider dispatch.
+        if (this.#uncertainQueueHead(scope, threadId, "submit")) {
           throw new DomainError("operation_outcome_uncertain", "Resolve the pending thread operation before sending new input.");
         }
+        this.#assertInputRecovery(scope, threadId, thread.backingState === "bound");
         return thread.revision;
       };
       const revision = validate();
@@ -1327,7 +1336,15 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       this.input.operations.findUncertainThreadOperation(
         scope,
         applicationThreadId,
+        // All bound composer inputs, including an idle Send, enter the
+        // durable queue. Actual dispatch still checks the full receipt set.
+        operation.kind === "deliver" ? "manual_recovery" : "all",
       );
+    // A lost Retry response may be read after another operation became uncertain.
+    // The repository verifies the original revision and agent provenance on replay.
+    const replaysAgentResultRetry =
+      unresolvedOperation !== undefined && operation.kind === "retry_agent_result" &&
+      this.input.queue.findAdmittedInput(scope, applicationThreadId, operation.mutationId)?.retryOfId === operation.queuedInputId;
     const retriesUncertainOperation =
       unresolvedOperation !== undefined &&
       ((operation.kind === "deliver" &&
@@ -1346,14 +1363,6 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           unresolvedOperation.operationKind ===
             "conversation_interaction_response" &&
           unresolvedOperation.mutationId === operation.operationId));
-    const admitsBehindQueuedSteer =
-      unresolvedOperation !== undefined &&
-      unresolvedOperation.operationKind === "conversation_steer" &&
-      operation.kind === "deliver" &&
-      operation.mode === "steer" &&
-      unresolvedOperation.mutationId !== operation.mutationId &&
-      this.input.operations.findSteer(scope, unresolvedOperation.mutationId)
-        ?.source === "queued_input";
     // The active provider may need a permission answer before it can consume
     // an uncertain Steer. Keep ordinary writes fenced, but let the exact
     // interaction (or its retained response receipt) use its own authority and
@@ -1372,8 +1381,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       })();
     if (
       unresolvedOperation &&
+      !replaysAgentResultRetry &&
       !retriesUncertainOperation &&
-      !admitsBehindQueuedSteer &&
       !respondsBehindUncertainSteer
     ) {
       throw new DomainError(
@@ -1386,6 +1395,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
     if (operation.kind === "deliver") {
       return this.#deliver(scope, applicationThreadId, operation);
+    }
+    if (operation.kind === "retry_agent_result") {
+      return this.#retryAgentResult(scope, applicationThreadId, operation);
     }
     if (operation.kind === "steer_queued_input") {
       return this.#steerQueuedInput(scope, applicationThreadId, operation);
@@ -1446,6 +1458,33 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     return {
       status: "queue_cancelled",
       queuedInputId: result.item.id,
+      mutationId: operation.mutationId,
+      threadRevision: result.threadRevision,
+      queue: [...result.queue],
+    };
+  }
+
+  async #retryAgentResult(
+    scope: RequestScope,
+    applicationThreadId: string,
+    operation: Extract<ThreadApplicationOperation, { readonly kind: "retry_agent_result" }>,
+  ): Promise<ThreadApplicationMutationResult> {
+    const result = await this.input.queue.retryFailed(
+      scope,
+      applicationThreadId,
+      operation.queuedInputId,
+      {
+        agentResultsOnly: true,
+        mutationId: operation.mutationId,
+        expectedThreadRevision: operation.expectedThreadRevision,
+        now: this.#now(),
+      },
+    );
+    // Refresh failure attention even if the runtime was unavailable for queue publication.
+    if (!result.replayed) this.#publishDirectAdmission(scope, applicationThreadId, false);
+    return {
+      status: "agent_result_retried",
+      queuedInputId: operation.queuedInputId,
       mutationId: operation.mutationId,
       threadRevision: result.threadRevision,
       queue: [...result.queue],
@@ -1764,11 +1803,12 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     });
   }
 
-  #uncertainQueueHead(scope: RequestScope, applicationThreadId: string) {
+  #uncertainQueueHead(scope: RequestScope, applicationThreadId: string, mode: "all" | "submit" = "all") {
     return this.input.operations.database.prepare(`
         SELECT id FROM queued_inputs
         WHERE tenant_id = ? AND owner_principal_id = ?
           AND application_thread_id = ? AND state = 'uncertain'
+          ${mode === "submit" ? "AND delivery_mode IS NOT 'steer'" : ""}
         ORDER BY sequence LIMIT 1
       `).get(scope.tenantId, scope.principalId, applicationThreadId) as
         { readonly id: string } | undefined;
@@ -1779,10 +1819,10 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     applicationThreadId: string,
   ): Promise<ThreadApplicationMutationResult> {
     this.input.inventory.getThread(scope, applicationThreadId);
-    const unresolved = this.input.operations.findUncertainThreadOperation(
-      scope,
-      applicationThreadId,
-    );
+    // Recover the operation shown to the user even if an earlier queue-owned
+    // Steer is still being checked by the dispatcher.
+    const unresolved = this.input.operations.findUncertainThreadOperation(scope, applicationThreadId, "manual_recovery")
+      ?? this.input.operations.findUncertainThreadOperation(scope, applicationThreadId);
     if (!unresolved) {
       const queued = this.#uncertainQueueHead(scope, applicationThreadId);
       if (queued) {
@@ -2089,16 +2129,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       } else {
         resolvedDeliveryMode = "queue";
       }
-      // Queue-owned Steers awaiting materialization never block admission:
-      // a later Steer is delivered behind them, and Submit or Queue work waits
-      // behind them in the durable queue. Only a legacy draft-source Steer
-      // keeps its exclusive barrier.
-      if (
-        this.input.operations.hasPendingMaterializationDraftSteer(
-          scope,
-          applicationThreadId,
-        )
-      ) {
+      if (this.input.operations.hasPendingMaterializationDraftSteer(scope, applicationThreadId)) {
         throw new DomainError(
           "invalid_transition",
           "Wait for the previous steering input to appear before delivering more input.",

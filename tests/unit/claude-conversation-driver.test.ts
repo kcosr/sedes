@@ -605,7 +605,7 @@ describe("ClaudeConversationBackendDriver", () => {
       await handle.steer({ applicationOperationId: operationId, mutationId: "withdrawn-steer", reconciliationToken: "withdrawn-receipt",
         target: { kind: "conversation" }, text: "Correction", contextExcerpts: [], attachments: [], taskContexts: [] });
       const reconcile = { ...input, applicationOperationId: operationId };
-      await expect(driver.reconcileSubmission(reconcile)).resolves.toMatchObject({ status: "unresolved" });
+      await expect(driver.reconcileSubmission(reconcile)).resolves.toEqual({ status: "pending_materialization" });
       const withdrew = vi.spyOn(handle as ClaudeConversationHandle, "withdrewSubmission").mockReturnValue(true);
       steerOperations.set(operationId, "a0000000-0000-4000-8000-00000000c0de");
       await expect(driver.reconcileSubmission(reconcile)).resolves.toMatchObject({ status: "unresolved" });
@@ -622,7 +622,7 @@ describe("ClaudeConversationBackendDriver", () => {
     } finally { await driver.close(); }
   });
 
-  it.each(["submitted", "unknown"] as const)("does not infer nonacceptance without an anchor when the owner reports %s", async disposition => {
+  it.each(["submitted", "unknown"] as const)("requires proof of Steer admission when the owner reports %s", async disposition => {
     const sdk = fakeSdk(); sdk.getSessionInfo.mockResolvedValue({ ...session(1), sessionId });
     sdk.getSessionMessages.mockResolvedValue([]);
     const submissionDisposition = vi.fn(async () => disposition); const forgetUnconsumedSteerOperation = vi.fn();
@@ -630,7 +630,7 @@ describe("ClaudeConversationBackendDriver", () => {
       steerOperations: new Map([[operationId, null]]) });
     await expect(driver.reconcileSubmission({ scope, workspace, binding: binding(),
       opaqueBindingDetail: JSON.stringify({ version: 1, sessionId }), applicationOperationId: operationId }))
-      .resolves.toMatchObject({ status: "unresolved" });
+      .resolves.toMatchObject({ status: disposition === "submitted" ? "pending_materialization" : "unresolved" });
     expect(submissionDisposition).toHaveBeenCalledOnce();
     expect(forgetUnconsumedSteerOperation).not.toHaveBeenCalled();
   });
@@ -782,7 +782,7 @@ describe("ClaudeConversationBackendDriver", () => {
     } finally { vi.useRealTimers(); await driver.close(); }
   });
 
-  it("keeps a live local queued steer unresolved, then exposes terminal uncertainty after its handle closes", async () => {
+  it("keeps an admitted local Steer pending until consumption or loss of its owner", async () => {
     const sdk = fakeSdk(); sdk.getSessionInfo.mockResolvedValue({ ...session(1), sessionId, cwd: workspace.canonicalPath });
     sdk.getSessionMessages.mockResolvedValue([]);
     const steerOperations = new Map<string, string | null>([[operationId, null]]);
@@ -793,7 +793,7 @@ describe("ClaudeConversationBackendDriver", () => {
       await handle.establishProjection({ signal: new AbortController().signal });
       await handle.steer({ applicationOperationId: operationId, mutationId: "test-steer", reconciliationToken: "test-receipt",
         target: { kind: "conversation" }, text: "Correction", contextExcerpts: [], attachments: [], taskContexts: [] });
-      await expect(driver.reconcileSubmission({ ...input, applicationOperationId: operationId })).resolves.toMatchObject({ status: "unresolved" });
+      await expect(driver.reconcileSubmission({ ...input, applicationOperationId: operationId })).resolves.toEqual({ status: "pending_materialization" });
       // A dead runtime may be observed before its failure callback closes the
       // handle. Terminal recovery must release that remaining retirement hold.
       vi.spyOn(handle as ClaudeConversationHandle, "hasPendingSubmissionObservation").mockReturnValue(false);
@@ -2392,7 +2392,7 @@ describe("ClaudeConversationBackendDriver native history", () => {
     const input = { ...attachment(), applicationOperationId: operationId };
     const messages = await readViaDriver(driver);
     expect(messages.at(-1)).toMatchObject({ uuid: operationId, isQueuedCommand: true });
-    await expect(driver.reconcileSubmission(input)).resolves.toMatchObject({ status: "unresolved" });
+    await expect(driver.reconcileSubmission(input)).resolves.toEqual({ status: "pending_materialization" });
     // Visible queue records cannot establish safe retry, either: both trailing
     // enqueues and absorbed inputs have the same public SessionMessage shape.
     for (const disposition of ["cancelled", "not_sent"] as const) {

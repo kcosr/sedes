@@ -136,6 +136,7 @@ import {
   GrokInterruptNotSentError,
   GrokPromptOutcomeUnknownError,
   GrokSessionLifecycle,
+  isDefiniteGrokPromptRejection,
 } from "./grok-session-lifecycle.js";
 import { GROK_ACP_IMAGE_INPUT_PATH_REGISTERED } from "./grok-acp-connection.js";
 import { GrokSessionRegistry } from "./grok-session-registry.js";
@@ -3071,7 +3072,7 @@ function mapSubmissionError(
       true,
     );
   }
-  if (error instanceof AcpRemoteError) {
+  if (error instanceof AcpRemoteError && isDefiniteGrokPromptRejection(error)) {
     return grokError(
       error.remoteCode === -32601 ? "incompatible_protocol" : "rejected",
       error.remoteCode === -32601

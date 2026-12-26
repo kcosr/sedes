@@ -14,7 +14,7 @@ import { antigravityNativeActivity } from "./native-activity.js";
 import { antigravityTerminatedExecutionHeads, antigravityNativeTerminalOutcome, antigravityNativeExecutionsSettled } from "../native-execution.js";
 import { antigravityCommandSchema, antigravityAgentToolsSchema, antigravityHistoryReadSchema } from "../sidecar/wire.js";
 import type { AntigravityNativeHistoryReader } from "../native-history.js";
-import { AntigravityError, type AntigravityPort, type AntigravityQuotaRequest, type AntigravityRuntimeConfiguration, type AntigravityIdentity,
+import { AntigravityError, antigravityInputValidationFailure, type AntigravityPort, type AntigravityQuotaRequest, type AntigravityRuntimeConfiguration, type AntigravityIdentity,
   type AntigravityArchiveOperation, type AntigravityRetiredArchive, type AntigravityArchiveOwner, type AntigravityArchiveProbe, type AntigravityArchiveState, type AntigravityCommand,
   type AntigravitySetup, type AntigravitySessionLaunch, type AntigravityAttachment, type AntigravityEvent, type AntigravityOutcome,
   type AntigravityHistory, type AntigravityInspection, type AntigravityFailure } from "../port.js";
@@ -794,7 +794,7 @@ export class AntigravityHost implements AntigravityPort {
           }
         }
         settle({ status: "completed", result });
-      } catch (error) { settle({ status: "failed", failure: failure(error) }); }
+      } catch (error) { settle({ status: "failed", failure: failure(error, command.type) }); }
     })();
     return operation.outcome;
   }
@@ -1244,9 +1244,15 @@ function selectOptions(options: AntigravitySetup["session"]["configOptions"], ca
   const option = categoryOption(options, category);
   return option?.type === "select" ? option.options.flatMap(entry => "value" in entry ? [entry] : entry.options) : [];
 }
-function failure(error: unknown): AntigravityFailure {
+function failure(error: unknown, kind: AntigravityCommand["type"]): AntigravityFailure {
   if (error instanceof AntigravityError) return { code: error.code, delivery: error.delivery };
   if (error instanceof AcpDeliveryError) return { code: "antigravity_request_unavailable", delivery: error.delivery };
-  if (error instanceof AcpRemoteError) return { code: "antigravity_request_rejected", delivery: "rejected" };
+  if (error instanceof AcpRemoteError) {
+    if (kind !== "prompt" && kind !== "steer") return { code: "antigravity_request_rejected", delivery: "rejected" };
+    // Only JSON-RPC parse, request, method and parameter validation prove
+    // non-execution. In particular, Stop can race an internal error (-32603).
+    if ([-32700, -32600, -32601, -32602].includes(error.remoteCode))
+      return { code: antigravityInputValidationFailure, delivery: "rejected" };
+  }
   return { code: "antigravity_request_unavailable", delivery: "sent_outcome_unknown" };
 }

@@ -511,8 +511,9 @@ The private Stop receipt survives handle replacement and cannot cancel later
 work through replay.
 
 On loss of the original continuous input subscription, the replacement
-subscribes first, then reads inbox, then the exact native message. A surviving
-pending input remains unresolved; exact user/Delivered evidence is accepted.
+subscribes first, then reads inbox, then the exact native message. An exact
+surviving inbox entry keeps a Steer in `pending_materialization` and an ordinary
+Submit unresolved. Exact user or Delivered evidence establishes consumption.
 If neither survives, the bounded finite experimental event log is additional
 evidence only. Its final `log.synced` watermark and EOF must validate, sequence
 gaps remain explicit, and a watermark alone proves no event payload. Stock CLI

@@ -175,7 +175,10 @@ proof. A pending operation can remain unresolved across observation loss.
 `native/driver/driver.ts` journals application operations before dispatch and
 reconciles against native receipts. Stop brackets native queue clearing and
 abort with managed stop evidence so dropped inputs do not become accepted
-messages. Settings actions, rename, and compact require their own operation
+messages. A verified `lost` receipt proves withdrawal even when the command
+also failed. A withdrawn agent report blocks later inputs until the user
+dismisses it or retries it as a new entry at the end of the queue.
+Settings actions, rename, and compact require their own operation
 receipts. Retrying transport calls cannot manufacture a second native mutation.
 Only dispatch of the requested operation crosses its submission boundary.
 Uncertain failures in earlier state reads, settings setup, or command lookup

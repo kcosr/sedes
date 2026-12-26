@@ -399,6 +399,24 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
     } finally { h.database.exec("ROLLBACK TO manual_readiness; RELEASE manual_readiness"); activity.close(); }
   });
 
+  it("keeps automatic listening off when a queued delivery has an unknown outcome", async () => {
+    const { activity } = service(() => settled);
+    const queue = new QueuedInputRepository(h.database);
+    h.database.exec("SAVEPOINT unknown_delivery");
+    try {
+      const { item } = queue.enqueue(h.scope, threadId, {
+        mutationId: randomUUID(), text: "Follow up", contextExcerpts: [], attachmentIds: [], taskReferences: [],
+        source: { kind: "direct_input", expectedThreadRevision: queue.getThreadRevision(h.scope, threadId),
+          resolvedDeliveryMode: "queue" }, now: Date.now(),
+      });
+      queue.claimHead(h.scope, threadId, "anchor", Date.now());
+      queue.markUncertain(h.scope, threadId, item.id, { now: Date.now(), diagnostic: "Unknown" });
+      expect((await activity.capture(h.scope, threadId)).automaticListenEligible).toBe(false);
+      queue.failSubmitUnknown(h.scope, threadId, item.id, { now: Date.now(), diagnostic: "Unknown" });
+      expect((await activity.capture(h.scope, threadId)).automaticListenEligible).toBe(false);
+    } finally { h.database.exec("ROLLBACK TO unknown_delivery; RELEASE unknown_delivery"); activity.close(); }
+  });
+
   it("allows queue backlog but refuses the same capacity limit as admission", async () => {
     const { activity } = service(() => ({ ...settled, runState: "running", settled: false }));
     const queue = new QueuedInputRepository(h.database);
@@ -418,7 +436,9 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
 
   it.each([
     { result: "prepared", source: "queued_input", eligible: true },
-    { result: "uncertain", source: "queued_input", eligible: false },
+    { result: "uncertain", source: "queued_input", eligible: true },
+    { result: "uncertain", source: "draft", eligible: false },
+    { result: "uncertain", source: undefined, eligible: false },
     { result: "dispatched", source: "draft", eligible: false },
     { result: "dispatched", source: "queued_input", eligible: true },
     { result: "pending_materialization", source: undefined, eligible: false },
@@ -430,6 +450,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
     const mutationId = randomUUID();
     h.database.exec("SAVEPOINT steer_activity");
     try {
+      let queuedInputId: string | undefined;
       if (source === "queued_input") {
         const queue = new QueuedInputRepository(h.database);
         const item = queue.enqueue(h.scope, threadId, { mutationId, text: "Steer", contextExcerpts: [], attachmentIds: [], taskReferences: [],
@@ -437,11 +458,13 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
             resolvedDeliveryMode: "steer", resolvedSteerTarget: { kind: "conversation" } }, now: Date.now() }).item;
         queue.reserveHeadForSteer(h.scope, threadId, item.id, { steerOperationId: mutationId, target: { kind: "conversation" },
           expectedThreadRevision: queue.getThreadRevision(h.scope, threadId), now: Date.now() });
+        queuedInputId = item.id;
       }
       h.database.prepare(`INSERT INTO mutation_receipts
         (tenant_id, principal_id, thread_id, mutation_id, operation_kind, request_fingerprint, result_code, result_json, replayable, created_at)
         VALUES (?, ?, ?, ?, 'conversation_steer', ?, ?, ?, 0, ?)`)
-        .run(h.scope.tenantId, h.scope.principalId, threadId, mutationId, "a".repeat(64), result, JSON.stringify({ source }), Date.now());
+        .run(h.scope.tenantId, h.scope.principalId, threadId, mutationId, "a".repeat(64), result,
+          JSON.stringify({ source, queuedInputId, applicationOperationId: mutationId, reconciliationToken: mutationId }), Date.now());
       expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: eligible ? "ready" : "unavailable", automaticListenEligible: false });
       observation = { ...settled, runState: "running", settled: false,
         backendCapabilities: { ...settled.backendCapabilities, deliveryModes: ["submit", "steer"], steerTarget: "conversation" } };

@@ -1685,12 +1685,13 @@ export async function startProductionApplication(
         },
       },
       retryPolicy: DEFAULT_QUEUE_RETRY_POLICY,
-      isDispatchBlocked: (eventScope, applicationThreadId, purpose) =>
+      isDispatchBlocked: (eventScope, applicationThreadId, purpose, exceptSteerId) =>
         inventoryRepository.isWorkspaceRemoved(eventScope, inventoryRepository.getThread(eventScope, applicationThreadId).thread.workspaceId) ||
         operationRepository.hasBlockingThreadOperation(
           eventScope,
           applicationThreadId,
           purpose,
+          exceptSteerId,
         ),
     });
     const automaticRetryNotices = new Map<string, () => void>();

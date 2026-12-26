@@ -683,21 +683,16 @@ describe("Grok provider-private lifecycle", () => {
   });
 
   it.each([
-    "prompt_partial_user_remote",
-    "prompt_full_user_remote",
-    "prompt_full_user_auth_remote",
-    "prompt_conflict_before_remote",
-  ])("fences %s as unknown after admitted prompt traffic", async (scenario) => {
+    ["prompt_partial_user_remote", 42],
+    ["prompt_full_user_remote", 43],
+    ["prompt_full_user_auth_remote", 46],
+    ["prompt_conflict_before_remote", 45],
+    ["prompt_unclassified_error", 48],
+  ] as const)("fences %s when prompt rejection is unproven", async (scenario, generation) => {
     const registry = new GrokSessionRegistry();
     const prompted = await openLifecycle(
       scenario,
-      scenario === "prompt_partial_user_remote"
-        ? 42
-        : scenario === "prompt_full_user_remote"
-          ? 43
-          : scenario === "prompt_full_user_auth_remote"
-            ? 46
-            : 45,
+      generation,
       registry,
     );
     const created = await prompted.lifecycle.newSession({

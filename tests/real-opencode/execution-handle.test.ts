@@ -79,6 +79,8 @@ it.runIf(RUN_REAL_OPENCODE)("qualifies production handle input, steering, Stop, 
 
     for (const id of ["native-handle-steer-one", "native-handle-steer-two"]) {
       await expect(handle.steer({ ...submit(id, id), target: { kind: "conversation" } })).resolves.toMatchObject({ status: "pending_materialization" });
+      expect(await current.driver.reconcileSubmission({ ...current.target, applicationOperationId: id, reconciliationToken: id,
+        steerTarget: { kind: "conversation" } })).toEqual({ status: "pending_materialization" });
     }
     expect((await api.getPending(session.id)).filter(item => item.type === "user")).toHaveLength(2);
     const stop = { applicationOperationId: "native-handle-stop", deadlineAt: Date.now() + 30_000 };

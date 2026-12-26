@@ -79,7 +79,7 @@ export function createAutomaticModelRetryRuntime(dependencies: {
                 timeline.turnsById[turnId]?.status !== "failed" || acquired.actor.readOnly ||
                 dependencies.interactions.listPending(eventScope, threadId).length > 0 ||
                 dependencies.operations.hasBlockingThreadOperation(eventScope, threadId, "submit") ||
-                dependencies.queueRepository.findActiveHead(eventScope, threadId)) return false;
+                dependencies.queueRepository.findDispatchHead(eventScope, threadId)) return false;
             const aggregate = dependencies.inventory.getThread(eventScope, threadId);
             dependencies.inventory.assertWorkspaceActive(eventScope, aggregate.thread.workspaceId);
             // Retain automation execution limits without attributing this follow-up

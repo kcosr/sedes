@@ -125,6 +125,18 @@ export function projectQueuedInputPresentation(
   return parsed.data;
 }
 
+function queueDiagnostic(item: QueuedInputRecord) {
+  if (item.nonBlockingFailure && item.failureReason === null) return boundDisplayText("Delivery not confirmed.");
+  // Provider recovery text can direct a human to restore a draft. An agent
+  // result keeps its author and cannot be restored to the user's composer.
+  if (item.inputOrigin?.kind === "agent_result" && item.state === "failed" && !item.nonBlockingFailure) {
+    return boundDisplayText(item.failureReason === "not_sent"
+      ? "The agent did not use this result. Nothing was resent."
+      : "Delivery could not be confirmed. Review the conversation before dismissing this result.");
+  }
+  return boundDisplayText(item.diagnostic!);
+}
+
 /** One normalized projection for both snapshots and queue change events. */
 export function projectQueuedInputSummaries(
   records: readonly QueuedInputRecord[],
@@ -139,7 +151,7 @@ export function projectQueuedInputSummaries(
     deliveryOperationId:
       item.deliveryMode === "steer"
         ? (item.reconciliationToken ?? item.mutationId)
-        : item.mutationId,
+        : item.nonBlockingFailure ? item.steerOriginalOperationId ?? item.mutationId : item.mutationId,
     sequence: item.sequence,
     origin: queuedInputOrigin(item),
     ...(item.inputOrigin === null ? {} : { inputOrigin: item.inputOrigin }),
@@ -151,7 +163,7 @@ export function projectQueuedInputSummaries(
       : { initiatingToolClientId: item.initiatingToolClientId }),
     isHead: index === 0,
     state: item.state as QueuedInputSummary["state"],
-    resolvedDeliveryMode: item.resolvedDeliveryMode,
+    resolvedDeliveryMode: item.nonBlockingFailure && item.failureReason === null ? "steer" : item.resolvedDeliveryMode,
     attachmentCount: item.attachments.length,
     taskCount: item.taskContexts.length,
     ...(item.requestedDeliveryMode === null
@@ -167,9 +179,12 @@ export function projectQueuedInputSummaries(
       : { nextAttemptAt: new Date(item.nextAttemptAt).toISOString() }),
     ...(item.diagnostic === null
       ? {}
-      : { diagnostic: boundDisplayText(item.diagnostic) }),
+      : { diagnostic: queueDiagnostic(item) }),
     ...(item.state === "failed" && item.failureReason !== null
       ? { failureReason: item.failureReason }
       : {}),
+    ...(item.nonBlockingFailure === 1 ? { nonBlockingFailure: true as const } : {}),
+    ...(item.steerOriginalOperationId && item.resolvedDeliveryMode === "queue" &&
+      (item.state === "pending" || item.state === "retry_wait") ? { queueOnly: true as const } : {}),
   }));
 }

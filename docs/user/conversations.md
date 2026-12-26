@@ -524,11 +524,9 @@ call it is running finishes, and it never interrupts work. If the turn is still
 running, the message joins it at that point; otherwise it starts the next turn.
 OpenCode v2 also steers the conversation at its next native opportunity. Its
 input remains pending until exact native consumption is observed. Stop tries
-to withdraw each unconsumed native input; an uncertain outcome stays visible
-for review and is never resent automatically.
-Antigravity also steers the conversation. Writing the request alone does not
-confirm consumption: Sedes waits for exact native input evidence, and an
-unconfirmed outcome stays in recovery rather than being resent.
+to withdraw each unconsumed native input. Sedes checks the result in the background.
+Antigravity also steers the conversation. Sedes waits for exact evidence
+of consumption. Neither backend automatically repeats an uncertain write.
 Grok has no Steer, so active-turn input waits in Queue.
 
 During a turn, the selector shows only modes the current backend supports.
@@ -605,12 +603,16 @@ place after earlier Steers. Ordinary incoming messages and notifications use
 the receiving thread's preference. Scheduled runs stay in Queue. If a result
 arrives while the caller is idle or cannot steer, it follows any waiting work.
 
-An entry that has not crossed the provider
-boundary can be deleted or restored to an empty composer. Once delivery is
-dispatching or uncertain, Sedes cannot safely retract it and does not offer a
-cosmetic dismiss action. A failed or not-sent entry offers **Restore**, which
-returns its text to an empty composer without sending, and **Dismiss**, which
-removes it; each entry clears on its own.
+You can delete your own waiting message or restore it to an empty composer.
+Once delivery is dispatching or uncertain, Sedes cannot safely retract it.
+For a failed message of yours, **Restore** returns its text to an empty
+composer without sending. **Dismiss** removes the entry.
+
+If an agent result fails before delivery, it stays visible and later work can
+proceed. **Retry** adds the report to the end of the queue under the original
+agent's name and leaves your draft alone. **Dismiss** removes the report.
+A result withdrawn by **Stop** still holds up later work until you choose
+one of these actions. Retry is unavailable when delivery is uncertain.
 
 Queued input uses the same 256 KiB UTF-8 text limit as the composer. **Copy full
 text** preserves the complete text, including failed or not-sent input, without
@@ -632,6 +634,31 @@ first-out order: each crosses to the provider before the next is sent. A card
 shows **Steering** until its own message appears in history, and then
 disappears, independently of the others. Several steers the provider takes
 together appear in the order you sent them.
+
+If a Steer hits a temporary problem before delivery, Sedes keeps its place
+and tries again. A new Steer wakes the first one so they can continue in
+order. Reconnection and temporary capacity problems for agent results use
+increasing delays up to a minute. Most other temporary delivery failures get
+up to five retries. If they run out, or the turn ends while a Steer waits
+to retry, the unsent message returns to Queue in its original position.
+Manually promoting a Queue item does not start these retries.
+
+If Sedes loses the reply to a Steer, the message stays above the composer
+while Sedes checks delivery. You don't need to do anything. After 30 seconds,
+**Codex may receive one more copy** if Sedes can verify that the same turn is
+running and the request timed out without an acknowledgment. Both copies
+could run. Sedes never repeats a Steer that the provider has acknowledged
+or a Steer you stopped.
+
+If Sedes still cannot confirm delivery after a minute, or the provider loses
+track of the message, you may see **Delivery not confirmed**. Later messages
+can proceed. You can dismiss the note or copy your message. Check the
+conversation before repeating an instruction that could have side effects.
+
+When the turn finishes normally, Sedes checks again. If Codex never
+acknowledged the message and proves it used no copy, Sedes puts the message
+in Queue once. This also works after a disconnect or a Sedes restart.
+You can restore or delete your waiting message as usual.
 
 On Antigravity, **Steering** can last through a long tool call or the remainder
 of the turn. The message appears when Antigravity uses it, which can be in the
@@ -660,18 +687,16 @@ Stop preserves these input distinctions:
 - Queued entries keep their order. A Steer that Sedes has yet to send also
   stays in the pending list.
 - A Steer the provider proves it withdrew shows **Not sent**. Sedes never
-  resends it. A failed correction from you pauses even earlier queued work
+  resends it automatically. A failed correction from you pauses even earlier queued work
   until you restore or dismiss it. For a confirmed unused automated Steer,
   earlier work can run and later entries wait for your decision.
-- An unknown outcome pauses delivery until it is resolved. OpenCode can
-  leave an input unconfirmed when native
-  withdrawal fails or exceeds the Stop deadline; that pending input may still run.
+- If Sedes cannot confirm whether a Steer arrived, it checks automatically.
+  OpenCode may still use the input if withdrawal fails or takes too long.
+  An uncertain Stop request itself still requires recovery.
 - A Steer the provider already used stays with the stopped turn.
 
-If the provider's runtime ends or Sedes restarts before the provider used a
-Steer, Sedes also returns it as not sent when it can prove that. When it
-cannot, the card stays unconfirmed or says the outcome is unknown. Either way
-Sedes never resends it.
+A restart preserves the original Steer and any second attempt. Sedes
+checks both before deciding whether the provider used the message.
 
 | Backend | How Stop handles a Steer the provider has not used |
 | --- | --- |

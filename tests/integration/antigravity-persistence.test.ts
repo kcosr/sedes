@@ -367,7 +367,11 @@ describe("Antigravity persistence", () => {
       const setup: AntigravitySetup = { initialize: { protocolVersion: 1 }, session: {} };
       expect(store.apply(target, retained, { status: "completed", result: {} }, false, setup)).toBe(false);
       expect(operations.getSteer(scope, id).state).toBe("dispatched");
-      const rejected = { status: "failed" as const, failure: { code: "antigravity_request_rejected", delivery: "rejected" as const } };
+      expect(store.apply(target, retained, { status: "failed", failure: {
+        code: "antigravity_request_rejected", delivery: "rejected",
+      } }, false, setup)).toBe(false);
+      expect(operations.getSteer(scope, id).state).toBe("dispatched");
+      const rejected = { status: "failed" as const, failure: { code: "antigravity_input_validation_failed", delivery: "rejected" as const } };
       expect(store.apply(target, retained, rejected, false, setup)).toBe(true);
       expect(operations.findSteer(scope, id)).toBeUndefined();
       if (queuedId) expect(queue.get(scope, thread.id, queuedId)).toMatchObject({ state: "failed", failureReason: "not_sent" });
@@ -409,6 +413,11 @@ describe("Antigravity persistence", () => {
         finalized: { applicationTurnId: randomUUID(), outcome: "completed", result: { text: "Done" }, classifiedResult: null } });
       expect(store.apply(target, uncertainInput, lostReply, false, setup)).toBe(false);
       expect(store.apply(target, uncertainInput, lostReply, true, setup)).toBe(true);
+      // Reinterpreting an unclassified rejection as ambiguous for delivery
+      // does not turn it into the receipt already committed for this operation.
+      expect(store.apply(target, uncertainInput, { status: "failed", failure: {
+        code: "antigravity_request_rejected", delivery: "rejected",
+      } }, true, setup)).toBe(false);
 
       const stop = randomUUID();
       f.operations.prepareInterrupt(f.scope, f.thread.id, { operationId: stop, now: 250 });

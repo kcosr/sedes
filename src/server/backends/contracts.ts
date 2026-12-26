@@ -458,6 +458,10 @@ export type BranchConversationInput = BranchConversationInputBase & {
 
 export interface ReconcileSubmissionInput {
   readonly scope: ExecutionScope;
+  /** An automatic queue check cannot close unknown outcomes. Retain the evidence for recovery. */
+  readonly preserveUnknownOutcome?: true;
+  /** Check whether a timed-out write can use its one additional attempt. */
+  readonly checkSteerResend?: true;
   readonly binding?: ConversationBinding;
   readonly opaqueBindingDetail?: string;
   readonly workspace: ValidatedWorkspace;
@@ -501,11 +505,19 @@ export type SubmissionReconciliation =
       readonly retryable: boolean;
       /** Exact transport proof that no prompt was sent for this operation. */
       readonly delivery?: "not_sent";
+      /** Exact Steer target completed normally with no use of this attempt. */
+      readonly unusedCompletedTurn?: true;
       readonly diagnostic?: BoundedDisplayText;
     }
   /** Tracking is terminal, but prior consumption is unknown. Never auto-retry. */
   | { readonly status: "failed_unknown"; readonly diagnostic: BoundedDisplayText }
-  | { readonly status: "unresolved"; readonly diagnostic: BoundedDisplayText };
+  | {
+      readonly status: "unresolved";
+      readonly diagnostic: BoundedDisplayText;
+      /** A healthy observation of this exact live turn permits one separate
+       * attempt after a lost write reply. The first copy may still land. */
+      readonly steerResendAvailable?: true;
+    };
 
 export interface EstablishedBackendProjection {
   readonly handleSequence: number;
@@ -602,6 +614,9 @@ export interface SubmitTurnResult {
 }
 
 export interface SteerTurnInput {
+  /** Recheck a linked attempt immediately before the provider write. */
+  readonly assertSteerResendCurrent?: () => void;
+  readonly steerResendOf?: string;
   readonly applicationOperationId: string;
   readonly mutationId: string;
   /** Caller-generated durable identity that the driver must echo on acceptance. */
@@ -965,6 +980,8 @@ export interface BackendErrorShape {
   /** Positive evidence that the operation never reached the provider.
    * For submit, this concerns only the prompt, independently of creation. */
   readonly delivery?: "not_sent";
+  /** The provider withdrew this operation before use. Only an explicit new send is safe. */
+  readonly withdrawn?: true;
   /**
    * Positive pre-admission evidence only. An interaction or runtime transition
    * suspends delivery. Target loss and the explicit capacity disposition permit
@@ -976,6 +993,17 @@ export interface BackendErrorShape {
     | "interaction_pending"
     | "runtime_transition"
     | "queue_fallback_available";
+  /**
+   * The adapter proved this transient Steer failure had no effect and the
+   * same operation can safely be attempted again. A retryable error alone
+   * grants no such permission.
+   */
+  readonly steerRetryAvailable?: true;
+  /** A failure preparing an individual input has a finite retry budget. */
+  readonly steerInputPreparation?: true;
+  /** Lost response to a Steer write. Requires fresh, explicit provider
+   * permission before a separate, potentially duplicate attempt. */
+  readonly steerOutcomeUnknown?: true;
   /**
    * A definite fork failure that a new fork of the same boundary would repeat
    * (for example an unsupported runtime or a deterministic history mismatch).
@@ -992,7 +1020,11 @@ export class BackendError extends Error implements BackendErrorShape {
   readonly crossedSubmissionBoundary: boolean;
   readonly backendCode?: string;
   readonly delivery?: BackendErrorShape["delivery"];
+  readonly withdrawn?: BackendErrorShape["withdrawn"];
   readonly steerRejectionReason?: BackendErrorShape["steerRejectionReason"];
+  readonly steerRetryAvailable?: BackendErrorShape["steerRetryAvailable"];
+  readonly steerInputPreparation?: BackendErrorShape["steerInputPreparation"];
+  readonly steerOutcomeUnknown?: BackendErrorShape["steerOutcomeUnknown"];
   readonly forkRestart?: BackendErrorShape["forkRestart"];
   readonly projectionRecovery?: BackendErrorShape["projectionRecovery"];
   /**
@@ -1016,7 +1048,11 @@ export class BackendError extends Error implements BackendErrorShape {
     this.crossedSubmissionBoundary = input.crossedSubmissionBoundary;
     this.backendCode = input.backendCode;
     this.delivery = input.delivery;
+    this.withdrawn = input.withdrawn;
     this.steerRejectionReason = input.steerRejectionReason;
+    this.steerRetryAvailable = input.steerRetryAvailable;
+    this.steerInputPreparation = input.steerInputPreparation;
+    this.steerOutcomeUnknown = input.steerOutcomeUnknown;
     this.forkRestart = input.forkRestart;
     this.projectionRecovery = input.projectionRecovery;
     this.lateMutationReconciliation = options?.lateMutationReconciliation;

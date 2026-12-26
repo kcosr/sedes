@@ -21,8 +21,12 @@ import { ConversationCreationRepository } from "../../src/server/db/repositories
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { DeliveryInputSnapshotRepository } from "../../src/server/db/repositories/delivery-input-snapshot-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
-import { QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
+import { DEFAULT_QUEUE_RETRY_POLICY, QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
+import {
+  completionCallbackText,
+  ThreadCompletionCallbackRepository,
+} from "../../src/server/db/repositories/thread-completion-callback-repository.js";
 import { ThreadLineageRepository } from "../../src/server/db/repositories/thread-lineage-repository.js";
 import { PrincipalAgentToolClientRepository } from "../../src/server/db/repositories/principal-agent-tool-client-repository.js";
 import { createPrincipalAgentToolClientEligibility } from "../../src/server/conversations/thread-agent-tool-policy-dependencies.js";
@@ -2178,6 +2182,69 @@ describe("ThreadForkService", () => {
       current.database.close();
     }
   });
+
+  it.each(["refused", "withdrawn", "unknown"] as const)(
+    "checks a %s agent result when forking manually or by automation", async disposition => {
+      const current = fixture();
+      const { database, scope, source, secondSource, service } = current;
+      try {
+        const queue = new QueuedInputRepository(database);
+        const completion = new SubmissionCompletionRepository(database);
+        const operationId = uuid(700), completionIdentity = uuid(701);
+        const { callback } = new ThreadCompletionCallbackRepository(database).register(scope, {
+          callerThreadId: source.id, targetThreadId: secondSource.id, targetOperationId: operationId, registeredAt: 400,
+        });
+        const sourceThreadLabel = { text: "Reviewer" }, result = { text: "Checked." };
+        completion.recordAccepted(scope, secondSource.id, { operationId, acceptedAt: 410, backendCorrelation: operationId });
+        completion.observeBackendCompletion(scope, secondSource.id, {
+          backendCorrelation: operationId, applicationTurnId: "turn", completionIdentity, outcome: "completed",
+          result, classifiedResult: null, observedAt: 420,
+        });
+        const report = queue.enqueue(scope, source.id, {
+          mutationId: uuid(702), contextExcerpts: [], attachmentIds: [], taskReferences: [],
+          text: completionCallbackText(sourceThreadLabel, "completed", result), now: 430,
+          source: {
+            kind: "completion_callback", callbackId: callback.id, completionIdentity,
+            expectedThreadRevision: queue.getThreadRevision(scope, source.id), sourceThreadLabel,
+            requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue",
+          },
+        }).item;
+        queue.claimHead(scope, source.id, "anchor", 440);
+        if (disposition === "unknown") {
+          queue.markUncertain(scope, source.id, report.id, { now: 450, diagnostic: "Unknown" });
+          queue.failSubmitUnknown(scope, source.id, report.id, { now: 460, diagnostic: "Unknown" });
+        } else {
+          queue.handleCleanFailure(scope, source.id, report.id, {
+            expectedState: "dispatching", retryable: false, retryPolicy: DEFAULT_QUEUE_RETRY_POLICY,
+            ...(disposition === "withdrawn" ? { withdrawn: true } : {}),
+            failureReason: "not_sent", now: 450, diagnostic: "Unsent",
+          });
+        }
+        const automations = new AutomationRepository(database);
+        automations.createDefinition(scope, {
+          id: "report-clone", anchorThreadId: source.id, name: "Clone", prompt: "continue", precheck: null,
+          runMode: "clone", enabled: true, schedule: { kind: "interval", anchorAt: 500, everySeconds: 3600 },
+          misfirePolicy: "coalesce", nextRunAt: 4100, now: 500,
+        });
+        const { run } = automations.createManualRun(scope, "report-clone", {
+          runId: "report-run", occurrenceKey: "manual:report-run", scheduledFor: 501, claimToken: "report-claim",
+          leaseExpiresAt: 9000, dispatchMutationId: "report-operation", now: 501,
+        });
+        const blocked = automations.runAdmissionBlock(scope, run, 502);
+        if (disposition === "refused") {
+          expect(blocked).toBeUndefined();
+          await expect(service.forkManual(current.manual("report-fork"))).resolves.toMatchObject({ status: "created" });
+        } else {
+          expect(blocked?.reason).toBe("source_recovery");
+          await expect(service.forkManual(current.manual("report-fork"))).rejects.toMatchObject({ code: "invalid_transition" });
+          expect(current.branchConversation).not.toHaveBeenCalled();
+        }
+        expect(queue.getFailureAttention(scope, source.id)?.queuedInputId).toBe(report.id);
+      } finally {
+        database.close();
+      }
+    },
+  );
 
   it("rejects queued source work before actor or provider acquisition", async () => {
     const current = fixture();

@@ -1,3 +1,4 @@
+import { agentResultRetryMigration } from "./migrations/210-agent-result-retry.js";
 import { textHighlightBoldMigration } from "./migrations/209-text-highlight-bold.js";
 import { principalTextHighlightsMigration } from "./migrations/208-principal-text-highlights.js";
 import { retryOnInputAcceptanceMigration } from "./migrations/207-retry-on-input-acceptance.js";
@@ -433,6 +434,7 @@ export const backendNormalizedMigrations = [
   retryOnInputAcceptanceMigration,
   principalTextHighlightsMigration,
   textHighlightBoldMigration,
+  agentResultRetryMigration,
 ] as const;
 
 export type DatabaseMigration = {

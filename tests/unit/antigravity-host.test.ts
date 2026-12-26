@@ -661,7 +661,9 @@ describe("Antigravity execution host", () => {
     vi.spyOn(AntigravityAcpConnection.prototype, "prompt").mockRejectedValueOnce(new AcpRemoteError(-32602));
     const operationId = "ordinary-op";
     await f.host.request({ handleId, operationId, command: { type: "prompt", prompt: [] } });
-    expect(await settled(f.host, handleId, operationId)).toMatchObject({ status: "failed", failure: { delivery: "rejected" } });
+    expect(await settled(f.host, handleId, operationId)).toMatchObject({
+      status: "failed", failure: { code: "antigravity_input_validation_failed", delivery: "rejected" },
+    });
     await f.host.acknowledgeOperation({ handleId, operationId });
     expect(await f.host.readArchiveState(owner)).toMatchObject({ state: "idle", operations: [], deliveredOperationIds: [operationId] });
     await drain(f.host, handleId);
@@ -1039,7 +1041,7 @@ describe("Antigravity execution host", () => {
     expect(await settled(f.host, handleId, "paused")).toMatchObject({ status: "completed" });
     expect(prompt).toHaveBeenCalledTimes(3);
   });
-  it("leaves the operation reusable for Submit when the active prompt limit refuses Steer", async () => {
+  it.each(["prompt", "steer"] as const)("leaves the operation reusable for %s when the active prompt limit refuses Steer", async type => {
     const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" });
     const { handleId } = await f.host.attach(identity);
     const finish: (() => void)[] = [];
@@ -1055,9 +1057,10 @@ describe("Antigravity execution host", () => {
     const input = { handleId, operationId: "callback", command };
     await expect(f.host.request(input)).rejects.toMatchObject({ code: "antigravity_steering_capacity", delivery: "not_sent" });
     expect(prompt).toHaveBeenCalledTimes(32);
+    if (type === "steer") finish.pop()!();
+    else for (const done of finish.splice(0)) done();
+    await f.host.request({ ...input, command: { ...command, type } });
     for (const done of finish.splice(0)) done();
-    await f.host.request({ ...input, command: { ...command, type: "prompt" } });
-    finish[0]!();
     expect(await settled(f.host, handleId, "callback")).toMatchObject({ status: "completed" });
     expect(prompt).toHaveBeenCalledTimes(33);
   });
@@ -1074,6 +1077,37 @@ describe("Antigravity execution host", () => {
     await f.host.request({ handleId, operationId: "primary", command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
     await f.host.request(steer);
     expect(await settled(f.host, handleId, "check")).toMatchObject({ status: "completed" });
+  });
+  it.each([-32603, -32000])("keeps a remote prompt error %i uncertain across receipt replay", async code => {
+    const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" });
+    const { handleId } = await f.host.attach(identity);
+    const prompt = vi.spyOn(AntigravityAcpConnection.prototype, "prompt").mockRejectedValueOnce(new AcpRemoteError(code));
+    const input = { handleId, operationId: "primary", command: { type: "prompt" as const, prompt: [] } };
+    await f.host.request(input);
+    const receipt = await settled(f.host, handleId, "primary");
+    expect(receipt).toMatchObject({ status: "failed", failure: { delivery: "sent_outcome_unknown" } });
+    expect(await f.host.request(input)).toEqual(receipt);
+    expect(prompt).toHaveBeenCalledOnce();
+  });
+  it("preserves the cancelled prompt and keeps a concurrent Steer internal error uncertain during Stop", async () => {
+    const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" });
+    const { handleId } = await f.host.attach(identity);
+    const replies: (() => void)[] = [];
+    vi.spyOn(AntigravityAcpConnection.prototype, "prompt").mockImplementation(async (_session, _prompt, settle) => new Promise((resolve, reject) => {
+      if (replies.length) replies.push(() => reject(new AcpRemoteError(-32603)));
+      else replies.push(() => { const result = { stopReason: "cancelled" as const }; settle(result); resolve(result); });
+    }));
+    vi.spyOn(AntigravityAcpConnection.prototype, "cancel").mockImplementation(async () => { for (const reply of replies.splice(0)) reply(); });
+    for (const type of ["prompt", "steer"] as const)
+      await f.host.request({ handleId, operationId: type, command: { type, prompt: [{ type: "text", text: type }] } });
+    await f.host.request({ handleId, operationId: "stop", command: { type: "cancel" } });
+    expect(await settled(f.host, handleId, "stop")).toMatchObject({ status: "completed" });
+    expect(await f.host.outcome({ handleId, operationId: "prompt" })).toMatchObject({
+      status: "completed", result: { stopReason: "cancelled" }, cancelledAtNativeRevision: "a".repeat(64),
+    });
+    expect(await f.host.outcome({ handleId, operationId: "steer" })).toMatchObject({
+      status: "failed", failure: { delivery: "sent_outcome_unknown" },
+    });
   });
   it("fences admission while Stop drains every captured steer and retains each exact cancellation outcome", async () => {
     const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" }); const { handleId } = await f.host.attach(identity);

@@ -1,4 +1,4 @@
-import { codexError } from "./codex-read-errors.js";
+import { codexError, mapCodexReadError } from "./codex-read-errors.js";
 /**
  * Normalized BackendError construction and Codex RPC, binding, and
  * interaction error mapping for the Codex conversation handle.
@@ -58,15 +58,15 @@ export function assertCodexHistoryMode(thread: CodexThread): "legacy" | "paginat
   }
 }
 
-export function mutationOutcomeUnknown(operation: string): BackendError {
-  return codexError(
-    "submission_unknown",
-    "Codex may have accepted the mutation; reconcile authoritative thread state before retrying.",
-    `codex_${operation}_outcome_unknown`,
-    true,
-    undefined,
-    true,
-  );
+export function mutationOutcomeUnknown(operation: string, steerOutcomeUnknown?: true): BackendError {
+  return new BackendError({
+    category: "submission_unknown",
+    safeMessage: "Codex may have accepted the mutation. Reconcile authoritative thread state before retrying.",
+    backendCode: `codex_${operation}_outcome_unknown`,
+    retryable: true,
+    crossedSubmissionBoundary: true,
+    steerOutcomeUnknown,
+  });
 }
 
 export function codexContextExcerptMutationFingerprint(
@@ -113,6 +113,41 @@ export function mapCodexInteractionError(error: unknown): BackendError {
     false,
     error,
   );
+}
+
+// Only these transient, proved-unsent paths either precede reservation or
+// have a releasable rejection receipt. Reservation failures can include
+// identity conflicts or an abandoned operation and must fail closed.
+const retryableUnsentSteerCodes = new Set([
+  "codex_daemon_not_ready",
+  "codex_rpc_client_closed",
+  "codex_rpc_connection_lost",
+  "codex_rpc_pending_capacity_exceeded",
+  "codex_rpc_request_timeout",
+  "codex_rpc_transport_write_failed",
+  "codex_runtime_dispatch_unavailable",
+  "codex_runtime_not_attached",
+  "codex_runtime_receipt_capacity_exhausted",
+]);
+
+function allowSteerRetry(error: BackendError, steerInputPreparation?: true): BackendError {
+  if (!error.retryable || error.crossedSubmissionBoundary ||
+      (error.category !== "unavailable" && error.category !== "overloaded")) return error;
+  return new BackendError({
+    category: error.category,
+    retryable: true,
+    crossedSubmissionBoundary: false,
+    safeMessage: error.safeMessage,
+    backendCode: error.backendCode,
+    steerRetryAvailable: true,
+    steerInputPreparation,
+  }, { cause: error });
+}
+
+/** A lost response to a read before turn/steer leaves the mutation unsent. */
+export function rejectCodexSteerRead(error: unknown, source: "input" | "provider" = "input"): never {
+  if (error instanceof Error && error.message === "codex_skill_unavailable") throw error;
+  throw allowSteerRetry(mapCodexReadError(error), source === "input" ? true : undefined);
 }
 
 export function mapCodexMutationError(
@@ -171,22 +206,35 @@ export function mapCodexMutationError(
     );
   }
   if (error instanceof CodexRpcDeliveryError) {
-    if (error.delivery === "sent_outcome_unknown") {
-      return mutationOutcomeUnknown(operation);
+    if (error.delivery !== "not_sent") {
+      // Only a timed-out write can be checked for one fresh Steer. A runtime
+      // deadline must also have a matching native timeout in the durable ledger.
+      const timedOut = dispatched && operation === "steer" && error.method === codexTurnSteerMethod.method &&
+        error.delivery === "sent_outcome_unknown" &&
+        (error.message === "codex_rpc_request_timeout" || error.message === "codex_runtime_steer_timeout");
+      return mutationOutcomeUnknown(operation, timedOut ? true : undefined);
     }
-    return codexError(
+    const failure = codexError(
       "unavailable",
       "The Codex daemon was unavailable before the mutation was sent.",
       error.message,
       true,
       error,
     );
+    return operation === "steer" && error.method === codexTurnSteerMethod.method &&
+      retryableUnsentSteerCodes.has(error.message) ? allowSteerRetry(failure) : failure;
   }
   if (error instanceof CodexRpcRemoteError) {
-    // A title handler can report an internal failure after the write. Only
-    // overload and JSON-RPC request validation errors prove rejection here.
-    if (operation === "rename" && dispatched &&
-        error.disposition !== "rejected_not_accepted" &&
+    // A daemon can report an internal failure after applying a mutation.
+    // Only overload and JSON-RPC request validation prove non-acceptance.
+    // A different method's refusal says nothing about the dispatched input.
+    const inputMethod = operation === "steer" ? codexTurnSteerMethod.method
+      : operation === "submit" ? codexTurnStartMethod.method : undefined;
+    if (dispatched && inputMethod && error.method !== inputMethod) {
+      return mutationOutcomeUnknown(operation);
+    }
+    if (dispatched && (inputMethod || operation === "rename") &&
+        !(error.code === -32001 && error.disposition === "rejected_not_accepted") &&
         ![-32700, -32600, -32601, -32602].includes(error.code)) {
       return mutationOutcomeUnknown(operation);
     }
@@ -214,6 +262,7 @@ export function mapCodexMutationError(
         safeMessage: "The Codex daemon is overloaded.",
         backendCode: "codex_remote_-32001",
         steerRejectionReason: "queue_fallback_available",
+        steerRetryAvailable: true,
       }, { cause: error });
     }
     return codexError(

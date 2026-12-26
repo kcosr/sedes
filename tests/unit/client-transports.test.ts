@@ -1439,7 +1439,10 @@ describe("ApiClient normalized contract", () => {
     ]);
   });
 
-  it("posts a strict queued-input action and parses its authoritative projection", async () => {
+  it.each([
+    ["cancel_queued_input", "queue_cancelled"],
+    ["retry_agent_result", "agent_result_retried"],
+  ] as const)("posts %s and parses its authoritative queue projection", async (kind, status) => {
     const calls: unknown[] = [];
     const mutationId = "20000000-0000-4000-8000-000000000001";
     vi.stubGlobal(
@@ -1451,7 +1454,7 @@ describe("ApiClient normalized contract", () => {
         }
         calls.push(JSON.parse(String(init?.body)) as unknown);
         return Response.json({
-          status: "queue_cancelled",
+          status,
           queuedInputId: "queued-1",
           mutationId,
           threadRevision: 8,
@@ -1476,19 +1479,21 @@ describe("ApiClient normalized contract", () => {
     const client = new ApiClient();
     await expect(
       client.operateThread(threadId, {
-        kind: "cancel_queued_input",
+        kind,
         queuedInputId: "queued-1",
         mutationId,
         expectedThreadRevision: 7,
       }),
     ).resolves.toMatchObject({
-      status: "queue_cancelled",
+      status,
+      queuedInputId: "queued-1",
+      mutationId,
       threadRevision: 8,
       queue: [{ id: "queued-2", isHead: true }],
     });
     expect(calls).toEqual([
       {
-        kind: "cancel_queued_input",
+        kind,
         queuedInputId: "queued-1",
         mutationId,
         expectedThreadRevision: 7,

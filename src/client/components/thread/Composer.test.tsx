@@ -1950,6 +1950,59 @@ describe("Composer delivery guards", () => {
     expect(store.updateDeliveryPreference).not.toHaveBeenCalled();
   });
 
+  it.each(["idle", "running"] as const)("allows keyboard delivery while %s with a failed report still visible", async runState => {
+    const active = snapshot(runState);
+    if (runState === "running") {
+      active.capabilities.deliveryModes = [
+        { id: "steer", steerTarget: "turn", label: { text: "Steer" }, available: true },
+        { id: "queue", steerTarget: null, label: { text: "Queue" }, available: true },
+      ];
+    }
+    const report = {
+      ...waitingInput(1), origin: "agent_result" as const, state: "failed" as const, failureReason: "not_sent" as const,
+      inputOrigin: { kind: "agent_result" as const, callbackId: "callback", sourceThreadId: "agent", sourceThreadLabel: { text: "Worker" } },
+    };
+    active.queue = [report];
+    const store = new FakeComposerStore(active, "Continue");
+    const onImmediateSend = vi.fn();
+    render(<Composer store={store as unknown as ThreadClientStore} onImmediateSend={onImmediateSend} />);
+    const send = screen.getByRole("button", { name: runState === "running" ? "Send as Steer" : "Send message" });
+    if (runState === "running") {
+      expect(send).toBeDisabled();
+      pressEnter(store);
+      expect(store.deliver).not.toHaveBeenCalled();
+    }
+    act(() => store.replace({ snapshot: { ...store.state.snapshot!, queue: [{ ...report, nonBlockingFailure: true }] } }));
+    expect(send).toBeEnabled();
+    pressEnter(store);
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledOnce());
+    expect(store.deliver.mock.calls[0]?.[0]).toBe(runState === "running" ? "steer" : "submit");
+    expect(onImmediateSend).toHaveBeenCalledTimes(runState === "idle" ? 1 : 0);
+    expect(screen.getByRole("button", { name: "Retry agent result: Follow-up 1" })).toBeEnabled();
+  });
+
+  it.each(["retry_wait", "uncertain", "failed"] as const)("admits another Steer during automatic recovery (%s)", async state => {
+    const active = snapshot("running");
+    active.capabilities.deliveryModes = [
+      { id: "steer", steerTarget: "turn", label: { text: "Steer" }, available: true },
+      { id: "queue", steerTarget: null, label: { text: "Queue" }, available: true },
+    ];
+    active.queue = [{
+      ...unconfirmedSteerRow(1), state, deliveryMode: state === "uncertain" ? "steer" : undefined,
+      nonBlockingFailure: state === "failed" ? true : undefined,
+      diagnostic: { text: "The device did not respond." },
+    }];
+    const store = new FakeComposerStore(active, "Another correction");
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    expect(screen.getByText(state === "failed" ? "Delivery not confirmed" : "Pending steer")).toBeVisible();
+    expect(screen.queryByTestId("queue-paused")).toBeNull();
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeEnabled();
+    pressEnter(store);
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledOnce());
+    expect(store.deliver.mock.calls[0]?.[0]).toBe("steer");
+    expect(screen.getByText("Earlier steer 1")).toBeVisible();
+  });
+
   it("rechecks Steer against queue changes without disabling a full queue's head promotion", () => {
     const active = snapshot("running");
     active.capabilities.deliveryModes = [

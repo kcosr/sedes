@@ -846,7 +846,7 @@ export class GrokSessionLifecycle {
       const failure = prompt.violation
         ? new Error(prompt.violation)
         : prompt.outcomeUnknownReason ||
-            (prompt.promptTrafficAdmitted &&
+            (!definiteNonAcceptance &&
               (error instanceof AcpRemoteError ||
                 error instanceof GrokAuthenticationRequiredError))
           ? new GrokPromptOutcomeUnknownError(error)
@@ -2027,19 +2027,26 @@ function requestLocalNativeHistoryFailure(error: unknown): boolean {
   );
 }
 
+/** A handler can fail after accepting the prompt, even before any live echo. */
+export function isDefiniteGrokPromptRejection(error: AcpRemoteError): boolean {
+  // JSON-RPC request validation and the reviewed Grok pre-traffic refusal.
+  return [-32700, -32600, -32601, -32602, -32001].includes(error.remoteCode);
+}
+
 function definitePromptNonAcceptance(
   error: unknown,
   prompt: ActivePrompt,
 ): boolean {
   if (
     prompt.violation ||
+    prompt.outcomeUnknownReason ||
     prompt.promptTrafficAdmitted ||
     prompt.acceptance.settled
   ) {
     return false;
   }
   return (
-    error instanceof AcpRemoteError ||
+    (error instanceof AcpRemoteError && isDefiniteGrokPromptRejection(error)) ||
     error instanceof GrokAuthenticationRequiredError ||
     (error instanceof AcpDeliveryError && error.delivery === "not_sent")
   );

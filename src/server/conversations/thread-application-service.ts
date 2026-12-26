@@ -1,4 +1,5 @@
 import { hasOutstandingBackgroundActivity } from "../../shared/protocol/background-activity.js";
+import { isNonBlockingFailure } from "../../shared/queued-input-order.js";
 import { initialThreadSettingsReady, threadInputDeliveryAvailability } from "./thread-input-readiness.js";
 import { turnSummaryReserveBytes } from "./turn-summary-budget.js";
 import { serializedUtf8Bytes, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES } from "../../shared/protocol/payload.js";
@@ -724,7 +725,7 @@ export class ThreadApplicationService {
       forkSourceUnavailableReason = "Archived threads cannot be forked.";
     } else if (!inventory.workspace.available) {
       forkSourceUnavailableReason = "The project is unavailable for new work.";
-    } else if (queue.length > 0) {
+    } else if (queue.some(item => !isNonBlockingFailure(item))) {
       forkSourceUnavailableReason =
         "Resolve or cancel queued source work before forking.";
     } else if (recovery !== undefined) {

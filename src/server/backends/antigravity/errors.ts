@@ -36,7 +36,7 @@ export function antigravityFailureError(failure: AntigravityFailure): BackendErr
       : runtimeFailureMessages.get(failure.code) ?? "Antigravity could not accept the requested operation.", backendCode: failure.code });
 }
 
-const steerRefusals = new Map<string, Pick<BackendError, "steerRejectionReason" | "safeMessage">>([
+const steerRefusals = new Map<string, Pick<BackendError, "steerRejectionReason" | "steerRetryAvailable" | "safeMessage">>([
   ["antigravity_steering_permission_pending", {
     steerRejectionReason: "interaction_pending", safeMessage: "Antigravity is waiting for a permission decision.",
   }],
@@ -53,7 +53,8 @@ const steerRefusals = new Map<string, Pick<BackendError, "steerRejectionReason" 
     steerRejectionReason: "target_no_longer_active", safeMessage: "Antigravity has no active foreground work to steer.",
   }],
   ["antigravity_steering_capacity", {
-    steerRejectionReason: "queue_fallback_available", safeMessage: "Antigravity has reached its active prompt limit.",
+    steerRejectionReason: "queue_fallback_available", steerRetryAvailable: true,
+    safeMessage: "Antigravity has reached its active prompt limit.",
   }],
 ]);
 

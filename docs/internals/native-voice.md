@@ -1056,8 +1056,9 @@ work, and mutation recovery.
 
 Input context advertises Steer for a running, eligible target with room in
 the queue. Unclaimed ordinary messages can wait while voice steers the
-active turn. A retry, a claimed or uncertain ordinary submission, or an
-unacknowledged failure blocks new Steers. Direct voice uses its explicit
+active turn. A retrying, claimed or uncertain ordinary submission or a
+blocking failure prevents new Steers. A Steer undergoing automatic checks
+can admit another Steer behind it. Direct voice uses its explicit
 Queue fallback when the target becomes stale or the ordering check fails.
 Queue capacity still applies.
 

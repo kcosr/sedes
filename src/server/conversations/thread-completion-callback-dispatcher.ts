@@ -1,5 +1,6 @@
 import type { SteerTarget } from "../../shared/protocol/conversation.js";
 import type { BoundedDisplayText } from "../../shared/protocol/payload.js";
+import { BackendError } from "../backends/contracts.js";
 import type { InventoryRepository } from "../db/repositories/inventory-repository.js";
 import { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
 import { ConversationOperationRepository } from "../db/repositories/conversation-operation-repository.js";
@@ -28,10 +29,18 @@ type CallbackQueue = Pick<QueuedInputDispatcher, "whenRecovered" | "enqueueAdmit
 // Bound the gap between a durable Submit acceptance and its first live turn.
 // A provider waiting for an explicit answer has a separate event-driven wait.
 const SUBMIT_START_TIMEOUT_MS = 10_000;
+const PLANNING_TIMEOUT_MS = 60_000;
+const MAX_PLANNING_DELAY_MS = 16_000;
 
 type CallbackWait = {
   readonly callbackId: string;
   wakePending: boolean;
+  planning?: {
+    readonly deadlineAt: number;
+    readonly delay: number;
+    readonly timer: unknown;
+    phase: "waiting" | "checked" | "due";
+  };
   startup?: {
     readonly submitId: string;
     readonly ownerGeneration: string;
@@ -133,7 +142,7 @@ export class ThreadCompletionCallbackDispatcher {
   onInputStateChanged(scope: RequestScope, threadId: string): void {
     const key = waitKey(scope, threadId);
     const wait = this.#waiting.get(key);
-    if (this.#closed || !wait || wait.wakePending) return;
+    if (this.#closed || !wait || wait.wakePending || wait.planning?.phase === "checked") return;
     wait.wakePending = true;
     void this.#serializeScope(scope, async () => {
       if (this.#closed || this.#waiting.get(key) !== wait || !wait.wakePending) return;
@@ -143,9 +152,45 @@ export class ThreadCompletionCallbackDispatcher {
   }
 
   #clearWait(key: string): void {
-    const startup = this.#waiting.get(key)?.startup;
-    if (startup) this.#retryScheduler.cancel(startup.timer);
+    const wait = this.#waiting.get(key);
+    if (!wait) return;
+    if (wait.startup) this.#retryScheduler.cancel(wait.startup.timer);
+    this.#clearPlanning(wait);
     this.#waiting.delete(key);
+  }
+
+  #clearPlanning(wait: CallbackWait): void {
+    if (!wait.planning) return;
+    this.#retryScheduler.cancel(wait.planning.timer);
+    delete wait.planning;
+  }
+
+  /** Keep the report registered until its caller can supply an initial delivery target. */
+  #deferPlanning(scope: RequestScope, threadId: string, wait: CallbackWait): boolean {
+    const key = waitKey(scope, threadId);
+    if (this.#closed || wait.startup || this.#waiting.get(key) !== wait) return false;
+    const prior = wait.planning;
+    const now = this.#now();
+    const deadlineAt = prior?.deadlineAt ?? now + PLANNING_TIMEOUT_MS;
+    if (now >= deadlineAt) return false;
+    if (prior && prior.phase !== "due") {
+      // A signal can wake the caller once per interval. A failed early read
+      // keeps the existing timer, even when acquisition emits more activity.
+      prior.phase = "checked";
+      return true;
+    }
+    const delay = Math.min(
+      prior ? prior.delay * 2 : this.#retryDelayMilliseconds,
+      MAX_PLANNING_DELAY_MS,
+      deadlineAt - now,
+    );
+    const timer = this.#retryScheduler.schedule(delay, () => {
+      if (this.#waiting.get(key) !== wait || !wait.planning || wait.planning.timer !== timer) return;
+      wait.planning.phase = "due";
+      this.onInputStateChanged(scope, threadId);
+    });
+    wait.planning = { deadlineAt, delay, timer, phase: "waiting" };
+    return true;
   }
 
   async close(): Promise<void> {
@@ -164,6 +209,7 @@ export class ThreadCompletionCallbackDispatcher {
     if (this.#closed) return;
     const permanentFailures: unknown[] = [];
     const retryingCallers = new Set<string>();
+    const timedOutCallers = new Set<string>();
     const results = this.#callbacks.listReadyForMaterialization(scope);
     // Force Reset can cancel a registration while we wait for the caller.
     const pending = new Set(results.map(row => row.callback.id));
@@ -187,7 +233,8 @@ export class ThreadCompletionCallbackDispatcher {
           this.#clearWait(key);
           continue;
         }
-        const plan = await this.#plan(scope, ready);
+        const trigger = timedOutCallers.has(threadId) ? "timed_out" : callerId === undefined ? "scan" : "wake";
+        const plan = await this.#plan(scope, ready, trigger);
         // Force Reset can also cancel while the runtime is being acquired.
         if (this.#closed || this.#callbacks.find(scope, ready.callback.id)?.state !== "registered") {
           this.#clearWait(key);
@@ -197,6 +244,10 @@ export class ThreadCompletionCallbackDispatcher {
           retryingCallers.add(threadId);
           continue;
         }
+        // One planning window covers all this caller's waiting results. A
+        // sustained outage must not cost another minute for every report.
+        const planning = this.#waiting.get(key)?.planning;
+        if (plan?.mode === "queue" && planning && planning.deadlineAt <= this.#now()) timedOutCallers.add(threadId);
         this.#clearWait(key);
         if (!plan) continue;
         const current = this.#inventory.getThread(scope, threadId);
@@ -272,6 +323,7 @@ export class ThreadCompletionCallbackDispatcher {
   async #plan(
     scope: RequestScope,
     ready: ReadyThreadCompletionCallback,
+    trigger: "scan" | "wake" | "timed_out",
   ): Promise<CallbackDeliveryPlan | "deferred" | undefined> {
     const caller = this.#inventory.getThread(
       scope,
@@ -307,7 +359,7 @@ export class ThreadCompletionCallbackDispatcher {
       sourceThreadLabel: boundDisplayText(source.thread.title),
     };
     const queued = { ...base, mode: "queue" } as const;
-    if (caller.thread.availability !== "available") return queued;
+    if (caller.thread.availability !== "available" || trigger === "timed_out") return queued;
 
     const key = waitKey(scope, threadId);
     const prior = this.#waiting.get(key);
@@ -318,10 +370,16 @@ export class ThreadCompletionCallbackDispatcher {
     // signal during either read schedules another pass for this caller only.
     this.#waiting.set(key, wait);
     const head = this.#repository.findDispatchHead(scope, threadId);
-    if (head?.state === "dispatching" && head.deliveryMode === "submit") return "deferred";
+    if (head?.state === "dispatching" && head.deliveryMode === "submit") {
+      this.#clearPlanning(wait);
+      return "deferred";
+    }
     if (this.#repository.hasSteerBlockingInput(scope, threadId) ||
-        this.#operations.hasUncertainNonSteerOperation(scope, threadId) ||
+        this.#operations.findUncertainThreadOperation(scope, threadId, "manual_recovery") ||
         this.#operations.hasPendingMaterializationDraftSteer(scope, threadId)) return queued;
+    // Ready callbacks from this or another caller must not bypass the backoff.
+    if (wait.planning && wait.planning.phase !== "due" &&
+        (trigger !== "wake" || wait.planning.phase === "checked")) return "deferred";
 
     try {
       return await this.#gateway.withConversation<CallbackDeliveryPlan | "deferred">(
@@ -330,13 +388,16 @@ export class ThreadCompletionCallbackDispatcher {
           // covers it. Only changes during the read need a second pass.
           wait.wakePending = false;
           const state = await conversation.inputState?.();
-          if (state && !state.authoritative) return queued;
+          if (state && !state.authoritative) {
+            return state.steerSupported && this.#deferPlanning(scope, threadId, wait) ? "deferred" : queued;
+          }
           if (wait.startup && wait.startup.ownerGeneration !== state?.ownerGeneration) {
             return queued;
           }
           if (state?.steerSupported &&
               (state.runState === "waiting_for_approval" || state.runState === "waiting_for_input")) {
             // The accepted turn now exists. Its decision has no startup deadline.
+            this.#clearPlanning(wait);
             if (wait.startup) {
               this.#retryScheduler.cancel(wait.startup.timer);
               delete wait.startup;
@@ -345,7 +406,17 @@ export class ThreadCompletionCallbackDispatcher {
           }
           const target = !state || (state.steerSupported && state.runState === "running")
             ? await conversation.steerTarget?.() : null;
-          if (wait.wakePending) return "deferred";
+          // A running projection can arrive before the exact turn identity.
+          // An accepted Submit keeps its own, shorter startup deadline below.
+          if (!target && state?.steerSupported && state.runState === "running" &&
+              !state.startingSubmitId && !conversation.authoritativelySettled) {
+            return this.#deferPlanning(scope, threadId, wait) ? "deferred" : queued;
+          }
+          if (wait.wakePending) {
+            // The snapshot changed while we read it. Coalesce repeated
+            // invalidations just like repeated acquisition failures.
+            return wait.startup || this.#deferPlanning(scope, threadId, wait) ? "deferred" : queued;
+          }
           // A deadline wakes the planner. The same owner's turn may already
           // have started by the time that wake reaches the mailbox.
           if (target) return { ...base, mode: "steer", target };
@@ -363,6 +434,7 @@ export class ThreadCompletionCallbackDispatcher {
           const remaining = SUBMIT_START_TIMEOUT_MS - Math.max(0, this.#now() - receipt.acceptedAt);
           if (remaining <= 0 || (wait.startup && wait.startup.submitId !== submitId)) return queued;
           if (!wait.startup) {
+            this.#clearPlanning(wait);
             const timer = this.#retryScheduler.schedule(remaining, () => {
               if (this.#waiting.get(key) !== wait || !wait.startup || wait.startup.timer !== timer) return;
               wait.startup.expired = true;
@@ -373,10 +445,9 @@ export class ThreadCompletionCallbackDispatcher {
           return "deferred";
         },
       );
-    } catch {
-      // Runtime acquisition is not an acceptance boundary. Materialize as a
-      // queued result and let durable queue recovery retry it later.
-      return queued;
+    } catch (error) {
+      if ((error instanceof BackendError || error instanceof DomainError) && !error.retryable) return queued;
+      return this.#deferPlanning(scope, threadId, wait) ? "deferred" : queued;
     }
   }
 

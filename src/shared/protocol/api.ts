@@ -1295,6 +1295,12 @@ export const threadApplicationOperationSchema = z.discriminatedUnion("kind", [
     expectedThreadRevision: z.number().int().nonnegative(),
   }),
   z.strictObject({
+    kind: z.literal("retry_agent_result"),
+    queuedInputId: z.string().min(1).max(160),
+    mutationId: mutationIdSchema,
+    expectedThreadRevision: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
     kind: z.literal("restore_queued_input"),
     queuedInputId: z.string().min(1).max(160),
     mutationId: mutationIdSchema,
@@ -1416,6 +1422,13 @@ export const queuedInputRouteParametersSchema = z.strictObject({
 export const threadQueueMutationResultSchema = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("queue_cancelled"),
+    queuedInputId: z.string().min(1).max(160),
+    mutationId: mutationIdSchema,
+    threadRevision: z.number().int().nonnegative(),
+    queue: z.array(queuedInputSummarySchema).max(500),
+  }),
+  z.strictObject({
+    status: z.literal("agent_result_retried"),
     queuedInputId: z.string().min(1).max(160),
     mutationId: mutationIdSchema,
     threadRevision: z.number().int().nonnegative(),

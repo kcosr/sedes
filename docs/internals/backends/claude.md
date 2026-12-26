@@ -858,9 +858,10 @@ in-flight Steers resolve and the conversation settles.
 If the handle has no free submission record, it refuses a new Steer before
 registering its identity. The persistent owner also checks its input byte and
 operation limits before reserving the native input ID. Only those explicit
-capacity refusals permit a server-chosen Steer to fall back to ordinary Queue
-with the same operation ID. Generic worker errors and lost replies cannot
-authorize that transition.
+capacity refusals permit retry under the same identity. A result can keep
+retrying with a capped delay while the turn runs. Other server-chosen
+Steers may fall back to ordinary Queue. Generic worker errors and lost
+replies cannot authorize that transition.
 
 Claude Code writes a folded steer as an answered queued-command attachment at
 the fold, which the reader converts to a user row with the steer's own
@@ -1544,8 +1545,11 @@ Stop also withdraws every input Sedes sent that Claude has not started:
 - Reconciliation reports it `not_accepted` without retry permission and with a
   not-sent diagnostic, unless tip-correct history holds a row with its
   identity or a consumption stamp names it. Only then is its durable steer
-  record dropped. The queue fails the entry as not sent for the user to
-  restore or dismiss and never resends it. A restart before reconciliation
+  record dropped. A withdrawal reported during the send or on reconciliation
+  leaves the entry marked not sent. Sedes never resends it automatically.
+  The user can restore a composer input. A withdrawn agent report blocks
+  later inputs until the user dismisses it or retries it as a new entry at
+  the end of the queue. A restart before reconciliation
   loses a local handle's evidence; the steer then ends as `failed_unknown`,
   like any lost local tracking.
 - A steer Claude already started (folded into the turn, or dequeued as its own)
@@ -1561,9 +1565,14 @@ Steer needs 2.1.274 or newer, below the 2.1.287 runtime minimum. Testing
 consumption UUID, which cannot establish safe delivery tracking. Older
 runtimes fail the common admission guard; there is no separate compatibility
 path or version-specific Steer capability.
-The target contains no turn ID. Native enqueue stays pending until Claude
-starts the steer, which its own `started` lifecycle frame (or, failing that, a
-consumption stamp) proves. Stream order then associates it with the actual
+The target contains no turn ID. Reconciliation keeps an enqueued Steer in
+`pending_materialization` while its local observer is live after a successful
+send or the persistent owner reports the exact Steer as `submitted`. The
+owner records a refusal before enqueue as `cancelled` so a reconnecting
+controller can also see that the Steer never started. A local observer
+alone cannot prove admission after a lost send reply. Claude's own
+`started` lifecycle frame or a consumption stamp proves the Steer started.
+Stream order then associates it with the actual
 receiving turn, as described under
 [Input acceptance](#input-acceptance-and-turns-claude-starts). This can be the
 current turn or the next one if current work has completed. Transport loss

@@ -44,6 +44,37 @@ function observeStatements(database: Database.Database) {
 }
 
 describe("application summary prepared statements", () => {
+  it("counts an unconfirmed Steer without flagging it and still flags a later failed Submit", () => {
+    const { scope, ids, bindings, queue, createReader } = fixture(1);
+    const threadId = ids[0]!;
+    bindings.bindDiscoveredConversation(scope, threadId, { backendConversationId: "test-backend", now: 400 });
+    const reader = createReader();
+    const target = { kind: "turn", turnId: "turn" } as const;
+    const steer = queue.enqueue(scope, threadId, {
+      mutationId: "first-steer", text: "Steer", contextExcerpts: [], attachmentIds: [], taskReferences: [], now: 410,
+      source: { kind: "direct_input", expectedThreadRevision: queue.getThreadRevision(scope, threadId),
+        resolvedDeliveryMode: "steer", resolvedSteerTarget: target },
+    }).item;
+    queue.reserveHeadForSteer(scope, threadId, steer.id, {
+      steerOperationId: steer.mutationId, expectedThreadRevision: queue.getThreadRevision(scope, threadId), target, now: 420,
+    });
+    queue.failSteerUnknown(scope, threadId, steer.id, {
+      steerOperationId: steer.mutationId, expectedState: "dispatching", diagnostic: "Unconfirmed", now: 430,
+    });
+    expect(reader.listByIds(scope, [threadId])[0]).toMatchObject({ queuedInputCount: 1, attention: { queueFailure: false } });
+    expect(queue.getFailureAttention(scope, threadId)).toBeUndefined();
+
+    const next = queue.enqueue(scope, threadId, {
+      mutationId: "next-input", text: "Submit", contextExcerpts: [], attachmentIds: [], taskReferences: [], now: 440,
+      source: { kind: "direct_input", expectedThreadRevision: queue.getThreadRevision(scope, threadId), resolvedDeliveryMode: "queue" },
+    }).item;
+    queue.claimHead(scope, threadId, "anchor", 450);
+    queue.markUncertain(scope, threadId, next.id, { diagnostic: "Unconfirmed", now: 460 });
+    queue.failSubmitUnknown(scope, threadId, next.id, { diagnostic: "Unconfirmed", now: 470 });
+    expect(reader.listByIds(scope, [threadId])[0]).toMatchObject({ queuedInputCount: 2, attention: { queueFailure: true } });
+    expect(queue.getFailureAttention(scope, threadId)?.queuedInputId).toBe(next.id);
+  });
+
   it("projects the revisioned reply view for its owner and preserves a reset to inheritance", () => {
     const f = fixture(2);
     const [first, second] = f.ids as [string, string];

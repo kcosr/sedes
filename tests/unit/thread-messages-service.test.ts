@@ -319,11 +319,12 @@ describe("ThreadMessagesService", () => {
     expect(harness.release).toHaveBeenCalledOnce();
   });
 
-  it("reads strictly after an authenticated queued Steer as its turn streams and settles", async () => {
+  it.each(["promoted", "linked"])("reads after a %s Steer as its turn streams and settles", async kind => {
+    const deliveryId = kind === "linked" ? "second-copy" : "promoted";
     const messages = [
       item("before", "t", "assistant", "before the send"),
       item("lookalike", "t", "user", "identical input"),
-      item("anchor", "t", "user", "identical input", "completed", "promoted"),
+      item("anchor", "t", "user", "identical input", "completed", deliveryId),
       item("update", "t", "assistant", "finished update"),
       item("partial", "t", "assistant", "partial", "streaming"),
       item("failed", "t", "assistant", "discarded", "failed"),
@@ -331,9 +332,10 @@ describe("ThreadMessagesService", () => {
     const ids = messages.map(message => message.id);
     const h = fixture(state([turn("older"), turn("t", "in_progress", 0, ids)], messages));
     h.sendRecords.queue.findByMutationId.mockReturnValue({
-      applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1", retryOfId: null, state: "accepted", backendCorrelation: "promoted",
+      applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1", retryOfId: null, state: "accepted",
+      backendCorrelation: deliveryId, steerOriginalOperationId: kind === "linked" ? "promoted" : null,
     });
-    h.sendRecords.completions.find.mockReturnValue({ operationId: "promoted", backendCorrelation: "promoted", applicationTurnId: null });
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "promoted", backendCorrelation: deliveryId, applicationTurnId: null });
     const read = () => h.service.list(scope, "thread-1", { afterOperationId: "send" });
     expect(await read()).toMatchObject({
       turns: [], nextCursor: null, activeTurn: { id: "t", messages: [{ id: "update", text: { text: "finished update" } }] },
@@ -342,7 +344,7 @@ describe("ThreadMessagesService", () => {
     expect(h.sendRecords.completions.find).toHaveBeenCalledWith(scope, "thread-1", "promoted");
     const final = item("final", "t", "assistant", "final reply");
     h.setState(state([turn("t", "completed", 1, [...ids, final.id]), turn("newer", "in_progress")], [...messages, final]));
-    h.sendRecords.completions.find.mockReturnValue({ operationId: "promoted", backendCorrelation: "promoted", applicationTurnId: "t" });
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "promoted", backendCorrelation: deliveryId, applicationTurnId: "t" });
     expect(await read()).toMatchObject({
       turns: [{ id: "t", revision: 1, messages: [{ text: { text: "finished update" } }, { text: { text: "final reply" } }] }],
       nextCursor: null, activeTurn: null,

@@ -3178,7 +3178,7 @@ describe("persistent host shutdown evidence", () => {
     sessions: { sessionId: string; liveWork: boolean; events: { kind: string; messageType?: string; code?: string }[] }[] };
   const evidence = (archive: ReturnType<typeof vi.fn>) => archive.mock.calls.map(([record]) => (record as { evidence: Evidence }).evidence);
 
-  it("does not hold an input Claude refused as outstanding work", async () => {
+  it.each(["submit", "steer"])("does not hold a refused Claude %s as outstanding work", async kind => {
     const f = await fixture();
     const attached = await f.attach();
     const host = f.hosts.get(await attached.connection.ensure(configuration));
@@ -3187,10 +3187,15 @@ describe("persistent host shutdown evidence", () => {
     const sessionId = randomUUID(), operationId = randomUUID();
     await host.execute({ ...authority, action: "open", replay: "full", request: {
       queryId: sessionId, sessionId, cwd: "/workspace", launch: "new", enableCanUseTool: false, environment: {} } }, listener);
-    await host.execute({ ...authority, action: "send", request: { queryId: sessionId, operationId, content: "Refused." } }, listener);
+    await host.execute({ ...authority, action: "send", request: {
+      queryId: sessionId, operationId, content: "Refused.", ...(kind === "steer" ? { priority: "next" as const } : {}),
+    } }, listener);
     expect(host.abandonmentEvidence().sessions[0]).toMatchObject({ liveWork: true, pendingInputIds: [operationId] });
     await f.sessions.find(session => session.options.sessionId === sessionId)!.emit(lifecycle(sessionId, operationId, "refused"));
     expect(host.abandonmentEvidence().sessions[0]).toMatchObject({ liveWork: false, pendingInputIds: [] });
+    if (kind === "steer") {
+      await expect(f.client().submissionDisposition({ sessionId, cwd: "/workspace", operationId })).resolves.toBe("cancelled");
+    }
   });
 
   it("tells a retire request apart when only undelivered output holds the query", async () => {
