@@ -13,9 +13,10 @@ export async function createCodexThread(page: Page, title: string): Promise<stri
   const created = page.waitForResponse(response => response.request().method() === "POST" &&
     response.url().endsWith("/api/threads") && response.status() === 201);
   await page.getByRole("button", { name: "Create thread" }).click();
-  await created;
+  const { threadId } = await (await created).json() as { threadId: string };
+  await expect(page).toHaveURL(`/threads/${threadId}`);
   await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeVisible();
-  return new URL(page.url()).pathname.split("/").at(-1)!;
+  return threadId;
 }
 
 export async function armFailures(page: Page, count: number): Promise<void> {
