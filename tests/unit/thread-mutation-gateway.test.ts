@@ -667,6 +667,45 @@ describe("ThreadMutationGateway project removal admission", () => {
   });
 });
 
+describe("ThreadMutationGateway agent result retry", () => {
+  it("blocks fresh Retry at the delivery fence while an earlier operation is uncertain", async () => {
+    const subject = fixture();
+    subject.operations.findUncertainThreadOperation.mockReturnValue({
+      threadId: "target-thread", mutationId: "older-steer", operationKind: "conversation_steer",
+    });
+    const retryFailed = vi.fn();
+    Object.assign(subject.gateway.input.queue, { retryFailed });
+    await expect(subject.gateway.mutate(scope, "target-thread", {
+      kind: "retry_agent_result", queuedInputId: "report", mutationId: "retry", expectedThreadRevision: 7,
+    })).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
+    expect(retryFailed).not.toHaveBeenCalled();
+    expect(subject.publishThreadSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("publishes the admitted attempt once while returning the original report identity on replay", async () => {
+    const subject = fixture();
+    const request = {
+      kind: "retry_agent_result", queuedInputId: "report", mutationId: "retry", expectedThreadRevision: 7,
+    } as const;
+    const retryFailed = vi.fn()
+      .mockResolvedValueOnce({ item: { id: "new-attempt" }, replayed: false, threadRevision: 8, queue: [] })
+      .mockResolvedValueOnce({ item: { id: "new-attempt" }, replayed: true, threadRevision: 9, queue: [] });
+    Object.assign(subject.gateway.input.queue, { retryFailed });
+    for (const threadRevision of [8, 9]) {
+      await expect(subject.gateway.mutate(scope, "target-thread", request)).resolves.toEqual({
+        status: "agent_result_retried", queuedInputId: "report", mutationId: "retry", threadRevision, queue: [],
+      });
+    }
+    expect(retryFailed).toHaveBeenCalledWith(scope, "target-thread", "report", {
+      agentResultsOnly: true, mutationId: "retry", expectedThreadRevision: 7, now: 1_800_000_000_000,
+    });
+    await subject.gateway.close();
+    expect(subject.publishThreadSnapshot).toHaveBeenCalledExactlyOnceWith(scope, "target-thread");
+    expect(subject.onThreadChanged).toHaveBeenCalledExactlyOnceWith(scope, "target-thread");
+    expect(subject.acquireRuntime).not.toHaveBeenCalled();
+  });
+});
+
 describe("ThreadMutationGateway queued-input restore", () => {
   it("returns the authoritative restored draft and publishes the application state", async () => {
     const subject = fixture();
@@ -2388,12 +2427,16 @@ describe("ThreadMutationGateway incremental publication", () => {
     );
   });
 
-  it("admits an idle Send as queue work behind queue-owned Steers awaiting materialization", async () => {
+  it.each(["pending_materialization", "uncertain"])("admits an idle Send behind a queue-owned Steer in %s", async state => {
     const subject = fixture({
       runState: "idle",
       deliveryMode: "submit",
-      pendingMaterializationSteerSource: "queued_input",
+      ...(state === "pending_materialization" ? { pendingMaterializationSteerSource: "queued_input" as const } : {}),
     });
+    if (state === "uncertain") {
+      subject.operations.findUncertainThreadOperation.mockImplementation((_scope, threadId, purpose?: string) =>
+        purpose === "manual_recovery" ? undefined : { threadId, mutationId: "earlier-steer", operationKind: "conversation_steer" });
+    }
     subject.enqueue.mockReturnValueOnce({
       item: {
         id: "send-behind-steers",
@@ -3510,11 +3553,12 @@ describe("ThreadMutationGateway incremental publication", () => {
       operations: {
         database,
         expireInterrupts: vi.fn(() => []),
-        findUncertainThreadOperation: vi.fn(() => ({
-          threadId: "thread-1",
-          mutationId: "prior-steer",
-          operationKind: "conversation_steer",
-        })),
+        findUncertainThreadOperation: vi.fn((_scope: RequestScope, _threadId: string, purpose?: string) =>
+          purpose === "manual_recovery" && priorSource === "queued_input" ? undefined : {
+            threadId: "thread-1",
+            mutationId: "prior-steer",
+            operationKind: "conversation_steer",
+          }),
         hasPendingMaterializationSteer: vi.fn(() => false),
         hasPendingMaterializationDraftSteer: vi.fn(() => false),
         findSteer: vi.fn((_scope: RequestScope, mutationId: string) =>

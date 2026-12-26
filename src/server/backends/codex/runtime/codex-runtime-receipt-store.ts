@@ -5,6 +5,7 @@ import { z } from "zod";
 import { ConversationOperationRepository } from "../../../db/repositories/conversation-operation-repository.js";
 import { CodexSpeedPublicationRepository } from "../codex-speed-publication-repository.js";
 import { codexTurnSettingsUpdateMethod } from "../codex-active-speed-protocol.js";
+import { CodexRuntimeReceiptCapacityError } from "../rpc/errors.js";
 import type { ProviderTransportScope } from "../../../provider-protocol/transport/assured-framed-transport.js";
 
 const id = z.string().min(1).max(256);
@@ -70,6 +71,7 @@ export type CodexRuntimeReceiptObservation = Readonly<{
 }>;
 
 export interface CodexRuntimeReceiptSink {
+  confirmTimedOutSteer?(authority: CodexRuntimeReceiptAuthority, threadId: string, operationId: string, nativeGeneration: number): boolean;
   reserve(authority: CodexRuntimeReceiptAuthority, input: CodexRuntimeReceiptReservation): CodexRuntimeReceipt;
   recordOutcome(authority: CodexRuntimeReceiptAuthority, outcome: CodexRuntimeReceiptObservation): "recorded" | "untracked";
   releaseRejected(authority: CodexRuntimeReceiptAuthority, operationId: string): boolean;
@@ -115,6 +117,10 @@ function receipt(row: Row): CodexRuntimeReceipt {
     outcome: row.outcomeJson === null ? null : outcomeSchema.parse(JSON.parse(row.outcomeJson)) };
 }
 function digest(value: string): string { return createHash("sha256").update(value).digest("hex"); }
+function timedOutSteer(outcome: CodexCriticalReceiptOutcome | null): boolean {
+  return outcome?.status === "failed" && outcome.failure.kind === "delivery" &&
+    outcome.failure.delivery === "sent_outcome_unknown" && outcome.failure.code === "codex_rpc_request_timeout";
+}
 function project(observation: CodexRuntimeReceiptObservation): CodexCriticalReceiptOutcome {
   if (observation.status === "failed") {
     const failure = observation.failure;
@@ -178,8 +184,11 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
       if (this.#retired(scope)) throw new Error("codex_runtime_receipt_incarnation_retired");
       // A reservation normally allows retry under its original wire ID. A
       // reset Steer must never be sent again, even on another incarnation.
-      if (correlation.kind === "steer" && this.#operations.isSteerAbandoned(authority.scope, correlation.applicationThreadId, correlation.applicationOperationId)) {
-        throw new Error("codex_runtime_steer_abandoned");
+      if (correlation.kind === "steer") {
+        const linked = this.#steerLink(authority.scope, correlation.applicationThreadId, correlation.applicationOperationId);
+        if (this.#operations.isSteerAbandoned(authority.scope, correlation.applicationThreadId, linked?.original ?? correlation.applicationOperationId)) {
+          throw new Error("codex_runtime_steer_abandoned");
+        }
       }
       const byId = this.#row(scope, operationId) ?? this.#applicationProofByOperation(authority, operationId);
       const existing = this.database.prepare(`SELECT ${columns} FROM codex_runtime_receipts WHERE ${where}
@@ -200,7 +209,7 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
         + (SELECT count(*) FROM codex_retired_runtime_receipt_fences) AS count`).get() as { count: number };
       const runtime = this.database.prepare(`SELECT count(*) AS count FROM codex_runtime_receipts WHERE ${where}`).get(...scope) as { count: number };
       if (total.count >= this.limits.maximumRecords || runtime.count >= this.limits.maximumRecordsPerRuntime) {
-        throw new Error("codex_runtime_receipt_capacity_exhausted");
+        throw new CodexRuntimeReceiptCapacityError();
       }
       this.database.prepare(`INSERT INTO codex_runtime_receipts
         (tenant_id, principal_id, execution_environment_id, backend_instance_id, runtime_id,
@@ -268,7 +277,9 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
         .iterate(release.scope.executionEnvironmentId, release.scope.backendInstanceId, release.runtimeId, ...args) as
           Iterable<{ operationId: string; eligible: number }>;
       for (const row of rows) {
-        if (!row.eligible || !this.#operations.isUnacceptedResetSteer(scope, threadId, row.operationId)) return true;
+        if (!row.eligible) return true;
+        const original = this.#steerLink(release.scope, threadId, row.operationId)?.original ?? row.operationId;
+        if (!this.#operations.isUnacceptedResetSteer(scope, threadId, original)) return true;
       }
       return false;
     })();
@@ -276,6 +287,22 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
 
   pending(authority: CodexRuntimeReceiptAuthority, threadId?: string): readonly CodexRuntimeReceipt[] {
     return this.#pendingRows(authority, threadId).map(receipt);
+  }
+
+  /** A late native success, a still-pending host request, or conflicting proof
+   * all override an earlier timeout at the client. Never release the old ID. */
+  confirmTimedOutSteer(authority: CodexRuntimeReceiptAuthority, threadId: string, operationId: string, nativeGeneration: number): boolean {
+    const row = this.database.prepare(`SELECT ${columns} FROM codex_runtime_receipts AS candidate WHERE ${where}
+      AND application_thread_id = ? AND application_operation_id = ? AND kind = 'steer' AND method = 'turn/steer'
+      AND native_generation = ? AND state = 'recorded' AND NOT EXISTS (${competingOperation})
+      AND NOT EXISTS (SELECT 1 FROM submission_completion_observations AS accepted
+        WHERE accepted.tenant_id = candidate.tenant_id AND accepted.owner_principal_id = candidate.principal_id
+          AND accepted.application_thread_id = candidate.application_thread_id
+          AND accepted.operation_id = candidate.application_operation_id)`)
+      .get(...key(authority), id.parse(threadId), id.parse(operationId), sequence.parse(nativeGeneration)) as Row | undefined;
+    if (!row?.outcomeJson || digest(row.outcomeJson) !== row.outcomeFingerprint) return false;
+    const outcome = receipt(row).outcome;
+    return outcome?.generation === nativeGeneration && timedOutSteer(outcome);
   }
 
   #pendingRows(authority: CodexRuntimeReceiptAuthority, threadId?: string): Row[] {
@@ -323,9 +350,8 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
     }).immediate();
   }
 
-  /** Observe committed application acceptance; never synthesize it from provider
-   * success. Native history can still be unavailable while a receipt is pending.
-   * Codex completionCorrelation is the exact application operation identity. */
+  /** Observe committed application acceptance. A linked Steer can be confirmed
+   * by either of its exact correlations, without releasing either native ID. */
   reconcileRecordedApplicationState(authority: CodexRuntimeReceiptAuthority, archiveThreadId?: string): number {
     return this.database.transaction(() => {
       let reconciled = 0;
@@ -472,6 +498,17 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
     return false;
   }
 
+  #steerLink(scope: ProviderTransportScope, threadId: string, operationId: string) {
+    const rows = this.database.prepare(`SELECT steer_original_operation_id AS original, steer_resend_id AS resend,
+        state, backend_correlation AS winner FROM queued_inputs
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+        AND (steer_original_operation_id = ? OR steer_resend_id = ?)`)
+      .all(scope.tenantId, scope.principalId, threadId, operationId, operationId) as
+        { original: string; resend: string | null; state: string; winner: string | null }[];
+    if (rows.length > 1) throw new Error("codex_runtime_receipt_identity_conflict");
+    return rows[0];
+  }
+
   #applicationProof(authority: CodexRuntimeReceiptAuthority, correlation: CodexRuntimeReceiptCorrelation): Row | undefined {
     const creation = correlation.kind === "create" || correlation.kind === "fork";
     const table = correlation.kind === "speed" ? "codex_speed_publications" : creation ? "conversation_creation_attempts" : "submission_completion_observations";
@@ -481,11 +518,17 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
         AND application_thread_id = ? AND ${operation} = ?`)
       .get(`$.${correlation.kind}`, authority.scope.tenantId, authority.scope.principalId,
         correlation.applicationThreadId, correlation.applicationOperationId) as { proof: string | null } | undefined;
-    return this.#decodeProof(authority, result?.proof);
+    if (correlation.kind !== "steer" || result?.proof) return this.#decodeProof(authority, result?.proof);
+    const resend = this.database.prepare(`SELECT json_extract(codex_runtime_receipts_json, '$.steerResend') AS proof
+      FROM submission_completion_observations WHERE tenant_id = ? AND owner_principal_id = ?
+        AND application_thread_id = ? AND json_extract(codex_runtime_receipts_json, '$.steerResend.applicationOperationId') = ?`)
+      .get(authority.scope.tenantId, authority.scope.principalId, correlation.applicationThreadId,
+        correlation.applicationOperationId) as { proof: string } | undefined;
+    return this.#decodeProof(authority, resend?.proof);
   }
 
   #applicationProofByOperation(authority: CodexRuntimeReceiptAuthority, operationId: string): Row | undefined {
-    for (const kind of ["create", "fork", "start", "steer", "speed"] as const) {
+    for (const kind of ["create", "fork", "start", "steer", "steerResend", "speed"] as const) {
       const table = kind === "speed" ? "codex_speed_publications" : kind === "create" || kind === "fork" ? "conversation_creation_attempts" : "submission_completion_observations";
       const results = this.database.prepare(`SELECT json_extract(codex_runtime_receipts_json, '$.${kind}') AS proof
         FROM ${table} WHERE tenant_id = ? AND owner_principal_id = ?
@@ -518,42 +561,84 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
     for (const row of rows) this.#transferApplicationProof(authority, row);
   }
 
+  /** A lost native reply cannot become a positive receipt. Its queue owner can
+   * finish without an acceptance observation, or under a different Queue ID
+   * after manual promotion. Keep the wire fingerprint in either case. */
+  #closedSteerTimeout(scope: ProviderTransportScope, threadId: string, original: string, abandoned: boolean): boolean {
+    if (abandoned) return this.#operations.isUnacceptedResetSteer(scope, threadId, original);
+    return this.database.prepare(`SELECT 1 FROM queued_inputs AS q
+      LEFT JOIN mutation_receipts AS m
+        ON m.tenant_id = q.tenant_id AND m.principal_id = q.owner_principal_id AND m.thread_id = q.application_thread_id
+          AND m.mutation_id = q.steer_original_operation_id AND m.operation_kind = 'conversation_steer'
+      WHERE q.tenant_id = ? AND q.owner_principal_id = ? AND q.application_thread_id = ?
+        AND q.steer_original_operation_id = ?
+        AND (m.result_code = 'failed_unknown' OR (m.mutation_id IS NULL AND
+          (q.failure_reason = 'not_sent' OR (q.resolved_delivery_mode = 'queue' AND q.steer_queue_allowed = 0))))
+        AND ((q.accepted_at IS NULL AND q.backend_correlation IS NULL AND
+            (q.state = 'cancelled' OR (q.state = 'failed' AND q.failure_acknowledged_at IS NOT NULL)))
+          OR (q.state = 'accepted' AND q.resolved_delivery_mode = 'queue'
+            AND q.mutation_id <> q.steer_original_operation_id AND q.backend_correlation = q.mutation_id
+            AND EXISTS (SELECT 1 FROM submission_completion_observations AS accepted
+              WHERE accepted.tenant_id = q.tenant_id AND accepted.owner_principal_id = q.owner_principal_id
+                AND accepted.application_thread_id = q.application_thread_id
+                AND accepted.operation_id = q.mutation_id AND accepted.backend_correlation = q.mutation_id)))
+        AND NOT EXISTS (SELECT 1 FROM submission_completion_observations AS observed
+          WHERE observed.tenant_id = q.tenant_id AND observed.owner_principal_id = q.owner_principal_id
+            AND observed.application_thread_id = q.application_thread_id
+            AND (observed.operation_id IN (q.steer_original_operation_id, q.steer_resend_id)
+              OR observed.backend_correlation IN (q.steer_original_operation_id, q.steer_resend_id)
+              OR (q.state <> 'accepted' AND q.mutation_id IN (observed.operation_id, observed.backend_correlation))))`)
+      .get(scope.tenantId, scope.principalId, threadId, original) !== undefined;
+  }
+
   /** The caller holds an immediate transaction. A submission can consume its
    * single application proof slot only when its own claim is unambiguous. */
   #transferApplicationProof(authority: CodexRuntimeReceiptAuthority, row: Row): boolean {
     const { tenantId, principalId, executionEnvironmentId, backendInstanceId } = authority.scope;
     const ledgerKey = [...key(authority), row.operationId];
+    // A timed-out Steer and its one linked attempt have distinct native
+    // identities. Preserve both proofs on the one confirmed application input.
+    const link = row.kind === "steer" ? this.#steerLink(authority.scope, row.applicationThreadId, row.applicationOperationId) : undefined;
+    const applicationId = link?.original ?? row.applicationOperationId;
+    const slot = link?.resend === row.applicationOperationId ? "steerResend" : row.kind;
     if (row.kind === "start" || row.kind === "steer") {
       if (row.method !== methodForKind[row.kind]) return false;
-      // A late native success and an application acceptance cannot silently
-      // supersede a conflicting reset. Leave both sources of evidence intact.
-      if (row.kind === "steer" && this.#operations.isSteerAbandoned(authority.scope, row.applicationThreadId, row.applicationOperationId)) return false;
+      const abandoned = row.kind === "steer" && this.#operations.isSteerAbandoned(authority.scope, row.applicationThreadId, applicationId);
+      let timeout = false;
       if (row.state === "recorded") {
         if (!row.outcomeJson || digest(row.outcomeJson) !== row.outcomeFingerprint) return false;
         const outcome = outcomeSchema.safeParse(JSON.parse(row.outcomeJson));
-        if (!outcome.success || outcome.data.status !== "completed" || !outcome.data.nativeTurnId) return false;
+        if (!outcome.success) return false;
+        timeout = row.kind === "steer" && timedOutSteer(outcome.data) && row.nativeGeneration === outcome.data.generation;
+        if (!timeout && !(outcome.data.status === "completed" && outcome.data.nativeTurnId)) return false;
       }
       if (!this.#binding(authority.scope, row.applicationThreadId)) return false;
       const competitor = this.database.prepare(`SELECT 1 FROM codex_runtime_receipts AS candidate
         WHERE ${where} AND operation_id = ? AND EXISTS (${competingSubmission})`).get(...ledgerKey);
       if (competitor) return false;
+      if (timeout && this.#closedSteerTimeout(authority.scope, row.applicationThreadId, applicationId, abandoned)) {
+        return this.reconcile(authority, row.operationId, () => {}) === "committed";
+      }
+      // Neither a native success nor a conflicting observation can override reset.
+      if (abandoned || (link && (link.state !== "accepted" || link.winner === null ||
+          (link.winner !== link.original && link.winner !== link.resend)))) return false;
     }
     const creation = row.kind === "create" || row.kind === "fork";
     const table = row.kind === "speed" ? "codex_speed_publications" : creation ? "conversation_creation_attempts" : "submission_completion_observations";
     const operation = creation || row.kind === "speed" ? "mutation_id" : "operation_id";
     const accepted = row.kind === "speed" ? "phase = 'settled'" : creation ? "phase = 'bound' AND execution_environment_id = ? AND backend_instance_id = ?" : "backend_correlation = ?";
-    const acceptance = row.kind === "speed" ? [] : creation ? [executionEnvironmentId, backendInstanceId] : [row.applicationOperationId];
+    const acceptance = row.kind === "speed" ? [] : creation ? [executionEnvironmentId, backendInstanceId] : [link?.winner ?? row.applicationOperationId];
     const predicate = `tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND ${operation} = ? AND ${accepted}`;
-    const args = [tenantId, principalId, row.applicationThreadId, row.applicationOperationId, ...acceptance];
+    const args = [tenantId, principalId, row.applicationThreadId, applicationId, ...acceptance];
     const owner = this.database.prepare(`SELECT codex_runtime_receipts_json AS proofs FROM ${table} WHERE ${predicate}`)
       .get(...args) as { proofs: string } | undefined;
     if (!owner) return false;
     const proofs = JSON.parse(owner.proofs) as Record<string, unknown>;
     const proof = { ...row, state: "reconciled", outcomeJson: null, executionEnvironmentId, backendInstanceId, runtimeId: authority.runtimeId };
-    if (Object.hasOwn(proofs, row.kind)) {
-      if (!isDeepStrictEqual(proofs[row.kind], proof)) return false;
+    if (Object.hasOwn(proofs, slot)) {
+      if (!isDeepStrictEqual(proofs[slot], proof)) return false;
     } else {
-      proofs[row.kind] = proof;
+      proofs[slot] = proof;
       const updated = this.database.prepare(`UPDATE ${table} SET codex_runtime_receipts_json = ? WHERE ${predicate}`)
         .run(JSON.stringify(proofs), ...args);
       if (updated.changes !== 1) throw new Error("codex_runtime_receipt_proof_write_failed");

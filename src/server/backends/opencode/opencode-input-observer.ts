@@ -194,7 +194,8 @@ export class OpenCodeInputObserver {
     if (!dispatched(evidence)) return unresolved("This OpenCode input has not crossed the submission boundary.");
     const read = this.#reads.get(operationKey(operationId, kind));
     if (read?.trackerId !== this.#trackerId || !this.#connected) return unresolved();
-    if (read.pending) return unresolved("OpenCode has admitted this input and it is still pending consumption.");
+    if (read.pending) return kind === "steer" ? { status: "pending_materialization" }
+      : unresolved("OpenCode has admitted this input and it is still pending consumption.");
     if ((evidence.trackerId !== this.#trackerId || this.#lostOperations.has(operationKey(operationId, kind))) && read.absent) {
       await waitFor(this.#recoverLog(), signal);
       evidence = this.#evidence(tracked);

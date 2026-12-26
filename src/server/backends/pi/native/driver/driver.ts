@@ -1615,6 +1615,9 @@ class PiNativeConversationHandle implements ConversationHandle {
           this.#record(input.applicationOperationId, "completed", settled);
           this.#deferAcknowledgement(this.#submissionOperationIds(input.applicationOperationId));
           if (this.#pendingTurn === pending) this.#pendingTurn = undefined;
+          // Stop won the race with the command failure. Its exact receipt
+          // keeps the withdrawal distinct from a fresh refusal on both paths.
+          if (settled.phase === "lost") return settled;
         }
       }
       throw cause;
@@ -1655,6 +1658,7 @@ class PiNativeConversationHandle implements ConversationHandle {
   }
   #submissionRejection(phase: "lost" | "rejected", backendCode: string): BackendError {
     return new BackendError({ category: "rejected", retryable: false, crossedSubmissionBoundary: false,
+      withdrawn: phase === "lost" ? true : undefined,
       backendCode, safeMessage: phase === "rejected" ? "This input was not sent. Restore it to send it again." : "Pi did not use the submitted input." });
   }
   async #retireUndispatchedIntent(record: PiNativeOperationRecord, intent: PiManagedOperation): Promise<PiManagedOperation> {

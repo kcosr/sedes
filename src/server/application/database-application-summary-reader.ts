@@ -400,7 +400,8 @@ export class DatabaseApplicationThreadSummaryReader
             SELECT
               application_thread_id AS thread_id,
               count(*) AS queued_input_count,
-              max(CASE WHEN state = 'failed' THEN 1 ELSE 0 END)
+              max(CASE WHEN state = 'failed' AND (non_blocking_failure = 0 OR failure_reason IS NOT NULL)
+                THEN 1 ELSE 0 END)
                 AS queue_failure
             FROM requested_threads AS requested
             CROSS JOIN queued_inputs AS queue

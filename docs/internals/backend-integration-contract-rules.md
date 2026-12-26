@@ -3556,7 +3556,7 @@ continues to track while the provider has yet to show staging or consumption.
 Steer and Queue stay available while a turn runs, and Send is available when it
 is idle.
 
-- Choose the earliest pending Steer, skipping unclaimed ordinary inputs
+- Choose the earliest pending or retrying Steer, skipping unclaimed ordinary inputs
   and Steers with matching `pending_materialization` receipts. Provider
   calls stay serial. A prepared, merely dispatched or uncertain Steer
   prevents further calls. Later Steers may still be admitted. A confirmed
@@ -3577,13 +3577,49 @@ is idle.
   return to its original queue position on `queue_fallback_available`
   when the adapter proves a capacity refusal before admission and safe
   reuse as Submit. A retryable error alone is insufficient.
-- Each Steer keeps its own exact evidence and resolves independently, out of
-  queue order if its evidence arrives first: acceptance on its own
-  materialization, not sent on its own withdrawal or absence proof, unresolved
-  otherwise. Settlement, reattachment, replay, recovery, and restart reconcile
-  every pending Steer individually, in queue order; one unresolved Steer never
-  decides another's outcome, an uncertain one stays uncertain, and nothing is
-  resent automatically.
+- A resolved Steer can retry in place on conversation acquisition failure
+  or an explicit adapter guarantee (`steerRetryAvailable`) that a transient
+  failure left the operation ID safe to use again. Require a retryable error
+  before the submission boundary and reject unknown outcomes. Manual promotion
+  restores the prior Queue state. Codex opts in for safe preflight and
+  capacity failures. Claude and Antigravity opt in for specific pre-admission
+  capacity limits. Pi SDK, Pi and OpenCode provide no retry proof. Grok has
+  no Steer.
+- Commit receipt release, reservation restoration and the retry decision in
+  one transaction. Keep the target, operation and sequence. Back off from one
+  second exponentially with up to 25% jitter and a 60-second delay cap.
+  A new Steer can shorten the head's wait subject to the base cooldown.
+  Recheck the saved deadline on wake and restart. Acquisition failures keep
+  trying at the cap. So do transient agent result Steers, including proven
+  overload. Other automated capacity refusals retain immediate Queue fallback.
+  Input preparation and other eligible deliveries have five retries.
+  On exhaustion move the unsent Steer to Queue with its original position.
+  Demote waiting retries when the thread settles or an exact target ends.
+  Reset the Queue budget.
+- Each Steer keeps its own evidence. Reconcile each on settlement and restart,
+  including uncertain writes. An acknowledged enqueue awaiting materialization
+  never authorizes a replacement. Uncertain writes use background checks for
+  up to one minute. A new Steer can advance an earlier check. Late exact
+  acceptance of either attempt resolves the original input.
+- One narrow exception permits a duplicate after a lost reply. Only a Codex
+  write timeout recorded as `steerOutcomeUnknown` can qualify, after 30 seconds
+  and before the confirmation window closes. Require fresh adapter proof
+  (`steerResendAvailable`) for the same live turn, recheck runtime readiness
+  and target, and reserve one fresh operation ID on the original row before
+  sending. Stop disarms it, including during preparation. Force reset retires
+  it. Preserve both identities and the original callback and completion owner.
+  Both copies can execute. Restart never grants an extra attempt. Pi SDK, Pi,
+  Claude, Antigravity and OpenCode check evidence only. No ordinary Submit
+  enters this path.
+- Report `pending_materialization` when the provider still holds a Steer.
+  A failed history read for acknowledged input at confirmed idle starts
+  background checks with resend disabled. Revisit undismissed unconfirmed
+  deliveries on settlement. Only explicit `unusedCompletedTurn` proof for
+  every attempt on the same normally completed target can move an
+  unacknowledged Steer to ordinary Queue. This also covers a disconnect or
+  server restart mid-write. Any Stop or acknowledgment vetoes this recovery.
+  Preserve the original queue position and attempt links. Mark that row
+  `queueOnly` so it cannot re-enter Steer recovery through manual promotion.
 - Ordinary Submit and Queue work never passes a Steer awaiting materialization.
   **Idle Send behind unconfirmed Steers** is admitted as durable queue work
   behind them and dispatched only after each earlier Steer has resolved and the
@@ -3593,10 +3629,14 @@ is idle.
   input the user sent earlier. Queue ordering keeps the user's order, keeps
   every Steer's exact evidence unambiguous, and needs no provider queue: the
   Send is Sedes's own work, visible and cancellable until dispatch. A
-  withdrawn Steer becomes a failed entry. A failed user Steer or unknown
-  outcome pauses all delivery, even earlier queued work. A confirmed
+  withdrawn Steer becomes a failed entry. A failed user Steer with a known
+  refusal or a still-uncertain write pauses all delivery, even earlier queued work. A confirmed
   `not_sent` automated Steer allows earlier entries to proceed. Later
-  entries, including pending Steers, wait for dismissal.
+  entries wait for resolution unless this is a clean pre-delivery failure of
+  an agent result. These reports and terminal unconfirmed Steers carry
+  `nonBlockingFailure` and leave dispatch order. Withdrawals and historical failures keep
+  their barrier. Explicit Retry of a proven-unused report adds a fresh
+  operation at the tail and preserves the original agent attribution.
 - A legacy draft-source Steer (admitted before queue-owned Steer) keeps its
   exclusive mutation barrier while it awaits materialization.
 
@@ -3690,21 +3730,16 @@ The owner-scoped operation and native message identity survive reconnects;
 uncertain delivery never triggers a replacement send. Grok advertises no Steer;
 active Submit resolves to durable Queue and direct Steer fails closed.
 
-For conversation Steer, terminal loss of the original delivery tracker may be
-reported as `failed_unknown` reconciliation. This proves neither acceptance nor
-nonacceptance and must never authorize an automatic resend. Atomically close the
-scoped receipt with that distinct outcome and mark its queue item failed with a
-diagnostic that explicitly preserves the unknown outcome. Retain the operation
-identity to reject duplicate mutation replay. Existing failure acknowledgment
-and restoration to the draft provide user recovery; restoration itself does
-not send. Late exact consumption evidence may still accept an untouched,
-unacknowledged failed item; it must not revive one already restored or
-acknowledged by the user. A live or merely unreachable tracker remains unresolved. Codex/Pi
-exact-turn reconciliation retains its existing conservative uncertainty
-handling and does not adopt this terminal Steer recovery path.
+For a queue-owned Steer, terminal tracking loss or expiration of the
+confirmation window closes the scoped receipt as `failed_unknown` and
+marks its queue row failed in one transaction. This is an unknown outcome.
+Do not offer Retry or silently create another Queue item. Retain the
+original identity to reject mutation replay. A passive **Delivery not
+confirmed** note allows dismissal without blocking later delivery. Late
+exact consumption evidence can accept an untouched failure until dismissal.
 
-An ordinary queued Submit whose explicit or recovery reconciliation returns
-`failed_unknown` follows the same user recovery. Its uncertain head becomes a
+For an ordinary Submit, explicit or recovery reconciliation can also return
+`failed_unknown`. Its uncertain head becomes a
 failed, unacknowledged item with a diagnostic that preserves the unknown
 outcome and asks the user to review the conversation first. It still blocks
 later queued input until the user dismisses, deletes, or restores it;
@@ -3714,7 +3749,10 @@ nonretryable withdrawal proof. A retryable rejection never authorizes an
 automatic resend. Tracking is
 terminal, so there is no late-acceptance path for a failed Submit. `unresolved`
 keeps the head uncertain. Claude returns `failed_unknown` for Submit when its remote delivery owner
-ended and tip-correct history shows no acceptance. OpenCode returns it after
+ended and tip-correct history shows no acceptance. Antigravity requires an
+ambiguous terminal failure and a fresh, quiet native inventory after the
+receipt with no evidence of consumption. Automatic checks preserve that
+receipt for explicit recovery. OpenCode returns it after
 losing the original continuous input tracker when a ready replacement
 subscription, pending-inbox read, then exact-message read cannot recover
 positive evidence. Stock OpenCode has no default durable event replay, and
@@ -3832,8 +3870,10 @@ a missing history row while the target turn can still use the input is never
 evidence. A proven withdrawn input (Steer or ordinary Submit) reconciles `not_accepted` with
 `retryable: false` and a bounded not-sent `diagnostic`; the queue fails the
 entry with the normalized `failureReason: "not_sent"` (the browser labels it
-from that field, never from diagnostic text), returns it to restore or
-dismiss, and later entries wait for that decision. Insufficient evidence stays unresolved (or `failed_unknown`
+from that field, never from diagnostic text). A direct withdrawal before
+the submission call returns must carry `withdrawn: true` so the same barrier
+applies. Later entries wait for explicit resolution, including Retry or Dismiss
+for an agent result. Insufficient evidence stays unresolved (or `failed_unknown`
 for terminally lost conversation-Steer tracking), never a guess.
 `not_accepted` with `retryable: true` permits a fresh dispatch only for input
 proven unsent before provider acceptance, such as pre-boundary stale-target

@@ -88,6 +88,8 @@ export type CodexPaginatedUserMessageEvidence = {
   readonly matched: boolean;
   readonly duplicate: boolean;
   readonly terminalTurn?: CodexTurn;
+  /** A live negative observation, never evidence of terminal non-acceptance. */
+  readonly activeSteerTurnId?: string;
 };
 
 export type CodexPaginatedCompletedTurnEvidence = {
@@ -426,11 +428,14 @@ export class CodexPaginatedHistoryAdapter {
   async findUserMessageByClientIds(
     clientIds: readonly string[],
     signal: AbortSignal,
+    checkSteerResend = false,
   ): Promise<CodexPaginatedUserMessageEvidence> {
     const expectedClientIds = new Set(clientIds);
     if (expectedClientIds.size !== clientIds.length || clientIds.length === 0) {
       throw new Error("codex_paginated_client_ids_invalid");
     }
+    const matches = (item: CodexThreadItem) => item.type === "userMessage" &&
+      item.clientId !== null && expectedClientIds.has(item.clientId);
     for (let attempt = 0; attempt < 3; attempt += 1) {
       signal.throwIfAborted();
       const head = await this.#refreshCurrentHeadWithinDeadline(1, signal);
@@ -441,27 +446,25 @@ export class CodexPaginatedHistoryAdapter {
       let firstPageDigest: string | undefined;
       const seenCursors = new RecentCursorCycleDetector();
       const seenItemCoordinates = new Set<string>();
+      const observe = (turnId: string, item: CodexThreadItem, seen: Set<string>) => {
+        const coordinate = `${turnId}\0${item.id}`;
+        if (seen.has(coordinate)) {
+          throw protocolError(
+            "Codex repeated an item in paginated submission evidence.",
+            "codex_paginated_item_duplicate",
+          );
+        }
+        seen.add(coordinate);
+        if (matches(item)) {
+          if (matched) duplicate = true;
+          matched = true;
+        }
+        return coordinate;
+      };
       for (;;) {
         const response = await this.#requestItems(cursor, signal);
         firstPageDigest ??= paginatedEvidenceDigest(response);
-        for (const entry of response.data) {
-          const coordinate = `${entry.turnId}\0${entry.item.id}`;
-          if (seenItemCoordinates.has(coordinate)) {
-            throw protocolError(
-              "Codex repeated an item in paginated submission evidence.",
-              "codex_paginated_item_duplicate",
-            );
-          }
-          seenItemCoordinates.add(coordinate);
-          if (
-            entry.item.type === "userMessage" &&
-            entry.item.clientId !== null &&
-            expectedClientIds.has(entry.item.clientId)
-          ) {
-            if (matched) duplicate = true;
-            matched = true;
-          }
-        }
+        for (const { turnId, item } of response.data) observe(turnId, item, seenItemCoordinates);
         const next = response.nextCursor;
         if (next === null) break;
         if (
@@ -491,6 +494,36 @@ export class CodexPaginatedHistoryAdapter {
           continue;
         }
         return { matched, duplicate, terminalTurn };
+      }
+      if (checkSteerResend && this.#thread.status.type === "active") {
+        // One extra head check after the complete scan. Do not wait for a
+        // streaming thread to go quiet or treat a live miss as a withdrawal.
+        const current = await this.#requestMetadata(signal);
+        if (current.status.type === "active" && !current.status.activeFlags.length &&
+            current.cwd === this.#thread.cwd && head.thread.status.type === "active" &&
+            terminalTurn?.status === "inProgress" && !terminalTurn.items.some(matches)) {
+          const latest = (await this.#requestTurns(undefined, 1, signal)).data[0];
+          if (latest?.id === terminalTurn.id && latest.status === "inProgress") {
+            // Streaming output changes the page digest. Recheck identities
+            // instead, requiring coverage back into the scan or to its end.
+            const fresh = await this.#requestItems(undefined, signal);
+            const coordinates = new Set<string>();
+            let covered = fresh.nextCursor === null;
+            for (const { turnId, item } of fresh.data) {
+              const coordinate = observe(turnId, item, coordinates);
+              covered ||= seenItemCoordinates.has(coordinate);
+            }
+            if (matched) return { matched, duplicate, terminalTurn };
+            const sameHead = fresh.data.length ? fresh.data[0]?.turnId === latest.id : seenItemCoordinates.size === 0;
+            if (covered && sameHead) {
+              return { matched: false, duplicate: false, activeSteerTurnId: latest.id };
+            }
+          }
+        }
+        throw reconciliationError(
+          "Codex could not confirm the active Steer target.",
+          "codex_paginated_submission_not_quiet",
+        );
       }
       const firstCut = await this.#readSubmissionAbsenceCut(signal);
       const secondCut = await this.#readSubmissionAbsenceCut(signal);

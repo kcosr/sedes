@@ -2092,6 +2092,7 @@ export class ThreadForkService {
       FROM queued_inputs
       WHERE tenant_id = ? AND owner_principal_id = ?
         AND application_thread_id = ?
+        AND non_blocking_failure = 0
         AND (
           state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
           OR (state = 'failed' AND failure_acknowledged_at IS NULL)

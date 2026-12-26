@@ -170,6 +170,8 @@ type PendingSubmission = {
   readonly accept: () => void;
   readonly reject: (error: unknown) => void;
   accepted: boolean;
+  /** The owner acknowledged enqueue. A registered observer alone is not proof. */
+  admitted?: true;
   /** Claude dequeued it into a turn; a later `cancelled` ends that turn. */
   started?: true;
   admissionError?: BackendError;
@@ -1061,6 +1063,11 @@ export class ClaudeConversationHandle implements ConversationHandle {
       pending !== undefined && !pending.accepted && !pending.observationEnded;
   }
 
+  hasAdmittedSteer(operationId: string): boolean {
+    const pending = this.#submissions.get(operationId);
+    return pending?.steering === true && pending.admitted === true && this.hasPendingSubmissionObservation(operationId);
+  }
+
   hasUnconfirmedSubmission(operationId: string): boolean {
     const pending = this.#submissions.get(operationId);
     return pending !== undefined && !pending.accepted;
@@ -1281,6 +1288,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
               content: nativeContent,
               ...(steering ? { priority: "next" as const } : {}),
             });
+            pending.admitted = true;
             if (!steering) await acknowledgement;
           })(),
           MAXIMUM_ACKNOWLEDGEMENT_WAIT_MS,
@@ -3280,7 +3288,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
       category: "overloaded", retryable: true, crossedSubmissionBoundary: false,
       backendCode: "claude_submission_tracking_full",
       safeMessage: "Too many Claude submissions are awaiting acknowledgement.",
-      ...(steering ? { delivery: "not_sent" as const, steerRejectionReason: "queue_fallback_available" as const } : {}),
+      ...(steering ? { delivery: "not_sent" as const, steerRejectionReason: "queue_fallback_available" as const, steerRetryAvailable: true as const } : {}),
     });
   }
 
@@ -4104,8 +4112,11 @@ function cancelled(reason: unknown): BackendError {
 
 /** Claude withdrew the input before starting it; it was not sent. */
 function claudeWithdrawnError(): BackendError {
-  return claudeError("rejected", "Claude withdrew this input before it started, so it was not sent.",
-    "claude_submission_withdrawn");
+  return new BackendError({
+    category: "rejected", retryable: false, crossedSubmissionBoundary: false, withdrawn: true,
+    safeMessage: "Claude withdrew this input before it started, so it was not sent.",
+    backendCode: "claude_submission_withdrawn",
+  });
 }
 
 function claudeError(

@@ -368,10 +368,11 @@ keeps a racing replay bound to its existing result.
 Before reservation, a pending permission pauses the Steer. Loading or
 cancellation can defer it while the runtime changes state. Confirmed loss of
 the foreground target returns the same input to its ordinary queue position.
-The 32-active-prompt limit permits that fallback only for a server-chosen
-Steer. The adapter requires the specific host refusal and proof that nothing
-was sent. Transport loss, policy denial and retained operation outcomes do
-not grant permission to reuse an identity.
+At the 32-active-prompt limit the adapter authorizes a retry only on a
+specific host refusal with proof that nothing was sent. A result can keep
+retrying while the turn runs. Other server-chosen Steers may fall back
+to Queue. Transport loss, policy denial and retained operation outcomes
+do not grant permission to reuse an identity.
 
 If the host directly refuses a Steer before reservation because native
 activity is unreadable or inconclusive, the input waits with its original
@@ -398,6 +399,14 @@ confirms delivery. The handle observes changes in history, receipts and host
 authority and wakes reconciliation for the affected operation. Reattaching to
 the retained host also rechecks tracked operations. Elapsed time
 alone never changes delivery state or triggers a resend.
+
+For an ordinary prompt with an ambiguous terminal failure, reconciliation
+reads native history again after the receipt. Exact consumption wins. A
+fresh, quiet inventory without the input ends tracking with an unknown
+outcome and lets the user review the message. Automatic checks retain
+the receipt for recovery. While the inventory is active or unavailable,
+delivery remains uncertain. Sedes never automatically resends an input with an unknown outcome.
+
 Stop fences new admission and
 drains its captured prompt set with repeated native cancellation until native
 quiescence is proved. Only then can a retained cancelled outcome plus a fresh
@@ -425,9 +434,12 @@ admission. The application does not issue a hidden Stop to turn permission
 rejection into cancellation of all work.
 
 During stock 1.5.18 qualification, a second concurrent Steer sometimes reached
-the provider after Stop had begun. The CLI rejected that prompt with JSON-RPC
-`-32603`. Sedes kept the rejection on that operation and retained the native
-cancellation receipts for the prompts the provider had accepted.
+the provider after Stop had begun. The CLI returned JSON-RPC `-32603`, which
+does not establish whether it used that input. Sedes keeps that outcome
+uncertain and preserves separate cancellation receipts for the other prompts.
+Only JSON-RPC validation failures (`-32700`, `-32600`, `-32601`, `-32602`)
+prove rejection of a prompt or Steer. A generic retained rejection also needs
+independent delivery evidence before Sedes can resolve it.
 
 Accepted ACP events advance and acknowledge their cursor before passive history
 acquisition, so a history-worker failure does not replay them. Reconnect applies

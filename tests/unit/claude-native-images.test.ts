@@ -12,6 +12,7 @@ import {
   claudeStreamInputSerializedBytes,
   claudeSubmissionContent,
 } from "../../src/server/backends/claude/claude-native-images.js";
+import { CLAUDE_RUNTIME_MAXIMUM_JSON_BYTES } from "../../src/server/backends/claude/worker/claude-runtime-v5.js";
 
 const IMAGE_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -200,10 +201,12 @@ describe("Claude native image input", () => {
     ).rejects.toMatchObject({
       backendCode: "claude_image_encoded_size_exceeded",
       crossedSubmissionBoundary: false,
+      steerRetryAvailable: undefined,
     });
   });
 
   it("derives an exact whole-message aggregate boundary with text and JSON headroom", () => {
+    expect(CLAUDE_MAXIMUM_STREAM_INPUT_BYTES).toBeLessThanOrEqual(CLAUDE_RUNTIME_MAXIMUM_JSON_BYTES);
     const authenticatedText =
       '<sedes-staged-attachments version="1">\n' +
       'A prompt containing JSON escapes: \\ " \n\t';

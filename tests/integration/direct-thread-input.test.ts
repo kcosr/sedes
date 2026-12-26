@@ -394,6 +394,94 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
     } finally { vi.restoreAllMocks(); await h.close(); }
   });
 
+  it("admits queued work and new Steers during automatic checks and surfaces a concurrent uncertain Stop", async () => {
+    const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
+    const { scope, queueRepository: queue, mutations } = h;
+    const held: (() => void)[] = [];
+    try {
+      const id = (await draft(h)).applicationThreadId;
+      const attached = vi.spyOn(h.driver, "attach");
+      vi.spyOn(h.driver, "deliverScriptedAssistantStage").mockImplementation((_text, stage, deliver) => {
+        if (stage === "settled") held.push(deliver); else deliver();
+      });
+      await mutations.admitInput(scope, id, request("Start"));
+      await vi.waitFor(async () => expect((await mutations.inputContext(scope, id)).steer.availability).toBe("available"), { timeout: 15_000 });
+      const { steer } = await mutations.inputContext(scope, id);
+      if (steer.availability !== "available") throw new Error("missing_test_steer");
+      const runningPolicy = { mode: "steer", target: steer.target, onUnavailable: "queue" } as const;
+      const dispatch = vi.spyOn(h.queueDispatcher, "dispatchAdmitted").mockResolvedValue();
+      const first = await mutations.admitInput(scope, id, { ...request("First"), runningPolicy });
+      const expectedThreadRevision = queue.getThreadRevision(scope, id);
+      const now = Date.now();
+      const reservation = queue.reserveHeadForSteer(scope, id, first.queuedInputId!, {
+        steerOperationId: first.mutationId, expectedThreadRevision, target: steer.target, now,
+      });
+      const operations = mutations.input.operations;
+      operations.prepareQueuedInputSteer(scope, id, {
+        mutationId: first.mutationId, queuedInputId: reservation.item.id, text: reservation.item.text,
+        contextExcerpts: [], attachmentIds: [], taskContexts: [], expectedThreadRevision, now,
+        priorQueueState: reservation.priorState, priorNextAttemptAt: reservation.priorNextAttemptAt,
+        priorDiagnostic: reservation.priorDiagnostic,
+      });
+      operations.markSteerSubmissionStarted(scope, first.mutationId, steer.target);
+      queue.markSteerUncertain(scope, id, first.queuedInputId!, {
+        steerOperationId: first.mutationId, diagnostic: "Waiting for confirmation", now,
+      });
+      const snapshot = await h.threads.snapshot(scope, id);
+      expect(snapshot.recovery).toBeUndefined();
+      expect(mutations.readInputReceipt(scope, first.mutationId)).toMatchObject({ status: "found", receipt: { status: "submitting" } });
+      expect(snapshot.capabilities.operations.find(op => op.id === "interrupt")?.available).toBe(true);
+      expect(snapshot.queue).toMatchObject([{ state: "uncertain", deliveryMode: "steer" }]);
+      expect(snapshot.capabilities.deliveryModes.find(mode => mode.id === "steer")?.available).toBe(true);
+      expect(await mutations.inputContext(scope, id)).toMatchObject({ steer, manualListenStatus: "ready", automaticListenEligible: false });
+      expect(operations.hasBlockingThreadOperation(scope, id, "steer")).toBe(true);
+      await expect(mutations.admitInput(scope, id, request("Ordinary input"))).resolves.toMatchObject({ admittedMode: "queue" });
+      dispatch.mockClear();
+      const check = vi.spyOn(mutations.input.queueGateway, "reconcileSubmission")
+        .mockResolvedValue({ status: "unresolved", diagnostic: { text: "Waiting for confirmation" } });
+      await expect(mutations.admitInput(scope, id, { ...request("Second"), runningPolicy })).resolves.toMatchObject({ admittedMode: "steer" });
+      await vi.waitFor(() => expect(check).toHaveBeenCalledWith(scope, id, expect.objectContaining({
+        applicationOperationId: first.mutationId, steerTarget: steer.target,
+      })), { timeout: 5_000 });
+      expect(dispatch).toHaveBeenCalledWith(scope, id);
+      const sourceThreadId = (await draft(h)).applicationThreadId;
+      const send = () => mutations.sendDirect(scope, {
+        initiator: { kind: "thread_agent", sourceThreadId, sourceWorkspaceId: h.workspaceRecord.id },
+        targetThreadId: id, message: "Another result", mutationId: randomUUID(),
+      });
+      await expect(send()).resolves.toMatchObject({ status: "delivery_accepted", deliveryMode: "steer" });
+      h.inventoryRepository.setDeliveryPreference(scope, id, { mode: "queue", expectedRevision: 0 });
+      await expect(send()).resolves.toMatchObject({ status: "delivery_accepted", deliveryMode: "queue" });
+      const realtime = { ...request("Realtime"), signal: new AbortController().signal, isCurrent: () => true };
+      await mutations.checkRealtimeInputTarget(scope, id);
+      await expect(mutations.submitRealtimeInput(scope, id, realtime)).resolves.toBe("busy");
+      await expect(mutations.admitRealtimeInput(scope, id, realtime)).resolves.toBe("queue");
+      expect(queue.findDispatchHead(scope, id)?.id).toBe(first.queuedInputId);
+
+      const responseId = randomUUID();
+      operations.prepareRecoverableInteractionResponse(scope, id, {
+        operationId: responseId, interactionId: "permission", response: { kind: "confirmation", confirmed: true }, now: now + 1,
+        backendResponse: { applicationOperationId: responseId, interactionId: "permission", kind: "confirmation", confirmed: true },
+      });
+      operations.markInteractionResponseStarted(scope, responseId);
+      expect(operations.findUncertainThreadOperation(scope, id, "manual_recovery")?.mutationId).toBe(responseId);
+      const operationId = randomUUID();
+      const interrupt = vi.spyOn(await attached.mock.results[0]!.value, "interrupt").mockRejectedValueOnce(new Error("Stop reply lost"));
+      await expect(h.threads.mutate(scope, id, { kind: "interrupt", operationId })).resolves.toMatchObject({ status: "recovery_required" });
+      expect(interrupt).toHaveBeenCalledOnce();
+      expect(operations.findUncertainThreadOperation(scope, id)?.mutationId).toBe(first.mutationId);
+      expect((await h.threads.snapshot(scope, id)).recovery).toMatchObject({ kind: "operation_uncertain", operationCategory: "interrupt" });
+      expect((await mutations.inputContext(scope, id)).manualListenStatus).toBe("unavailable");
+      await expect(mutations.submitRealtimeInput(scope, id, { ...realtime, mutationId: randomUUID() })).resolves.toBe("resolution_required");
+      await expect(mutations.admitInput(scope, id, { ...request("Third"), runningPolicy })).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
+      await expect(mutations.admitInput(scope, id, request("Ordinary input"))).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
+    } finally {
+      vi.restoreAllMocks();
+      for (const release of held) release();
+      await h.close();
+    }
+  });
+
   it.each(["provisional", "partial"] as const)("resolves frozen queue and exact-turn steer policy while authorizing %s progress", async (phase) => {
     const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
     const held: (() => void)[] = [];
@@ -406,6 +494,10 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       const initial = request(largeDirectInputText);
       await h.mutations.admitInput(h.scope, id, initial);
       await vi.waitFor(async () => expect((await h.mutations.inputContext(h.scope, id)).steer.availability).toBe("available"), { timeout: 15_000 });
+      // Hold the foreground at a known point before changing inventory and
+      // queue state. Otherwise the scripted output can race those mutations
+      // and the test can restore its mocks before it has held anything.
+      await vi.waitFor(() => expect(held).toHaveLength(1), { timeout: 15_000 });
       const active = await h.mutations.inputContext(h.scope, id);
       expect(active).toMatchObject({ automaticListenEligible: false, manualListenStatus: "ready" });
       if (active.steer.availability !== "available") throw new Error("missing_test_steer");

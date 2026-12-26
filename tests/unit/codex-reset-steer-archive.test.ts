@@ -15,7 +15,7 @@ import { parseResolvedBackendConfiguration } from "../support/resolved-backend-c
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const close of cleanups.splice(0)) close(); });
 
-function fixture(mode: "steer" | "queue" = "steer") {
+function fixture(mode: "steer" | "queue" | "resend" | "promoted" = "steer") {
   const database = freshNormalizedDatabase();
   cleanups.push(() => database.close());
   const configuration = parseResolvedBackendConfiguration(codexUdsConfiguration);
@@ -62,10 +62,48 @@ describe("remote Codex archive after Force reset", () => {
       retirementOperationId: "retired", retiredAt: 500 })).toThrow("retirement_unreconciled");
   });
 
+  it.each(["operation", "correlation"])("follows a reserved linked attempt through reset and checks acceptance by its %s", match => {
+    const { blocked, release, operationId, reservation, accept, store, authority } = fixture("resend");
+    const alias = reservation.correlation.applicationOperationId;
+    expect(alias).not.toBe(operationId);
+    expect(blocked()).toBe(true);
+    expect(blocked(release)).toBe(false);
+    expect(() => store.reserve(authority, reservation)).toThrow("steer_abandoned");
+    accept(match === "correlation" ? "other" : alias, match === "operation" ? "other" : alias);
+    expect(blocked(release)).toBe(true);
+    expect(store.pending(authority)).toMatchObject([{ state: "reserved", correlation: { applicationOperationId: alias } }]);
+  });
+
   it("does not infer a link when a queued input was later steered under a different operation", () => {
     const { blocked, release, item, operationId } = fixture("queue");
     expect(item.mutationId).not.toBe(operationId);
     expect(blocked(release)).toBe(true);
+  });
+
+  it.each(["steer", "resend", "promoted"] as const)("resolves a recorded native timeout after a confirmed %s reset", scenario => {
+    const { store, authority, reservation, blocked, target, release, item, operationId } = fixture(scenario);
+    if (scenario === "promoted") expect(item.mutationId).not.toBe(operationId);
+    const timeout = { method: reservation.method, operationId: reservation.operationId, status: "failed" as const,
+      failure: { kind: "delivery" as const, code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown" as const, generation: 1 } };
+    store.recordOutcome(authority, timeout);
+    expect(store.reconcileReleasedThread(authority.scope, target, release.runtimeId)).toBe(true);
+    expect(blocked(release)).toBe(false);
+    expect(store.pending(authority)).toEqual([]);
+    expect(store.recordOutcome(authority, timeout)).toBe("recorded");
+    expect(() => store.reserve(authority, reservation)).toThrow("steer_abandoned");
+  });
+
+  it("requires the promoted queue abandonment fingerprint and rejects acceptance under either identity", () => {
+    for (const conflict of ["fingerprint", "queue", "steer"]) {
+      const { store, authority, reservation, database, accept, operationId, item } = fixture("promoted");
+      store.recordOutcome(authority, { method: reservation.method, operationId: reservation.operationId, status: "failed",
+        failure: { kind: "delivery", code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown", generation: 1 } });
+      if (conflict === "fingerprint") database.exec(`UPDATE mutation_receipts SET request_fingerprint = lower(hex(zeroblob(32)))
+        WHERE operation_kind = 'queued_input_abandonment'`);
+      else accept("other", conflict === "steer" ? operationId : item.mutationId);
+      expect(store.reconcileRecordedApplicationState(authority)).toBe(0);
+      expect(store.pending(authority)).toHaveLength(1);
+    }
   });
 
   it("does not let stale evidence create work or suppress an outstanding feature mutation", () => {

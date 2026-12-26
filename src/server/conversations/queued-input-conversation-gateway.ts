@@ -67,6 +67,8 @@ export interface QueuedInputConversationGateway {
     applicationThreadId: string,
     input: {
       readonly applicationOperationId: string;
+      readonly preserveUnknownOutcome?: true;
+      readonly checkSteerResend?: true;
       readonly reconciliationToken?: string;
       readonly retryAnchor?: string;
       readonly attachments?: readonly ComposerAttachmentDescriptor[];
@@ -191,6 +193,8 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
     applicationThreadId: string,
     input: {
       readonly applicationOperationId: string;
+      readonly preserveUnknownOutcome?: true;
+      readonly checkSteerResend?: true;
       readonly reconciliationToken?: string;
       readonly retryAnchor?: string;
       readonly attachments?: readonly ComposerAttachmentDescriptor[];
@@ -218,6 +222,8 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
       opaqueBindingDetail: target.opaqueBindingDetail,
       workspace: target.workspace,
       applicationOperationId: input.applicationOperationId,
+      ...(input.preserveUnknownOutcome ? { preserveUnknownOutcome: true } : {}),
+      ...(input.checkSteerResend ? { checkSteerResend: true } : {}),
       ...(input.reconciliationToken
         ? { reconciliationToken: input.reconciliationToken }
         : {}),
@@ -234,16 +240,19 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
         },
       } : {}),
     });
-    if (reconciliation.status === "not_accepted") {
+    if (reconciliation.status === "not_accepted" ||
+        (reconciliation.status === "failed_unknown" && !input.steerTarget && !input.preserveUnknownOutcome)) {
       try {
         const acquired = await this.#runtimes.acquire(
           scope,
           applicationThreadId,
         );
         try {
-          await acquired.actor.reconcileSubmissionNotAccepted(
-            input.applicationOperationId,
-          );
+          if (reconciliation.status === "not_accepted") {
+            await acquired.actor.reconcileSubmissionNotAccepted(input.applicationOperationId);
+          } else {
+            await acquired.actor.reconcileSubmissionTrackingEnded(input.applicationOperationId);
+          }
         } finally {
           acquired.release();
         }

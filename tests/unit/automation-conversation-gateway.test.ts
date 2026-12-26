@@ -54,6 +54,10 @@ function queued(state: QueuedInputRecord["state"]): QueuedInputRecord {
     deliveryMode:
       state === "dispatching" || state === "uncertain" ? "submit" : null,
     retryOfId: null,
+    retryOriginId: null,
+    retryThreadRevision: null,
+    steerAcquisitionRetryCount: 0,
+    steerOriginalOperationId: null,
     createdAt: 1_000,
     dispatchStartedAt: state === "pending" ? null : 1_001,
     acceptedAt: state === "accepted" ? 1_002 : null,
@@ -66,6 +70,7 @@ function queued(state: QueuedInputRecord["state"]): QueuedInputRecord {
     nextAttemptAt: state === "retry_wait" ? 2_000 : null,
     diagnostic: state === "uncertain" ? "Unknown acceptance" : null,
     failureReason: null,
+    nonBlockingFailure: 0,
     failureAcknowledgedAt: null,
     cancellationMutationId: null,
     cancellationRequestFingerprint: null,

@@ -9168,8 +9168,10 @@ tr.diff-hunk td {
   color: var(--destructive);
 }
 
-/* A proven-unused input was withdrawn, not rejected: keep it neutral. */
-.pending-input-state[data-state="failed"][data-failure-reason="not_sent"] {
+/* Pending checks, unconfirmed Steers and withdrawn inputs stay neutral. */
+.pending-input-state[data-state="uncertain"][data-delivery-mode="steer"],
+.pending-input-state[data-state="failed"][data-non-blocking-failure]:not([data-failure-reason]),
+.pending-input-state[data-state="failed"][data-failure-reason="not_sent"]:not([data-non-blocking-failure]) {
   color: var(--muted-foreground);
 }
 
@@ -9214,7 +9216,8 @@ tr.diff-hunk td {
   opacity: 0.48;
 }
 
-.pending-input-steer {
+.pending-input-steer,
+.pending-input-retry {
   color: var(--primary);
 }
 
@@ -9255,6 +9258,24 @@ tr.diff-hunk td {
 
 .pending-input-unavailable {
   color: var(--muted-foreground-2);
+}
+
+@container chat-thread (max-width: 520px) {
+  .pending-input-row:has(.pending-input-retry, [data-non-blocking-failure]) {
+    grid-template-columns: minmax(0, 2fr) minmax(140px, 3fr);
+  }
+
+  .pending-input-state[data-non-blocking-failure] {
+    white-space: normal;
+  }
+
+  .pending-input-row:has(.pending-input-retry, [data-non-blocking-failure]) .pending-input-actions {
+    justify-self: end;
+  }
+
+  .pending-input-row:has(.pending-input-retry, [data-non-blocking-failure]) :is(.pending-input-detail, .pending-input-error) {
+    grid-column: 1 / -1;
+  }
 }
 
 .send-button {

@@ -1162,6 +1162,9 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
           this.#settings.forgetUnconsumedSteerOperation(input.scope, input.binding.applicationThreadId, input.applicationOperationId);
           return disposition === "cancelled" ? claudeWithdrawnReconciliation() : { status: "not_accepted", retryable: true };
         }
+        if (disposition === "submitted" && steerOperations.get(input.applicationOperationId) === null) {
+          return { status: "pending_materialization" };
+        }
         return unresolved(
           disposition === "submitted"
             ? "The remote Claude runtime retained this submission, but native history has not yet established its outcome."
@@ -1184,6 +1187,9 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
       if (steerOperations.has(input.applicationOperationId)) {
         if (typeof steerOperations.get(input.applicationOperationId) === "string") {
           return unresolved("Claude retained exact steering consumption evidence, but its history has not materialized yet.");
+        }
+        if (bindingHandles.some(handle => handle.hasAdmittedSteer(input.applicationOperationId))) {
+          return { status: "pending_materialization" };
         }
         if (bindingHandles.some(handle => handle.hasPendingSubmissionObservation(input.applicationOperationId))) {
           return unresolved("Claude is still tracking this queued steering message; consumption has not been confirmed.");
@@ -1650,12 +1656,11 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
 }
 
 /**
- * Claude withdrew the input before starting it (Stop cancels queued input),
- * so it never ran. It is returned to the user and never resent automatically.
+ * Refusal before enqueue and cancellation before start both prove non-use.
  */
 function claudeWithdrawnReconciliation(): SubmissionReconciliation {
   return { status: "not_accepted", retryable: false, diagnostic: boundDisplayText(
-    "Claude withdrew this message before starting it, as it does on Stop, so it was not sent. Nothing was resent. Restore it to send it again, or dismiss it.",
+    "Claude withdrew this message before starting it, so it was not sent. Nothing was resent.",
   ) };
 }
 

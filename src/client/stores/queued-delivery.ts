@@ -2,6 +2,7 @@ import type { DeliveryModeDescriptor, QueuedInputSummary, ThreadRunState } from 
 import {
   blocksSteerAdmission,
   failedInputPausesAll,
+  isNonBlockingFailure,
   isSteerRow,
   MAXIMUM_ACTIVE_QUEUED_INPUTS,
 } from "../../shared/queued-input-order.js";
@@ -27,10 +28,20 @@ export function composerDeliveryModes(
   });
 }
 
+export function canRetryAgentResult(item: QueuedInputSummary): boolean {
+  return item.origin === "agent_result" && item.state === "failed" && item.failureReason === "not_sent";
+}
+
+/** Use admission order, before sorting for display. isHead includes reports kept for review. */
+export function firstQueuedWork(queue: readonly QueuedInputSummary[]): QueuedInputSummary | undefined {
+  return queue.find(item => !isNonBlockingFailure(item));
+}
+
 /** An unused automated Steer lets the earlier prefix finish before it needs review. */
 export function pausingFailure(queue: readonly QueuedInputSummary[]): QueuedInputSummary | undefined {
+  const head = firstQueuedWork(queue);
   return queue.find(item => failedInputPausesAll(item, item.origin === "user")) ??
-    queue.find(item => item.isHead && item.state === "failed");
+    (head?.state === "failed" ? head : undefined);
 }
 
 /** A pending Send remains actionable until it can start. A claimed Submit is already in flight. */
@@ -42,9 +53,9 @@ export function submitWaitsForQueue(
   if (item.state !== "pending") return false;
   // A conversation Steer can start a new turn, leaving an unclaimed Submit at the head.
   if (runState && runState !== "idle" && runState !== "failed") return true;
-  if (!item.isHead || pausingFailure(queue)) return true;
+  if (firstQueuedWork(queue)?.id !== item.id || pausingFailure(queue)) return true;
   if (queue.some(row => row.state === "dispatching" || row.state === "uncertain")) return true;
   // A Steer past a failure or retry cannot hold up the runnable prefix.
-  const first = queue.find(row => isSteerRow(row) || blocksSteerAdmission(row));
-  return first?.state === "pending" && isSteerRow(first);
+  const first = queue.find(row => !isNonBlockingFailure(row) && (isSteerRow(row) || blocksSteerAdmission(row)));
+  return (first?.state === "pending" || first?.state === "retry_wait") && isSteerRow(first);
 }

@@ -620,6 +620,11 @@ input.on("line", async (line) => {
       input.close();
       return;
     }
+    if (behavior === "remote_internal_error") {
+      // Persisted the prompt, then failed before publishing a user echo.
+      send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "internal error" } });
+      return;
+    }
     if (
       behavior === "remote_after_user" ||
       behavior === "remote_after_partial_user"

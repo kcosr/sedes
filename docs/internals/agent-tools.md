@@ -1337,8 +1337,8 @@ callback materialized in `thread_completion_callbacks`, whose rows are
 and idempotent across all sends from one caller consumed by the same
 target turn, including replay after a process restart. A running caller can
 receive callbacks as ordered Steers behind earlier Steers and ahead of
-unclaimed ordinary work. A retry, uncertainty on an ordinary submission or
-an unacknowledged failure prevents new Steer admission. A result already
+unclaimed ordinary work. An ordinary submission awaiting retry or
+reconciliation, or a blocking failure, prevents new Steer admission. A result already
 admitted as Queue keeps that mode.
 
 While Submit is in flight, the result stays registered. The dispatcher
@@ -1348,13 +1348,30 @@ the new turn. Settlement, timeout or lost authority ends that wait. A
 Steer-capable caller waiting for approval or input keeps the registration
 until it resumes or settles. These waits preserve result order for that
 caller and let other callers proceed. A revision race retries admission.
-An unavailable or unsupported runtime uses ordinary delivery.
+If a normally available caller temporarily loses its connection or turn
+identity, the planner tries again for up to a minute before using Queue.
+Reports waiting on the same caller share the deadline. Restarting Sedes
+rebuilds this wait from the registered callbacks. An unavailable caller
+or unsupported runtime uses ordinary delivery immediately.
 
 The existing queued-input dispatcher then owns Steer, stale-turn demotion, retry,
 delivery uncertainty, idle submission, and restart recovery. Callback queue
 rows carry immutable `agent_result` provenance distinct from composer or
 ordinary agent-control input: the `callbackId`, the source thread, and its
 display label captured at materialization.
+
+A proven-unsent report keeps its operation and queue position across
+transient delivery retries while its turn remains live. An ended target or
+exhausted input preparation retries move it to Queue with a fresh budget.
+A [timed-out Codex Steer](backend-integration-contract-rules.md) may get
+one linked attempt. Both IDs refer to the same report and callback owner.
+A report that fails cleanly before delivery stays visible without holding up
+later inputs. An unused report withdrawn by Stop still blocks later inputs.
+For either proven case, explicit Retry acknowledges the failed row and appends
+a new Queue operation in one transaction. The new row links to the failed
+attempt and retains the original callback identity and attribution, including
+after repeated retries. Only the original row owns the callback registration.
+Unknown outcomes never authorize Retry.
 
 Startup recovers the ordinary durable queue first and only then materializes
 registered callbacks whose completion snapshot already exists, so a recovered

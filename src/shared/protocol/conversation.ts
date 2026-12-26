@@ -1092,12 +1092,12 @@ export const queuedInputSummarySchema = z
     createdAt: z.iso.datetime(),
     nextAttemptAt: z.iso.datetime().optional(),
     diagnostic: boundedDisplayTextSchema.optional(),
-    /**
-     * Normalized reason for a failed item. `not_sent`: the provider accepted a
-     * Steer but proved it never used it (for example, Stop withdrew it), so
-     * nothing reached the conversation and nothing was resent.
-     */
+    /** The provider never accepted this input or proved it was withdrawn unused. */
     failureReason: z.enum(["not_sent"]).optional(),
+    /** An unsent agent report or a Steer whose delivery checks ended without confirmation. */
+    nonBlockingFailure: z.literal(true).optional(),
+    /** Finished Steer recovery, waiting for the next ordinary turn. */
+    queueOnly: z.literal(true).optional(),
   })
   .superRefine((item, context) => {
     if (item.failureReason !== undefined && item.state !== "failed") {
@@ -1105,6 +1105,18 @@ export const queuedInputSummarySchema = z
         code: "custom",
         message: "A failure reason is present only on a failed queued input.",
         path: ["failureReason"],
+      });
+    }
+    const unsentReport = item.origin === "agent_result" && item.failureReason === "not_sent";
+    if (item.queueOnly && (item.resolvedDeliveryMode !== "queue" || !["pending", "retry_wait"].includes(item.state))) {
+      context.addIssue({ code: "custom", path: ["queueOnly"], message: "Only waiting Queue items can require ordinary delivery." });
+    }
+    const unconfirmedSteer = item.resolvedDeliveryMode === "steer" && item.failureReason === undefined;
+    if (item.nonBlockingFailure && (item.state !== "failed" || !(unsentReport || unconfirmedSteer))) {
+      context.addIssue({
+        code: "custom",
+        message: "Only a failed unsent agent result or an unconfirmed Steer can be nonblocking.",
+        path: ["nonBlockingFailure"],
       });
     }
     const hasAgentThread = item.initiatingAgentThreadId !== undefined;

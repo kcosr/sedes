@@ -1057,6 +1057,17 @@ describe("backend-normalized application adapters", () => {
           has_thread_reference_body: 0,
           // Existing inputs keep their regular queue and retry policy.
           immediate_submit_only: 0,
+          // Migration 210 leaves historical failures blocking and unlinked.
+          retry_origin_id: null,
+          retry_thread_revision: null,
+          non_blocking_failure: 0,
+          steer_acquisition_retry_count: 0,
+          steer_retry_started_at: null,
+          steer_unknown_at: null,
+          steer_original_operation_id: null,
+          steer_resend_allowed: null,
+          steer_queue_allowed: null,
+          steer_resend_id: null,
         };
       });
       const beforeCompletion = current.database.prepare("SELECT * FROM submission_completion_observations").all();

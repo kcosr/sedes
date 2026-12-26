@@ -39,6 +39,10 @@ function queued(
     state: "pending",
     deliveryMode: null,
     retryOfId: null,
+    retryOriginId: null,
+    retryThreadRevision: null,
+    steerAcquisitionRetryCount: 0,
+    steerOriginalOperationId: null,
     createdAt: Date.parse("2026-08-07T07:00:00.000Z"),
     dispatchStartedAt: null,
     acceptedAt: null,
@@ -51,6 +55,7 @@ function queued(
     nextAttemptAt: null,
     diagnostic: null,
     failureReason: null,
+    nonBlockingFailure: 0,
     failureAcknowledgedAt: null,
     cancellationMutationId: null,
     cancellationRequestFingerprint: null,
@@ -389,6 +394,22 @@ describe("queued input projection", () => {
         { ...notSent, id: "pending", sequence: 3, state: "pending" },
       ])[0],
     ).not.toHaveProperty("failureReason");
+  });
+
+  it("gives failed reports guidance appropriate to the delivery evidence", () => {
+    const report = queued({
+      id: "report", sequence: 1, state: "failed", isUserInput: 0, completionCallbackId: "one",
+      inputOrigin: { kind: "agent_result", callbackId: "one", sourceThreadId: "source", sourceThreadLabel: { text: "Reviewer" } },
+      diagnostic: "Restore it to send again.",
+    });
+    const [unknown, withdrawn, refused] = projectQueuedInputSummaries([
+      report,
+      { ...report, id: "withdrawn", sequence: 2, failureReason: "not_sent" },
+      { ...report, id: "refused", sequence: 3, failureReason: "not_sent", nonBlockingFailure: 1, diagnostic: "Unavailable." },
+    ]);
+    expect(unknown?.diagnostic?.text).toContain("Review the conversation");
+    expect(withdrawn?.diagnostic?.text).toBe("The agent did not use this result. Nothing was resent.");
+    expect(refused?.diagnostic?.text).toBe("Unavailable.");
   });
 
   it("projects durable Steer intent and its active delivery operation", () => {

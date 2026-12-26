@@ -12,10 +12,11 @@ const params = { threadId: "thread", expectedTurnId: "turn", input: [{ type: "te
 const options = { timeoutMilliseconds: 1000, runtimeCorrelation: { kind: "steer" as const, applicationOperationId: "application-operation", applicationThreadId: "application-thread" } };
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const action of cleanup.splice(0).reverse()) await action(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
-function fixture(message = "no active turn to steer", code = -32600) {
+function fixture(message = "no active turn to steer", code = -32600, maximumReceipts?: number) {
   const database = freshNormalizedDatabase();
   cleanup.push(() => { database.close(); });
-  const receipts = new CodexRuntimeReceiptStore(database);
+  const receipts = new CodexRuntimeReceiptStore(database, maximumReceipts === undefined ? undefined
+    : { maximumRecords: maximumReceipts, maximumRecordsPerRuntime: maximumReceipts });
   let listener!: (event: CodexRuntimeEvent) => void;
   let latest!: CodexRuntimeOutcome;
   const acknowledge = vi.fn(async () => {});
@@ -39,6 +40,70 @@ function fixture(message = "no active turn to steer", code = -32600) {
 }
 
 describe("Codex persistent rejection handoff", () => {
+  it.each(["success", "timeout"] as const)("waits for native evidence after a Steer timer expires, then sees a late %s", async outcome => {
+    const f = fixture();
+    f.submit.mockImplementation(async (_, input) => ({ status: "pending", operationId: input.operationId, method: input.method }));
+    await f.remote.start();
+    await expect(f.remote.client.requestWithReceipt(method, params, { ...options, timeoutMilliseconds: 5 }))
+      .rejects.toMatchObject({ message: "codex_runtime_steer_timeout", delivery: "sent_outcome_unknown" });
+    const check = () => f.remote.client.persistentSessions?.confirmTimedOutSteer?.("application-thread", "application-operation");
+    expect(check()).toBe(false);
+    const { operationId } = f.receipts.pending(authority)[0]!;
+    f.receipts.recordOutcome(authority, outcome === "success" ? {
+      status: "completed", operationId, method: "turn/steer",
+      receipt: { generation: 1, inboundSequence: 2, result: { turnId: "turn" } },
+    } : {
+      status: "failed", operationId, method: "turn/steer",
+      failure: { kind: "delivery", code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown", generation: 1 },
+    });
+    expect(check()).toBe(outcome === "timeout");
+    expect(f.submit).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { method: "turn/steer", kind: "steer", input: params },
+    { method: "turn/start", kind: "start", input: { threadId: "thread", input: params.input } },
+  ] as const)("preserves an uncertain prior $method receipt on an identity conflict", async ({ method, kind, input }) => {
+    const f = fixture();
+    const correlation = { ...options.runtimeCorrelation, kind };
+    const operationId = "prior-wire-operation";
+    f.receipts.reserve(authority, { method, operationId, correlation, requestFingerprint: "a".repeat(64) });
+    f.receipts.recordOutcome(authority, {
+      status: "failed", operationId, method,
+      failure: { kind: "delivery", code: "timeout", delivery: "sent_outcome_unknown", generation: 1 },
+    });
+    await f.remote.start();
+    await expect(f.remote.client.requestWithReceipt(codexRuntimeMethod(method), input, {
+      ...options, runtimeCorrelation: correlation,
+    })).rejects.toMatchObject({ delivery: "sent_outcome_unknown", cause: { message: "codex_runtime_receipt_identity_conflict" } });
+    expect(f.receipts.pending(authority)).toMatchObject([{ operationId, state: "recorded" }]);
+    expect(f.submit).not.toHaveBeenCalled();
+  });
+
+  it("preserves non-delivery on a fresh reservation refused for capacity", async () => {
+    const f = fixture(undefined, undefined, 1);
+    f.receipts.reserve(authority, {
+      operationId: "occupied", method: "turn/steer", requestFingerprint: "a".repeat(64),
+      correlation: { ...options.runtimeCorrelation, applicationOperationId: "another-operation" },
+    });
+    await f.remote.start();
+    await expect(f.remote.client.requestWithReceipt(method, params, options)).rejects.toMatchObject({
+      message: "codex_runtime_receipt_capacity_exhausted", delivery: "not_sent",
+    });
+    expect(f.submit).not.toHaveBeenCalled();
+    expect(f.receipts.pending(authority)).toMatchObject([{ operationId: "occupied" }]);
+  });
+
+  it("keeps an inaccessible prior identity uncertain even if a diagnostic resembles a refusal", async () => {
+    const f = fixture();
+    await f.remote.start();
+    vi.spyOn(f.receipts, "reserve").mockImplementationOnce(() => { throw new Error("codex_runtime_receipt_capacity_exhausted"); });
+    await expect(f.remote.client.requestWithReceipt(method, params, options)).rejects.toMatchObject({
+      message: "codex_runtime_receipt_reservation_failed", delivery: "sent_outcome_unknown",
+    });
+    expect(f.submit).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["no active turn to steer", "no_active_turn"],
     ["expected active turn id `old-native-id` but found `new-native-id`", "expected_turn_mismatch"],

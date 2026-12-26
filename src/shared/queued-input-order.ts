@@ -13,20 +13,28 @@ export function isSteerRow(row: Delivery): boolean {
   return row.resolvedDeliveryMode === "steer" || row.deliveryMode === "steer";
 }
 
-/** Active rows only. The server additionally verifies private claim and receipt state. */
-export function blocksSteerAdmission(row: Delivery & {
+type Failure = {
   readonly state: string;
+  readonly failureReason?: QueuedInputSummary["failureReason"] | null;
+  readonly nonBlockingFailure?: boolean | number | undefined;
+};
+
+/** Terminal unconfirmed Steers and unsent agent reports can stay visible outside dispatch order. */
+export function isNonBlockingFailure(row: Failure): boolean {
+  return row.state === "failed" && (row.nonBlockingFailure === true || row.nonBlockingFailure === 1);
+}
+
+/** Active rows only. The server additionally verifies private claim and receipt state. */
+export function blocksSteerAdmission(row: Delivery & Failure & {
   readonly inputOrigin?: { readonly kind: string } | null | undefined;
 }): boolean {
+  if (isNonBlockingFailure(row)) return false;
   return row.state === "failed" ||
     (!isSteerRow(row) && (row.state !== "pending" || row.inputOrigin?.kind === "automatic_retry"));
 }
 
-/** Only a proven-unused automated Steer can release the work it passed. */
-export function failedInputPausesAll(row: Delivery & {
-  readonly state: string;
-  readonly failureReason?: QueuedInputSummary["failureReason"] | null;
-}, isUserInput: boolean): boolean {
-  return row.state === "failed" && row.resolvedDeliveryMode === "steer" &&
+/** A withdrawn automated Steer lets earlier work finish before it needs review. */
+export function failedInputPausesAll(row: Delivery & Failure, isUserInput: boolean): boolean {
+  return row.state === "failed" && !isNonBlockingFailure(row) && row.resolvedDeliveryMode === "steer" &&
     (isUserInput || row.failureReason !== "not_sent");
 }

@@ -426,7 +426,7 @@ function archiveService(
 }
 
 describe("thread force-reset repository", () => {
-  it.each(["dispatched", "pending_materialization", "failed_unknown", "not_sent"] as const)("looks up composer and queued Steer abandonment after Force Reset: %s", state => {
+  it.each(["dispatched", "pending_materialization", "failed_unknown", "not_sent", "lost_reply", "resend_reserved"] as const)("looks up composer and queued Steer abandonment after Force Reset: %s", state => {
     const current = fixture();
     try {
       bind(current, current.rootId);
@@ -450,9 +450,19 @@ describe("thread force-reset repository", () => {
         expectedThreadRevision, priorQueueState: reservation.priorState,
         priorNextAttemptAt: reservation.priorNextAttemptAt, priorDiagnostic: reservation.priorDiagnostic, now: 511,
       });
-      operations.markSteerSubmissionStarted(current.scope, "queued-steer-operation", { kind: "conversation" });
-      operations.markSteerInFlight(current.scope, "queued-steer-operation", 512,
-        state === "dispatched" ? "dispatched" : "pending_materialization");
+      if (state === "lost_reply" || state === "resend_reserved") {
+        operations.markSteerSubmissionStarted(current.scope, "queued-steer-operation", { kind: "turn", turnId: "live" });
+        queue.markSteerUncertain(current.scope, current.rootId, queued.id, {
+          steerOperationId: "queued-steer-operation", diagnostic: "Timed out", allowResend: true, now: 512,
+        });
+        if (state === "resend_reserved") {
+          expect(queue.reserveSteerResend(current.scope, current.rootId, queued.id, "queued-steer-operation", "linked")).toBe(true);
+        }
+      } else {
+        operations.markSteerSubmissionStarted(current.scope, "queued-steer-operation", { kind: "conversation" });
+        operations.markSteerInFlight(current.scope, "queued-steer-operation", 512,
+          state === "dispatched" ? "dispatched" : "pending_materialization");
+      }
       const diagnostic = "Steer tracking ended before explicit abandonment.";
       if (state === "failed_unknown") {
         operations.failSteerUnknown(current.scope, "queued-steer-operation", diagnostic, 520);
@@ -479,7 +489,9 @@ describe("thread force-reset repository", () => {
         state: "failed", failureAcknowledgedAt: 600, reconciliationToken: null,
       });
       expect(operations.listAbandonedOperations(current.scope, current.rootId, requested))
-        .toEqual(state === "dispatched" || state === "pending_materialization" ? [queued.mutationId, "queued-steer-operation"] : [queued.mutationId]);
+        .toEqual(state === "failed_unknown" || state === "not_sent" ? [queued.mutationId] : [queued.mutationId, "queued-steer-operation"]);
+      expect(queue.steerRecovery(current.scope, current.rootId, queued.id, "queued-steer-operation")).toBeUndefined();
+      expect(queue.reserveSteerResend(current.scope, current.rootId, queued.id, "queued-steer-operation", "another")).toBe(false);
       if (state === "failed_unknown" || state === "not_sent") {
         // The source queue operation proves explicit presentation abandonment;
         // native unknown/never-sent evidence retains its original meaning.

@@ -51,6 +51,25 @@ async function fixture(highWaterEntries = 8, highWaterBytes?: number) {
 }
 
 describe("Claude acknowledged replay retention", () => {
+  it.each(["input", "operation"])("admits a refused Steer once under the same ID after %s capacity frees", async limit => {
+    const f = await fixture();
+    if (limit === "input") f.host.input.maximumEventBytes = 2048;
+    else f.host.input.maximumJournaledOperations = 1;
+    const first = randomUUID();
+    await f.host.execute({ ...f.authority, action: "send", request: {
+      queryId: sessionId, operationId: first, content: "a".repeat(1200),
+    } }, f.listener);
+    const request = { queryId: sessionId, operationId: randomUUID(), priority: "next" as const, content: "b".repeat(1200) };
+    const send = () => f.host.execute({ ...f.authority, action: "send", request }, f.listener);
+    expect(await send()).toEqual({ accepted: false, code: `claude_persistent_${limit}_capacity_exceeded` });
+    expect(f.session.send).toHaveBeenCalledOnce();
+    await f.emit(message({ type: "command_lifecycle", command_uuid: first, state: "cancelled" }));
+    expect(await send()).toEqual({ accepted: true });
+    expect(await send()).toEqual({ accepted: true });
+    expect(f.session.send).toHaveBeenCalledTimes(2);
+    expect(f.session.send).toHaveBeenLastCalledWith(request);
+  });
+
   it.each(["open", "fork"] as const)("closes a %s whose grant was withdrawn during startup", async action => {
     const f = await fixture();
     let finish!: () => void;

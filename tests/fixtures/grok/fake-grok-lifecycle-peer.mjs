@@ -978,6 +978,10 @@ input.on("line", (line) => {
       rejectPrompt(message);
       return;
     }
+    if (scenario === "prompt_unclassified_error") {
+      rejectPrompt(message, -32042);
+      return;
+    }
     if (scenario === "prompt_permission") {
       permissionPrompt = message;
       textUpdate(

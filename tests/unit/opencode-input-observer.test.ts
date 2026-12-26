@@ -387,11 +387,13 @@ describe("OpenCode independent private input observation", () => {
     expect(f.row().terminalLostAt).toBeNull();
   });
 
-  it("keeps known pending recovery unresolved and consumes automatically without history hydration", async () => {
-    const f = fixture(); await f.observer.start(); f.reserve(); f.pending([admission()]); const tracker = f.observer.trackerId;
+  it.each(["submit", "steer"] as const)("recognizes a surviving pending %s across reconnect until exact consumption", async kind => {
+    const f = fixture(); await f.observer.start(); f.reserve("operation", "msg_owned", kind);
+    f.pending([{ ...admission(), delivery: kind === "steer" ? "steer" : "queue" }]);
+    const tracker = f.observer.trackerId;
     f.wire.disconnect(); await vi.waitFor(() => expect(f.observer.trackerId).not.toBe(tracker)); await f.observer.start();
-    expect((await f.observer.reconcile("operation", "submit")).status).toBe("unresolved");
-    f.pending([]); f.wire.messages.push(user()); await consumed(f);
+    expect((await f.observer.reconcile("operation", kind)).status).toBe(kind === "steer" ? "pending_materialization" : "unresolved");
+    f.pending([]); f.wire.messages.push(user()); await consumed(f, "operation", kind);
     expect(f.observed).toHaveBeenCalledExactlyOnceWith({ backendCorrelation: "operation" });
   });
 

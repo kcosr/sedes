@@ -140,14 +140,15 @@ the provider may already own the work.
 
 ## Steer is unconfirmed
 
-An exact-target Steer may have been accepted even when its response is lost.
-Sedes keeps **Steer unconfirmed** visible and does not return the contribution
-to the composer until reconciliation or target-turn settlement proves it was
-not accepted.
+Leave the message above the composer while Sedes checks delivery. For a
+**Pending steer**, [automatic recovery](conversations.md#send-more-than-one-steer)
+can include one more copy on the same Codex turn. If you see **Delivery not
+confirmed**, later work can continue. Check the conversation before repeating
+an instruction that could have side effects.
 
-Do not resend the same correction. If the target turn ended before acceptance
-and non-acceptance is provable, Sedes converts the exact input to ordinary
-Queue work for the next turn.
+If the composer shows **Steer unconfirmed** while waiting for Sedes to
+accept your draft, keep the original message in place until the result
+arrives.
 
 ## Stop is uncertain
 

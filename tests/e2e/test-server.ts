@@ -91,7 +91,7 @@ import type {
   CodexRpcRequestReceipt,
   CodexServerRequestHandler,
 } from "../../src/server/backends/codex/rpc/codex-rpc-client.js";
-import { CodexRpcDeliveryError } from "../../src/server/backends/codex/rpc/errors.js";
+import { CodexRpcDeliveryError, CodexRpcRemoteError } from "../../src/server/backends/codex/rpc/errors.js";
 import {
   CODEX_APP_SERVER_RELEASE,
   decodeCodexServerNotificationParams,
@@ -1810,6 +1810,7 @@ class CodexE2eRpcFixture {
   #steerMaterializationTarget?: {
     readonly nativeThreadId: string;
     remaining: number;
+    recovery?: { refusedClientId?: string };
   };
   readonly #heldSteerMaterializations: E2eHeldSteerMaterialization[] = [];
   /** Unarmed steers the fixture turn drains on its next step. */
@@ -2339,7 +2340,7 @@ class CodexE2eRpcFixture {
     this.#heldSubmitMaterialization = undefined;
   }
 
-  armNextSteerMaterialization(nativeThreadId: string, count = 1): void {
+  armNextSteerMaterialization(nativeThreadId: string, count = 1, recover = false): void {
     if (
       this.#steerMaterializationTarget !== undefined ||
       this.#heldSteerMaterializations.length > 0
@@ -2352,7 +2353,7 @@ class CodexE2eRpcFixture {
     if (!Number.isSafeInteger(count) || count < 1 || count > 8) {
       throw new Error("e2e_codex_steer_materialization_count_invalid");
     }
-    this.#steerMaterializationTarget = { nativeThreadId, remaining: count };
+    this.#steerMaterializationTarget = { nativeThreadId, remaining: count, ...(recover ? { recovery: {} } : {}) };
   }
 
   steerMaterializationState(): Readonly<Record<string, unknown>> {
@@ -3654,10 +3655,24 @@ class CodexE2eRpcFixture {
           },
         };
         if (armed && this.#steerMaterializationTarget) {
+          const recovery = this.#steerMaterializationTarget.recovery;
+          if (recovery && !recovery.refusedClientId) {
+            // A capacity refusal consumes neither the input nor its identity.
+            recovery.refusedClientId = clientId;
+            throw new CodexRpcRemoteError({ code: -32001, message: "Server overloaded", method: "turn/steer", generation });
+          }
+          if (recovery && recovery.refusedClientId !== clientId) throw new Error("e2e_steer_retry_changed_identity");
           this.#heldSteerMaterializations.push(pendingSteer);
           this.#steerMaterializationTarget.remaining -= 1;
           if (this.#steerMaterializationTarget.remaining === 0) {
             this.#steerMaterializationTarget = undefined;
+          }
+          if (recovery) {
+            // The retry reached the provider but its reply was lost. The
+            // timeline will show the input only when materialization is released.
+            throw new CodexRpcDeliveryError({
+              code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown", method: "turn/steer", generation,
+            });
           }
         } else {
           this.#drainingSteerMaterializations.push(pendingSteer);
@@ -5068,12 +5083,13 @@ async function main(): Promise<void> {
       baseDelayMilliseconds: 25,
       maximumDelayMilliseconds: 100,
     },
-    isDispatchBlocked: (eventScope, applicationThreadId, purpose) =>
+    isDispatchBlocked: (eventScope, applicationThreadId, purpose, exceptSteerId) =>
         inventoryRepository.isWorkspaceRemoved(eventScope, inventoryRepository.getThread(eventScope, applicationThreadId).thread.workspaceId) ||
       operationRepository.hasBlockingThreadOperation(
         eventScope,
         applicationThreadId,
         purpose,
+        exceptSteerId,
       ),
   });
   const automaticRetryNotices = new Map<string, () => void>();
@@ -6079,6 +6095,7 @@ async function main(): Promise<void> {
         codexRpc.armNextSteerMaterialization(
           binding.backendConversationId,
           count,
+          request.query.recover === "true",
         );
         response.status(204).end();
       } catch (error) {

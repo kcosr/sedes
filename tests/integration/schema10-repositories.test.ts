@@ -1601,9 +1601,10 @@ describe("queue dispatch priority", () => {
   it.each([
     ["direct_input", "not_sent", true],
     ["question_response", "not_sent", true],
-    ["agent_control", "unknown", true],
+    ["agent_control", "unknown", false],
+    ["direct_input", "unknown", false],
     ["agent_control", "not_sent", false],
-  ] as const)("applies the review pause for %s with outcome %s", (source, outcome, pausesAll) => {
+  ] as const)("preserves dispatch order for %s with outcome %s", (source, outcome, pausesAll) => {
     const fixture = createFixture();
     const { database, scope, threadId } = fixture;
     try {
@@ -1619,8 +1620,18 @@ describe("queue dispatch priority", () => {
       expect(() => reserve(later)).toThrow(SteerBlockedByEarlierInputError);
       expect(claim()).toBeUndefined();
       const failure = { expectedState: "uncertain" as const, steerOperationId: steer.mutationId, diagnostic: outcome, now: 630 };
-      if (outcome === "unknown") queue.failSteerUnknown(scope, threadId, steer.id, failure);
-      else queue.failSteerNotSent(scope, threadId, steer.id, failure);
+      if (outcome === "unknown") {
+        queue.failSteerUnknown(scope, threadId, steer.id, failure);
+        const newest = enqueue("new", "steer");
+        expect(head()?.id).toBe(later.id);
+        expect(() => reserve(newest)).toThrow(SteerBlockedByEarlierInputError);
+        expect(reserve(later).item.state).toBe("dispatching");
+        expect(queue.get(scope, threadId, steer.id)).toMatchObject({
+          state: "failed", failureReason: null, failureAcknowledgedAt: null, nonBlockingFailure: 1,
+        });
+        return;
+      }
+      queue.failSteerNotSent(scope, threadId, steer.id, failure);
       expect(() => enqueue("new", "steer")).toThrow(SteerBlockedByEarlierInputError);
       expect(() => reserve(later)).toThrow(SteerBlockedByEarlierInputError);
       if (pausesAll) {

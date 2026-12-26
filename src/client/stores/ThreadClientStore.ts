@@ -63,7 +63,7 @@ import {
 } from "./NormalizedThreadStore.js";
 import { ServerSubmissionTracker } from "./ServerSubmissionTracker.js";
 import { SteerAbandonmentLookup } from "./SteerAbandonmentLookup.js";
-import { submitWaitsForQueue } from "./queued-delivery.js";
+import { canRetryAgentResult, firstQueuedWork, submitWaitsForQueue } from "./queued-delivery.js";
 import type { NativeVoiceInputSubmitted } from "../voice/native-voice-plugin.js";
 export type { PendingServerSubmission } from "./ServerSubmissionTracker.js";
 
@@ -387,6 +387,7 @@ export class ThreadClientStore {
   readonly #forkRequests = new Map<string, ForkThreadRequest>();
   readonly #forkInFlight = new Map<string, Promise<ForkThreadResult>>();
   readonly #queuedInputMutationIds = new Map<string, string>();
+  readonly #agentResultRetries = new Map<string, Extract<ThreadApplicationOperation, { kind: "retry_agent_result" }>>();
   readonly #visibleCompletionAcknowledgements = new Map<
     string,
     Promise<void>
@@ -774,7 +775,7 @@ export class ThreadClientStore {
         : {}),
       acceptanceEvidence: "none",
       presentation:
-        mode === "submit" && snapshot.queue.length === 0
+        mode === "submit" && !firstQueuedWork(snapshot.queue)
           ? "transcript"
           : mode === "steer"
             ? "pending_steer"
@@ -1014,6 +1015,39 @@ export class ThreadClientStore {
         attention,
         crypto.randomUUID(),
       );
+    });
+  }
+
+  retryAgentResult(queuedInputId: string): Promise<void> {
+    return this.#queueMutation(async (snapshot, generation) => {
+      const item = snapshot.queue.find(row => row.id === queuedInputId);
+      if (!item || !canRetryAgentResult(item)) {
+        throw new Error("This agent result is no longer available to retry.");
+      }
+      // Replay an ambiguous request with its original revision as well as its mutation ID.
+      const request = this.#agentResultRetries.get(queuedInputId) ?? {
+        kind: "retry_agent_result" as const,
+        queuedInputId,
+        mutationId: crypto.randomUUID(),
+        expectedThreadRevision: snapshot.thread.threadRevision,
+      };
+      this.#agentResultRetries.set(queuedInputId, request);
+      let result;
+      try {
+        result = await this.#api.operateThread(this.threadId, request);
+      } catch (error) {
+        if (isProvenQueueMutationFailure(error)) this.#agentResultRetries.delete(queuedInputId);
+        throw error;
+      }
+      if (
+        result.status !== "agent_result_retried" ||
+        result.queuedInputId !== queuedInputId ||
+        result.mutationId !== request.mutationId
+      ) {
+        throw new Error("Agent result retry returned an invalid receipt.");
+      }
+      this.#agentResultRetries.delete(queuedInputId);
+      this.#applyQueueMutationResult(generation, result);
     });
   }
 
@@ -1473,21 +1507,14 @@ export class ThreadClientStore {
       }
       this.#queuedInputMutationIds.delete(requestKey);
       this.#updatePendingQueuedSteer(mutationId, {
-        phase:
-          result.status === "queue_steer_recovery_required"
-            ? "unconfirmed"
-            : "steering",
+        // A valid receipt hands any remaining delivery checks to the server.
+        phase: "steering",
         requestState: "receipt_received",
       });
       // The receipt's queue projection is applied at its revision, so an
       // unconfirmed Steer needs no delivery fence; its card waits for its own
       // exact materialization while later Steer and Queue stay available.
       this.#applyQueueMutationResult(generation, result);
-      if (result.status === "queue_steer_recovery_required") {
-        throw new Error(
-          "Steer delivery is unconfirmed. Use recovery before sending more input.",
-        );
-      }
     });
     return queuedMutation.catch((error: unknown) => {
       if (!requestStarted) {
@@ -3229,6 +3256,9 @@ export class ThreadClientStore {
     if (snapshot) {
       this.#reconcileComposerTransfers(snapshot);
       this.#reconcilePendingQueuedSteers(snapshot);
+      for (const id of this.#agentResultRetries.keys()) {
+        if (!snapshot.queue.some(item => item.id === id)) this.#agentResultRetries.delete(id);
+      }
     }
     this.#observeSteerAbandonment();
     const pendingDeliveryThreadRevision =
