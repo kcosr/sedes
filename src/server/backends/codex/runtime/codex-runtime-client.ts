@@ -341,7 +341,15 @@ export class CodexRuntimeClient {
         nativeGeneration: this.#providerGeneration,
         });
       } catch (cause) {
-        throw new CodexRpcDeliveryError({ code: "codex_runtime_receipt_reservation_failed", delivery: "not_sent", generation, method: specification.method, cause });
+        // A conflicting or unreadable prior input receipt can hide an earlier
+        // dispatch. Capacity is checked only after excluding an existing ID.
+        const input = options.runtimeCorrelation.kind === "start" || options.runtimeCorrelation.kind === "steer";
+        const capacity = cause instanceof Error && cause.message === "codex_runtime_receipt_capacity_exhausted";
+        throw new CodexRpcDeliveryError({
+          code: input && capacity ? "codex_runtime_receipt_capacity_exhausted" : "codex_runtime_receipt_reservation_failed",
+          delivery: input && !capacity ? "sent_outcome_unknown" : "not_sent",
+          generation, method: specification.method, cause,
+        });
       } })();
       operationId = reserved.operationId;
       if (reserved.state !== "reserved") {

@@ -1092,12 +1092,10 @@ export const queuedInputSummarySchema = z
     createdAt: z.iso.datetime(),
     nextAttemptAt: z.iso.datetime().optional(),
     diagnostic: boundedDisplayTextSchema.optional(),
-    /**
-     * Normalized reason for a failed item. `not_sent`: the provider accepted a
-     * Steer but proved it never used it (for example, Stop withdrew it), so
-     * nothing reached the conversation and nothing was resent.
-     */
+    /** The provider never accepted this input or proved it was withdrawn unused. */
     failureReason: z.enum(["not_sent"]).optional(),
+    /** Only a proven delivery failure of an agent report may let later work pass. */
+    nonBlockingFailure: z.literal(true).optional(),
   })
   .superRefine((item, context) => {
     if (item.failureReason !== undefined && item.state !== "failed") {
@@ -1105,6 +1103,14 @@ export const queuedInputSummarySchema = z
         code: "custom",
         message: "A failure reason is present only on a failed queued input.",
         path: ["failureReason"],
+      });
+    }
+    if (item.nonBlockingFailure &&
+        (item.origin !== "agent_result" || item.state !== "failed" || item.failureReason !== "not_sent")) {
+      context.addIssue({
+        code: "custom",
+        message: "Only a failed, unsent agent result can be nonblocking.",
+        path: ["nonBlockingFailure"],
       });
     }
     const hasAgentThread = item.initiatingAgentThreadId !== undefined;

@@ -467,6 +467,38 @@ describe("queued input actions", () => {
     ).toBe(false);
   });
 
+  it("limits agent result Retry to an existing queue ID and revision", () => {
+    const request = { kind: "retry_agent_result", queuedInputId: "queued-1", mutationId, expectedThreadRevision: 4 };
+    expect(threadApplicationOperationSchema.parse(request)).toEqual(request);
+    for (const invalid of [
+      { ...request, expectedThreadRevision: undefined },
+      { ...request, queuedInputId: "" },
+      { ...request, mutationId: undefined },
+      { ...request, inputOrigin: { kind: "agent_result" } },
+      { ...request, text: "Forged agent report" },
+    ]) {
+      expect(threadApplicationOperationSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it("allows only failed, unsent agent reports to let later work pass", () => {
+    const report = {
+      ...queue[0], origin: "agent_result", state: "failed", deliveryMode: undefined,
+      inputOrigin: { kind: "agent_result", callbackId: "callback", sourceThreadId: "review", sourceThreadLabel: { text: "Reviewer" } },
+      failureReason: "not_sent", nonBlockingFailure: true,
+    };
+    expect(queuedInputSummarySchema.parse(report)).toEqual(report);
+    for (const invalid of [
+      { ...report, origin: "user", inputOrigin: undefined },
+      { ...report, origin: "automation", inputOrigin: undefined },
+      { ...report, failureReason: undefined },
+      { ...report, state: "pending", failureReason: undefined },
+      { ...report, state: "uncertain", failureReason: undefined, deliveryMode: "steer" },
+    ]) {
+      expect(queuedInputSummarySchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
   it("binds composer Steer delivery to the browser-observed active turn", () => {
     expect(
       threadApplicationOperationSchema.safeParse({
@@ -2516,7 +2548,7 @@ describe("application sidebar background-work wire contract", () => {
     expect(normalizedApplicationEventSchema.parse(event)).toMatchObject({ thread: { inventoryState } });
   });
   it("carries the same counts through snapshot and thread-upsert events without changing run state", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(221);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(223);
     expect(normalizedApplicationEventSchema.parse({ type: "snapshot", generation: "generation-1", snapshot }))
       .toMatchObject({ snapshot: { threads: [{ runState: "idle", backgroundWork }] } });
     expect(normalizedApplicationEventSchema.parse({ type: "thread_upsert", generation: "generation-1", thread }))

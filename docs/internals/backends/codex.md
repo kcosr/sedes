@@ -734,18 +734,33 @@ metadata/current-head evidence instead of rebuilding a normalized transcript.
 
 Sedes durably admits multiple exact-target Steer intents and invokes
 `turn/steer` serially, ahead of ordinary work waiting for the next turn.
-The handle checks again after model and skill lookup. It waits during a
-blocking interaction or while Codex reports activity without a unique
+The handle validates model policy and provider generation for every Steer.
+Only inputs containing images refresh `model/list` to decide how to send
+those images. Other Steers leave cached image support intact. The handle
+checks the target again after any model and skill lookups. It waits during
+a blocking interaction or while Codex reports activity without a unique
 in-progress turn.
+
+The adapter authorizes bounded retries of the same Steer with
+`steerRetryAvailable` on transient failures of those read-only lookups
+and on specific transport failures proved unsent with a reusable operation
+identity. The RPC timeout remains 10 seconds. A lost response after
+dispatch of `turn/steer` leaves delivery uncertain and requires reconciliation.
+For both `turn/steer` and `turn/start`, an unexpected remote error, a reply
+for a different method, or a conflicting prior receipt likewise requires
+reconciliation. A refusal for receipt capacity proves that this new operation
+was never dispatched because the runtime checks for a prior identity first.
+
 Codex exposes no normalized operation to retract a Steer
 after that provider boundary. If the exact reviewed invalid-request response
 proves that no active target remains or the expected turn changed before
 acceptance, the adapter classifies that rejection so Sedes can preserve it as
-ordinary next-turn queue work. For a server-selected Steer only, a
-`turn/steer` overload reply with code `-32001` and disposition
-`rejected_not_accepted` also permits that fallback. The runtime records the
-rejected attempt and reserves `turn/start` separately for the same operation ID.
-Other refusals and uncertain outcomes cannot authorize automatic fallback.
+ordinary next-turn queue work. A `turn/steer` overload reply with code
+`-32001` and disposition `rejected_not_accepted` permits a bounded retry
+of a user-requested Steer. Server-selected Steers fall back to Queue
+immediately on that refusal. The runtime records the rejected attempt and
+reserves `turn/start` separately for the same operation ID. Manually
+promoting an existing Queue entry to Steer remains a single attempt.
 
 A `turn/steer` response only admits the input to the active turn's pending
 input. Codex records it (model history, then the `userMessage` item with its

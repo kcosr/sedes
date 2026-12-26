@@ -40,6 +40,37 @@ function fixture(message = "no active turn to steer", code = -32600) {
 
 describe("Codex persistent rejection handoff", () => {
   it.each([
+    { method: "turn/steer", kind: "steer", input: params },
+    { method: "turn/start", kind: "start", input: { threadId: "thread", input: params.input } },
+  ] as const)("preserves an uncertain prior $method receipt on an identity conflict", async ({ method, kind, input }) => {
+    const f = fixture();
+    const correlation = { ...options.runtimeCorrelation, kind };
+    const operationId = "prior-wire-operation";
+    f.receipts.reserve(authority, { method, operationId, correlation, requestFingerprint: "a".repeat(64) });
+    f.receipts.recordOutcome(authority, {
+      status: "failed", operationId, method,
+      failure: { kind: "delivery", code: "timeout", delivery: "sent_outcome_unknown", generation: 1 },
+    });
+    await f.remote.start();
+    await expect(f.remote.client.requestWithReceipt(codexRuntimeMethod(method), input, {
+      ...options, runtimeCorrelation: correlation,
+    })).rejects.toMatchObject({ delivery: "sent_outcome_unknown", cause: { message: "codex_runtime_receipt_identity_conflict" } });
+    expect(f.receipts.pending(authority)).toMatchObject([{ operationId, state: "recorded" }]);
+    expect(f.submit).not.toHaveBeenCalled();
+  });
+
+  it("preserves non-delivery on a fresh reservation refused for capacity", async () => {
+    const f = fixture();
+    await f.remote.start();
+    vi.spyOn(f.receipts, "reserve").mockImplementationOnce(() => { throw new Error("codex_runtime_receipt_capacity_exhausted"); });
+    await expect(f.remote.client.requestWithReceipt(method, params, options)).rejects.toMatchObject({
+      message: "codex_runtime_receipt_capacity_exhausted", delivery: "not_sent",
+    });
+    expect(f.submit).not.toHaveBeenCalled();
+    expect(f.receipts.pending(authority)).toEqual([]);
+  });
+
+  it.each([
     ["no active turn to steer", "no_active_turn"],
     ["expected active turn id `old-native-id` but found `new-native-id`", "expected_turn_mismatch"],
   ] as const)("normalizes %s before durable storage and permits a fresh intended retry", async (message, reason) => {

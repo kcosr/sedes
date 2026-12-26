@@ -5688,12 +5688,12 @@ describe("Claude native run state without prompt echoes", () => {
     provider.messages.push(nativeFrames.lifecycle(OPERATION_ID, "queued"));
     provider.messages.push(nativeFrames.lifecycle(OPERATION_ID, "cancelled"));
     await expect(submitted).rejects.toMatchObject({ category: "rejected", backendCode: "claude_submission_withdrawn",
-      crossedSubmissionBoundary: false, retryable: false });
+      crossedSubmissionBoundary: false, retryable: false, withdrawn: true });
     expect(handle.withdrewSubmission(OPERATION_ID)).toBe(true);
     expect(handle.hasUnconfirmedSubmission(OPERATION_ID)).toBe(false);
     expect((await projectionSnapshot(handle)).runState).toBe("idle");
     await expect(handle.submit(submitInput(OPERATION_ID, "Withdrawn input"))).rejects.toMatchObject({
-      backendCode: "claude_submission_withdrawn", crossedSubmissionBoundary: false });
+      backendCode: "claude_submission_withdrawn", crossedSubmissionBoundary: false, withdrawn: true });
     await handle.close();
   });
 

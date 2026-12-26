@@ -4104,8 +4104,11 @@ function cancelled(reason: unknown): BackendError {
 
 /** Claude withdrew the input before starting it; it was not sent. */
 function claudeWithdrawnError(): BackendError {
-  return claudeError("rejected", "Claude withdrew this input before it started, so it was not sent.",
-    "claude_submission_withdrawn");
+  return new BackendError({
+    category: "rejected", retryable: false, crossedSubmissionBoundary: false, withdrawn: true,
+    safeMessage: "Claude withdrew this input before it started, so it was not sent.",
+    backendCode: "claude_submission_withdrawn",
+  });
 }
 
 function claudeError(

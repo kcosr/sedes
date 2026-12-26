@@ -103,45 +103,54 @@ test("agent sends and callbacks render as collapsed attributed disclosures", asy
   await capture(page, testInfo, "agent-completion-callback-idle.png");
 });
 
-test("a returning result steers the active caller while its saved preference and follow-up stay queued", async ({
-  page,
-}, testInfo) => {
+async function startReview(page: Page) {
   await openSedesWorkspace(page);
   const target = "Codex TCP external · Codex TCP";
   const workerId = (await createNamedThread(page, "Reviewer", target)).split("/").at(-1)!;
   const callerId = (await createNamedThread(page, "Author", target)).split("/").at(-1)!;
-  const snapshot = async () => normalizedThreadSnapshotSchema.parse(
-    await (await page.request.get(`/api/threads/${callerId}?activityDetail=full`)).json(),
-  );
   expect((await page.request.post("/__e2e/codex/turn-completion/arm")).status()).toBe(204);
   await fillAndPersistDraft(page, "Prepare a release and ask for a review.", "Message Codex");
   await sendCurrentDraft(page);
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+  const strip = page.getByRole("region", { name: "Pending inputs" });
+  const result = strip.locator('[data-input-origin="agent_result"]');
+  const holdResult = async () => {
+    expect((await page.request.post(`/__e2e/codex/steer-materialization/arm/${callerId}`)).status()).toBe(204);
+    const send = await page.request.post(`/__e2e/agent-completion-callbacks/send/${callerId}/${workerId}`);
+    expect(send.status()).toBe(202);
+    const { callbackId } = await send.json();
+    expect(callbackId).toEqual(expect.any(String));
+    await expect(result).toContainText("Agent result · Reviewer", { timeout: 20_000 });
+    await expect(result).toContainText("Steering");
+    await expect.poll(async () => {
+      const response = await page.request.get("/__e2e/codex/steer-materialization/state");
+      return (await response.json()).heldCount;
+    }).toBe(1);
+    return callbackId;
+  };
+  return { callerId, strip, result, holdResult };
+}
+
+test("a returning result steers the active caller while its saved preference and follow-up stay queued", async ({
+  page,
+}, testInfo) => {
+  const { callerId, strip, result, holdResult } = await startReview(page);
+  const snapshot = async () => normalizedThreadSnapshotSchema.parse(
+    await (await page.request.get(`/api/threads/${callerId}?activityDetail=full`)).json(),
+  );
   await selectDeliveryMode(page, "Queue");
   const followUp = "Run the release checks after the review.";
   await fillAndPersistDraft(page, followUp, "Message Codex");
   const admitted = page.waitForResponse(response => operationKind(response) === "deliver" && response.ok());
   await page.getByRole("button", { name: "Send as Queue", exact: true }).click();
   const { queuedInputId } = await (await admitted).json();
-  const strip = page.getByRole("region", { name: "Pending inputs" });
   const waiting = strip.locator(`[data-queued-input-id="${queuedInputId}"]`);
   await expect(waiting).toContainText(followUp);
   const before = await snapshot();
   expect(before.activeTurnId).toBeTruthy();
   const draft = "My independent draft";
   await fillAndPersistDraft(page, draft, "Message Codex");
-  expect((await page.request.post(`/__e2e/codex/steer-materialization/arm/${callerId}`)).status()).toBe(204);
-  const send = await page.request.post(`/__e2e/agent-completion-callbacks/send/${callerId}/${workerId}`);
-  expect(send.status()).toBe(202);
-  const { callbackId } = await send.json();
-  expect(callbackId).toEqual(expect.any(String));
-  const result = strip.locator('[data-input-origin="agent_result"]');
-  await expect(result).toContainText("Agent result · Reviewer", { timeout: 20_000 });
-  await expect(result).toContainText("Steering");
-  await expect.poll(async () => {
-    const response = await page.request.get("/__e2e/codex/steer-materialization/state");
-    return (await response.json()).heldCount;
-  }).toBe(1);
+  const callbackId = await holdResult();
   const pending = await snapshot();
   expect(pending.activeTurnId).toBe(before.activeTurnId);
   expect(pending.thread.deliveryPreference?.mode).toBe("queue");
@@ -174,4 +183,39 @@ test("a returning result steers the active caller while its saved preference and
   await expect(userMessage(queued!.deliveryOperationId)).toContainText(followUp);
   await expect(strip).toHaveCount(0);
   await expect(composer).toHaveText(draft);
+});
+
+test("Retry sends a result withdrawn by Stop once with its original agent attribution", async ({
+  page,
+}, testInfo) => {
+  const { strip, result, holdResult } = await startReview(page);
+  await holdResult();
+  const originalId = await result.getAttribute("data-delivery-operation-id");
+  const queuedInputId = await result.getAttribute("data-queued-input-id");
+  const stopped = page.waitForResponse(response => operationKind(response) === "interrupt" && response.ok());
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
+  await stop.click();
+  await stopped;
+  await expect(stop).toHaveCount(0);
+  await expect(result).toContainText("Not sent");
+
+  await page.reload();
+  await expect(page.getByTestId("queue-paused")).toBeVisible();
+  const retry = result.getByRole("button", { name: /^Retry agent result:/ });
+  await expect(retry).toBeEnabled();
+  await expect(result.getByRole("button", { name: /^Dismiss not-sent input:/ })).toBeEnabled();
+  const messages = page.locator('[data-item-kind="user_message"] [data-message-origin="agent_result"]');
+  await expect(messages).toHaveCount(0);
+  await capture(page, testInfo, "agent-completion-callback-retry.png");
+
+  const retried = page.waitForResponse(response => operationKind(response) === "retry_agent_result");
+  await retry.click();
+  const receipt = await (await retried).json();
+  expect(receipt).toMatchObject({ status: "agent_result_retried", queuedInputId, mutationId: expect.any(String) });
+  expect(receipt.mutationId).not.toBe(originalId);
+  await expect(strip).toHaveCount(0);
+  await expect(messages).toHaveCount(1);
+  await expect(messages.locator("summary")).toContainText("Reviewer");
+  await expect(page.locator(`[data-item-kind="user_message"][data-delivery-operation-id="${receipt.mutationId}"]:not([data-client-provisional])`))
+    .toContainText("Agent result");
 });

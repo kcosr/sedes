@@ -358,6 +358,31 @@ function enqueueUser(
   });
 }
 
+async function enqueueComposerSteer(
+  dispatcher: QueuedInputDispatcher,
+  fixture: Fixture,
+  threadId: string,
+  id: string,
+  at: number,
+  target: SteerTarget = { kind: "turn", turnId: "active-turn-1" },
+) {
+  const drafts = new ConversationDraftRepository(fixture.database);
+  const draft = new InventoryRepository(fixture.database).saveDraft(fixture.scope, threadId, {
+    text: `Steer ${id}`, contextExcerpts: [], attachmentIds: [], taskReferenceIds: [],
+    expectedRevision: drafts.get(fixture.scope, threadId).revision, now: at,
+  });
+  return dispatcher.enqueue(fixture.scope, threadId, {
+    id, mutationId: `operation-${id}`, text: draft.text,
+    contextExcerpts: [], attachmentIds: [], taskReferences: [],
+    source: {
+      kind: "composer", requestedDeliveryMode: "steer", resolvedDeliveryMode: "steer",
+      requestedSteerTarget: target, resolvedSteerTarget: target,
+      expectedThreadRevision: revision(fixture, threadId), expectedDraftRevision: draft.revision,
+    },
+    now: at + 1,
+  });
+}
+
 function enqueueUserWithAttachment(
   fixture: Fixture,
   repository: QueuedInputRepository,
@@ -588,6 +613,8 @@ function createDispatcher(
   input: {
     readonly now: { value: number };
     readonly scheduler?: ManualScheduler;
+    readonly random?: () => number;
+    readonly maximumRetries?: number;
     readonly onDurableInputChanged?: QueueDurableInputObserver;
     readonly onDurableQueueChanged?: (scope: RequestScope, threadId: string) => void;
     readonly onBackgroundError?: (error: unknown) => void;
@@ -627,7 +654,7 @@ function createDispatcher(
         },
       },
       retryPolicy: {
-        maximumRetries: 1,
+        maximumRetries: input.maximumRetries ?? 1,
         baseDelayMilliseconds: 100,
         maximumDelayMilliseconds: 1_000,
       },
@@ -636,9 +663,45 @@ function createDispatcher(
         ((scope, threadId, purpose) =>
           operations.hasBlockingThreadOperation(scope, threadId, purpose)),
       clock: { now: () => input.now.value },
+      random: input.random ?? (() => 0),
       ...(input.scheduler ? { scheduler: input.scheduler } : {}),
     }),
     events,
+  };
+}
+
+function retryableSteerError() {
+  return new BackendError({
+    category: "unavailable", safeMessage: "Transient preflight failure",
+    retryable: true, crossedSubmissionBoundary: false, steerRetryAvailable: true,
+  });
+}
+
+function steerCapacityError() {
+  return new BackendError({
+    category: "overloaded", safeMessage: "Steer capacity", retryable: true, crossedSubmissionBoundary: false,
+    steerRetryAvailable: true, steerRejectionReason: "queue_fallback_available",
+  });
+}
+
+async function setupSteerRetry(options: { random?: () => number; maximumRetries?: number } = {}) {
+  const fixture = createFixture();
+  const { scope, threadIds: [threadId] } = fixture;
+  const repository = new QueuedInputRepository(fixture.database);
+  const gateway = new FakeGateway();
+  gateway.authoritativelySettled = false;
+  const scheduler = new ManualScheduler();
+  const now = { value: 700 };
+  const { dispatcher, events } = createDispatcher(repository, gateway, { now, scheduler, ...options });
+  onTestFinished(async () => {
+    await dispatcher.close();
+    fixture.database.close();
+  });
+  await dispatcher.recover(scope);
+  return {
+    fixture, scope, threadId, repository, gateway, scheduler, now, dispatcher, events,
+    steer: (id: string, at = 650) => enqueueComposerSteer(dispatcher, fixture, threadId, id, at),
+    timers: () => scheduler.scheduled.filter(task => !task.cancelled).map(task => task.delay),
   };
 }
 
@@ -946,6 +1009,32 @@ describe("queue dispatch and existing conversation Stop control", () => {
       actionPersistence: new Map(), publishThreadSnapshot: async () => undefined, now: () => 700,
     });
   }
+
+  it("sends a proven-unsent Steer as Queue immediately when Stop ends its target during backoff", async () => {
+    const { fixture, scope, threadId, repository, gateway, dispatcher, steer, now, timers } = await setupSteerRetry();
+    const mutations = stopGateway(fixture, dispatcher, gateway, {
+      interrupt: async (_input, onDispatch) => {
+        onDispatch?.();
+        gateway.activeTurnId = null;
+        gateway.authoritativelySettled = true;
+      },
+      reconcileInterrupt: async () => ({ outcome: "unknown" }),
+    });
+    try {
+      gateway.steerBehaviors.push(retryableSteerError());
+      await steer("correction");
+      await vi.waitFor(() => expect(timers()).toEqual([100]));
+      now.value += 20;
+      await expect(mutations.mutate(scope, threadId, { kind: "interrupt", operationId: "stop-during-backoff" }))
+        .resolves.toEqual({ status: "accepted", operationId: "stop-during-backoff" });
+      await vi.waitFor(() => expect(repository.get(scope, threadId, "correction")).toMatchObject({
+        state: "accepted", resolvedDeliveryMode: "queue", retryCount: 0, steerFallbackAt: now.value,
+      }));
+      expect(timers()).toEqual([]);
+      expect(gateway.steered).toHaveLength(1);
+      expect(gateway.submitted.map(item => item.applicationOperationId)).toEqual(["operation-correction"]);
+    } finally { await mutations.close(); }
+  });
 
   it("resumes a pending head fenced by a Stop the provider proves it did not apply", async () => {
     const fixture = createFixture();
@@ -1798,6 +1887,50 @@ describe("ThreadCompletionCallbackDispatcher", () => {
       fixture.database.close();
     }
   });
+
+  it.each(["exhaustion", "capacity"] as const)(
+    "falls back from Steer to Queue for an agent result on %s with a fresh retry budget", async reason => {
+      const { fixture, scope, threadId, repository, gateway, dispatcher, scheduler, now, timers } = await setupSteerRetry();
+      const targetThreadId = fixture.threadIds[1];
+      const callbackId = randomUUID();
+      const callbacks = readyCallback(fixture, { callerThreadId: threadId, targetThreadId, operationId: "request", callbackId });
+      const results = new ThreadCompletionCallbackDispatcher({
+        callbacks, inventory: new InventoryRepository(fixture.database), repository, gateway,
+        queue: dispatcher, now: () => now.value,
+      });
+      try {
+        if (reason === "capacity") gateway.steerBehaviors.push(steerCapacityError());
+        else gateway.steerBehaviors.push(retryableSteerError(), retryableSteerError());
+        await results.deliverReady(scope);
+        if (reason === "exhaustion") {
+          await vi.waitFor(() => expect(timers()).toEqual([100]));
+          now.value += 100;
+          scheduler.runLatest();
+        }
+        const inputOrigin = { kind: "agent_result", callbackId, sourceThreadId: targetThreadId };
+        await vi.waitFor(() => expect(repository.list(scope, threadId)).toMatchObject([{
+          id: callbackId, state: "pending", resolvedDeliveryMode: "queue", retryCount: 0, nextAttemptAt: null, inputOrigin,
+        }]));
+        expect(gateway.steered).toHaveLength(reason === "capacity" ? 1 : 2);
+        expect(gateway.submitted).toEqual([]);
+        gateway.activeTurnId = null;
+        gateway.authoritativelySettled = true;
+        gateway.submitBehaviors.push(new BackendError({
+          category: "unavailable", safeMessage: "Queue unavailable", retryable: true, crossedSubmissionBoundary: false,
+        }));
+        await dispatcher.onAuthoritativeSettled(scope, threadId);
+        expect(repository.get(scope, threadId, callbackId)).toMatchObject({
+          state: "retry_wait", resolvedDeliveryMode: "queue", retryCount: 1, nextAttemptAt: now.value + 100,
+        });
+        now.value += 100;
+        scheduler.runLatest();
+        await vi.waitFor(() => expect(repository.get(scope, threadId, callbackId).state).toBe("accepted"));
+        const report = { applicationOperationId: callbackId, inputOrigin };
+        expect(gateway.submitted).toMatchObject([report, report]);
+        expect(timers()).toEqual([]);
+      } finally { await results.close(); }
+    },
+  );
 
   async function startCallbackSteer(
     targetKind: "turn" | "conversation",
@@ -2926,30 +3059,6 @@ describe("QueuedInputDispatcher", () => {
   });
 
   describe("several unconfirmed Steers", () => {
-    const enqueueComposerSteer = async (
-      dispatcher: QueuedInputDispatcher,
-      fixture: Fixture,
-      threadId: string,
-      id: string,
-      at: number,
-      target: SteerTarget = { kind: "turn", turnId: "active-turn-1" },
-    ) => {
-      const drafts = new ConversationDraftRepository(fixture.database);
-      const draft = new InventoryRepository(fixture.database).saveDraft(fixture.scope, threadId, {
-        text: `Steer ${id}`, contextExcerpts: [], attachmentIds: [], taskReferenceIds: [],
-        expectedRevision: drafts.get(fixture.scope, threadId).revision, now: at,
-      });
-      return dispatcher.enqueue(fixture.scope, threadId, {
-        id, mutationId: `operation-${id}`, text: draft.text,
-        contextExcerpts: [], attachmentIds: [], taskReferences: [],
-        source: {
-          kind: "composer", requestedDeliveryMode: "steer", resolvedDeliveryMode: "steer",
-          requestedSteerTarget: target, resolvedSteerTarget: target,
-          expectedThreadRevision: revision(fixture, threadId), expectedDraftRevision: draft.revision,
-        },
-        now: at + 1,
-      });
-    };
     const enqueueComposerSend = async (
       dispatcher: QueuedInputDispatcher,
       fixture: Fixture,
@@ -2982,6 +3091,243 @@ describe("QueuedInputDispatcher", () => {
       retryable: false,
       diagnostic: { text: "The turn ended before the backend used this steering message, so it was not sent." },
     };
+
+    it("persists exponential Steer delays with bounded jitter and caps the final delay", async () => {
+      const { scope, threadId, repository, gateway, scheduler, now, steer, timers } =
+        await setupSteerRetry({ random: () => 0.8, maximumRetries: 5 });
+      const delays = [120, 240, 480, 960, 1_000];
+      gateway.steerBehaviors.push(...delays.map(() => retryableSteerError()));
+      await steer("correction");
+      for (const [index, delay] of delays.entries()) {
+        await vi.waitFor(() => expect(timers()).toEqual([delay]));
+        expect(repository.get(scope, threadId, "correction")).toMatchObject({
+          state: "retry_wait", retryCount: index + 1, nextAttemptAt: now.value + delay,
+        });
+        now.value += delay;
+        scheduler.runLatest();
+      }
+      await vi.waitFor(() => expect(repository.get(scope, threadId, "correction").state).toBe("accepted"));
+      expect(gateway.steered).toHaveLength(6);
+      expect(timers()).toEqual([]);
+    });
+
+    it("keeps Steer retry order across an older Queue entry and an unconfirmed Steer after a capacity refusal", async () => {
+      const { fixture, scope, threadId, repository, gateway, scheduler, now, events, steer, timers } =
+        await setupSteerRetry();
+      const operations = new ConversationOperationRepository(fixture.database);
+      const target = { kind: "turn", turnId: "active-turn-1" } as const;
+      enqueueUser(fixture, repository, threadId, "ordinary", 610);
+      gateway.steerBehaviors.push(pending("operation-first"), steerCapacityError());
+      await steer("first", 620);
+      await vi.waitFor(() => expect(operations.getSteer(scope, "operation-first").state).toBe("pending_materialization"));
+      const { item } = await steer("second", 630);
+      await vi.waitFor(() => expect(timers()).toEqual([100]));
+      expect(operations.findSteer(scope, item.mutationId)).toBeUndefined();
+      expect(repository.get(scope, threadId, "second")).toMatchObject({
+        state: "retry_wait", sequence: item.sequence, retryCount: 1, nextAttemptAt: 800, diagnostic: "Steer capacity",
+        dispatchStartedAt: null, reconciliationToken: null, deliveryMode: null, resolvedSteerTarget: target,
+      });
+      expect(events.at(-1)?.event.items.at(-1)).toMatchObject({
+        id: "second", state: "retry_wait", resolvedDeliveryMode: "steer", nextAttemptAt: new Date(800).toISOString(),
+      });
+      await steer("third", 640);
+      expect(repository.findDispatchHead(scope, threadId)?.id).toBe("second");
+      now.value = 799;
+      expect(() => repository.reserveHeadForSteer(scope, threadId, "second", {
+        steerOperationId: item.mutationId, target, expectedThreadRevision: revision(fixture, threadId), now: now.value,
+      })).toThrow(expect.objectContaining({ code: "invalid_transition" }));
+      scheduler.runLatest();
+      await vi.waitFor(() => expect(timers()).toEqual([1]));
+      expect(gateway.steered).toHaveLength(2);
+      now.value = 800;
+      scheduler.runLatest();
+      await vi.waitFor(() => expect(repository.get(scope, threadId, "third").state).toBe("accepted"));
+      expect(gateway.steered.map(input => input.applicationOperationId)).toEqual([
+        "operation-first", "operation-second", "operation-second", "operation-third",
+      ]);
+      expect(gateway.steered[2]).toEqual(gateway.steered[1]);
+      expect(repository.list(scope, threadId).map(row => [row.id, row.state])).toEqual([
+        ["ordinary", "pending"], ["first", "dispatching"], ["second", "accepted"], ["third", "accepted"],
+      ]);
+      expect(gateway.submitted).toEqual([]);
+      expect(timers()).toEqual([]);
+    });
+
+    it("demotes an unsent retry when Stop withdraws a blocking Steer, then submits it on dismissal", async () => {
+      const { fixture, scope, threadId, repository, gateway, dispatcher, now, steer, timers } = await setupSteerRetry();
+      const operations = new ConversationOperationRepository(fixture.database);
+      gateway.steerBehaviors.push(pending("operation-first"), retryableSteerError());
+      await steer("first", 620);
+      await vi.waitFor(() => expect(operations.getSteer(scope, "operation-first").state).toBe("pending_materialization"));
+      await steer("second", 630);
+      await vi.waitFor(() => expect(timers()).toEqual([100]));
+      gateway.reconciliationByOperation.set("operation-first", notSent);
+      gateway.authoritativelySettled = true;
+      gateway.activeTurnId = null;
+      now.value += 20;
+      await dispatcher.onAuthoritativeSettled(scope, threadId);
+      expect(repository.list(scope, threadId)).toMatchObject([
+        { id: "first", state: "failed", failureReason: "not_sent" },
+        { id: "second", state: "pending", resolvedDeliveryMode: "queue", retryCount: 0,
+          nextAttemptAt: null, steerFallbackAt: now.value },
+      ]);
+      expect(timers()).toEqual([]);
+      expect(gateway.submitted).toEqual([]);
+      await dispatcher.acknowledgeFailure(scope, threadId, "first");
+      expect(gateway.steered.map(item => item.applicationOperationId)).toEqual(["operation-first", "operation-second"]);
+      expect(gateway.submitted.map(item => item.applicationOperationId)).toEqual(["operation-second"]);
+      expect(timers()).toEqual([]);
+    });
+
+    it.each(["running", "settled"] as const)(
+      "recovers Steer backoff with the original turn %s and never extends the deadline", async state => {
+        const { fixture, scope, threadId, gateway, dispatcher, now, scheduler, steer, timers } = await setupSteerRetry();
+        gateway.steerBehaviors.push(retryableSteerError());
+        await steer("correction");
+        await vi.waitFor(() => expect(timers()).toEqual([100]));
+        await dispatcher.close();
+        expect(timers()).toEqual([]);
+        now.value = 740;
+        const replacement = new FakeGateway();
+        replacement.authoritativelySettled = state === "settled";
+        if (replacement.authoritativelySettled) replacement.activeTurnId = null;
+        const repository = new QueuedInputRepository(fixture.database);
+        const { dispatcher: restarted } = createDispatcher(repository, replacement, { now, scheduler });
+        try {
+          await restarted.recover(scope);
+          if (state === "running") {
+            await vi.waitFor(() => expect(timers()).toEqual([60]));
+            expect(replacement.steered).toHaveLength(0);
+            now.value = 800;
+            scheduler.runLatest();
+          }
+          await vi.waitFor(() => expect(repository.get(scope, threadId, "correction").state).toBe("accepted"));
+          expect(replacement.steered).toEqual(state === "running" ? gateway.steered : []);
+          expect(replacement.submitted.map(item => item.applicationOperationId))
+            .toEqual(state === "settled" ? ["operation-correction"] : []);
+          expect(timers()).toEqual([]);
+        } finally { await restarted.close(); }
+      },
+    );
+
+    it.each([false, true])(
+      "ignores activity emitted by a Steer retry target check without losing its timer (acquisition fails %s)", async fails => {
+        const { scope, threadId, repository, gateway, dispatcher, scheduler, now, steer, timers } = await setupSteerRetry();
+        gateway.steerBehaviors.push(retryableSteerError());
+        await steer("correction");
+        await vi.waitFor(() => expect(timers()).toEqual([100]));
+        const timer = scheduler.scheduled.find(task => !task.cancelled)!;
+        let acquisitions = 0;
+        gateway.onWithConversationBoundary = () => {
+          // A broken guard must fail the assertion instead of starving the test runner.
+          if (++acquisitions < 6) dispatcher.onInputStateChanged(scope, threadId);
+          if (fails) throw new Error("Runtime unavailable during acquisition");
+        };
+        for (const count of [1, 2]) {
+          now.value += 20;
+          dispatcher.onInputStateChanged(scope, threadId);
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(acquisitions).toBe(count);
+          expect(timer.cancelled).toBe(false);
+          expect(timers()).toEqual([100]);
+          expect(repository.get(scope, threadId, "correction")).toMatchObject({
+            state: "retry_wait", retryCount: 1, nextAttemptAt: 800,
+          });
+        }
+        gateway.onWithConversationBoundary = undefined;
+        now.value = 800;
+        scheduler.runLatest();
+        await vi.waitFor(() => expect(repository.get(scope, threadId, "correction").state).toBe("accepted"));
+        expect(gateway.steered).toHaveLength(2);
+      },
+    );
+
+    it("demotes a waiting Steer on an input-state signal proving the turn was replaced", async () => {
+      const { scope, threadId, repository, gateway, dispatcher, now, steer, timers } = await setupSteerRetry();
+      gateway.steerBehaviors.push(retryableSteerError());
+      await steer("correction");
+      await vi.waitFor(() => expect(timers()).toEqual([100]));
+      gateway.activeTurnId = "replacement";
+      gateway.inputState = async () => ({
+        authoritative: true, runState: "running", steerSupported: true, ownerGeneration: "owner",
+      });
+      now.value += 20;
+      dispatcher.onInputStateChanged(scope, threadId);
+      await vi.waitFor(() => expect(repository.get(scope, threadId, "correction")).toMatchObject({
+        state: "pending", resolvedDeliveryMode: "queue", retryCount: 0, nextAttemptAt: null, steerFallbackAt: now.value,
+        requestedSteerTarget: { kind: "turn", turnId: "active-turn-1" }, resolvedSteerTarget: null,
+      }));
+      expect(gateway.steered).toHaveLength(1);
+      expect(gateway.submitted).toEqual([]);
+      expect(timers()).toEqual([]);
+    });
+
+    it("suspends a due Steer retry during an interaction without polling or discarding its retry count", async () => {
+      const { scope, threadId, repository, gateway, dispatcher, scheduler, now, steer, timers } = await setupSteerRetry();
+      gateway.steerBehaviors.push(retryableSteerError());
+      await steer("correction");
+      await vi.waitFor(() => expect(timers()).toEqual([100]));
+      gateway.steerTargetBehaviors.push(new BackendError({
+        category: "invalid_state", retryable: true, crossedSubmissionBoundary: false,
+        safeMessage: "Approval required", steerRejectionReason: "interaction_pending",
+      }));
+      now.value = 800;
+      scheduler.runLatest();
+      await vi.waitFor(() => expect(gateway.steerTargetBehaviors).toHaveLength(0));
+      dispatcher.schedulePendingDispatch(scope, threadId);
+      expect(timers()).toEqual([]);
+      expect(gateway.steered).toHaveLength(1);
+      expect(repository.get(scope, threadId, "correction").retryCount).toBe(1);
+      dispatcher.onInputStateChanged(scope, threadId);
+      await vi.waitFor(() => expect(repository.get(scope, threadId, "correction").state).toBe("accepted"));
+      expect(gateway.steered).toHaveLength(2);
+      expect(gateway.submitted).toEqual([]);
+    });
+
+    it("keeps earlier Queue work and later Steers paused after a human Steer exhausts retries", async () => {
+      const { fixture, scope, threadId, repository, gateway, dispatcher, scheduler, now, steer, timers } =
+        await setupSteerRetry();
+      enqueueUser(fixture, repository, threadId, "earlier", 610);
+      gateway.steerBehaviors.push(retryableSteerError(), retryableSteerError());
+      await steer("correction");
+      await vi.waitFor(() => expect(timers()).toEqual([100]));
+      await steer("later", 660);
+      now.value = 800;
+      scheduler.runLatest();
+      await vi.waitFor(() => expect(repository.get(scope, threadId, "correction")).toMatchObject({
+        state: "failed", failureReason: "not_sent", retryCount: 1, nextAttemptAt: null,
+      }));
+      gateway.authoritativelySettled = true;
+      gateway.activeTurnId = null;
+      await dispatcher.onAuthoritativeSettled(scope, threadId);
+      expect(timers()).toEqual([]);
+      expect(gateway.steered.map(item => item.applicationOperationId)).toEqual(["operation-correction", "operation-correction"]);
+      expect(gateway.submitted).toEqual([]);
+      expect(repository.get(scope, threadId, "later").state).toBe("pending");
+    });
+
+    it.each([
+      { kind: "unflagged", state: "failed", retryable: true, crossedSubmissionBoundary: false },
+      { kind: "terminal", state: "failed", retryable: false, crossedSubmissionBoundary: false, steerRetryAvailable: true },
+      { kind: "crossed-boundary", state: "uncertain", retryable: true, crossedSubmissionBoundary: true, steerRetryAvailable: true },
+      { kind: "unknown", state: "uncertain", retryable: true, crossedSubmissionBoundary: false, steerRetryAvailable: true },
+    ] as const)("never resends a Steer after a failure classified as $kind", async ({ kind, state, ...proof }) => {
+      const { scope, threadId, repository, gateway, dispatcher, now, steer, timers } = await setupSteerRetry();
+      gateway.steerBehaviors.push(new BackendError({
+        category: kind === "unknown" ? "submission_unknown" : "unavailable", safeMessage: "Backend failure", ...proof,
+      }));
+      await steer("correction");
+      await vi.waitFor(() => expect(repository.get(scope, threadId, "correction")).toMatchObject({
+        state, retryCount: 0, nextAttemptAt: null,
+      }));
+      now.value += 120_000;
+      gateway.activeTurnId = null;
+      gateway.authoritativelySettled = true;
+      await dispatcher.onAuthoritativeSettled(scope, threadId);
+      expect(gateway.steered).toHaveLength(1);
+      expect(gateway.submitted).toEqual([]);
+      expect(timers()).toEqual([]);
+    });
 
     it("publishes accepted Steer and Submit rows before replay can advance the controls revision", async () => {
       const fixture = createFixture();
@@ -3780,7 +4126,7 @@ describe("QueuedInputDispatcher", () => {
     }
   });
 
-  it("retries a durable target-bound Steer after transient conversation acquisition failure", async () => {
+  it.each(["accepted", "failed"] as const)("bounds retries after Steer conversation acquisition failure (%s)", async outcome => {
     const fixture = createFixture();
     const repository = new QueuedInputRepository(fixture.database);
     const drafts = new ConversationDraftRepository(fixture.database);
@@ -3818,8 +4164,9 @@ describe("QueuedInputDispatcher", () => {
       new Error("temporary runtime acquisition failure"),
     );
     const scheduler = new ManualScheduler();
+    const now = { value: 810 };
     const { dispatcher } = createDispatcher(repository, gateway, {
-      now: { value: 810 },
+      now,
       scheduler,
     });
 
@@ -3831,22 +4178,27 @@ describe("QueuedInputDispatcher", () => {
       expect(
         repository.get(fixture.scope, threadId, "transient-acquire-steer"),
       ).toMatchObject({
-        state: "pending",
+        state: "retry_wait",
         requestedDeliveryMode: "steer",
         resolvedDeliveryMode: "steer",
         steerFallbackAt: null,
-        diagnostic: null,
+        diagnostic: expect.any(String),
+        retryCount: 1,
+        nextAttemptAt: 910,
       });
       expect(gateway.steered).toEqual([]);
       expect(gateway.submitted).toEqual([]);
 
+      if (outcome === "failed") gateway.withConversationFailures.push(new Error("still unavailable"));
+      now.value = 910;
       scheduler.runLatest();
       await vi.waitFor(() =>
         expect(
           repository.get(fixture.scope, threadId, "transient-acquire-steer"),
-        ).toMatchObject({ state: "accepted" }),
+        ).toMatchObject({ state: outcome, failureReason: outcome === "failed" ? "not_sent" : null, nextAttemptAt: null }),
       );
-      expect(gateway.steered).toMatchObject([
+      expect(scheduler.scheduled.every(task => task.cancelled)).toBe(true);
+      expect(gateway.steered).toMatchObject(outcome === "failed" ? [] : [
         {
           applicationOperationId: "operation-transient-acquire-steer",
           target: { kind: "turn", turnId: "active-turn-1" },
@@ -6334,14 +6686,14 @@ describe("QueuedInputDispatcher", () => {
     }
   });
 
-  it("restores a queued Steer after proven local rejection", async () => {
+  it.each([false, true])("restores a manual Steer after local rejection without retrying (retryable %s)", async retryable => {
     const fixture = createFixture();
     try {
       const [threadId] = fixture.threadIds;
       const repository = new QueuedInputRepository(fixture.database);
       const gateway = new FakeGateway();
       gateway.authoritativelySettled = false;
-      gateway.steerBehaviors.push(
+      gateway.steerBehaviors.push(retryable ? retryableSteerError() :
         new BackendError({
           category: "invalid_state",
           retryable: false,
@@ -6361,14 +6713,17 @@ describe("QueuedInputDispatcher", () => {
           mutationId: "restore-steer-operation",
           expectedThreadRevision,
         }),
-      ).rejects.toThrow("turn changed");
+      ).rejects.toThrow(retryable ? "Transient preflight failure" : "turn changed");
 
       expect(
         repository.get(fixture.scope, threadId, "restore-head"),
       ).toMatchObject({
         state: "pending",
+        retryCount: 0,
+        nextAttemptAt: null,
         deliveryMode: null,
       });
+      expect(gateway.steered).toHaveLength(1);
       expect(
         new ConversationOperationRepository(fixture.database).findSteer(
           fixture.scope,
@@ -7266,6 +7621,7 @@ describe("deferred completion callbacks", () => {
     const callbacks = new ThreadCompletionCallbackRepository(database);
     const inventory = new InventoryRepository(database);
     const retryScheduler = new ManualScheduler();
+    const queueScheduler = new ManualScheduler();
     const gateway = new FakeGateway();
     gateway.authoritativelySettled = false;
     const now = { value: 700 };
@@ -7285,7 +7641,7 @@ describe("deferred completion callbacks", () => {
         })),
     };
     const { dispatcher: queue } = createDispatcher(repository, gateway, {
-      now, scheduler: new ManualScheduler(),
+      now, scheduler: queueScheduler,
       onDurableQueueChanged: (scope, threadId) => dispatcher.onInputStateChanged(scope, threadId),
     });
     const create = (): ThreadCompletionCallbackDispatcher => new ThreadCompletionCallbackDispatcher({
@@ -7311,7 +7667,7 @@ describe("deferred completion callbacks", () => {
     });
     if (recover) await queue.recover(scope);
     return {
-      fixture, scope, caller, target, repository, callbacks, gateway, queue, live, now, ready, restart, retryScheduler,
+      fixture, scope, caller, target, repository, callbacks, gateway, queue, live, now, ready, restart, retryScheduler, queueScheduler,
       deliver: () => dispatcher.deliverReady(scope),
       wake: (currentScope = scope) => dispatcher.onInputStateChanged(currentScope, caller),
       waiters: () => retryScheduler.scheduled.filter(task => !task.cancelled),
@@ -7330,7 +7686,7 @@ describe("deferred completion callbacks", () => {
     await vi.waitFor(() => expect(h.gateway.steered.map(row => row.applicationOperationId)).toEqual([id]));
   });
 
-  it("releases only earlier work when a callback is refused before admission as the caller settles", async () => {
+  it("keeps the labeled report visible while releasing earlier and later work after pre-admission refusal", async () => {
     const h = await setup();
     const { fixture, scope, caller, repository, gateway, queue } = h;
     enqueueUser(fixture, repository, caller, "earlier", 640);
@@ -7353,10 +7709,82 @@ describe("deferred completion callbacks", () => {
     // No further settlement notification is required to release the earlier message.
     await vi.waitFor(() => expect(gateway.submitted.map(input => input.applicationOperationId)).toEqual(["operation-earlier"]));
     await queue.onAuthoritativeSettled(scope, caller);
-    expect(repository.get(scope, caller, "later").state).toBe("pending");
-    await queue.acknowledgeFailure(scope, caller, id);
+    expect(repository.get(scope, caller, "later").state).toBe("accepted");
+    expect(projectQueuedInputSummaries(repository.list(scope, caller))).toMatchObject([{
+      id, state: "failed", origin: "agent_result", failureReason: "not_sent", nonBlockingFailure: true,
+      inputOrigin: { kind: "agent_result", callbackId: id, sourceThreadId: h.target, sourceThreadLabel: { text: "Second" } },
+    }]);
     expect(gateway.submitted.map(input => input.applicationOperationId)).toEqual(["operation-earlier", "operation-later"]);
     expect(gateway.steered).toHaveLength(1);
+    await queue.acknowledgeFailure(scope, caller, id);
+    expect(repository.listActive(scope, caller)).toHaveLength(0);
+    expect(gateway.submitted).toHaveLength(2);
+  });
+
+  it.each(["submit", "steer"] as const)(
+    "keeps later work blocked when the backend directly reports withdrawal of a %s result", async mode => {
+      const h = await setup();
+      const { fixture, scope, caller, repository, gateway, queue, queueScheduler } = h;
+      const withdrawn = new BackendError({
+        category: "rejected", crossedSubmissionBoundary: false, retryable: false, withdrawn: true,
+        safeMessage: "The provider withdrew the unused report.",
+      });
+      if (mode === "submit") {
+        h.live.state = { ...running, runState: "idle" };
+        gateway.authoritativelySettled = true;
+        gateway.activeTurnId = null;
+        gateway.submitBehaviors.push(withdrawn);
+      } else gateway.steerBehaviors.push(withdrawn);
+      const id = h.ready();
+      await h.deliver();
+      await vi.waitFor(() => expect(repository.get(scope, caller, id)).toMatchObject({
+        state: "failed", resolvedDeliveryMode: mode, failureReason: "not_sent", nonBlockingFailure: 0,
+        retryCount: 0, nextAttemptAt: null, inputOrigin: { kind: "agent_result", callbackId: id },
+      }));
+      enqueueUser(fixture, repository, caller, "later", 710);
+      gateway.authoritativelySettled = true;
+      gateway.activeTurnId = null;
+      await queue.onAuthoritativeSettled(scope, caller);
+      expect(repository.get(scope, caller, "later").state).toBe("pending");
+      expect(queueScheduler.scheduled.every(task => task.cancelled)).toBe(true);
+      expect(gateway.calls.filter(call => /^(steer|submit):/.test(call))).toEqual([`${mode}:${id}`]);
+      await queue.acknowledgeFailure(scope, caller, id);
+      expect(repository.get(scope, caller, "later").state).toBe("accepted");
+      expect(gateway.calls.filter(call => /^(steer|submit):/.test(call))).toEqual([`${mode}:${id}`, "submit:operation-later"]);
+    },
+  );
+
+  it("automatically wakes waiting work after a Queue report exhausts clean retries without starting a turn", async () => {
+    const h = await setup();
+    const { fixture, scope, caller, repository, gateway, queue, queueScheduler, now } = h;
+    h.live.state = { ...running, steerSupported: false };
+    const id = h.ready();
+    await h.deliver();
+    expect(repository.get(scope, caller, id).resolvedDeliveryMode).toBe("queue");
+    enqueueUser(fixture, repository, caller, "later", 710);
+    gateway.authoritativelySettled = true;
+    gateway.activeTurnId = null;
+    const refusal = new BackendError({
+      category: "overloaded", retryable: true, crossedSubmissionBoundary: false, safeMessage: "Submit capacity",
+    });
+    gateway.submitBehaviors.push(refusal, refusal);
+    now.value = 720;
+    await queue.onAuthoritativeSettled(scope, caller);
+    expect(repository.get(scope, caller, id)).toMatchObject({ state: "retry_wait", retryCount: 1, nextAttemptAt: 820 });
+    expect(gateway.submitted.map(input => input.applicationOperationId)).toEqual([id]);
+    now.value = 820;
+    queueScheduler.runLatest();
+    await vi.waitFor(() => expect(repository.get(scope, caller, id)).toMatchObject({
+      state: "failed", failureReason: "not_sent", nonBlockingFailure: 1, failureAcknowledgedAt: null,
+    }));
+    expect(gateway.submitted.map(input => input.applicationOperationId)).toEqual([id, id]);
+    expect(queueScheduler.scheduled.filter(task => !task.cancelled)).toMatchObject([{ delay: 100 }]);
+    now.value = 920;
+    queueScheduler.runLatest();
+    await vi.waitFor(() => expect(repository.get(scope, caller, "later").state).toBe("accepted"));
+    expect(gateway.submitted.map(input => input.applicationOperationId)).toEqual([id, id, "operation-later"]);
+    expect(repository.listActive(scope, caller)).toMatchObject([{ id, state: "failed", failureAcknowledgedAt: null }]);
+    expect(queueScheduler.scheduled.every(task => task.cancelled)).toBe(true);
   });
 
   it("defers across an in-flight Submit and its accepted idle snapshot, then steers before the second queued input", async () => {

@@ -1507,6 +1507,27 @@ describe("native Pi driver", () => {
     expect(await handle.reconcileAction(input)).toEqual({ outcome: "not_applied" });
     expect(operations.getOperation(conversation.scope, "thread", input.applicationOperationId)).toMatchObject({ state: "completed", receiptJson: JSON.stringify({ outcome: "not_applied" }) });
   });
+  it.each(["queued", "refused"])("keeps Stop withdrawal evidence when a %s prompt settles with a lost receipt", async disposition => {
+    const { driver, fixture } = setup();
+    const handle = await driver.attach(conversation);
+    const request = fixture.port.request;
+    let prompts = 0;
+    fixture.port.request = async (input, signal) => {
+      if (input.command.command.type !== "prompt") return request(input, signal);
+      prompts++;
+      fixture.state = { ...fixture.state, operations: fixture.state.operations.map(operation =>
+        operation.input.operationId === "withdrawn" ? { ...operation, phase: "lost" } : operation) };
+      if (disposition === "refused") throw new PiNativeError("prompt_refused", "not_sent");
+      return { status: "completed", result: { disposition: "queued" } };
+    };
+    const input = submission("withdrawn");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(handle.submit(input)).rejects.toMatchObject({
+        backendCode: "pi_native_submission_not_materialized", crossedSubmissionBoundary: false, retryable: false, withdrawn: true,
+      });
+    }
+    expect(prompts).toBe(1);
+  });
   it("returns a verified native rejection without a final snapshot", async () => {
     const operations = operationStore(); const { driver, fixture } = setup({ operations });
     const handle = await driver.attach(conversation);
@@ -1683,7 +1704,7 @@ describe("native Pi driver", () => {
     expect(fixture.state.operations.find(item => item.input.operationId === "steer")?.phase).toBe("lost");
     expect(fixture.state.operations.find(item => item.input.operationId === "submit")?.phase).toBe("accepted");
     expect(fixture.commands.filter(item => item.type === "abort")).toHaveLength(1);
-    await expect(handle.steer({ ...steer, target: { kind: "turn", turnId: "user:submit" } })).rejects.toMatchObject({ crossedSubmissionBoundary: false });
+    await expect(handle.steer({ ...steer, target: { kind: "turn", turnId: "user:submit" } })).rejects.toMatchObject({ crossedSubmissionBoundary: false, withdrawn: true });
   });
   it.each(["pending", "abandoned"] as const)("accepts normal Stop independently of a %s snapshot", async observation => {
     const operations = operationStore(); const { driver, fixture } = setup({ operations });

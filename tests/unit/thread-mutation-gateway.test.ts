@@ -667,6 +667,31 @@ describe("ThreadMutationGateway project removal admission", () => {
   });
 });
 
+describe("ThreadMutationGateway agent result retry", () => {
+  it("publishes the admitted attempt once while returning the original report identity on replay", async () => {
+    const subject = fixture();
+    const request = {
+      kind: "retry_agent_result", queuedInputId: "report", mutationId: "retry", expectedThreadRevision: 7,
+    } as const;
+    const retryFailed = vi.fn()
+      .mockResolvedValueOnce({ item: { id: "new-attempt" }, replayed: false, threadRevision: 8, queue: [] })
+      .mockResolvedValueOnce({ item: { id: "new-attempt" }, replayed: true, threadRevision: 9, queue: [] });
+    Object.assign(subject.gateway.input.queue, { retryFailed });
+    for (const threadRevision of [8, 9]) {
+      await expect(subject.gateway.mutate(scope, "target-thread", request)).resolves.toEqual({
+        status: "agent_result_retried", queuedInputId: "report", mutationId: "retry", threadRevision, queue: [],
+      });
+    }
+    expect(retryFailed).toHaveBeenCalledWith(scope, "target-thread", "report", {
+      agentResultsOnly: true, mutationId: "retry", expectedThreadRevision: 7, now: 1_800_000_000_000,
+    });
+    await subject.gateway.close();
+    expect(subject.publishThreadSnapshot).toHaveBeenCalledExactlyOnceWith(scope, "target-thread");
+    expect(subject.onThreadChanged).toHaveBeenCalledExactlyOnceWith(scope, "target-thread");
+    expect(subject.acquireRuntime).not.toHaveBeenCalled();
+  });
+});
+
 describe("ThreadMutationGateway queued-input restore", () => {
   it("returns the authoritative restored draft and publishes the application state", async () => {
     const subject = fixture();

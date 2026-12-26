@@ -965,6 +965,8 @@ export interface BackendErrorShape {
   /** Positive evidence that the operation never reached the provider.
    * For submit, this concerns only the prompt, independently of creation. */
   readonly delivery?: "not_sent";
+  /** The provider withdrew this operation before use. Only an explicit new send is safe. */
+  readonly withdrawn?: true;
   /**
    * Positive pre-admission evidence only. An interaction or runtime transition
    * suspends delivery. Target loss and the explicit capacity disposition permit
@@ -976,6 +978,12 @@ export interface BackendErrorShape {
     | "interaction_pending"
     | "runtime_transition"
     | "queue_fallback_available";
+  /**
+   * The adapter proved this transient Steer failure had no effect and the
+   * same operation can safely be attempted again. A retryable error alone
+   * grants no such permission. Server-selected capacity fallback takes priority.
+   */
+  readonly steerRetryAvailable?: true;
   /**
    * A definite fork failure that a new fork of the same boundary would repeat
    * (for example an unsupported runtime or a deterministic history mismatch).
@@ -992,7 +1000,9 @@ export class BackendError extends Error implements BackendErrorShape {
   readonly crossedSubmissionBoundary: boolean;
   readonly backendCode?: string;
   readonly delivery?: BackendErrorShape["delivery"];
+  readonly withdrawn?: BackendErrorShape["withdrawn"];
   readonly steerRejectionReason?: BackendErrorShape["steerRejectionReason"];
+  readonly steerRetryAvailable?: BackendErrorShape["steerRetryAvailable"];
   readonly forkRestart?: BackendErrorShape["forkRestart"];
   readonly projectionRecovery?: BackendErrorShape["projectionRecovery"];
   /**
@@ -1016,7 +1026,9 @@ export class BackendError extends Error implements BackendErrorShape {
     this.crossedSubmissionBoundary = input.crossedSubmissionBoundary;
     this.backendCode = input.backendCode;
     this.delivery = input.delivery;
+    this.withdrawn = input.withdrawn;
     this.steerRejectionReason = input.steerRejectionReason;
+    this.steerRetryAvailable = input.steerRetryAvailable;
     this.forkRestart = input.forkRestart;
     this.projectionRecovery = input.projectionRecovery;
     this.lateMutationReconciliation = options?.lateMutationReconciliation;

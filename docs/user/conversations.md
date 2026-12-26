@@ -605,12 +605,16 @@ place after earlier Steers. Ordinary incoming messages and notifications use
 the receiving thread's preference. Scheduled runs stay in Queue. If a result
 arrives while the caller is idle or cannot steer, it follows any waiting work.
 
-An entry that has not crossed the provider
-boundary can be deleted or restored to an empty composer. Once delivery is
-dispatching or uncertain, Sedes cannot safely retract it and does not offer a
-cosmetic dismiss action. A failed or not-sent entry offers **Restore**, which
-returns its text to an empty composer without sending, and **Dismiss**, which
-removes it; each entry clears on its own.
+You can delete your own waiting message or restore it to an empty composer.
+Once delivery is dispatching or uncertain, Sedes cannot safely retract it.
+For a failed message of yours, **Restore** returns its text to an empty
+composer without sending. **Dismiss** removes the entry.
+
+If an agent result fails before delivery, it stays visible and later work can
+proceed. **Retry** adds the report to the end of the queue under the original
+agent's name and leaves your draft alone. **Dismiss** removes the report.
+A result withdrawn by **Stop** still holds up later work until you choose
+one of these actions. Retry is unavailable when delivery is uncertain.
 
 Queued input uses the same 256 KiB UTF-8 text limit as the composer. **Copy full
 text** preserves the complete text, including failed or not-sent input, without
@@ -632,6 +636,13 @@ first-out order: each crosses to the provider before the next is sent. A card
 shows **Steering** until its own message appears in history, and then
 disappears, independently of the others. Several steers the provider takes
 together appear in the order you sent them.
+
+If Sedes cannot reach the conversation or Codex confirms a temporary failure
+before delivery, Sedes retries the Steer up to five times with increasing
+delays. It keeps its place across restarts. If the exact turn ends while the
+Steer waits, it returns to Queue. An agent result that runs out of Steer
+retries also gets a chance to run through Queue. Manually promoting a queued
+message to Steer does not start these automatic retries.
 
 On Antigravity, **Steering** can last through a long tool call or the remainder
 of the turn. The message appears when Antigravity uses it, which can be in the
@@ -660,7 +671,7 @@ Stop preserves these input distinctions:
 - Queued entries keep their order. A Steer that Sedes has yet to send also
   stays in the pending list.
 - A Steer the provider proves it withdrew shows **Not sent**. Sedes never
-  resends it. A failed correction from you pauses even earlier queued work
+  resends it automatically. A failed correction from you pauses even earlier queued work
   until you restore or dismiss it. For a confirmed unused automated Steer,
   earlier work can run and later entries wait for your decision.
 - An unknown outcome pauses delivery until it is resolved. OpenCode can
@@ -671,7 +682,7 @@ Stop preserves these input distinctions:
 If the provider's runtime ends or Sedes restarts before the provider used a
 Steer, Sedes also returns it as not sent when it can prove that. When it
 cannot, the card stays unconfirmed or says the outcome is unknown. Either way
-Sedes never resends it.
+Sedes never resends it automatically.
 
 | Backend | How Stop handles a Steer the provider has not used |
 | --- | --- |

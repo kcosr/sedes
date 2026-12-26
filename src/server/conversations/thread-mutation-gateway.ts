@@ -1323,6 +1323,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     if (operation.kind === "restore_queued_input") {
       return this.#restoreQueuedInput(scope, applicationThreadId, operation);
     }
+    if (operation.kind === "retry_agent_result") {
+      return this.#retryAgentResult(scope, applicationThreadId, operation);
+    }
     const unresolvedOperation =
       this.input.operations.findUncertainThreadOperation(
         scope,
@@ -1446,6 +1449,33 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     return {
       status: "queue_cancelled",
       queuedInputId: result.item.id,
+      mutationId: operation.mutationId,
+      threadRevision: result.threadRevision,
+      queue: [...result.queue],
+    };
+  }
+
+  async #retryAgentResult(
+    scope: RequestScope,
+    applicationThreadId: string,
+    operation: Extract<ThreadApplicationOperation, { readonly kind: "retry_agent_result" }>,
+  ): Promise<ThreadApplicationMutationResult> {
+    const result = await this.input.queue.retryFailed(
+      scope,
+      applicationThreadId,
+      operation.queuedInputId,
+      {
+        agentResultsOnly: true,
+        mutationId: operation.mutationId,
+        expectedThreadRevision: operation.expectedThreadRevision,
+        now: this.#now(),
+      },
+    );
+    // Refresh failure attention even if the runtime was unavailable for queue publication.
+    if (!result.replayed) this.#publishDirectAdmission(scope, applicationThreadId, false);
+    return {
+      status: "agent_result_retried",
+      queuedInputId: operation.queuedInputId,
       mutationId: operation.mutationId,
       threadRevision: result.threadRevision,
       queue: [...result.queue],

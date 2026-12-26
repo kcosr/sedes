@@ -171,5 +171,6 @@ export function projectQueuedInputSummaries(
     ...(item.state === "failed" && item.failureReason !== null
       ? { failureReason: item.failureReason }
       : {}),
+    ...(item.nonBlockingFailure === 1 ? { nonBlockingFailure: true as const } : {}),
   }));
 }

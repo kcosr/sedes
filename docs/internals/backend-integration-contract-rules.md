@@ -3556,7 +3556,7 @@ continues to track while the provider has yet to show staging or consumption.
 Steer and Queue stay available while a turn runs, and Send is available when it
 is idle.
 
-- Choose the earliest pending Steer, skipping unclaimed ordinary inputs
+- Choose the earliest pending or retrying Steer, skipping unclaimed ordinary inputs
   and Steers with matching `pending_materialization` receipts. Provider
   calls stay serial. A prepared, merely dispatched or uncertain Steer
   prevents further calls. Later Steers may still be admitted. A confirmed
@@ -3577,6 +3577,19 @@ is idle.
   return to its original queue position on `queue_fallback_available`
   when the adapter proves a capacity refusal before admission and safe
   reuse as Submit. A retryable error alone is insufficient.
+- A resolved Steer can retry in place on conversation acquisition failure
+  or an explicit adapter guarantee (`steerRetryAvailable`) that a transient
+  failure left the operation ID safe to use again. Require a retryable error
+  before the submission boundary and reject unknown outcomes. Manual promotion
+  restores the prior Queue state. Automated capacity fallback takes precedence.
+  Codex opts in for proven transient failures. Claude, Pi SDK, Pi, OpenCode
+  and Antigravity do not opt in. Grok has no Steer.
+- Commit receipt release, reservation restoration and the retry decision in
+  one transaction. Keep the target, operation and sequence. Back off from one
+  second exponentially with up to 25% jitter, at most five retries and a
+  60-second delay cap. Recheck the saved deadline on wake and restart.
+  When an exact target ends during backoff, demote immediately. Exhausted
+  agent results also fall back to Queue. Demotion resets the retry budget.
 - Each Steer keeps its own exact evidence and resolves independently, out of
   queue order if its evidence arrives first: acceptance on its own
   materialization, not sent on its own withdrawal or absence proof, unresolved
@@ -3596,7 +3609,11 @@ is idle.
   withdrawn Steer becomes a failed entry. A failed user Steer or unknown
   outcome pauses all delivery, even earlier queued work. A confirmed
   `not_sent` automated Steer allows earlier entries to proceed. Later
-  entries, including pending Steers, wait for dismissal.
+  entries wait for resolution unless this is a clean pre-delivery failure of
+  an agent result. Only these reports are marked `nonBlockingFailure` and
+  excluded from dispatch order. Withdrawals and historical failures keep
+  their barrier. Explicit Retry of a proven-unused report adds a fresh
+  operation at the tail and preserves the original agent attribution.
 - A legacy draft-source Steer (admitted before queue-owned Steer) keeps its
   exclusive mutation barrier while it awaits materialization.
 
@@ -3832,8 +3849,10 @@ a missing history row while the target turn can still use the input is never
 evidence. A proven withdrawn input (Steer or ordinary Submit) reconciles `not_accepted` with
 `retryable: false` and a bounded not-sent `diagnostic`; the queue fails the
 entry with the normalized `failureReason: "not_sent"` (the browser labels it
-from that field, never from diagnostic text), returns it to restore or
-dismiss, and later entries wait for that decision. Insufficient evidence stays unresolved (or `failed_unknown`
+from that field, never from diagnostic text). A direct withdrawal before
+the submission call returns must carry `withdrawn: true` so the same barrier
+applies. Later entries wait for explicit resolution, including Retry or Dismiss
+for an agent result. Insufficient evidence stays unresolved (or `failed_unknown`
 for terminally lost conversation-Steer tracking), never a guess.
 `not_accepted` with `retryable: true` permits a fresh dispatch only for input
 proven unsent before provider acceptance, such as pre-boundary stale-target

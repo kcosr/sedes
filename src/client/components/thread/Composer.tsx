@@ -1,6 +1,6 @@
 import { usePickerFocus } from "../../lib/use-picker-focus.js";
 import { initialThreadDeliveryPreference } from "../../../shared/protocol/conversation.js";
-import { composerDeliveryModes } from "../../stores/queued-delivery.js";
+import { composerDeliveryModes, firstQueuedWork } from "../../stores/queued-delivery.js";
 import { useComposerSettingsFit } from "./use-composer-settings-fit.js";
 import { useNativeVoice } from "../../voice/VoiceProvider.js";
 import { VoiceComposerTargetContext } from "../../voice/voice-composer-target.js";
@@ -2455,7 +2455,7 @@ export function Composer({
       setAttachments([]);
       setTaskReferences([]);
       setDirty(false);
-      if (mode === "submit" && !snapshot?.queue.length) onImmediateSend?.(operationId);
+      if (mode === "submit" && !firstQueuedWork(snapshot?.queue ?? [])) onImmediateSend?.(operationId);
       // Delivery needs a live snapshot after the draft save. Acquire the
       // reference before React can release the selection during this flush.
       return retainThreadForSend?.();

@@ -1337,8 +1337,8 @@ callback materialized in `thread_completion_callbacks`, whose rows are
 and idempotent across all sends from one caller consumed by the same
 target turn, including replay after a process restart. A running caller can
 receive callbacks as ordered Steers behind earlier Steers and ahead of
-unclaimed ordinary work. A retry, uncertainty on an ordinary submission or
-an unacknowledged failure prevents new Steer admission. A result already
+unclaimed ordinary work. An ordinary submission awaiting retry or
+reconciliation, or a blocking failure, prevents new Steer admission. A result already
 admitted as Queue keeps that mode.
 
 While Submit is in flight, the result stays registered. The dispatcher
@@ -1355,6 +1355,16 @@ delivery uncertainty, idle submission, and restart recovery. Callback queue
 rows carry immutable `agent_result` provenance distinct from composer or
 ordinary agent-control input: the `callbackId`, the source thread, and its
 display label captured at materialization.
+
+Automatic retries keep the same delivery identity and queue position.
+An exhausted Steer for a result falls back to Queue with a fresh retry budget.
+A report that fails cleanly before delivery stays visible without holding up
+later inputs. An unused report withdrawn by Stop still blocks later inputs.
+For either proven case, explicit Retry acknowledges the failed row and appends
+a new Queue operation in one transaction. The new row links to the failed
+attempt and retains the original callback identity and attribution, including
+after repeated retries. Only the original row owns the callback registration.
+Unknown outcomes never authorize Retry.
 
 Startup recovers the ordinary durable queue first and only then materializes
 registered callbacks whose completion snapshot already exists, so a recovered

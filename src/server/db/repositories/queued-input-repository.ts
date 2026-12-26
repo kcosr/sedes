@@ -105,6 +105,9 @@ export type QueuedInputRecord = {
   readonly state: QueuedInputState;
   readonly deliveryMode: "submit" | "steer" | null;
   readonly retryOfId: string | null;
+  /** Original completion callback on a user-requested retry of an agent report. */
+  readonly retryOriginId: string | null;
+  readonly retryThreadRevision: number | null;
   readonly createdAt: number;
   readonly dispatchStartedAt: number | null;
   readonly acceptedAt: number | null;
@@ -118,6 +121,8 @@ export type QueuedInputRecord = {
   readonly diagnostic: string | null;
   /** Normalized reason recorded with a failure; `not_sent` is a proven-unused input. */
   readonly failureReason: "not_sent" | null;
+  /** Proven delivery failure of an agent report, distinct from a Stop withdrawal. */
+  readonly nonBlockingFailure: 0 | 1;
   readonly failureAcknowledgedAt: number | null;
   readonly cancellationMutationId: string | null;
   readonly cancellationRequestFingerprint: string | null;
@@ -145,6 +150,11 @@ export const DEFAULT_QUEUE_RETRY_POLICY: QueueRetryPolicy = {
   baseDelayMilliseconds: 1_000,
   maximumDelayMilliseconds: 60_000,
 };
+
+function retryDelay(policy: QueueRetryPolicy, retryCount: number, jitter = 0): number {
+  const base = policy.baseDelayMilliseconds * 2 ** Math.min(retryCount, 30);
+  return Math.min(policy.maximumDelayMilliseconds, Math.floor(base * (1 + jitter)));
+}
 
 export { MAXIMUM_ACTIVE_QUEUED_INPUTS };
 
@@ -234,6 +244,8 @@ const columns = `
   state,
   delivery_mode AS deliveryMode,
   retry_of_id AS retryOfId,
+  retry_origin_id AS retryOriginId,
+  retry_thread_revision AS retryThreadRevision,
   created_at AS createdAt,
   dispatch_started_at AS dispatchStartedAt,
   accepted_at AS acceptedAt,
@@ -246,6 +258,7 @@ const columns = `
   next_attempt_at AS nextAttemptAt,
   diagnostic,
   failure_reason AS failureReason,
+  non_blocking_failure AS nonBlockingFailure,
   failure_acknowledged_at AS failureAcknowledgedAt,
   cancellation_mutation_id AS cancellationMutationId,
   cancellation_request_fingerprint AS cancellationRequestFingerprint
@@ -285,6 +298,8 @@ const qualifiedColumns = `
   q.state,
   q.delivery_mode AS deliveryMode,
   q.retry_of_id AS retryOfId,
+  q.retry_origin_id AS retryOriginId,
+  q.retry_thread_revision AS retryThreadRevision,
   q.created_at AS createdAt,
   q.dispatch_started_at AS dispatchStartedAt,
   q.accepted_at AS acceptedAt,
@@ -297,6 +312,7 @@ const qualifiedColumns = `
   q.next_attempt_at AS nextAttemptAt,
   q.diagnostic,
   q.failure_reason AS failureReason,
+  q.non_blocking_failure AS nonBlockingFailure,
   q.failure_acknowledged_at AS failureAcknowledgedAt,
   q.cancellation_mutation_id AS cancellationMutationId,
   q.cancellation_request_fingerprint AS cancellationRequestFingerprint
@@ -424,6 +440,7 @@ export class QueuedInputRepository {
         ) ELSE 0 END AS awaitingMaterialization
       FROM queued_inputs AS q INDEXED BY queued_inputs_application_summary
       WHERE q.tenant_id = ? AND q.owner_principal_id = ? AND q.application_thread_id = ?
+        AND q.non_blocking_failure = 0
         AND (q.state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
           OR (q.state = 'failed' AND q.failure_acknowledged_at IS NULL))
       ORDER BY q.sequence
@@ -438,7 +455,8 @@ export class QueuedInputRepository {
     // for priority work up to the first failure, retry or outstanding claim.
     const frontier = rows.find(row => !row.awaitingMaterialization &&
       (isSteerRow(row) || blocksNewSteer(row)));
-    const steer = frontier?.state === "pending" && isResolvedSteer(frontier) ? frontier : undefined;
+    const steer = (frontier?.state === "pending" || frontier?.state === "retry_wait") &&
+      isResolvedSteer(frontier) ? frontier : undefined;
     // Only another Steer can pass one already awaiting materialization.
     const head = blocked ?? steer ?? rows.find(row => row.awaitingMaterialization) ?? rows[0];
     return {
@@ -1296,6 +1314,8 @@ export class QueuedInputRepository {
       readonly retryable: boolean;
       readonly diagnostic: string;
       readonly failureReason?: "not_sent";
+      /** A provider-confirmed withdrawal still fences later inputs. */
+      readonly withdrawn?: true;
       readonly now: number;
       readonly retryPolicy: QueueRetryPolicy;
     },
@@ -1317,7 +1337,7 @@ export class QueuedInputRepository {
         return this.#markFailed(scope, applicationThreadId, item, input.expectedState, input.diagnostic, input.now,
           "not_accepted", "not_sent");
       }
-      if (!input.retryable) {
+      if (!input.retryable || input.withdrawn) {
         return this.#markFailed(
           scope,
           applicationThreadId,
@@ -1325,7 +1345,7 @@ export class QueuedInputRepository {
           input.expectedState,
           input.diagnostic,
           input.now,
-          "not_accepted",
+          input.withdrawn ? "withdrawn" : "not_accepted",
           input.failureReason,
         );
       }
@@ -1743,10 +1763,11 @@ export class QueuedInputRepository {
       } else if (input.target !== undefined || !isManualUserInput(current)) {
         throw new DomainError("invalid_transition", "This queued input cannot be steered manually.");
       }
-      if (current.state !== "pending" && (resolved || current.state !== "retry_wait")) {
+      if (current.state !== "pending" && (current.state !== "retry_wait" ||
+          (resolved && (current.nextAttemptAt === null || current.nextAttemptAt > input.now)))) {
         throw new DomainError(
           "invalid_transition",
-          "Only pending queued input or a retry-scheduled user input can be steered.",
+          "This queued input is not ready to be steered.",
         );
       }
       const order = this.#dispatchOrder(scope, applicationThreadId);
@@ -1887,7 +1908,8 @@ export class QueuedInputRepository {
           `
             UPDATE queued_inputs
             SET state = 'failed', resolved_at = ?, next_attempt_at = NULL,
-              diagnostic = ?, failure_reason = 'not_sent'
+              diagnostic = ?, failure_reason = 'not_sent',
+              non_blocking_failure = (completion_callback_id IS NOT NULL)
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
               AND state IN ('pending', 'retry_wait')
@@ -1917,6 +1939,48 @@ export class QueuedInputRepository {
     })();
   }
 
+  /** No reservation is outstanding. Only retry a due intent with proof it was unsent. */
+  retryUnsentSteer(
+    scope: RequestScope,
+    applicationThreadId: string,
+    id: string,
+    input: {
+      readonly now: number;
+      readonly diagnostic: string;
+      readonly policy: QueueRetryPolicy;
+      readonly random: () => number;
+    },
+  ): QueuedInputRecord {
+    return this.database.transaction(() => {
+      const { now, policy, diagnostic } = input;
+      this.#assertRetryPolicy(policy);
+      const item = this.get(scope, applicationThreadId, id);
+      if (!isResolvedSteer(item) || (item.state !== "pending" &&
+          !(item.state === "retry_wait" && item.nextAttemptAt !== null && item.nextAttemptAt <= now))) {
+        throw new DomainError("invalid_transition", "The Steer is no longer eligible for retry.");
+      }
+      if (item.retryCount >= policy.maximumRetries) {
+        return item.inputOrigin?.kind === "agent_result"
+          ? this.demotePendingRequestedSteer(scope, applicationThreadId, id, { now })
+          : this.failPendingRequestedSteer(scope, applicationThreadId, id, { now, diagnostic });
+      }
+      // Spread retries from concurrent threads while respecting the configured cap.
+      const delay = retryDelay(policy, item.retryCount, input.random() * 0.25);
+      const changed = prepareCached(this.database, `
+        UPDATE queued_inputs SET state = 'retry_wait', retry_count = retry_count + 1,
+          next_attempt_at = ?, diagnostic = ?
+        WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+          AND id = ? AND state = ? AND resolved_delivery_mode = 'steer' AND retry_count = ?
+      `).run(now + delay, diagnostic, scope.tenantId, scope.principalId, applicationThreadId,
+        id, item.state, item.retryCount);
+      if (changed.changes !== 1) {
+        throw new DomainError("invalid_transition", "The Steer changed before retry was scheduled.");
+      }
+      this.#touchThread(scope, applicationThreadId, now, false);
+      return this.get(scope, applicationThreadId, id);
+    })();
+  }
+
   demotePendingRequestedSteer(
     scope: RequestScope,
     applicationThreadId: string,
@@ -1930,7 +1994,7 @@ export class QueuedInputRepository {
             SET state = 'pending', steer_fallback_at = CASE
               WHEN requested_steer_target_json IS NOT NULL THEN ? ELSE NULL END,
               resolved_delivery_mode = 'queue', resolved_steer_target_json = NULL,
-              next_attempt_at = NULL, diagnostic = NULL
+              retry_count = 0, next_attempt_at = NULL, diagnostic = NULL
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
               AND state IN ('pending', 'retry_wait')
@@ -2235,7 +2299,10 @@ export class QueuedInputRepository {
       readonly id?: string;
       readonly mutationId: string;
       readonly now: number;
-    },
+    } & (
+      | { readonly agentResultsOnly: true; readonly expectedThreadRevision: number }
+      | { readonly agentResultsOnly?: never; readonly expectedThreadRevision?: never }
+    ),
   ): { readonly item: QueuedInputRecord; readonly replayed: boolean } {
     return this.database.transaction(() => {
       const replay = this.findByMutationId(
@@ -2244,10 +2311,12 @@ export class QueuedInputRepository {
         input.mutationId,
       );
       if (replay) {
-        if (replay.retryOfId !== failedId) {
+        if (replay.retryOfId !== failedId ||
+            (replay.retryOriginId !== null) !== (input.agentResultsOnly === true) ||
+            replay.retryThreadRevision !== (input.expectedThreadRevision ?? null)) {
           throw new DomainError(
             "conflict",
-            "The retry mutation ID was reused for another queued input.",
+            "The retry mutation ID was reused for a different request.",
           );
         }
         return { item: replay, replayed: true };
@@ -2259,11 +2328,16 @@ export class QueuedInputRepository {
           "Only an unacknowledged failed queued input can be retried explicitly.",
         );
       }
-      if (failed.completionCallbackId !== null) {
+      const report = failed.inputOrigin?.kind === "agent_result";
+      if (report !== (input.agentResultsOnly === true) || (report && failed.failureReason !== "not_sent")) {
         throw new DomainError(
           "invalid_transition",
-          "Completion callback inputs cannot be explicitly retried as new queue items.",
+          "Retry requires an agent report with proof it was not delivered.",
         );
+      }
+      if (input.agentResultsOnly &&
+          this.#boundThreadRevision(scope, applicationThreadId, { requireAvailable: true }) !== input.expectedThreadRevision) {
+        throw new DomainError("conflict", "The thread changed before the agent report could be retried.");
       }
       if (
         this.#acknowledgeFailure(
@@ -2319,9 +2393,10 @@ export class QueuedInputRepository {
               source_automation_id, source_automation_run_id,
               initiating_agent_thread_id, initiating_tool_client_id,
               input_origin_json,
-              resolved_delivery_mode, state, retry_of_id, created_at, is_user_input, has_thread_reference_body
+              resolved_delivery_mode, state, retry_of_id, retry_origin_id, retry_thread_revision,
+              created_at, is_user_input, has_thread_reference_body
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
           `,
         )
         .run(
@@ -2349,17 +2424,20 @@ export class QueuedInputRepository {
             : null,
           failed.inputOrigin?.kind === "automatic_retry" ? "submit" : "queue",
           failed.id,
+          failed.completionCallbackId ?? failed.retryOriginId,
+          input.expectedThreadRevision ?? null,
           input.now,
           failed.isUserInput,
           failed.hasThreadReferenceBody ?? 0,
         );
       supersedeTurnAction(this.database, scope, applicationThreadId, "new input queued");
+      if (report) activateParkedOrSettledThread(this.database, scope, applicationThreadId, input.now);
       this.#touchThread(scope, applicationThreadId, input.now, false);
       return {
         item: this.get(scope, applicationThreadId, id),
         replayed: false,
       };
-    })();
+    }).immediate();
   }
 
   list(scope: RequestScope, applicationThreadId: string): QueuedInputRecord[] {
@@ -2588,6 +2666,21 @@ export class QueuedInputRepository {
     })();
   }
 
+  /** Target expiry applies even when an earlier failure temporarily blocks dispatch. */
+  listRetryingTurnSteers(scope: RequestScope, applicationThreadId: string): {
+    readonly id: string;
+    readonly turnId: string;
+  }[] {
+    return prepareCached(this.database, `
+      SELECT id, json_extract(resolved_steer_target_json, '$.turnId') AS turnId
+      FROM queued_inputs
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+        AND state = 'retry_wait' AND resolved_delivery_mode = 'steer'
+        AND json_extract(resolved_steer_target_json, '$.kind') = 'turn'
+      ORDER BY sequence
+    `).all(scope.tenantId, scope.principalId, applicationThreadId) as { id: string; turnId: string }[];
+  }
+
   /** Queued Steers awaiting an outcome, including writes still held by their owner. */
   listDispatchingSteers(
     scope: RequestScope,
@@ -2716,14 +2809,10 @@ export class QueuedInputRepository {
         expectedState,
         diagnostic,
         now,
-        "not_accepted",
+        "retry_exhausted",
       );
     }
-    const exponent = Math.min(item.retryCount, 30);
-    const delay = Math.min(
-      policy.maximumDelayMilliseconds,
-      policy.baseDelayMilliseconds * 2 ** exponent,
-    );
+    const delay = retryDelay(policy, item.retryCount);
     const changed = prepareCached(this.database,
         `
           UPDATE queued_inputs
@@ -2852,9 +2941,14 @@ export class QueuedInputRepository {
     expectedState: "dispatching" | "uncertain",
     diagnostic: string,
     now: number,
-    acceptance: "not_accepted" | "unknown",
+    acceptance: "not_accepted" | "retry_exhausted" | "withdrawn" | "unknown",
     failureReason?: "not_sent",
   ): QueuedInputRecord {
+    // Reconciliation may report a Stop withdrawal as nonacceptance. It can
+    // release later work only if it also granted retry permission.
+    const report = item.inputOrigin?.kind === "agent_result";
+    const nonBlocking = report && (acceptance === "retry_exhausted" ||
+      (acceptance === "not_accepted" && expectedState === "dispatching"));
     // Like a clean requeue, retire the dispatch claim when nonacceptance is proven.
     // Keep the attempt on an unknown outcome even after tracking ends.
     const changed = prepareCached(this.database,
@@ -2864,7 +2958,7 @@ export class QueuedInputRepository {
             reconciliation_token = NULL, retry_anchor = NULL,
             delivery_mode = NULL,
             backend_correlation = NULL,
-            diagnostic = ?, failure_reason = ?,
+            diagnostic = ?, failure_reason = ?, non_blocking_failure = ?,
             failure_acknowledged_at = coalesce(?, failure_acknowledged_at)
           WHERE tenant_id = ? AND owner_principal_id = ?
             AND application_thread_id = ? AND id = ? AND state = ?
@@ -2875,7 +2969,8 @@ export class QueuedInputRepository {
         now,
         acceptance === "unknown" ? item.dispatchStartedAt : null,
         diagnostic,
-        failureReason ?? null,
+        acceptance === "withdrawn" || (report && acceptance !== "unknown") ? "not_sent" : failureReason ?? null,
+        nonBlocking ? 1 : 0,
         item.immediateSubmitOnly && failureReason === "not_sent" ? now : null,
         scope.tenantId,
         scope.principalId,
@@ -2969,6 +3064,7 @@ export class QueuedInputRepository {
     row: QueuedInputRow,
     preloadedAttachments?: ComposerAttachmentDescriptor[],
   ): QueuedInputRecord {
+    const callbackId = row.completionCallbackId ?? row.retryOriginId;
     let inputOrigin: DeliveryInputOrigin | null = null;
     let sourceFailureIdentity: string | undefined;
     let sourceThreadRevision: number | undefined;
@@ -2988,7 +3084,7 @@ export class QueuedInputRepository {
           parsed.kind !== "thread_notification" && parsed.kind !== "realtime_voice") ||
         (parsed.kind === "realtime_voice" && (parsed.requestId !== row.mutationId || row.isUserInput !== 1)) ||
         row.initiatingAgentThreadId !== null ||
-        row.completionCallbackId !== null ||
+        callbackId !== null ||
         row.initiatingToolClientId !== null ||
         row.triggerKind !== "user" ||
         ((parsed.kind === "automatic_retry" || parsed.kind === "thread_notification") && row.isUserInput !== 0)
@@ -3020,9 +3116,10 @@ export class QueuedInputRepository {
         sourceThreadId: row.initiatingAgentThreadId,
         sourceThreadLabel: boundDisplayText(source.title),
       };
-    } else if (row.completionCallbackId !== null) {
-      const callback = this.#callbacks.get(scope, row.completionCallbackId);
+    } else if (callbackId !== null) {
+      const callback = this.#callbacks.get(scope, callbackId);
       if (
+        callback.callerThreadId !== row.applicationThreadId ||
         callback.state !== "materialized" ||
         callback.sourceThreadLabel === null
       ) {
@@ -3054,10 +3151,11 @@ export class QueuedInputRepository {
   #boundThreadRevision(
     scope: RequestScope,
     applicationThreadId: string,
+    options?: { readonly requireAvailable: true },
   ): number {
     const row = prepareCached(this.database,
         `
-          SELECT thread.backing_state AS backingState, thread.revision,
+          SELECT thread.backing_state AS backingState, thread.revision, thread.availability,
             inventory.inventory_state AS inventoryState
           FROM application_threads AS thread
           INNER JOIN thread_principal_state AS inventory
@@ -3072,10 +3170,14 @@ export class QueuedInputRepository {
       | {
           backingState: string;
           revision: number;
+          availability: string;
           inventoryState: string;
         }
       | undefined;
     if (!row) throw new DomainError("not_found", "The thread was not found.");
+    if (options?.requireAvailable && (row.availability !== "available" || row.inventoryState === "snoozed")) {
+      throw new DomainError("invalid_transition", "Input cannot be delivered in the current thread state.");
+    }
     if (row.inventoryState === "archived") {
       throw new DomainError(
         "archived_thread",

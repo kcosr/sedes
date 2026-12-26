@@ -718,6 +718,11 @@ Migration 208 creates a per-user rule library. Migration 209 sets bold to off
 on existing rules, preserving their order and revisions. Question highlighting
 stays on each client.
 
+Client protocol 223 adds [Retry for failed agent results](../user/conversations.md#work-with-queued-input).
+Upgrade the server and clients together. Migration 210 preserves existing
+failure barriers and records the original callback for each new retry. The
+provider wire protocols and Codex timeout are unchanged.
+
 The **Quota** tool group requires version 9 of the local Sedes agent-tool
 protocol and `agent_tools_cli@9` on remote execution hosts. The OpenCode MCP
 bridge uses handshake version 6. Upgrade the server, sidecars and separately

@@ -176,6 +176,7 @@ class FakeStripStore {
     );
   });
   readonly recoverUncertain = vi.fn(async (): Promise<void> => undefined);
+  readonly retryAgentResult = vi.fn(async (_id: string): Promise<void> => undefined);
   readonly dismissQueueFailure = vi.fn(
     async (_id: string): Promise<void> => undefined,
   );
@@ -1320,6 +1321,78 @@ describe("PendingInputStrip", () => {
     expect(screen.getByTestId("queue-paused")).toHaveTextContent("Prompt result");
   });
 
+  it("keeps a failed report visible while the next queued message can steer and Retry adds a fresh attempt", async () => {
+    const report = queued("report", 1, "failed", {
+      origin: "agent_result", resolvedDeliveryMode: "steer", failureReason: "not_sent", nonBlockingFailure: true,
+      inputOrigin: { kind: "agent_result", callbackId: "id", sourceThreadId: "agent", sourceThreadLabel: { text: "Worker" } },
+      diagnostic: { text: "Could not deliver this result." },
+    });
+    const next = queued("next", 2, "pending");
+    const store = new FakeStripStore(snapshot([report, next]));
+    let finish!: () => void;
+    store.retryAgentResult.mockImplementationOnce(() => new Promise<void>(resolve => {
+      finish = () => {
+        store.replaceQueue([{ ...next, isHead: true }, queued("retry", 3, "pending", {
+          origin: report.origin, inputOrigin: report.inputOrigin, preview: report.preview,
+        })]);
+        resolve();
+      };
+    }));
+    renderStrip(store);
+    expect(screen.queryByTestId("queue-paused")).toBeNull();
+    expect(screen.getByText("Delivery failed")).toBeVisible();
+    expect(screen.getByText("Could not deliver this result.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Steer queued input: Prompt next" })).toBeEnabled();
+    const retry = screen.getByRole("button", { name: "Retry agent result: Prompt report" });
+    expect(retry.title).toContain("end of the queue");
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(store.retryAgentResult).toHaveBeenCalledExactlyOnceWith("report");
+    expect(retry).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Dismiss.*report/ })).toBeDisabled();
+    await act(async () => finish());
+    const rows = screen.getAllByRole("listitem");
+    expect(rows.map(row => row.dataset.queuedInputId)).toEqual(["next", "retry"]);
+    expect(rows[1]).toHaveTextContent("Agent result · Worker");
+    expect(within(rows[1]!).queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Delete queued input: Prompt next" })).toHaveFocus();
+    expect(screen.getByText(/Added agent result to the end of the queue/)).toHaveClass("sr-only");
+  });
+
+  it("keeps a withdrawn Queue report blocking behind a visible failed report and surfaces a retry conflict", async () => {
+    const failed = queued("failed", 1, "failed", {
+      origin: "agent_result", failureReason: "not_sent", nonBlockingFailure: true,
+    });
+    const withdrawn = queued("withdrawn", 2, "failed", { origin: "agent_result", failureReason: "not_sent" });
+    const store = new FakeStripStore(snapshot([failed, withdrawn, queued("waiting", 3, "pending")]));
+    store.retryAgentResult.mockRejectedValueOnce(new Error("The queue changed."));
+    renderStrip(store);
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Prompt withdrawn");
+    const retry = screen.getByRole("button", { name: "Retry agent result: Prompt withdrawn" });
+    await act(async () => fireEvent.click(retry));
+    expect(screen.getByRole("alert")).toHaveTextContent("The queue changed.");
+    expect(retry).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Dismiss.*withdrawn/ })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /Steer queued input/ })).toBeNull();
+  });
+
+  it("keeps a Submit behind a retrying Steer until the Steer clears, skipping a failed report", () => {
+    const report = queued("report", 1, "failed", {
+      origin: "agent_result", resolvedDeliveryMode: "steer", failureReason: "not_sent", nonBlockingFailure: true,
+    });
+    const send = queued("send", 2, "pending", { resolvedDeliveryMode: "submit" });
+    const retry = queued("retry", 3, "retry_wait", { resolvedDeliveryMode: "steer" });
+    const store = new FakeStripStore({ ...snapshot([report, send, retry]), runState: "idle" });
+    store.setServerSubmissions([serverSubmission(send)]);
+    renderStrip(store);
+    expect(screen.getByText("Steer retry scheduled")).toBeVisible();
+    expect(screen.getByText("Prompt send")).toBeVisible();
+    act(() => store.replaceQueue([report, send]));
+    expect(screen.queryByText("Prompt send")).toBeNull();
+    expect(screen.getByText("Prompt report")).toBeVisible();
+  });
+
   it("distinguishes a withdrawn callback from a human correction or unknown result when showing a pause", () => {
     const first = queued("first", 1, "pending");
     const result = queued("report", 2, "failed", {
@@ -1332,9 +1405,11 @@ describe("PendingInputStrip", () => {
     expect(screen.queryByTestId("queue-paused")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Dismiss not-sent input: Prompt report" })).toBeEnabled();
     act(() => store.replaceQueue([{ ...result, isHead: true }, later]));
-    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Dismiss this input");
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Retry this result at the end of the queue or dismiss it");
+    expect(screen.getByRole("button", { name: "Retry agent result: Prompt report" })).toBeEnabled();
     act(() => store.replaceQueue([first, { ...result, failureReason: undefined }, later]));
     expect(screen.getByTestId("queue-paused")).toHaveTextContent("Prompt report");
+    expect(screen.queryByRole("button", { name: /Retry agent result/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Restore.*report/ })).not.toBeInTheDocument();
     const correction = queued("correction", 4, "failed", { resolvedDeliveryMode: "steer", failureReason: "not_sent" });
     act(() => store.replaceQueue([first, result, later, correction]));

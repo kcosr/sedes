@@ -100,7 +100,7 @@ export class AntigravityArchiveReceipts {
       if (queued.deliveryMode !== "submit" || (queued.state !== "dispatching" && queued.state !== "uncertain")) return false;
       const retryable = outcome.status === "failed" && outcome.failure.delivery === "not_sent";
       this.#queue.handleCleanFailure(scope, threadId, queued.id, { expectedState: queued.state, retryable,
-        diagnostic: notDelivered, ...(!retryable ? { failureReason: "not_sent" as const } : {}),
+        diagnostic: notDelivered, ...(!retryable ? { failureReason: "not_sent" as const, withdrawn: true as const } : {}),
         now: Date.now(), retryPolicy: DEFAULT_QUEUE_RETRY_POLICY });
       return true;
     }

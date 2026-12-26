@@ -216,6 +216,7 @@ import {
   mapCodexMutationError,
   mutationOutcomeUnknown,
   projectionCancelled,
+  rejectCodexSteerRead,
 } from "./codex-conversation-errors.js";
 
 /**
@@ -1569,6 +1570,9 @@ export class CodexConversationHandle implements ConversationHandle {
             "rejected",
             "The Codex submission operation was replayed with another identity.",
             "codex_submission_replay_mismatch",
+            false,
+            undefined,
+            true,
           );
         }
         if (previous.state === "outcome_unknown") {
@@ -1858,20 +1862,11 @@ export class CodexConversationHandle implements ConversationHandle {
         return result;
       } catch (error) {
         this.#pendingUsageTuple = undefined;
-        if (
-          turnStartDispatched &&
-          !submissionBoundaryCrossed &&
-          error instanceof CodexRpcDeliveryError &&
-          error.delivery === "sent_outcome_unknown"
-        ) {
+        const mapped = mapCodexMutationError(error, "submit", turnStartDispatched);
+        if (turnStartDispatched && !submissionBoundaryCrossed && mapped.crossedSubmissionBoundary) {
           this.#unconfirmedUsageModel = this.#model;
         }
-        if (
-          submissionBoundaryCrossed ||
-          (turnStartDispatched &&
-            error instanceof CodexRpcDeliveryError &&
-            error.delivery === "sent_outcome_unknown")
-        ) {
+        if (submissionBoundaryCrossed || (turnStartDispatched && mapped.crossedSubmissionBoundary)) {
           rememberBoundedReceipt(this.#submitOperations, input.applicationOperationId, {
             reconciliationToken: input.reconciliationToken,
             source: input.source,
@@ -1882,11 +1877,6 @@ export class CodexConversationHandle implements ConversationHandle {
             state: "outcome_unknown",
           }, settledCodexSubmission);
         }
-        const mapped = mapCodexMutationError(
-          error,
-          "submit",
-          turnStartDispatched,
-        );
         if (!submissionBoundaryCrossed || mapped.crossedSubmissionBoundary) {
           throw mapped;
         }
@@ -1960,6 +1950,9 @@ export class CodexConversationHandle implements ConversationHandle {
             "rejected",
             "The Codex steering operation was replayed with another identity.",
             "codex_steer_replay_mismatch",
+            false,
+            undefined,
+            true,
           );
         }
         if (previous.state === "outcome_unknown") {
@@ -1986,6 +1979,7 @@ export class CodexConversationHandle implements ConversationHandle {
         return previous.result;
       }
       const turnId = this.#steerTurnId(expectedBackendTurnId);
+      let steerDispatched = false;
       try {
         if (!this.#model?.reasoningEffort) {
           throw codexError(
@@ -1998,11 +1992,18 @@ export class CodexConversationHandle implements ConversationHandle {
           this.#model.id,
           this.#model.reasoningEffort,
         );
-        const inputModalities = this.#model
-          ? await this.#resolveModelInputModalities(this.#model.id, true, this.#nativeCatalogProvider())
-          : (["text"] as const);
-        if (this.#model) this.#modelInputModalities = inputModalities;
-        const pathCarrierAttachments = inputModalities.includes("image")
+        // Validate the provider generation for every Steer. Only images need
+        // a fresh model/list, which can stall while the daemon runs a turn.
+        const modelProvider = this.#nativeCatalogProvider();
+        let nativeImages = false;
+        if (input.attachments.some(({ kind }) => kind === "image")) {
+          const model = this.#model.id;
+          const modalities = await this.#resolveModelInputModalities(model, true, modelProvider)
+            .catch(rejectCodexSteerRead);
+          if (this.#model?.id === model) this.#modelInputModalities = modalities;
+          nativeImages = modalities.includes("image");
+        }
+        const pathCarrierAttachments = nativeImages
           ? input.attachments.filter(({ kind }) => kind === "file")
           : input.attachments;
         const selectedSkill = input.selectedSkillId
@@ -2012,15 +2013,7 @@ export class CodexConversationHandle implements ConversationHandle {
               input.selectedSkillId,
               this.#composerSkillPreferences.read(this.#scope())
                 .showOpenAIComposerSkills,
-            ).catch((error: unknown) => {
-              if (
-                error instanceof Error &&
-                error.message === "codex_skill_unavailable"
-              ) {
-                throw error;
-              }
-              throw mapCodexReadError(error);
-            })
+            ).catch(rejectCodexSteerRead)
           : undefined;
         const clientUserMessageId = codexClientUserMessageId({
           ...this.#correlationScope,
@@ -2029,6 +2022,7 @@ export class CodexConversationHandle implements ConversationHandle {
         });
         // An approval or a turn change can arrive during skill or model lookup.
         this.#steerTurnId(expectedBackendTurnId);
+        steerDispatched = true;
         const response = await this.#client.requestWithReceipt(
           codexTurnSteerMethod,
           {
@@ -2080,7 +2074,7 @@ export class CodexConversationHandle implements ConversationHandle {
                     },
                   ]
                 : []),
-              ...(inputModalities.includes("image")
+              ...(nativeImages
                 ? input.attachments
                     .filter(({ kind }) => kind === "image")
                     .map(({ agentPath }) => ({
@@ -2131,10 +2125,8 @@ export class CodexConversationHandle implements ConversationHandle {
         }, (receipt) => settledCodexSteer(receipt, this.#nativeThread));
         return result;
       } catch (error) {
-        if (
-          error instanceof CodexRpcDeliveryError &&
-          error.delivery === "sent_outcome_unknown"
-        ) {
+        const failure = mapCodexMutationError(error, "steer", steerDispatched);
+        if (failure.crossedSubmissionBoundary) {
           rememberBoundedReceipt(this.#steerOperations, input.applicationOperationId, {
             reconciliationToken: input.reconciliationToken,
             selectedSkillId: input.selectedSkillId,
@@ -2144,7 +2136,7 @@ export class CodexConversationHandle implements ConversationHandle {
             state: "outcome_unknown",
           }, (receipt) => settledCodexSteer(receipt, this.#nativeThread));
         }
-        throw mapCodexMutationError(error, "steer");
+        throw failure;
       }
     });
   }

@@ -1848,6 +1848,7 @@ export class ApiClient {
       operation.kind === "deliver"
         ? threadDeliveryMutationResultSchema
         : operation.kind === "cancel_queued_input" ||
+            operation.kind === "retry_agent_result" ||
             operation.kind === "steer_queued_input"
           ? threadQueueMutationResultSchema
           : threadApplicationMutationResultSchema,

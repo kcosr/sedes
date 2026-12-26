@@ -8,6 +8,7 @@ import type {
   ThreadLoadStreamDiagnostics,
 } from "../../src/client/api/EventStreamTransport.js";
 import { BrowserEventStreamTransport } from "../../src/client/api/EventStreamTransport.js";
+import { queuedInputSummarySchema } from "../../src/shared/index.js";
 import { CODEX_SPEED_REF, speedArgumentsValue } from "../../src/shared/provider-features/codex-speed.js";
 import { largeDirectInputText } from "../support/large-direct-input.js";
 import {
@@ -2883,6 +2884,75 @@ describe("ThreadClientStore normalized operations", () => {
     expect(() =>
       store.stageComposerTransfer("next-steer", "steer", composerDraft("Next")),
     ).not.toThrow();
+  });
+
+  const failedReport: QueuedInputSummary = {
+    ...serverQueueRow("failed"), id: "report", deliveryOperationId: "report-original",
+    origin: "agent_result", resolvedDeliveryMode: "queue", failureReason: "not_sent", nonBlockingFailure: true,
+    inputOrigin: { kind: "agent_result", callbackId: "callback", sourceThreadId: "worker", sourceThreadLabel: { text: "Worker" } },
+    preview: { text: "Report from Worker" },
+  };
+
+  it("stages an idle Send in the transcript when only failed reports remain for review", async () => {
+    const transport = new FakeTransport();
+    const store = new ThreadClientStore("thread-1", {} as ApiClient, transport);
+    await store.start();
+    const initial = snapshotWithDeliveryModes();
+    initial.queue = [failedReport];
+    initial.thread.queuedInputCount = 1;
+    installSnapshot(transport, initial);
+    store.stageComposerTransfer("next", "submit", composerDraft());
+    expect(store.getSnapshot().pendingComposerTransfers).toMatchObject([{ presentation: "transcript" }]);
+    expect(store.getSnapshot().snapshot?.queue).toEqual([failedReport]);
+  });
+
+  it("replays the same report Retry after response loss and projects its HTTP receipt before the stream catches up", async () => {
+    const transport = new FakeTransport();
+    const retry = queuedInputSummarySchema.parse({
+      ...serverQueueRow(), id: "attempt", deliveryOperationId: "new-delivery", sequence: 2,
+      origin: "agent_result", resolvedDeliveryMode: "queue", inputOrigin: failedReport.inputOrigin, preview: failedReport.preview,
+    });
+    const operateThread = vi.fn(async (_threadId: string, operation: ThreadApplicationOperation) => {
+      if (operation.kind !== "retry_agent_result") throw new Error("unexpected operation");
+      return { status: "agent_result_retried", queuedInputId: operation.queuedInputId, mutationId: operation.mutationId,
+        threadRevision: 9, queue: [retry] };
+    }).mockRejectedValueOnce(new TypeError("response lost"));
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    await store.start();
+    const initial = snapshotWithDeliveryModes();
+    initial.queue = [failedReport];
+    initial.thread.queuedInputCount = 1;
+    installSnapshot(transport, initial);
+    await expect(store.retryAgentResult("report")).rejects.toThrow("response lost");
+    emitServerQueue(transport, 1, [failedReport]);
+    await vi.waitFor(() => expect(store.getSnapshot().snapshot?.thread.threadRevision).toBe(8));
+    await store.retryAgentResult("report");
+    expect(operateThread.mock.calls[0]).toEqual(["thread-1", {
+      kind: "retry_agent_result", queuedInputId: "report", expectedThreadRevision: 7, mutationId: expect.any(String),
+    }]);
+    expect(operateThread.mock.calls[1]).toEqual(operateThread.mock.calls[0]);
+    expect(store.getSnapshot().snapshot).toMatchObject({
+      thread: { threadRevision: 9, queuedInputCount: 1 }, draft: initial.draft, queue: [retry],
+    });
+    emitServerQueue(transport, 2, [retry]);
+    transport.thread?.onLive?.();
+    expect(store.getSnapshot().snapshot?.queue).toEqual([retry]);
+    expect(store.getSnapshot().pendingServerSubmissions).toEqual([]);
+    await expect(store.retryAgentResult("report")).rejects.toThrow("no longer available");
+    expect(operateThread).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a stale Retry after the report changes to an unknown outcome", async () => {
+    const transport = new FakeTransport();
+    const operateThread = vi.fn();
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    await store.start();
+    const initial = snapshotWithDeliveryModes();
+    initial.queue = [{ ...failedReport, failureReason: undefined, nonBlockingFailure: undefined }];
+    initial.thread.queuedInputCount = 1;
+    installSnapshot(transport, initial);
+    await expect(store.retryAgentResult("report")).rejects.toThrow("no longer available");
+    expect(operateThread).not.toHaveBeenCalled();
   });
 
   it("applies an authoritative queued-input cancellation receipt", async () => {

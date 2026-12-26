@@ -3,8 +3,8 @@ import { inputOriginLabel } from "../conversation/input-origin-label.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Forward, Trash2, Undo } from "lucide-react";
 import type { QueuedInputSummary } from "../../../shared/index.js";
-import { isSteerRow } from "../../../shared/queued-input-order.js";
-import { pausingFailure } from "../../stores/queued-delivery.js";
+import { isNonBlockingFailure, isSteerRow } from "../../../shared/queued-input-order.js";
+import { canRetryAgentResult, firstQueuedWork, pausingFailure } from "../../stores/queued-delivery.js";
 import {
   useThreadStore,
   type PendingComposerTransfer,
@@ -13,7 +13,7 @@ import {
 import { selectTranscriptSubmissions } from "./submission-presentation.js";
 import { threadReferencePreview } from "../../../shared/thread-reference-preview.js";
 
-type RowAction = "delete" | "restore" | "steer" | "dismiss" | "copy";
+type RowAction = "delete" | "restore" | "steer" | "retry" | "dismiss" | "copy";
 
 const STATE_LABELS: Readonly<Record<QueuedInputSummary["state"], string>> = {
   pending: "Queued",
@@ -39,8 +39,7 @@ function statusLabel(item: QueuedInputSummary): string | undefined {
   if (item.state === "uncertain" && item.deliveryMode === "steer") {
     return "Steer unconfirmed";
   }
-  // A proven-unused input (for example, a Steer that Stop withdrew) did not
-  // fail; it simply never reached the conversation.
+  if (isNonBlockingFailure(item)) return "Delivery failed";
   if (item.state === "failed" && item.failureReason === "not_sent") {
     return "Not sent";
   }
@@ -263,13 +262,15 @@ export function PendingInputStrip({
   const ordinary = queue.filter(item => !isSteerRow(item));
   const hasSteers = steers.length > 0 || pendingSteers.length > 0;
   const hasOrdinary = ordinary.length > 0 || localQueueTransfers.length > 0;
-  const promotionBlocked = authoritativeQueue.some(isSteerRow) || pendingSteers.length > 0 ||
+  const firstWork = firstQueuedWork(authoritativeQueue);
+  const promotionBlocked = authoritativeQueue.some(item => isSteerRow(item) && !isNonBlockingFailure(item)) ||
+    pendingSteers.length > 0 ||
     sendingQuestionReplies.length > 0 || state.pendingDeliveryThreadRevision !== undefined;
   const steerCapability = state.snapshot?.capabilities.deliveryModes.find(
     ({ id }) => id === "steer",
   );
   const uncertainHead = authoritativeQueue.find((item) => item.state === "uncertain");
-  const pausedFailure = uncertainHead ? undefined : pausingFailure(queue);
+  const pausedFailure = uncertainHead ? undefined : pausingFailure(authoritativeQueue);
   const recoverOperation = state.snapshot?.capabilities.operations.find(
     ({ id }) => id === "recover_uncertain",
   );
@@ -405,6 +406,9 @@ export function PendingInputStrip({
         setAnnouncement(
           `Steering queued input ${item.sequence}: ${item.preview.text}`,
         );
+      } else if (action === "retry") {
+        await store.retryAgentResult(item.id);
+        setAnnouncement(`Added agent result to the end of the queue: ${item.preview.text}`);
       } else if (action === "copy") {
         if (!navigator.clipboard?.write || typeof ClipboardItem !== "function") throw new Error("Clipboard unavailable. The queued input is still saved.");
         const text = store.readQueuedInputText(item.id).then(value => new Blob([value], { type: "text/plain" }));
@@ -479,9 +483,8 @@ export function PendingInputStrip({
   );
 
   const renderQueueItem = (item: QueuedInputSummary): React.JSX.Element => {
-    // Delete cancels queued work that has not been sent. A failed row was
-    // never delivered either, so it offers Restore and Dismiss instead; large
-    // user inputs offer full-text Copy without using the composer's budget.
+    // Delete cancels pending work. Failed rows have separate recovery actions
+    // determined by who sent the input and what the server can prove.
     const userMutable =
       item.origin === "user" &&
       (item.state === "pending" || item.state === "retry_wait");
@@ -498,7 +501,7 @@ export function PendingInputStrip({
       : promotionBlocked ? "Wait for the pending delivery before steering this input." : undefined;
     const canOfferSteer =
       item.inputOrigin?.kind !== "page_response" &&
-      userMutable && item.isHead && item.resolvedDeliveryMode !== "steer";
+      userMutable && firstWork?.id === item.id && item.resolvedDeliveryMode !== "steer";
     const stateLabel = statusLabel(item);
     const preview =
       item.inputOrigin?.kind === "thread_notification" ? notificationEventLabel(item.inputOrigin.event) :
@@ -557,6 +560,7 @@ export function PendingInputStrip({
             data-state={item.state}
             data-delivery-mode={item.deliveryMode}
             data-failure-reason={failed ? item.failureReason : undefined}
+            data-non-blocking-failure={item.nonBlockingFailure}
           >
             {stateLabel}
           </span>
@@ -627,6 +631,18 @@ export function PendingInputStrip({
               <Forward size={15} strokeWidth={1.9} aria-hidden="true" />
             </button>
           )}
+          {canRetryAgentResult(item) && (
+            <button
+              type="button"
+              className="pending-input-action pending-input-retry"
+              aria-label={`Retry agent result: ${item.preview.text}`}
+              title="Add a new attempt to the end of the queue. Waiting messages run first."
+              disabled={disabled || awaitingProjection || rowPending}
+              onClick={(event) => void runAction(item, "retry", event.currentTarget)}
+            >
+              {pendingAction === "retry" ? "Retrying…" : "Retry"}
+            </button>
+          )}
           {failed && (
             <button
               type="button"
@@ -690,7 +706,9 @@ export function PendingInputStrip({
           <strong>Queue paused for review</strong>
           <p>{restorableUserInput(pausedFailure)
             ? "Restore this input to the composer or dismiss it to resume delivery."
-            : "Dismiss this input to resume delivery."}</p>
+            : canRetryAgentResult(pausedFailure)
+              ? "Retry this result at the end of the queue or dismiss it to resume delivery."
+              : "Dismiss this input to resume delivery."}</p>
           <button
             type="button"
             className="pending-input-reconcile pending-input-review"

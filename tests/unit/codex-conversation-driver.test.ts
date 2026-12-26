@@ -16483,6 +16483,7 @@ describe("CodexConversationHandle", () => {
       attachments: [imageAttachment],
       text: "",
     });
+    const beforeSteer = harness.calls.length;
     harness.enqueue("turn/steer", { turnId: "turn-1" });
     await handle.steer({
       applicationOperationId: "text-only-image-steer",
@@ -16494,6 +16495,9 @@ describe("CodexConversationHandle", () => {
       attachments: [imageAttachment],
       text: "",
     });
+    expect(harness.calls.slice(beforeSteer).map(call => call.method)).toEqual(
+      kind === "image" ? ["model/list", "turn/steer"] : ["turn/steer"],
+    );
 
     for (const method of ["turn/start", "turn/steer"] as const) {
       const params = harness.calls.find(
@@ -18848,11 +18852,6 @@ describe("CodexConversationHandle", () => {
         method: "turn/steer",
         message: "no active turn to steer",
       },
-      {
-        code: -32600,
-        method: "turn/start",
-        message: "no active turn to steer",
-      },
     ] as const;
 
     for (const [index, genericCase] of genericCases.entries()) {
@@ -18901,6 +18900,150 @@ describe("CodexConversationHandle", () => {
     await handle.close();
   });
 
+  it("checks model policy on a text Steer without a catalog read or changing image support", async () => {
+    const harness = new RpcHarness();
+    harness.defaultModelOverrides = { inputModalities: ["text", "image"] };
+    let allowed = true;
+    const handle = await attachIdle(harness, driver(harness, connection, new CodexConversationOwnershipRegistry(), {
+      ...catalogModelPolicy, isSelectionAllowed: () => allowed,
+    }));
+    await establish(harness, handle);
+    await startSubagentParentTurn(harness, handle);
+    const input = {
+      applicationOperationId: "text", mutationId: "text", reconciliationToken: "text",
+      contextExcerpts: [], taskContexts: [], attachments: [], text: "A review is ready.",
+      target: { kind: "turn" as const, turnId: codexBackendTurnId("thread-1", "turn-1") },
+    };
+    const beforeSteer = harness.calls.length;
+    allowed = false;
+    await expect(handle.steer(input)).rejects.toMatchObject({
+      backendCode: "model_policy_rejected", crossedSubmissionBoundary: false, steerRetryAvailable: undefined,
+    });
+    allowed = true;
+    harness.enqueue("turn/steer", { turnId: "turn-1" });
+    await expect(handle.steer(input)).resolves.toMatchObject({ status: "pending_materialization" });
+    expect(harness.calls.slice(beforeSteer).map(call => call.method)).toEqual(["turn/steer"]);
+    expect(harness.requestOptions.at(-1)).toMatchObject({ method: "turn/steer", options: { timeoutMilliseconds: 10_000 } });
+    expect((await handle.backendCapabilities()).composerAttachments?.nativeImage).toBe(true);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  async function runningSteerFixture() {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    await establish(harness, handle);
+    await startSubagentParentTurn(harness, handle);
+    const input = {
+      applicationOperationId: "steer", mutationId: "steer", reconciliationToken: "steer",
+      contextExcerpts: [], taskContexts: [], attachments: [], text: "Inspect this.",
+      target: { kind: "turn" as const, turnId: codexBackendTurnId("thread-1", "turn-1") },
+    };
+    return { harness, handle, input };
+  }
+
+  it.each(["model/list", "skills/list"])("allows the same Steer after a %s timeout before dispatch", async method => {
+    const { harness, handle, input: base } = await runningSteerFixture();
+    const image = { ...stagedAttachment, kind: "image" as const, fileName: "diagram.png",
+      mediaType: "image/png" as const, agentPath: "/workspace/.sedes-attachments/diagram.png" };
+    const path = "/workspace/.agents/skills/review/SKILL.md";
+    const input = {
+      ...base,
+      ...(method === "model/list" ? { attachments: [image] } : { selectedSkillId: codexSkillId("review", path) }),
+    };
+    const beforeSteer = harness.calls.length;
+    harness.enqueue(method, new CodexRpcDeliveryError({
+      method, generation: 1, code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown",
+    }), method === "model/list"
+      ? { data: [nativeModel({ inputModalities: ["text", "image"] })], nextCursor: null }
+      : nativeSkillCatalog("review"));
+    await expect(handle.steer(input)).rejects.toMatchObject({
+      category: "unavailable", retryable: true, crossedSubmissionBoundary: false, steerRetryAvailable: true,
+    });
+    expect(harness.calls.slice(beforeSteer).map(call => call.method)).toEqual([method]);
+    harness.enqueue("turn/steer", { turnId: "turn-1" });
+    await expect(handle.steer(input)).resolves.toMatchObject({ status: "pending_materialization" });
+    expect(harness.calls.slice(beforeSteer).map(call => call.method)).toEqual([method, method, "turn/steer"]);
+    expect(harness.calls.at(-1)?.params).toMatchObject({
+      input: expect.arrayContaining([method === "model/list"
+        ? { type: "localImage", path: image.agentPath }
+        : { type: "skill", name: "review", path }]),
+    });
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it("rechecks the exact turn if a skill lookup outlives it", async () => {
+    const { harness, handle, input } = await runningSteerFixture();
+    harness.enqueue("skills/list", async () => {
+      harness.notify("turn/completed", { threadId: "thread-1", turn: nativeTurn(1) });
+      harness.notify("thread/status/changed", { threadId: "thread-1", status: { type: "idle" } });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return nativeSkillCatalog("review");
+    });
+    await expect(handle.steer({
+      ...input, selectedSkillId: codexSkillId("review", "/workspace/.agents/skills/review/SKILL.md"),
+    })).rejects.toMatchObject({
+      steerRejectionReason: "target_no_longer_active", crossedSubmissionBoundary: false, steerRetryAvailable: undefined,
+    });
+    expect(harness.calls.some(call => call.method === "turn/steer")).toBe(false);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it.each([
+    { code: "codex_rpc_request_timeout", delivery: "not_sent", canRetry: true },
+    { code: "codex_runtime_dispatch_unavailable", delivery: "not_sent", canRetry: true },
+    { code: "codex_runtime_receipt_capacity_exhausted", delivery: "not_sent", canRetry: true },
+    { code: "codex_runtime_receipt_reservation_failed", delivery: "sent_outcome_unknown", canRetry: false },
+    { code: "codex_rpc_request_encoding_failed", delivery: "not_sent", canRetry: false },
+    { code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown", canRetry: false },
+  ] as const)("checks retry evidence for turn/steer $code ($delivery)", async ({ code, delivery, canRetry }) => {
+    const { harness, handle, input } = await runningSteerFixture();
+    harness.enqueue("turn/steer", new CodexRpcDeliveryError({ code, delivery, generation: 1, method: "turn/steer" }),
+      { turnId: "turn-1" });
+    await expect(handle.steer(input)).rejects.toMatchObject({
+      crossedSubmissionBoundary: delivery === "sent_outcome_unknown",
+      steerRetryAvailable: canRetry ? true : undefined,
+    });
+    if (canRetry) {
+      await expect(handle.steer(input)).resolves.toMatchObject({ status: "pending_materialization" });
+    } else if (delivery === "sent_outcome_unknown") {
+      await expect(handle.steer(input)).rejects.toMatchObject({ crossedSubmissionBoundary: true });
+    }
+    expect(harness.calls.filter(call => call.method === "turn/steer")).toHaveLength(canRetry ? 2 : 1);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it.each([
+    { name: "mismatched turn", response: { turnId: "turn-2" } },
+    { name: "protocol failure", response: new CodexRpcProtocolError("bad_frame", 1) },
+    { name: "unclassified error", response: new Error("lost result") },
+    { name: "daemon error", response: new CodexRpcRemoteError({
+      method: "turn/steer", generation: 1, code: -32603, message: "internal error",
+    }) },
+    { name: "different method's stale-target error", response: new CodexRpcRemoteError({
+      method: "turn/start", generation: 1, code: -32600, message: "no active turn to steer",
+    }) },
+    { name: "different method's overload", response: new CodexRpcRemoteError({
+      method: "turn/start", generation: 1, code: -32001, message: "Busy",
+    }) },
+  ])("fences same-ID Steer replay after a $name during dispatch", async ({ response }) => {
+    const { harness, handle, input } = await runningSteerFixture();
+    harness.enqueue("turn/steer", response, { turnId: "turn-1" });
+    await expect(handle.steer(input)).rejects.toMatchObject({
+      crossedSubmissionBoundary: true, steerRetryAvailable: undefined, steerRejectionReason: undefined,
+    });
+    await expect(handle.steer({ ...input, attachments: [stagedAttachment] })).rejects.toMatchObject({
+      backendCode: "codex_steer_replay_mismatch", crossedSubmissionBoundary: true,
+    });
+    await expect(handle.steer(input)).rejects.toMatchObject({ category: "submission_unknown", crossedSubmissionBoundary: true });
+    expect(harness.calls.filter(call => call.method === "turn/steer")).toHaveLength(1);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
   it("permits Queue fallback after the exact native Steer overload refusal, preserving the operation", async () => {
     const harness = new RpcHarness();
     const handle = await attachIdle(harness);
@@ -18911,12 +19054,11 @@ describe("CodexConversationHandle", () => {
       contextExcerpts: [], taskContexts: [], attachments: [], text: "A review is ready.",
     };
     const target = { kind: "turn" as const, turnId: codexBackendTurnId("thread-1", "turn-1") };
-    for (const method of ["turn/start", "turn/steer"]) {
-      harness.enqueue("turn/steer", new CodexRpcRemoteError({ method, generation: 1, code: -32001, message: "Busy" }));
-      const failure = await handle.steer({ ...input, target }).catch((error: unknown) => error);
-      expect(failure).toMatchObject({ category: "overloaded", crossedSubmissionBoundary: false });
-      expect((failure as BackendError).steerRejectionReason).toBe(method === "turn/steer" ? "queue_fallback_available" : undefined);
-    }
+    harness.enqueue("turn/steer", new CodexRpcRemoteError({ method: "turn/steer", generation: 1, code: -32001, message: "Busy" }));
+    await expect(handle.steer({ ...input, target })).rejects.toMatchObject({
+      category: "overloaded", retryable: true, crossedSubmissionBoundary: false,
+      steerRejectionReason: "queue_fallback_available", steerRetryAvailable: true,
+    });
     harness.notify("turn/completed", { threadId: "thread-1", turn: nativeTurn(1) });
     harness.notify("thread/status/changed", { threadId: "thread-1", status: { type: "idle" } });
     harness.enqueue("turn/start", { turn: { ...nativeTurn(2), items: [], itemsView: "notLoaded",
@@ -19576,19 +19718,17 @@ describe("CodexConversationHandle", () => {
     await handle.close();
   });
 
-  it("classifies a lost submit response as crossed-boundary unknown and never retries", async () => {
+  it.each([
+    new CodexRpcDeliveryError({
+      code: "codex_generation_closed", delivery: "sent_outcome_unknown", generation: 1, method: "turn/start",
+    }),
+    new CodexRpcRemoteError({ method: "turn/start", generation: 1, code: -32603, message: "internal error" }),
+    new CodexRpcRemoteError({ method: "turn/steer", generation: 1, code: -32001, message: "wrong method" }),
+  ])("fences a submit with an unproven outcome after $message", async failure => {
     const harness = new RpcHarness();
     const handle = await attachIdle(harness);
     await establish(harness, handle);
-    harness.enqueue(
-      "turn/start",
-      new CodexRpcDeliveryError({
-        code: "codex_generation_closed",
-        delivery: "sent_outcome_unknown",
-        generation: 1,
-        method: "turn/start",
-      }),
-    );
+    harness.enqueue("turn/start", failure);
     const input = {
       applicationOperationId: "submit-operation",
       mutationId: "mutation",
@@ -19613,6 +19753,7 @@ describe("CodexConversationHandle", () => {
     ).rejects.toMatchObject({
       category: "rejected",
       backendCode: "codex_submission_replay_mismatch",
+      crossedSubmissionBoundary: true,
     });
     await expect(handle.submit(input)).rejects.toMatchObject({
       category: "submission_unknown",
