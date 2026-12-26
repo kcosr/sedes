@@ -5,6 +5,7 @@ import { z } from "zod";
 import { ConversationOperationRepository } from "../../../db/repositories/conversation-operation-repository.js";
 import { CodexSpeedPublicationRepository } from "../codex-speed-publication-repository.js";
 import { codexTurnSettingsUpdateMethod } from "../codex-active-speed-protocol.js";
+import { CodexRuntimeReceiptCapacityError } from "../rpc/errors.js";
 import type { ProviderTransportScope } from "../../../provider-protocol/transport/assured-framed-transport.js";
 
 const id = z.string().min(1).max(256);
@@ -200,7 +201,7 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
         + (SELECT count(*) FROM codex_retired_runtime_receipt_fences) AS count`).get() as { count: number };
       const runtime = this.database.prepare(`SELECT count(*) AS count FROM codex_runtime_receipts WHERE ${where}`).get(...scope) as { count: number };
       if (total.count >= this.limits.maximumRecords || runtime.count >= this.limits.maximumRecordsPerRuntime) {
-        throw new Error("codex_runtime_receipt_capacity_exhausted");
+        throw new CodexRuntimeReceiptCapacityError();
       }
       this.database.prepare(`INSERT INTO codex_runtime_receipts
         (tenant_id, principal_id, execution_environment_id, backend_instance_id, runtime_id,

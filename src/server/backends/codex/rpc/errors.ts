@@ -1,5 +1,13 @@
 import type { FrameDelivery } from "../../../provider-protocol/transport/assured-framed-transport.js";
 
+/** The runtime receipt store checked for a prior operation before refusing a new reservation. */
+export class CodexRuntimeReceiptCapacityError extends Error {
+  constructor() {
+    super("codex_runtime_receipt_capacity_exhausted");
+    this.name = "CodexRuntimeReceiptCapacityError";
+  }
+}
+
 export class CodexRpcDeliveryError extends Error {
   readonly delivery: FrameDelivery;
   readonly generation: number;

@@ -9,7 +9,7 @@ import type { VerifiedCodexRuntimeVersion } from "../codex-release-guard.js";
 import type { CodexRuntimeReceiptSink, CodexRuntimeReceiptObservation } from "./codex-runtime-receipt-store.js";
 import { CodexSharedClientFacade, type CodexReadyClientGeneration } from "../codex-client-facade.js";
 import { CodexServerRequestRouter } from "../codex-server-request-router.js";
-import { CodexRpcDeliveryError, CodexRpcProtocolError, CodexRpcRemoteError, codexSteerRejectionReason } from "../rpc/errors.js";
+import { CodexRpcDeliveryError, CodexRpcProtocolError, CodexRpcRemoteError, CodexRuntimeReceiptCapacityError, codexSteerRejectionReason } from "../rpc/errors.js";
 import type { CodexInboundServerRequest, CodexRpcMethod, CodexRpcRequestOptions, CodexRpcRequestReceipt } from "../rpc/codex-rpc-client.js";
 import {
   CODEX_RUNTIME_PROTOCOL_VERSION, codexRuntimeRequestKey, isCodexRuntimeRead,
@@ -344,9 +344,9 @@ export class CodexRuntimeClient {
         // A conflicting or unreadable prior input receipt can hide an earlier
         // dispatch. Capacity is checked only after excluding an existing ID.
         const input = options.runtimeCorrelation.kind === "start" || options.runtimeCorrelation.kind === "steer";
-        const capacity = cause instanceof Error && cause.message === "codex_runtime_receipt_capacity_exhausted";
+        const capacity = cause instanceof CodexRuntimeReceiptCapacityError;
         throw new CodexRpcDeliveryError({
-          code: input && capacity ? "codex_runtime_receipt_capacity_exhausted" : "codex_runtime_receipt_reservation_failed",
+          code: input && capacity ? cause.message : "codex_runtime_receipt_reservation_failed",
           delivery: input && !capacity ? "sent_outcome_unknown" : "not_sent",
           generation, method: specification.method, cause,
         });

@@ -3153,6 +3153,36 @@ describe("QueuedInputDispatcher", () => {
       expect(timers()).toEqual([]);
     });
 
+    it("schedules Queue again if acquisition fails just after settlement demotes a waiting Steer", async () => {
+      const { scope, threadId, repository, gateway, dispatcher, scheduler, now, steer, timers } = await setupSteerRetry();
+      gateway.steerBehaviors.push(retryableSteerError());
+      await steer("correction");
+      await vi.waitFor(() => expect(timers()).toEqual([100]));
+      const steerTimer = scheduler.scheduled.find(task => !task.cancelled)!;
+      gateway.onWithConversationBoundary = () => {
+        if (repository.get(scope, threadId, "correction").resolvedDeliveryMode !== "queue") return;
+        // Publish the demotion, then fail the first attempt to acquire the idle runtime for Submit.
+        gateway.onWithConversationBoundary = undefined;
+        gateway.withConversationFailures.push(new Error("New owner still starting"));
+      };
+      now.value += 20;
+      gateway.authoritativelySettled = true;
+      gateway.activeTurnId = null;
+      await dispatcher.onAuthoritativeSettled(scope, threadId);
+      expect(repository.get(scope, threadId, "correction")).toMatchObject({
+        state: "pending", resolvedDeliveryMode: "queue", retryCount: 0, nextAttemptAt: null,
+      });
+      expect(gateway.submitted).toEqual([]);
+      expect(steerTimer.cancelled).toBe(true);
+      expect(timers()).toEqual([100]);
+      now.value += 100;
+      scheduler.runLatest();
+      await vi.waitFor(() => expect(repository.get(scope, threadId, "correction").state).toBe("accepted"));
+      expect(gateway.steered).toHaveLength(1);
+      expect(gateway.submitted.map(item => item.applicationOperationId)).toEqual(["operation-correction"]);
+      expect(timers()).toEqual([]);
+    });
+
     it("demotes an unsent retry when Stop withdraws a blocking Steer, then submits it on dismissal", async () => {
       const { fixture, scope, threadId, repository, gateway, dispatcher, now, steer, timers } = await setupSteerRetry();
       const operations = new ConversationOperationRepository(fixture.database);

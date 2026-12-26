@@ -90,10 +90,12 @@ function snapshot(
   options: {
     readonly steerAvailable?: boolean;
     readonly failureId?: string;
+    readonly snoozed?: boolean;
   } = {},
 ): NormalizedThreadSnapshot {
   return {
     queue,
+    thread: { inventoryState: options.snoozed ? "snoozed" : "active" },
     attention: { automationContexts: [],
       ...(options.failureId
         ? {
@@ -1358,6 +1360,16 @@ describe("PendingInputStrip", () => {
     expect(within(rows[1]!).queryAllByRole("button")).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Delete queued input: Prompt next" })).toHaveFocus();
     expect(screen.getByText(/Added agent result to the end of the queue/)).toHaveClass("sr-only");
+  });
+
+  it("keeps Dismiss available while a snoozed thread must be woken for Retry", () => {
+    const report = queued("report", 1, "failed", { origin: "agent_result", failureReason: "not_sent" });
+    const store = new FakeStripStore(snapshot([report], { snoozed: true }));
+    renderStrip(store);
+    const retry = screen.getByRole("button", { name: /Retry agent result/ });
+    expect(retry).toBeDisabled();
+    expect(retry.title).toContain("Wake this thread");
+    expect(screen.getByRole("button", { name: /Dismiss.*report/ })).toBeEnabled();
   });
 
   it("keeps a withdrawn Queue report blocking behind a visible failed report and surfaces a retry conflict", async () => {

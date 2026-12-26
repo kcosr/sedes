@@ -12,10 +12,11 @@ const params = { threadId: "thread", expectedTurnId: "turn", input: [{ type: "te
 const options = { timeoutMilliseconds: 1000, runtimeCorrelation: { kind: "steer" as const, applicationOperationId: "application-operation", applicationThreadId: "application-thread" } };
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const action of cleanup.splice(0).reverse()) await action(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
-function fixture(message = "no active turn to steer", code = -32600) {
+function fixture(message = "no active turn to steer", code = -32600, maximumReceipts?: number) {
   const database = freshNormalizedDatabase();
   cleanup.push(() => { database.close(); });
-  const receipts = new CodexRuntimeReceiptStore(database);
+  const receipts = new CodexRuntimeReceiptStore(database, maximumReceipts === undefined ? undefined
+    : { maximumRecords: maximumReceipts, maximumRecordsPerRuntime: maximumReceipts });
   let listener!: (event: CodexRuntimeEvent) => void;
   let latest!: CodexRuntimeOutcome;
   const acknowledge = vi.fn(async () => {});
@@ -60,14 +61,27 @@ describe("Codex persistent rejection handoff", () => {
   });
 
   it("preserves non-delivery on a fresh reservation refused for capacity", async () => {
-    const f = fixture();
+    const f = fixture(undefined, undefined, 1);
+    f.receipts.reserve(authority, {
+      operationId: "occupied", method: "turn/steer", requestFingerprint: "a".repeat(64),
+      correlation: { ...options.runtimeCorrelation, applicationOperationId: "another-operation" },
+    });
     await f.remote.start();
-    vi.spyOn(f.receipts, "reserve").mockImplementationOnce(() => { throw new Error("codex_runtime_receipt_capacity_exhausted"); });
     await expect(f.remote.client.requestWithReceipt(method, params, options)).rejects.toMatchObject({
       message: "codex_runtime_receipt_capacity_exhausted", delivery: "not_sent",
     });
     expect(f.submit).not.toHaveBeenCalled();
-    expect(f.receipts.pending(authority)).toEqual([]);
+    expect(f.receipts.pending(authority)).toMatchObject([{ operationId: "occupied" }]);
+  });
+
+  it("keeps an inaccessible prior identity uncertain even if a diagnostic resembles a refusal", async () => {
+    const f = fixture();
+    await f.remote.start();
+    vi.spyOn(f.receipts, "reserve").mockImplementationOnce(() => { throw new Error("codex_runtime_receipt_capacity_exhausted"); });
+    await expect(f.remote.client.requestWithReceipt(method, params, options)).rejects.toMatchObject({
+      message: "codex_runtime_receipt_reservation_failed", delivery: "sent_outcome_unknown",
+    });
+    expect(f.submit).not.toHaveBeenCalled();
   });
 
   it.each([

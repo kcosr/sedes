@@ -111,6 +111,7 @@ export function PendingInputStrip({
   readonly optimisticTranscriptPresentationVisible: boolean;
 }): React.JSX.Element | null {
   const state = useThreadStore(store);
+  const snoozed = state.snapshot?.thread.inventoryState === "snoozed";
   const liveTransfers = useMemo(
     () =>
       state.pendingComposerTransfers
@@ -636,8 +637,10 @@ export function PendingInputStrip({
               type="button"
               className="pending-input-action pending-input-retry"
               aria-label={`Retry agent result: ${item.preview.text}`}
-              title="Add a new attempt to the end of the queue. Waiting messages run first."
-              disabled={disabled || awaitingProjection || rowPending}
+              title={snoozed
+                ? "Wake this thread before retrying the agent result."
+                : "Add a new attempt to the end of the queue. Waiting messages run first."}
+              disabled={disabled || snoozed || awaitingProjection || rowPending}
               onClick={(event) => void runAction(item, "retry", event.currentTarget)}
             >
               {pendingAction === "retry" ? "Retrying…" : "Retry"}
@@ -707,7 +710,9 @@ export function PendingInputStrip({
           <p>{restorableUserInput(pausedFailure)
             ? "Restore this input to the composer or dismiss it to resume delivery."
             : canRetryAgentResult(pausedFailure)
-              ? "Retry this result at the end of the queue or dismiss it to resume delivery."
+              ? snoozed
+                ? "Wake this thread to retry the agent result, or dismiss it."
+                : "Retry this result at the end of the queue or dismiss it to resume delivery."
               : "Dismiss this input to resume delivery."}</p>
           <button
             type="button"

@@ -1544,8 +1544,11 @@ Stop also withdraws every input Sedes sent that Claude has not started:
 - Reconciliation reports it `not_accepted` without retry permission and with a
   not-sent diagnostic, unless tip-correct history holds a row with its
   identity or a consumption stamp names it. Only then is its durable steer
-  record dropped. The queue fails the entry as not sent for the user to
-  restore or dismiss and never resends it. A restart before reconciliation
+  record dropped. A withdrawal reported during the send or on reconciliation
+  leaves the entry marked not sent. Sedes never resends it automatically.
+  The user can restore a composer input. A withdrawn agent report blocks
+  later inputs until the user dismisses it or retries it as a new entry at
+  the end of the queue. A restart before reconciliation
   loses a local handle's evidence; the steer then ends as `failed_unknown`,
   like any lost local tracking.
 - A steer Claude already started (folded into the turn, or dequeued as its own)
