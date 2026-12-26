@@ -1656,12 +1656,11 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
 }
 
 /**
- * Claude withdrew the input before starting it (Stop cancels queued input),
- * so it never ran. It is returned to the user and never resent automatically.
+ * Refusal before enqueue and cancellation before start both prove non-use.
  */
 function claudeWithdrawnReconciliation(): SubmissionReconciliation {
   return { status: "not_accepted", retryable: false, diagnostic: boundDisplayText(
-    "Claude withdrew this message before starting it, as it does on Stop, so it was not sent. Nothing was resent. Restore it to send it again, or dismiss it.",
+    "Claude withdrew this message before starting it, so it was not sent. Nothing was resent.",
   ) };
 }
 
