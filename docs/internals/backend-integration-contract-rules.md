@@ -3593,8 +3593,9 @@ is idle.
   trying at the cap. So do transient agent result Steers, including proven
   overload. Other automated capacity refusals retain immediate Queue fallback.
   Input preparation and other eligible deliveries have five retries.
-  Exhausted result preparation falls back to Queue. Demote waiting retries
-  when the thread settles or an exact target ends. Reset the Queue budget.
+  On exhaustion move the unsent Steer to Queue with its original position.
+  Demote waiting retries when the thread settles or an exact target ends.
+  Reset the Queue budget.
 - Each Steer keeps its own evidence. Reconcile each on settlement and restart,
   including uncertain writes. An acknowledged enqueue awaiting materialization
   never authorizes a replacement. Uncertain writes use background checks for
@@ -3610,6 +3611,13 @@ is idle.
   Both copies can execute. Restart never grants an extra attempt. Pi SDK, Pi,
   Claude, Antigravity and OpenCode check evidence only. No ordinary Submit
   enters this path.
+- A failed history read for acknowledged input at confirmed idle starts
+  background checks with resend disabled. Revisit undismissed timeout
+  notes on settlement. Only explicit `unusedCompletedTurn` proof for
+  every attempt on the same normally completed target can move a timed-out
+  Steer to ordinary Queue. Any Stop or acknowledgment vetoes this recovery.
+  Preserve the original queue position and attempt links. Mark that row
+  `queueOnly` so it cannot re-enter Steer recovery through manual promotion.
 - Ordinary Submit and Queue work never passes a Steer awaiting materialization.
   **Idle Send behind unconfirmed Steers** is admitted as durable queue work
   behind them and dispatched only after each earlier Steer has resolved and the

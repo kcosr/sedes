@@ -277,7 +277,9 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
         .iterate(release.scope.executionEnvironmentId, release.scope.backendInstanceId, release.runtimeId, ...args) as
           Iterable<{ operationId: string; eligible: number }>;
       for (const row of rows) {
-        if (!row.eligible || !this.#operations.isUnacceptedResetSteer(scope, threadId, row.operationId)) return true;
+        if (!row.eligible) return true;
+        const original = this.#steerLink(release.scope, threadId, row.operationId)?.original ?? row.operationId;
+        if (!this.#operations.isUnacceptedResetSteer(scope, threadId, original)) return true;
       }
       return false;
     })();

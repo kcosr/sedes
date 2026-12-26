@@ -88,7 +88,7 @@ function resolveSendAnchor(
     if (send.state === "failed" && !records.queue.hasFailedSteerReceipt(scope, threadId, send.id)) return missingAnchor();
     if (send.state !== "accepted") return pendingAnchor();
     // A queue entry manually promoted to Steer is accepted under the promotion's operation ID.
-    operationId = send.steerOriginalOperationId ?? send.backendCorrelation ?? sendId;
+    operationId = send.backendCorrelation === sendId ? sendId : send.steerOriginalOperationId ?? send.backendCorrelation ?? sendId;
   } else {
     if (send.creationKind !== "first_input" || send.forceResetAt !== null || send.phase === "aborted_unpersisted") return missingAnchor();
     if (send.phase !== "bound") return pendingAnchor();

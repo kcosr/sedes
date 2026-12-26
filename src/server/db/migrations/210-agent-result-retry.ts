@@ -96,6 +96,15 @@ ALTER TABLE queued_inputs ADD COLUMN non_blocking_failure INTEGER NOT NULL DEFAU
   )
 );
 
+-- Inventory counts every active input but suppresses the attention badge
+-- for retired Steers. Keep the scoped summary lookup covering both facts.
+DROP INDEX queued_inputs_application_summary;
+CREATE INDEX queued_inputs_application_summary
+  ON queued_inputs(tenant_id, owner_principal_id, application_thread_id,
+    state, failure_acknowledged_at, non_blocking_failure, failure_reason)
+  WHERE state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
+    OR (state = 'failed' AND failure_acknowledged_at IS NULL);
+
 DROP TRIGGER queued_inputs_trigger_provenance_insert;
 DROP TRIGGER queued_inputs_trigger_provenance_update;
 CREATE TRIGGER queued_inputs_trigger_provenance_insert
@@ -139,7 +148,9 @@ END;
 CREATE TRIGGER queued_inputs_report_failure_immutable
 BEFORE UPDATE OF non_blocking_failure, failure_reason ON queued_inputs
 WHEN OLD.state = 'failed' AND (OLD.retry_origin_id IS NOT NULL OR OLD.completion_callback_id IS NOT NULL)
-  AND NOT (OLD.failure_reason IS NULL AND OLD.non_blocking_failure = 1 AND NEW.state = 'accepted'
+  AND NOT (OLD.failure_reason IS NULL AND OLD.non_blocking_failure = 1
+    AND (NEW.state = 'accepted' OR (OLD.steer_resend_allowed IS 1 AND NEW.steer_resend_allowed IS 0
+      AND NEW.state = 'pending' AND NEW.resolved_delivery_mode = 'queue'))
     AND NEW.non_blocking_failure = 0 AND NEW.failure_reason IS NULL AND OLD.failure_acknowledged_at IS NULL)
   AND (OLD.non_blocking_failure IS NOT NEW.non_blocking_failure OR OLD.failure_reason IS NOT NEW.failure_reason)
 BEGIN

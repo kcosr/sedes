@@ -1020,7 +1020,8 @@ export class ConversationOperationRepository {
         AND NOT EXISTS (SELECT 1 FROM submission_completion_observations AS observation
           WHERE observation.tenant_id = steer.tenant_id AND observation.owner_principal_id = steer.principal_id
             AND observation.application_thread_id = steer.thread_id
-            AND (observation.operation_id = steer.mutation_id OR observation.backend_correlation = steer.mutation_id))`)
+            AND (observation.operation_id IN (steer.mutation_id, input.steer_resend_id)
+              OR observation.backend_correlation IN (steer.mutation_id, input.steer_resend_id)))`)
       .get({ tenantId: scope.tenantId, principalId: scope.principalId, threadId, operationId,
         queuedInputId: marker.queuedInputId, resetId: marker.resetId, resetAt: marker.resetAt }) !== undefined;
   }
@@ -1109,7 +1110,8 @@ export class ConversationOperationRepository {
       prepareCached(this.database, `
         UPDATE queued_inputs SET steer_resend_allowed = 0
         WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
-          AND delivery_mode = 'steer' AND state IN ('dispatching', 'uncertain')
+          AND ((delivery_mode = 'steer' AND state IN ('dispatching', 'uncertain'))
+            OR (state = 'failed' AND steer_resend_allowed = 1 AND failure_acknowledged_at IS NULL))
       `).run(scope.tenantId, scope.principalId, threadId);
       return this.getInterrupt(scope, input.operationId);
     })();

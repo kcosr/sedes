@@ -4783,8 +4783,15 @@ describe("CodexConversationBackendDriver", () => {
         nativeThread({ turns: [nativeTurn(0), { ...nativeTurn(1), status }] }),
       );
       await expect(target.reconcileSubmission(reconcileInput)).resolves.toEqual(
-        unused,
+        status === "completed" ? { ...unused, unusedCompletedTurn: true } : unused,
       );
+    }
+    for (const turns of [
+      [notLoadedTurn(1)],
+      [nativeTurn(1), { ...nativeTurn(1), status: "interrupted" }],
+    ]) {
+      enqueueCompleteLegacyRead(harness, nativeThread({ turns }));
+      await expect(target.reconcileSubmission(reconcileInput)).resolves.not.toHaveProperty("unusedCompletedTurn");
     }
 
     // A later turn did not start from it either; the target has ended.
@@ -4961,26 +4968,19 @@ describe("CodexConversationBackendDriver", () => {
       nextCursor: null,
       backwardsCursor: "turns-head",
     };
-    const settled = new RpcHarness();
-    settled.enqueue(
-      "thread/read",
-      { thread: paginatedThread() },
-      { thread: paginatedThread() },
-      { thread: paginatedThread() },
-    );
-    settled.enqueue("thread/turns/list", settledTurns, settledTurns, settledTurns);
-    settled.enqueue(
-      "thread/items/list",
-      paginatedItems(0),
-      paginatedItems(0),
-      paginatedItems(0),
-      paginatedItems(0),
-      paginatedItems(0),
-      paginatedItems(0),
-    );
-    await expect(
-      driver(settled).reconcileSubmission(reconcileInput),
-    ).resolves.toMatchObject({ status: "not_accepted", retryable: false });
+    for (const status of ["interrupted", "completed", "failed", "replacement"] as const) {
+      const settled = new RpcHarness();
+      const index = status === "replacement" ? 1 : 0;
+      const turns = { ...settledTurns, data: [{ ...notLoadedTurn(index), status: status === "replacement" ? "completed" : status }] };
+      for (let cut = 0; cut < 3; cut++) {
+        settled.enqueue("thread/read", { thread: paginatedThread() });
+        settled.enqueue("thread/turns/list", turns);
+        settled.enqueue("thread/items/list", paginatedItems(index), paginatedItems(index));
+      }
+      const result = await driver(settled).reconcileSubmission(reconcileInput);
+      expect(result).toMatchObject({ status: "not_accepted", retryable: false });
+      expect("unusedCompletedTurn" in result).toBe(status === "completed");
+    }
 
     const activeMetadata = paginatedThread({
       status: { type: "active", activeFlags: [] },
@@ -5015,6 +5015,40 @@ describe("CodexConversationBackendDriver", () => {
       expect(check.calls.filter(call => call.method === "thread/turns/list")).toHaveLength(2);
     }
   });
+
+  it.each(["progress", "match", "duplicates", "gap", "new turn", "disappeared"] as const)(
+    "rechecks paginated identities during live Steer output after %s", async change => {
+      const harness = new RpcHarness();
+      const metadata = paginatedThread({ status: { type: "active", activeFlags: [] } });
+      const active = { data: [{ ...notLoadedTurn(0), status: "inProgress", completedAt: null, durationMs: null }],
+        nextCursor: null, backwardsCursor: "turns-head" };
+      const input = {
+        ...attachInput(), applicationOperationId: "timeout", reconciliationToken: "timeout", checkSteerResend: true as const,
+        steerTarget: { kind: "turn" as const, matchesBackendTurnId: (id: string) => id === codexBackendTurnId("thread-1", "turn-0") },
+      };
+      const clientId = codexClientUserMessageId({
+        toolProvenanceKey, tenantId: scope.tenantId, principalId: scope.principalId, backendInstanceId: instance.id,
+        nativeThreadId: "thread-1", correlationAncestorThreadIds: [], applicationOperationId: "timeout", reconciliationToken: "timeout",
+      });
+      const page = paginatedItems(0);
+      const first = page.data[0]!;
+      const streamed = { ...first, item: nativeCommandTurn(0).items[1]! };
+      const late = (id: string) => ({ ...first, item: { ...first.item, id, clientId } });
+      const data = change === "match" ? [late("message"), first]
+        : change === "duplicates" ? [late("message"), late("duplicate"), first]
+        : change === "gap" ? [streamed]
+        : change === "new turn" ? paginatedItems(1).data
+        : change === "disappeared" ? []
+        : [streamed, first];
+      harness.enqueue("thread/read", { thread: metadata }, { thread: metadata });
+      harness.enqueue("thread/turns/list", active, active);
+      harness.enqueue("thread/items/list", page, page, { ...page, data, nextCursor: change === "gap" ? "gap" : null });
+      const result = await driver(harness).reconcileSubmission(input);
+      expect(result.status).toBe(change === "match" ? "accepted" : "unresolved");
+      expect("steerResendAvailable" in result).toBe(change === "progress");
+      expect(harness.calls.filter(call => call.method === "thread/items/list")).toHaveLength(3);
+    },
+  );
 
   it("reconciles exact pre-rename client identities and retry anchors", async () => {
     const harness = new RpcHarness();

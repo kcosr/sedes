@@ -1096,6 +1096,8 @@ export const queuedInputSummarySchema = z
     failureReason: z.enum(["not_sent"]).optional(),
     /** An unsent agent report or a Steer whose delivery checks ended without confirmation. */
     nonBlockingFailure: z.literal(true).optional(),
+    /** Finished Steer recovery, waiting for the next ordinary turn. */
+    queueOnly: z.literal(true).optional(),
   })
   .superRefine((item, context) => {
     if (item.failureReason !== undefined && item.state !== "failed") {
@@ -1106,6 +1108,9 @@ export const queuedInputSummarySchema = z
       });
     }
     const unsentReport = item.origin === "agent_result" && item.failureReason === "not_sent";
+    if (item.queueOnly && (item.resolvedDeliveryMode !== "queue" || !["pending", "retry_wait"].includes(item.state))) {
+      context.addIssue({ code: "custom", path: ["queueOnly"], message: "Only waiting Queue items can require ordinary delivery." });
+    }
     const unconfirmedSteer = item.resolvedDeliveryMode === "steer" && item.failureReason === undefined;
     if (item.nonBlockingFailure && (item.state !== "failed" || !(unsentReport || unconfirmedSteer))) {
       context.addIssue({

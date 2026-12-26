@@ -151,7 +151,7 @@ export function projectQueuedInputSummaries(
     deliveryOperationId:
       item.deliveryMode === "steer"
         ? (item.reconciliationToken ?? item.mutationId)
-        : item.steerOriginalOperationId ?? item.mutationId,
+        : item.nonBlockingFailure ? item.steerOriginalOperationId ?? item.mutationId : item.mutationId,
     sequence: item.sequence,
     origin: queuedInputOrigin(item),
     ...(item.inputOrigin === null ? {} : { inputOrigin: item.inputOrigin }),
@@ -184,5 +184,7 @@ export function projectQueuedInputSummaries(
       ? { failureReason: item.failureReason }
       : {}),
     ...(item.nonBlockingFailure === 1 ? { nonBlockingFailure: true as const } : {}),
+    ...(item.steerOriginalOperationId && item.resolvedDeliveryMode === "queue" &&
+      (item.state === "pending" || item.state === "retry_wait") ? { queueOnly: true as const } : {}),
   }));
 }

@@ -858,9 +858,10 @@ in-flight Steers resolve and the conversation settles.
 If the handle has no free submission record, it refuses a new Steer before
 registering its identity. The persistent owner also checks its input byte and
 operation limits before reserving the native input ID. Only those explicit
-capacity refusals permit a server-chosen Steer to fall back to ordinary Queue
-with the same operation ID. Generic worker errors and lost replies cannot
-authorize that transition.
+capacity refusals permit retry under the same identity. A result can keep
+retrying with a capped delay while the turn runs. Other server-chosen
+Steers may fall back to ordinary Queue. Generic worker errors and lost
+replies cannot authorize that transition.
 
 Claude Code writes a folded steer as an answered queued-command attachment at
 the fold, which the reader converts to a user row with the steer's own

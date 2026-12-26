@@ -540,11 +540,12 @@ export async function createInMemoryThreadRuntimeHarness(options: {
       baseDelayMilliseconds: 25,
       maximumDelayMilliseconds: 100,
     },
-    isDispatchBlocked: (eventScope, applicationThreadId, purpose) =>
+    isDispatchBlocked: (eventScope, applicationThreadId, purpose, exceptSteerId) =>
       operationRepository.hasBlockingThreadOperation(
         eventScope,
         applicationThreadId,
         purpose,
+        exceptSteerId,
       ),
   });
   const completionCallbackDispatcher = new ThreadCompletionCallbackDispatcher({

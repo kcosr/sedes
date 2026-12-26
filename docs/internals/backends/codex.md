@@ -453,7 +453,9 @@ attempt alone, Sedes can disregard such a reservation if the tenant,
 principal, environment, backend, thread, profile and native binding match.
 The Steer receipt and fingerprinted queue abandonment marker must identify
 the same operation and Force reset, including its affected thread and exact
-failed queue entry acknowledged by that reset. A separate Steer of an
+failed queue entry acknowledged by that reset. For a linked resend, Archive
+follows the durable link to the original Steer and checks both IDs for
+conflicting submission observations. A separate Steer of an
 already queued input uses a different operation ID. Reset clears the link
 between those IDs, so Archive cannot infer it later. A competing claim, acceptance
 or submission observation, or any recorded outcome prevents this exception.
@@ -758,7 +760,10 @@ was never dispatched because the runtime checks for a prior identity first.
 Only a timed-out `turn/steer` write can qualify for one automatic resend.
 Between 30 and 60 seconds after the timeout Sedes checks for the original
 message in complete history and confirms that the exact target remains
-active. A persistent runtime must have recorded the native timeout in the
+active. With paginated history it rechecks the newest items for the original
+message. Streaming output can change while this check runs. A gap between
+the new page and the original scan prevents a resend.
+A persistent runtime must have recorded the native timeout in the
 current generation. An outstanding request, an acknowledged Steer awaiting
 its item, conflicting evidence or an unsuccessful history read prevents
 the resend. Sedes reserves a fresh operation ID before the attempt and
@@ -820,12 +825,13 @@ same provider turn ID while the projected targets remain distinct.
 When the complete legacy read shows that turn terminal, or stable paginated
 absence cuts were taken while the thread was neither active nor failed, and
 no `userMessage` anywhere in the thread carries the Steer's client identity,
-the Steer reconciles `not_accepted` without retry permission and with a
-not-sent diagnostic. The queue offers a manual input for review and records
-an automated failure against its source. Neither input is resent automatically,
-as the backend-neutral
+the Steer reconciles `not_accepted`. A withdrawal follows the
 [Stop rule](../backend-integration-contract-rules.md#interactions-input-and-interruption)
-requires.
+and requires a decision. Only proof that the exact target completed
+normally permits the `unusedCompletedTurn` hint. If all attempts timed
+out and every attempt has that proof, Sedes can return the original row
+to ordinary Queue once. Any Stop, acknowledgment, interrupted turn or
+missing evidence vetoes this fallback.
 An in-progress or missing target turn, an unstable or unavailable read, or a
 duplicate identity stays unresolved. A matching item is accepted with its
 turn, which is how a Steer Codex drained before Stop stays with the stopped

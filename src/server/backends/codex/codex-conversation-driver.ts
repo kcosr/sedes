@@ -2150,6 +2150,7 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
       // Whether the Steer's target turn has provably ended, so its pending
       // input can no longer be recorded or used.
       let steerTargetEnded = false;
+      let unusedCompletedTurn = false;
       let activeSteerTurnId: string | undefined;
       const checkSteerResend = input.checkSteerResend === true && input.steerTarget?.kind === "turn" &&
         metadata.status.type === "active" && !metadata.status.activeFlags.length;
@@ -2208,6 +2209,9 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
             : undefined;
         steerTargetEnded =
           steerTurn !== undefined && steerTurn.status !== "inProgress";
+        unusedCompletedTurn = steerTurn?.status === "completed" &&
+          evidenceThread.turns.every(turn => turn.itemsView === "full" &&
+            (turn.id !== steerTurn.id || turn === steerTurn));
         if (checkSteerResend && steerTurn?.status === "inProgress" &&
             evidenceThread.status.type === "active" && !evidenceThread.status.activeFlags.length &&
             evidenceThread.turns.at(-1) === steerTurn &&
@@ -2241,6 +2245,8 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
         activeSteerTurnId = evidence.activeSteerTurnId;
         steerTargetEnded =
           input.steerTarget?.kind === "turn" && !evidence.matched && !activeSteerTurnId;
+        unusedCompletedTurn = steerTargetEnded && input.steerTarget?.kind === "turn" && evidence.terminalTurn?.status === "completed" &&
+          input.steerTarget.matchesBackendTurnId(codexBackendTurnId(binding.backendConversationId, evidence.terminalTurn.id));
         const current = this.#client.lifecycleSnapshot();
         if (
           current.state !== "ready" ||
@@ -2313,7 +2319,7 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
         );
       }
       if (input.steerTarget) {
-        if (steerTargetEnded) return codexUnusedSteerReconciliation();
+        if (steerTargetEnded) return codexUnusedSteerReconciliation(unusedCompletedTurn);
         const target = activeSteerTurnId && codexBackendTurnId(binding.backendConversationId, activeSteerTurnId);
         const owner = this.#ownership.current(binding.backendConversationId);
         const persistent = this.#client.persistentSessions;
@@ -3273,10 +3279,11 @@ function unresolvedSubmission(diagnostic: string): SubmissionReconciliation {
  * ended without recording it: an interrupt clears pending input, and no later
  * turn can use it. It returns to the user and is never resent automatically.
  */
-function codexUnusedSteerReconciliation(): SubmissionReconciliation {
+function codexUnusedSteerReconciliation(unusedCompletedTurn: boolean): SubmissionReconciliation {
   return {
     status: "not_accepted",
     retryable: false,
+    ...(unusedCompletedTurn ? { unusedCompletedTurn: true } : {}),
     diagnostic: boundDisplayText(
       "Codex's turn ended before Codex used this steering message, so it was not sent. Nothing was resent. Restore it to send it again, or dismiss it.",
     ),

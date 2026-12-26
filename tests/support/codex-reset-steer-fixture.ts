@@ -9,7 +9,8 @@ import { ThreadForceResetRepository } from "../../src/server/db/repositories/thr
 import type { RequestScope } from "../../src/server/identity/identity-provider.js";
 
 /** Simulate losing the remote reply between reservation and durable handoff. */
-export function resetReservedSteer(database: Database.Database, scope: RequestScope, threadId: string, mode: "steer" | "queue" = "steer") {
+export function resetReservedSteer(database: Database.Database, scope: RequestScope, threadId: string, scenario: "steer" | "queue" | "resend" = "steer") {
+  const mode = scenario === "queue" ? "queue" : "steer";
   const binding = new ConversationBindingRepository(database).getBinding(scope, threadId)!;
   const authority = { scope: { ...scope, executionEnvironmentId: binding.executionEnvironmentId,
     backendInstanceId: binding.backendInstanceId }, runtimeId: randomUUID() };
@@ -36,8 +37,17 @@ export function resetReservedSteer(database: Database.Database, scope: RequestSc
     priorNextAttemptAt: reserved.priorNextAttemptAt, now,
   });
   operations.markSteerSubmissionStarted(scope, operationId, target);
+  const applicationOperationId = scenario === "resend" ? randomUUID() : operationId;
+  if (scenario === "resend") {
+    queue.markSteerUncertain(scope, threadId, item.id, {
+      steerOperationId: operationId, diagnostic: "Steer timed out.", allowResend: true, now,
+    });
+    if (!queue.reserveSteerResend(scope, threadId, item.id, operationId, applicationOperationId)) {
+      throw new Error("Could not reserve a second Steer");
+    }
+  }
   const reservation = { operationId: randomUUID(), method: "turn/steer", nativeGeneration: 1, requestFingerprint: "b".repeat(64),
-    correlation: { kind: "steer" as const, applicationThreadId: threadId, applicationOperationId: operationId } };
+    correlation: { kind: "steer" as const, applicationThreadId: threadId, applicationOperationId } };
   store.reserve(authority, reservation);
   const resets = new ThreadForceResetRepository(database);
   resets.forceReset(scope, threadId, { expectedBlockerFingerprint: resets.impact(scope, threadId).blockerFingerprint,

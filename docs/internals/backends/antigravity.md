@@ -368,10 +368,11 @@ keeps a racing replay bound to its existing result.
 Before reservation, a pending permission pauses the Steer. Loading or
 cancellation can defer it while the runtime changes state. Confirmed loss of
 the foreground target returns the same input to its ordinary queue position.
-The 32-active-prompt limit permits that fallback only for a server-chosen
-Steer. The adapter requires the specific host refusal and proof that nothing
-was sent. Transport loss, policy denial and retained operation outcomes do
-not grant permission to reuse an identity.
+At the 32-active-prompt limit the adapter authorizes a retry only on a
+specific host refusal with proof that nothing was sent. A result can keep
+retrying while the turn runs. Other server-chosen Steers may fall back
+to Queue. Transport loss, policy denial and retained operation outcomes
+do not grant permission to reuse an identity.
 
 If the host directly refuses a Steer before reservation because native
 activity is unreadable or inconclusive, the input waits with its original

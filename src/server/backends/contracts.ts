@@ -505,6 +505,8 @@ export type SubmissionReconciliation =
       readonly retryable: boolean;
       /** Exact transport proof that no prompt was sent for this operation. */
       readonly delivery?: "not_sent";
+      /** Exact Steer target completed normally with no use of this attempt. */
+      readonly unusedCompletedTurn?: true;
       readonly diagnostic?: BoundedDisplayText;
     }
   /** Tracking is terminal, but prior consumption is unknown. Never auto-retry. */

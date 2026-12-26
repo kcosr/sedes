@@ -513,6 +513,7 @@ export function PendingInputStrip({
       ? steerCapability?.unavailableReason?.text ?? "Steer is unavailable right now."
       : promotionBlocked ? "Wait for the pending delivery before steering this input." : undefined;
     const canOfferSteer =
+      !item.queueOnly &&
       item.inputOrigin?.kind !== "page_response" &&
       userMutable && firstWork?.id === item.id && item.resolvedDeliveryMode !== "steer";
     const stateLabel = statusLabel(item);

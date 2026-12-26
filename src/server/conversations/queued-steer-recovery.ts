@@ -50,8 +50,11 @@ export function combineSteerEvidence(
     if (second.status === status) return second;
   }
   if (first.status === "not_accepted" && second.status === "not_accepted") {
-    // Both proven unused. Do not restore the reservation and grant a third attempt.
-    return { status: "not_accepted", retryable: false, delivery: "not_sent" };
+    // A withdrawal of either copy vetoes automatic next-turn delivery.
+    return {
+      status: "not_accepted", retryable: false, delivery: "not_sent",
+      ...(first.unusedCompletedTurn && second.unusedCompletedTurn ? { unusedCompletedTurn: true } : {}),
+    };
   }
   if (first.status === "unresolved" || second.status === "unresolved") return missingSteerEvidence;
   return { status: "failed_unknown", diagnostic: missingSteerEvidence.diagnostic };

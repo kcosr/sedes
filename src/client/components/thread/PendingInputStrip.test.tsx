@@ -431,6 +431,13 @@ describe("PendingInputStrip", () => {
     expect(store.dismissQueueFailure).toHaveBeenCalledExactlyOnceWith("unknown");
   });
 
+  it("allows editing an unused Steer returned to Queue without offering another promotion", () => {
+    const store = new FakeStripStore(snapshot([queued("review", 1, "pending", { queueOnly: true })]));
+    renderStrip(store);
+    expect(screen.getByRole("button", { name: /Restore.*Prompt review/ })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /Steer queued input/ })).toBeNull();
+  });
+
   it("preserves recovery guidance and queued inputs after a reconciliation error", async () => {
     const store = new FakeStripStore(snapshot([queued("head", 1, "uncertain"), queued("later", 2, "pending")]));
     store.recoverUncertain.mockRejectedValueOnce(new Error("Backend unavailable"));

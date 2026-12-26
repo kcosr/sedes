@@ -15,7 +15,7 @@ import { parseResolvedBackendConfiguration } from "../support/resolved-backend-c
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const close of cleanups.splice(0)) close(); });
 
-function fixture(mode: "steer" | "queue" = "steer") {
+function fixture(mode: "steer" | "queue" | "resend" = "steer") {
   const database = freshNormalizedDatabase();
   cleanups.push(() => database.close());
   const configuration = parseResolvedBackendConfiguration(codexUdsConfiguration);
@@ -60,6 +60,18 @@ describe("remote Codex archive after Force reset", () => {
     expect(store.pending(authority)).toEqual(pending);
     expect(() => store.compactRetiredRuntime(authority, { disposition: "confirmed_retired", runtimeId: authority.runtimeId,
       retirementOperationId: "retired", retiredAt: 500 })).toThrow("retirement_unreconciled");
+  });
+
+  it.each(["operation", "correlation"])("follows a reserved linked attempt through reset and checks acceptance by its %s", match => {
+    const { blocked, release, operationId, reservation, accept, store, authority } = fixture("resend");
+    const alias = reservation.correlation.applicationOperationId;
+    expect(alias).not.toBe(operationId);
+    expect(blocked()).toBe(true);
+    expect(blocked(release)).toBe(false);
+    expect(() => store.reserve(authority, reservation)).toThrow("steer_abandoned");
+    accept(match === "correlation" ? "other" : alias, match === "operation" ? "other" : alias);
+    expect(blocked(release)).toBe(true);
+    expect(store.pending(authority)).toMatchObject([{ state: "reserved", correlation: { applicationOperationId: alias } }]);
   });
 
   it("does not infer a link when a queued input was later steered under a different operation", () => {

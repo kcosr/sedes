@@ -114,24 +114,24 @@ async function startReview(page: Page) {
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   const strip = page.getByRole("region", { name: "Pending inputs" });
   const result = strip.locator('[data-input-origin="agent_result"]');
-  const holdResult = async () => {
-    expect((await page.request.post(`/__e2e/codex/steer-materialization/arm/${callerId}`)).status()).toBe(204);
+  const holdResult = async (recover = false) => {
+    expect((await page.request.post(`/__e2e/codex/steer-materialization/arm/${callerId}?recover=${recover}`)).status()).toBe(204);
     const send = await page.request.post(`/__e2e/agent-completion-callbacks/send/${callerId}/${workerId}`);
     expect(send.status()).toBe(202);
     const { callbackId } = await send.json();
     expect(callbackId).toEqual(expect.any(String));
     await expect(result).toContainText("Agent result · Reviewer", { timeout: 20_000 });
-    await expect(result).toContainText("Steering");
     await expect.poll(async () => {
       const response = await page.request.get("/__e2e/codex/steer-materialization/state");
       return (await response.json()).heldCount;
     }).toBe(1);
+    await expect(result).toContainText(recover ? "Pending steer" : "Steering");
     return callbackId;
   };
   return { callerId, strip, result, holdResult };
 }
 
-test("a returning result steers the active caller while its saved preference and follow-up stay queued", async ({
+test("a returning result survives overload and a lost Steer reply while the follow-up stays queued", async ({
   page,
 }, testInfo) => {
   const { callerId, strip, result, holdResult } = await startReview(page);
@@ -150,19 +150,21 @@ test("a returning result steers the active caller while its saved preference and
   expect(before.activeTurnId).toBeTruthy();
   const draft = "My independent draft";
   await fillAndPersistDraft(page, draft, "Message Codex");
-  const callbackId = await holdResult();
+  const callbackId = await holdResult(true);
   const pending = await snapshot();
   expect(pending.activeTurnId).toBe(before.activeTurnId);
   expect(pending.thread.deliveryPreference?.mode).toBe("queue");
   expect(pending.queue).toMatchObject([
     { id: queuedInputId, isHead: true, state: "pending", resolvedDeliveryMode: "queue" },
-    { resolvedDeliveryMode: "steer", deliveryMode: "steer", inputOrigin: { kind: "agent_result", callbackId } },
+    { state: "uncertain", resolvedDeliveryMode: "steer", deliveryMode: "steer", inputOrigin: { kind: "agent_result", callbackId } },
   ]);
   const [queued, steered] = pending.queue;
   const composer = page.getByRole("textbox", { name: "Message Codex" });
   const assertPending = async () => {
     await expect(strip.getByRole("listitem")).toHaveCount(2);
     await expect(strip.getByRole("listitem").first()).toHaveAttribute("data-delivery-operation-id", steered!.deliveryOperationId);
+    await expect(result).toContainText("Pending steer");
+    await expect(page.getByTestId("queue-paused")).toHaveCount(0);
     await expect(result.getByRole("button")).toHaveCount(0);
     await expect(waiting.getByRole("button", { name: /^Steer queued input:/ })).toBeDisabled();
     await expect(composer).toHaveText(draft);

@@ -639,8 +639,9 @@ If a Steer hits a temporary problem before delivery, Sedes keeps its place
 and tries again. A new Steer wakes the first one so they can continue in
 order. Reconnection and temporary capacity problems for agent results use
 increasing delays up to a minute. Most other temporary delivery failures get
-up to five retries. An unsent Steer waiting to retry moves to Queue when the
-turn ends. Manually promoting a Queue item does not start these retries.
+up to five retries. If they run out, or the turn ends while a Steer waits
+to retry, the unsent message returns to Queue in its original position.
+Manually promoting a Queue item does not start these retries.
 
 If Sedes loses the reply to a Steer, the message stays above the composer
 while Sedes checks delivery. You don't need to do anything. After 30 seconds,
@@ -653,6 +654,10 @@ If Sedes still cannot confirm delivery after a minute, or the provider loses
 track of the message, you may see **Delivery not confirmed**. Later messages
 can proceed. You can dismiss the note or copy your message. Check the
 conversation before repeating an instruction that could have side effects.
+
+When the turn finishes normally, Sedes checks again. If Codex proves it
+received none of the timed-out copies, Sedes puts the message in Queue once.
+You can edit or delete your waiting message as usual.
 
 On Antigravity, **Steering** can last through a long tool call or the remainder
 of the turn. The message appears when Antigravity uses it, which can be in the

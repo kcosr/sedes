@@ -492,12 +492,12 @@ export class QueuedInputDispatcher {
           scope,
           applicationThreadId,
         )) {
-          const pending = row.reconciliationToken
-            ? this.#operations.findSteer(scope, row.reconciliationToken)
+          const operationId = row.reconciliationToken ?? row.steerOriginalOperationId;
+          const pending = operationId
+            ? this.#operations.findAwaitingSteerSubmission(scope, applicationThreadId, operationId)
             : undefined;
           if (
             pending?.source === "queued_input" &&
-            (pending.state === "dispatched" || pending.state === "pending_materialization" || pending.state === "uncertain") &&
             pending.queuedInputId === row.id
           ) {
             await this.#reconcileQueuedSteer(scope, pending, { settling: true });
@@ -1174,13 +1174,18 @@ export class QueuedInputDispatcher {
    * positive adapter proof of a healthy, unchanged turn. Spend the one slot
    * before the write. A crash in between can lose this attempt, never add one. */
   async #trySteerResend(
-    scope: RequestScope, receipt: QueuedInputSteerOperationRecord,
+    scope: RequestScope, receipt: QueuedInputSteerOperationRecord, since: number,
   ): Promise<SubmissionReconciliation> {
     const { threadId, queuedInputId: id, mutationId, target } = receipt;
     if (target?.kind !== "turn") return missingSteerEvidence;
-    const blocked = () => this.#closing || this.#closed ||
-      this.#isDispatchBlocked(scope, threadId, "steer", mutationId) ||
-      this.#repository.findDispatchHead(scope, threadId)?.id !== id;
+    const blocked = () => {
+      // Attachment, actor and model preparation can outlive the window.
+      const elapsed = this.#clock.now() - since;
+      return this.#closing || this.#closed ||
+        elapsed < STEER_RESEND_AFTER_MS || elapsed >= STEER_CONFIRMATION_WINDOW_MS ||
+        this.#isDispatchBlocked(scope, threadId, "steer", mutationId) ||
+        this.#repository.findDispatchHead(scope, threadId)?.id !== id;
+    };
     if (blocked()) return missingSteerEvidence;
     try {
       return await this.#gateway.withConversation<SubmissionReconciliation>(scope, threadId, async conversation => {
@@ -1244,7 +1249,7 @@ export class QueuedInputDispatcher {
       if (second.status === "accepted") backendCorrelation = recovery.resendId;
     } else if (canResend && reconciliation.status === "unresolved" && reconciliation.steerResendAvailable &&
                age() < STEER_CONFIRMATION_WINDOW_MS) {
-      reconciliation = await this.#trySteerResend(scope, receipt);
+      reconciliation = await this.#trySteerResend(scope, receipt, recovery.since);
       if (reconciliation.status === "accepted") {
         backendCorrelation = this.#repository.steerRecovery(scope, threadId, id, mutationId)?.resendId ?? backendCorrelation;
       }
@@ -1257,9 +1262,22 @@ export class QueuedInputDispatcher {
       }
     }
     const outcome = reconciliation;
+    if (outcome.status === "not_accepted" && outcome.unusedCompletedTurn && receipt.target?.kind === "turn" &&
+        recovery.allowed === 1 && this.#repository.queueUnusedSteer(scope, threadId, id, mutationId, this.#clock.now())) {
+      await this.#emitQueueChanged(scope, threadId);
+      this.#scheduleCurrentHead(scope, threadId);
+      this.schedulePendingDispatch(scope, threadId);
+      return "not_accepted";
+    }
+    // Revisit a passive timeout note on settlement. Only positive evidence
+    // may change it. Never recreate an expired write or a blocking barrier.
+    if (receipt.state === "failed_unknown" && outcome.status !== "accepted") return "failed_unknown";
     if (outcome.status === "unresolved") {
+      const idle = receipt.state === "pending_materialization" && (options?.settling || options?.recoverIfUnresolved) &&
+        await this.#gateway.withConversation(scope, threadId, conversation => conversation.authoritativelySettled)
+          .catch(() => false);
       if (
-        receipt.state === "dispatched" ||
+        receipt.state === "dispatched" || idle ||
         (options?.recoverIfUnresolved && receipt.state === "pending_materialization" && receipt.target?.kind === "conversation")
       ) {
         this.#markQueuedSteerUncertain(scope, receipt, undefined, outcome.diagnostic.text);
@@ -1340,7 +1358,7 @@ export class QueuedInputDispatcher {
           receipt.queuedInputId,
           {
             steerOperationId: receipt.mutationId,
-            expectedState,
+            expectedState: receipt.state === "failed_unknown" ? "failed" : expectedState,
             acceptedAt,
             backendCorrelation,
           },
