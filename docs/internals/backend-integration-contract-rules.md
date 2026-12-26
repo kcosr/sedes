@@ -3569,7 +3569,7 @@ group starting at the eligible head, with the same principal, thread,
 resolved mode and target. Skip passive nonblocking failures. Allow unsent
 composer text with optional inline thread references from one registered
 client and terminal completion reports in their original order. Commands,
-skills, tasks, excerpts, attachments,
+skills, tasks, excerpts, attachments, historical leading reference lists,
 realtime voice requests, ordinary agent sends, previously claimed deliveries
 and retries retain their own delivery. Never wait to enlarge a batch. Count
 UTF-8 bytes of provider text and separators against the 256 KiB limit.

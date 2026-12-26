@@ -1781,6 +1781,25 @@ describe("queue batch persistence", () => {
     } finally { database.close(); }
   });
 
+  it("keeps historical leading lists separate while allowing escaped lookalikes as literal text", () => {
+    const current = createFixture();
+    const { database, scope, threadId } = current;
+    try {
+      const { queue, enqueue, claim } = setup(current);
+      const legacy = formatThreadReferenceText("check", [{ threadId: randomUUID(), title: "Previous" }]);
+      const before = enqueue("before");
+      const listed = enqueue(legacy);
+      enqueue(formatInlineThreadReferenceText([legacy]));
+      enqueue("after");
+      for (const input of [before, listed]) {
+        const row = claim();
+        expect(row.id).toBe(input.id);
+        queue.markAccepted(scope, threadId, row.id, { expectedState: "dispatching", acceptedAt: 701 });
+      }
+      expect(claim().batchMembers).toMatchObject([{ text: legacy, threadReferenceParts: [legacy] }, { text: "after" }]);
+    } finally { database.close(); }
+  });
+
   it("takes the longest prefix that still fits as a draft with reference metadata and escaped text", () => {
     const current = createFixture();
     const { database } = current;

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { batchMemberReferenceCount, deliveryBatchSeparator, editableBatchText, renderBatchText } from "../../../shared/delivery-batch.js";
+import {
+  batchMemberReferenceCount, deliveryBatchSeparator, editableBatchText, renderBatchText,
+} from "../../../shared/delivery-batch.js";
 import {
   deliveryBatchMembersSchema,
   type DeliveryBatchMember,
@@ -8,7 +10,9 @@ import {
 import { MAXIMUM_THREAD_INPUT_BYTES } from "../../../shared/protocol/context-excerpts.js";
 import { boundedDisplayTextSchema } from "../../../shared/protocol/payload.js";
 import { MAXIMUM_ACTIVE_QUEUED_INPUTS } from "../../../shared/queued-input-order.js";
-import { MAXIMUM_THREAD_REFERENCES, threadReferenceMessagePart, threadReferenceProviderParts } from "../../../shared/thread-references.js";
+import {
+  MAXIMUM_THREAD_REFERENCES, splitThreadReferenceText, threadReferenceMessagePart, threadReferenceProviderParts,
+} from "../../../shared/thread-references.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import { prepareCached } from "../prepared-statements.js";
@@ -169,6 +173,8 @@ export function combineQueuedInputs(
     first ??= row;
     if (first.id !== headId || row.mode !== first.mode || row.targetJson !== first.targetJson ||
         (!row.callbackId && firstHuman && row.clientId !== firstHuman.clientId)) break;
+    // A historical leading list retains its own draft and delivery format.
+    if (!row.callbackId && !row.hasThreadReferenceBody && splitThreadReferenceText(row.text).references.length) break;
     const input = member(row);
     if (input.text.trimStart().startsWith("/")) break;
     references += batchMemberReferenceCount(input);
