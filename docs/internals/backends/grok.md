@@ -196,6 +196,12 @@ and reconciliation state as every backend. The Grok adapter contributes exact
 ACP prompt and native-history correlation; it owns no separate attachment,
 Task, input-history, or replay authority.
 
+Before any prompt traffic, a JSON-RPC request validation error, the reviewed
+`-32001` refusal, or an authentication rejection can prove non-acceptance.
+An internal handler error such as `-32603` can follow a native write even
+when no live echo arrived. Unclassified errors and refusals after prompt
+traffic require reconciliation before any further delivery.
+
 Sedes retains its normalized application title (up to 240 UTF-16 code
 units). Grok's native title is a deterministic presentation projection: unsafe
 format controls are replaced, whitespace is collapsed, and the result is

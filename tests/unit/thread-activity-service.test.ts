@@ -399,6 +399,24 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
     } finally { h.database.exec("ROLLBACK TO manual_readiness; RELEASE manual_readiness"); activity.close(); }
   });
 
+  it("keeps automatic listening off when a queued delivery has an unknown outcome", async () => {
+    const { activity } = service(() => settled);
+    const queue = new QueuedInputRepository(h.database);
+    h.database.exec("SAVEPOINT unknown_delivery");
+    try {
+      const { item } = queue.enqueue(h.scope, threadId, {
+        mutationId: randomUUID(), text: "Follow up", contextExcerpts: [], attachmentIds: [], taskReferences: [],
+        source: { kind: "direct_input", expectedThreadRevision: queue.getThreadRevision(h.scope, threadId),
+          resolvedDeliveryMode: "queue" }, now: Date.now(),
+      });
+      queue.claimHead(h.scope, threadId, "anchor", Date.now());
+      queue.markUncertain(h.scope, threadId, item.id, { now: Date.now(), diagnostic: "Unknown" });
+      expect((await activity.capture(h.scope, threadId)).automaticListenEligible).toBe(false);
+      queue.failSubmitUnknown(h.scope, threadId, item.id, { now: Date.now(), diagnostic: "Unknown" });
+      expect((await activity.capture(h.scope, threadId)).automaticListenEligible).toBe(false);
+    } finally { h.database.exec("ROLLBACK TO unknown_delivery; RELEASE unknown_delivery"); activity.close(); }
+  });
+
   it("allows queue backlog but refuses the same capacity limit as admission", async () => {
     const { activity } = service(() => ({ ...settled, runState: "running", settled: false }));
     const queue = new QueuedInputRepository(h.database);

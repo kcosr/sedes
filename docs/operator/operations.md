@@ -720,8 +720,9 @@ stays on each client.
 
 Client protocol 223 adds [Retry for failed agent results](../user/conversations.md#work-with-queued-input).
 Upgrade the server and clients together. Migration 210 preserves existing
-failure barriers and records the original callback for each new retry. The
-provider wire protocols and Codex timeout are unchanged.
+failure barriers, records the original callback for each new retry and
+tracks connection attempts separately from delivery retries. The provider
+wire protocols and Codex timeout are unchanged.
 
 The **Quota** tool group requires version 9 of the local Sedes agent-tool
 protocol and `agent_tools_cli@9` on remote execution hosts. The OpenCode MCP

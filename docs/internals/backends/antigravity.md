@@ -425,9 +425,12 @@ admission. The application does not issue a hidden Stop to turn permission
 rejection into cancellation of all work.
 
 During stock 1.5.18 qualification, a second concurrent Steer sometimes reached
-the provider after Stop had begun. The CLI rejected that prompt with JSON-RPC
-`-32603`. Sedes kept the rejection on that operation and retained the native
-cancellation receipts for the prompts the provider had accepted.
+the provider after Stop had begun. The CLI returned JSON-RPC `-32603`, which
+does not establish whether it used that input. Sedes keeps that outcome
+uncertain and preserves separate cancellation receipts for the other prompts.
+Only JSON-RPC validation failures (`-32700`, `-32600`, `-32601`, `-32602`)
+prove rejection of a prompt or Steer. A generic retained rejection also needs
+independent delivery evidence before Sedes can resolve it.
 
 Accepted ACP events advance and acknowledge their cursor before passive history
 acquisition, so a history-worker failure does not replay them. Reconnect applies

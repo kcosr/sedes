@@ -14,7 +14,7 @@ import { hasOutstandingBackgroundActivity } from "../../../shared/protocol/backg
 import { antigravityCapabilities, antigravityConfigOption, antigravityConfigValue, antigravitySelectOptions } from "./catalog.js";
 import { unavailable, unsupported, type AntigravityDriver } from "./driver.js";
 import { antigravityHistoryPage, antigravityWindowSnapshot, locateAntigravityTurn, projectAntigravityHistory, type AntigravityProjection } from "./history.js";
-import { type AntigravityAttachment, type AntigravityCommand, type AntigravityEvent,
+import { antigravityInputOutcome, type AntigravityAttachment, type AntigravityCommand, type AntigravityEvent,
   type AntigravityHistory, type AntigravityOutcome, type AntigravitySetup } from "./port.js";
 import { buildAntigravityPrompt } from "./submission.js";
 import { settleObservedAntigravityArchive } from "./archive-preparation.js";
@@ -168,12 +168,14 @@ export class AntigravityHandle implements ConversationHandle {
       if (!this.#receipts.has(id)) this.#receipts.set(id, { status: "pending" });
     }
   }
-  #observeReceipt(operationId: string, outcome: AntigravityOutcome): void {
-    if (this.#acknowledgedOperations.has(operationId)) return;
+  #observeReceipt(operationId: string, outcome: AntigravityOutcome): AntigravityOutcome {
+    if (!this.#controlOperations.has(operationId)) outcome = antigravityInputOutcome(outcome);
+    if (this.#acknowledgedOperations.has(operationId)) return outcome;
     const previous = this.#receipts.get(operationId);
     this.#receipts.set(operationId, outcome);
     if (!this.#controlOperations.has(operationId) && !isDeepStrictEqual(previous, outcome))
       this.attached.onSteerStatusChanged?.({ backendCorrelation: operationId });
+    return outcome;
   }
   #setOwnerUnavailable(unavailable: boolean, recheckRetained = false): void {
     if (this.#ownerUnavailable === unavailable && !recheckRetained) return;
@@ -546,9 +548,8 @@ export class AntigravityHandle implements ConversationHandle {
       const observed = this.#receipts.get(operationId);
       const retained = observed && (observed.status !== "pending" && outcome.status !== "completed" ||
         observed.status === "pending" && observed.strandedAfterPermissionRejection && outcome.status === "pending") ? observed : outcome;
-      this.#observeReceipt(operationId, retained);
       if (retained.status === "pending" && (command.type === "prompt" || command.type === "steer")) this.#activePromptIds.add(operationId);
-      return retained;
+      return this.#observeReceipt(operationId, retained);
     } catch (error) {
       const mapped = antigravityTransportError(error, command);
       if (mapped instanceof BackendError && !mapped.crossedSubmissionBoundary) {
@@ -583,7 +584,7 @@ export class AntigravityHandle implements ConversationHandle {
     this.#receiptPolledAt.set(operationId, Date.now());
     const outcome = await this.driver.input.port.outcome({ handleId: this.attachment.handleId, operationId }, this.#lifetime.signal)
       .catch(error => { throw antigravityReadError(error, this.#lifetime.signal); });
-    this.#observeReceipt(operationId, outcome); return outcome;
+    return this.#observeReceipt(operationId, outcome);
   }
   #waitForReceipt(milliseconds: number): Promise<void> {
     this.#lifetime.signal.throwIfAborted();

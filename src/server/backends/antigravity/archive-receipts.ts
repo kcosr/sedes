@@ -6,7 +6,7 @@ import { ConversationOperationRepository } from "../../db/repositories/conversat
 import { DEFAULT_QUEUE_RETRY_POLICY, QueuedInputRepository } from "../../db/repositories/queued-input-repository.js";
 import { SubmissionCompletionRepository } from "../../db/repositories/submission-completion-repository.js";
 import type { PrepareConversationArchiveInput } from "../contracts.js";
-import type { AntigravityArchiveOperation, AntigravityOutcome, AntigravitySetup } from "./port.js";
+import { antigravityInputOutcome, type AntigravityArchiveOperation, type AntigravityOutcome, type AntigravitySetup } from "./port.js";
 import type { AntigravityActionPersistence } from "./action-persistence.js";
 import { antigravityConfigOption, antigravityConfigValue } from "./catalog.js";
 import { decodeAntigravityModelSetting } from "./model-selection.js";
@@ -40,6 +40,7 @@ export class AntigravityArchiveReceipts {
   }
 
   apply(input: ReceiptInput, operation: AntigravityArchiveOperation, outcome: TerminalOutcome, terminalTurn: boolean, setup: AntigravitySetup): boolean {
+    if (operation.kind === "prompt" || operation.kind === "steer") outcome = antigravityInputOutcome(outcome);
     const { scope, binding } = input;
     const threadId = binding.applicationThreadId;
     // Acknowledgement can lose its reply after a proven rejection deleted

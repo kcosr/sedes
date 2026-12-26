@@ -170,7 +170,7 @@ export class QueuedInputDispatcher {
   readonly #threadTails = new Map<string, Promise<void>>();
   readonly #recoveryByScope = new Map<string, Promise<void>>();
   readonly #retryTimers = new Map<string, unknown>();
-  readonly #checkingRetryTargets = new Set<string>();
+  readonly #checkingRetryTargets = new Map<string, { changed: boolean }>();
   readonly #observationPublicationTimers = new Map<string, { timer: unknown; acceptedCorrelations: Set<string> }>();
   readonly #scheduledSteerIntents = new Set<string>();
   readonly #steerWaits = new Map<string, { id: string; mutationId: string; retryOnce: boolean }>();
@@ -423,6 +423,11 @@ export class QueuedInputDispatcher {
     if (this.#closing || this.#closed) return;
     const wake = this.#steerWaits.delete(key);
     if (!wake && !this.#retryTimers.has(key)) return;
+    const checking = this.#checkingRetryTargets.get(key);
+    if (!wake && checking) {
+      checking.changed = true;
+      return;
+    }
     queueMicrotask(() => {
       if (this.#closing || this.#closed) return;
       try {
@@ -430,9 +435,10 @@ export class QueuedInputDispatcher {
         else if (!this.#checkingRetryTargets.has(key) && this.#steerCandidate(scope, threadId)?.state === "retry_wait") {
           // Acquiring the runtime can itself announce activity. Coalesce those
           // notifications into the fresh observation, even on acquisition failure.
-          this.#checkingRetryTargets.add(key);
+          const check = { changed: false };
+          this.#checkingRetryTargets.set(key, check);
           void this.#track(() => this.#serialize(scope, threadId, async () => {
-            if (await this.#releaseStaleSteerRetry(scope, threadId)) {
+            if (await this.#releaseStaleSteerRetry(scope, threadId, check)) {
               await this.#dispatchAfterDurableTransition(scope, threadId);
             }
           })).catch(this.#onBackgroundError).finally(() => this.#checkingRetryTargets.delete(key));
@@ -1059,7 +1065,7 @@ export class QueuedInputDispatcher {
         // nor a restart can redispatch a transient failure on the old state.
         return retryDiagnostic === undefined ? item : this.#repository.retryUnsentSteer(
           scope, receipt.threadId, item.id,
-          { diagnostic: retryDiagnostic, now, policy: this.#retryPolicy, random: this.#random },
+          { reason: "adapter", diagnostic: retryDiagnostic, now, policy: this.#retryPolicy, random: this.#random },
         );
       })
       .immediate();
@@ -1533,22 +1539,34 @@ export class QueuedInputDispatcher {
 
   /** A stale exact target releases the queue immediately, even during backoff.
    * A missing runtime or a pending interaction is not evidence of settlement. */
-  async #releaseStaleSteerRetry(scope: RequestScope, threadId: string): Promise<boolean> {
+  async #releaseStaleSteerRetry(
+    scope: RequestScope,
+    threadId: string,
+    check?: { changed: boolean },
+  ): Promise<boolean> {
     const waiting = this.#repository.listRetryingTurnSteers(scope, threadId);
     if (!waiting.length) return false;
     const stale = new Set<string>();
     try {
       await this.#gateway.withConversation(scope, threadId, async conversation => {
-        for (const { turnId } of waiting) {
-          if (conversation.authoritativelySettled) {
-            stale.add(turnId);
-            continue;
-          }
+        const inspect = async (turnId: string) => {
+          if (conversation.authoritativelySettled) return true;
           try {
             const current = await conversation.steerTarget?.({ admittedTarget: { kind: "turn", turnId } });
-            if (current?.kind === "turn" && current.turnId !== turnId) stale.add(turnId);
+            return current?.kind === "turn" && current.turnId !== turnId;
           } catch (error) {
-            if (isSteerTargetUnavailable(error)) stale.add(turnId);
+            return isSteerTargetUnavailable(error);
+          }
+        };
+        // Acquisition activity is covered by the initial read. If a replacement
+        // arrived during that read, take one fresh observation on the same lease.
+        if (check) check.changed = false;
+        for (const { turnId } of waiting) {
+          if (await inspect(turnId)) stale.add(turnId);
+        }
+        if (check?.changed) {
+          for (const { turnId } of waiting) {
+            if (!stale.has(turnId) && await inspect(turnId)) stale.add(turnId);
           }
         }
       });
@@ -2089,7 +2107,6 @@ export class QueuedInputDispatcher {
         // scheduling and reservation. Leave this one pending for its turn.
         if (error instanceof SteerBlockedByEarlierInputError) return;
         if (error instanceof QueuedInputConversationAcquisitionError) {
-          deferredRetryScheduled = true;
           this.#resolveUnsentSteer(scope, item, "retry");
           return;
         }
@@ -2179,6 +2196,7 @@ export class QueuedInputDispatcher {
         this.#repository.demotePendingRequestedSteer(scope, applicationThreadId, id, { now });
       } else if (outcome === "retry") {
         this.#repository.retryUnsentSteer(scope, applicationThreadId, id, {
+          reason: "acquisition",
           diagnostic: "The conversation was unavailable before Steer delivery.",
           now, policy: this.#retryPolicy, random: this.#random,
         });

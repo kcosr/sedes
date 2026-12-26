@@ -1323,14 +1323,16 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     if (operation.kind === "restore_queued_input") {
       return this.#restoreQueuedInput(scope, applicationThreadId, operation);
     }
-    if (operation.kind === "retry_agent_result") {
-      return this.#retryAgentResult(scope, applicationThreadId, operation);
-    }
     const unresolvedOperation =
       this.input.operations.findUncertainThreadOperation(
         scope,
         applicationThreadId,
       );
+    // A lost Retry response may be read after another operation became uncertain.
+    // The repository verifies the original revision and agent provenance on replay.
+    const replaysAgentResultRetry =
+      unresolvedOperation !== undefined && operation.kind === "retry_agent_result" &&
+      this.input.queue.findAdmittedInput(scope, applicationThreadId, operation.mutationId)?.retryOfId === operation.queuedInputId;
     const retriesUncertainOperation =
       unresolvedOperation !== undefined &&
       ((operation.kind === "deliver" &&
@@ -1375,6 +1377,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       })();
     if (
       unresolvedOperation &&
+      !replaysAgentResultRetry &&
       !retriesUncertainOperation &&
       !admitsBehindQueuedSteer &&
       !respondsBehindUncertainSteer
@@ -1389,6 +1392,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
     if (operation.kind === "deliver") {
       return this.#deliver(scope, applicationThreadId, operation);
+    }
+    if (operation.kind === "retry_agent_result") {
+      return this.#retryAgentResult(scope, applicationThreadId, operation);
     }
     if (operation.kind === "steer_queued_input") {
       return this.#steerQueuedInput(scope, applicationThreadId, operation);

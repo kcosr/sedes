@@ -27,6 +27,7 @@ import {
   serializeContextExcerpts,
 } from "../context-excerpts-json.js";
 import { SubmissionCompletionRepository } from "./submission-completion-repository.js";
+import { ConversationOperationRepository } from "./conversation-operation-repository.js";
 import {
   deliveryInputOriginSchema,
   hasDeliverableComposerInput,
@@ -116,6 +117,7 @@ export type QueuedInputRecord = {
   readonly retryAnchor: string | null;
   readonly backendCorrelation: string | null;
   readonly retryCount: number;
+  readonly steerAcquisitionRetryCount: number;
   readonly invalidStateRequeues: 0 | 1;
   readonly nextAttemptAt: number | null;
   readonly diagnostic: string | null;
@@ -254,6 +256,7 @@ const columns = `
   retry_anchor AS retryAnchor,
   backend_correlation AS backendCorrelation,
   retry_count AS retryCount,
+  steer_acquisition_retry_count AS steerAcquisitionRetryCount,
   invalid_state_requeues AS invalidStateRequeues,
   next_attempt_at AS nextAttemptAt,
   diagnostic,
@@ -308,6 +311,7 @@ const qualifiedColumns = `
   q.retry_anchor AS retryAnchor,
   q.backend_correlation AS backendCorrelation,
   q.retry_count AS retryCount,
+  q.steer_acquisition_retry_count AS steerAcquisitionRetryCount,
   q.invalid_state_requeues AS invalidStateRequeues,
   q.next_attempt_at AS nextAttemptAt,
   q.diagnostic,
@@ -1763,12 +1767,16 @@ export class QueuedInputRepository {
       } else if (input.target !== undefined || !isManualUserInput(current)) {
         throw new DomainError("invalid_transition", "This queued input cannot be steered manually.");
       }
-      if (current.state !== "pending" && (current.state !== "retry_wait" ||
-          (resolved && (current.nextAttemptAt === null || current.nextAttemptAt > input.now)))) {
+      if (current.state !== "pending" && current.state !== "retry_wait") {
         throw new DomainError(
           "invalid_transition",
           "This queued input is not ready to be steered.",
         );
+      }
+      if (resolved && current.state === "retry_wait" &&
+          (current.nextAttemptAt === null || current.nextAttemptAt > input.now)) {
+        // The wall clock can move back while acquiring the conversation.
+        throw new SteerBlockedByEarlierInputError("This Steer is still waiting for its retry deadline.");
       }
       const order = this.#dispatchOrder(scope, applicationThreadId);
       if (order.head?.id !== id || (!resolved && order.hasSteer)) {
@@ -1779,7 +1787,8 @@ export class QueuedInputRepository {
             UPDATE queued_inputs
             SET state = 'dispatching', delivery_mode = 'steer',
               dispatch_started_at = ?, reconciliation_token = ?,
-              retry_anchor = ?, next_attempt_at = NULL, diagnostic = NULL
+              retry_anchor = ?, next_attempt_at = NULL, diagnostic = NULL,
+              steer_acquisition_retry_count = 0
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ? AND state = ?
               AND trigger_kind = 'user'
@@ -1939,12 +1948,13 @@ export class QueuedInputRepository {
     })();
   }
 
-  /** No reservation is outstanding. Only retry a due intent with proof it was unsent. */
+  /** Acquisition can wait through outages. Only safe adapter failures spend retries. */
   retryUnsentSteer(
     scope: RequestScope,
     applicationThreadId: string,
     id: string,
     input: {
+      readonly reason: "acquisition" | "adapter";
       readonly now: number;
       readonly diagnostic: string;
       readonly policy: QueueRetryPolicy;
@@ -1955,23 +1965,28 @@ export class QueuedInputRepository {
       const { now, policy, diagnostic } = input;
       this.#assertRetryPolicy(policy);
       const item = this.get(scope, applicationThreadId, id);
-      if (!isResolvedSteer(item) || (item.state !== "pending" &&
-          !(item.state === "retry_wait" && item.nextAttemptAt !== null && item.nextAttemptAt <= now))) {
+      const acquisition = input.reason === "acquisition";
+      // An adapter failure restores a reservation that already passed its deadline.
+      // Do not recheck the clock after that attempt has actually happened.
+      if (!isResolvedSteer(item) || (item.state !== "pending" && item.state !== "retry_wait") ||
+          (acquisition && item.state === "retry_wait" && (item.nextAttemptAt === null || item.nextAttemptAt > now))) {
         throw new DomainError("invalid_transition", "The Steer is no longer eligible for retry.");
       }
-      if (item.retryCount >= policy.maximumRetries) {
+      if (!acquisition && item.retryCount >= policy.maximumRetries) {
         return item.inputOrigin?.kind === "agent_result"
           ? this.demotePendingRequestedSteer(scope, applicationThreadId, id, { now })
           : this.failPendingRequestedSteer(scope, applicationThreadId, id, { now, diagnostic });
       }
       // Spread retries from concurrent threads while respecting the configured cap.
-      const delay = retryDelay(policy, item.retryCount, input.random() * 0.25);
+      const count = acquisition ? item.steerAcquisitionRetryCount : item.retryCount;
+      const delay = retryDelay(policy, count, input.random() * 0.25);
       const changed = prepareCached(this.database, `
-        UPDATE queued_inputs SET state = 'retry_wait', retry_count = retry_count + 1,
+        UPDATE queued_inputs SET state = 'retry_wait', retry_count = ?, steer_acquisition_retry_count = ?,
           next_attempt_at = ?, diagnostic = ?
         WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
           AND id = ? AND state = ? AND resolved_delivery_mode = 'steer' AND retry_count = ?
-      `).run(now + delay, diagnostic, scope.tenantId, scope.principalId, applicationThreadId,
+      `).run(acquisition ? item.retryCount : item.retryCount + 1, acquisition ? Math.min(count + 1, 30) : 0,
+        now + delay, diagnostic, scope.tenantId, scope.principalId, applicationThreadId,
         id, item.state, item.retryCount);
       if (changed.changes !== 1) {
         throw new DomainError("invalid_transition", "The Steer changed before retry was scheduled.");
@@ -1994,7 +2009,7 @@ export class QueuedInputRepository {
             SET state = 'pending', steer_fallback_at = CASE
               WHEN requested_steer_target_json IS NOT NULL THEN ? ELSE NULL END,
               resolved_delivery_mode = 'queue', resolved_steer_target_json = NULL,
-              retry_count = 0, next_attempt_at = NULL, diagnostic = NULL
+              retry_count = 0, steer_acquisition_retry_count = 0, next_attempt_at = NULL, diagnostic = NULL
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
               AND state IN ('pending', 'retry_wait')
@@ -2320,6 +2335,15 @@ export class QueuedInputRepository {
           );
         }
         return { item: replay, replayed: true };
+      }
+      // Stop can bypass the mutation mailbox while Retry waits for the queue.
+      // Fence fresh attempts in the write transaction, after exact replays.
+      if (input.agentResultsOnly &&
+          new ConversationOperationRepository(this.database).hasUncertainThreadOperation(scope, applicationThreadId)) {
+        throw new DomainError(
+          "operation_outcome_uncertain",
+          "A prior operation must be reconciled before another mutation can be applied.",
+        );
       }
       const failed = this.get(scope, applicationThreadId, failedId);
       if (failed.state !== "failed" || failed.failureAcknowledgedAt !== null) {
@@ -2673,7 +2697,7 @@ export class QueuedInputRepository {
   }[] {
     return prepareCached(this.database, `
       SELECT id, json_extract(resolved_steer_target_json, '$.turnId') AS turnId
-      FROM queued_inputs
+      FROM queued_inputs INDEXED BY queued_inputs_retrying_steers
       WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
         AND state = 'retry_wait' AND resolved_delivery_mode = 'steer'
         AND json_extract(resolved_steer_target_json, '$.kind') = 'turn'

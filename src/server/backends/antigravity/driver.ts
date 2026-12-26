@@ -16,7 +16,7 @@ import { ANTIGRAVITY_CATALOG_TTL_MS, antigravityCapabilities, antigravityCatalog
 import type { AntigravityModeCatalog } from "./mode-catalog.js";
 import { AntigravityHandle } from "./handle.js";
 import { antigravityHistoryPage, antigravityWindowSnapshot, locateAntigravityTurn, projectAntigravityHistory } from "./history.js";
-import { AntigravityError, type AntigravityOutcome, type AntigravityHistory, type AntigravityPort, type AntigravitySetup } from "./port.js";
+import { AntigravityError, antigravityInputOutcome, type AntigravityOutcome, type AntigravityHistory, type AntigravityPort, type AntigravitySetup } from "./port.js";
 import { antigravityReconciliationTag, inspectAntigravityInput } from "./submission.js";
 import type { AntigravityThreadRepository } from "./thread-repository.js";
 import type { AntigravityAgentToolService, AntigravityToolSource } from "./agent-tools.js";
@@ -266,7 +266,7 @@ export class AntigravityDriver implements ConversationBackendDriver {
     try {
       retained = await this.input.port.attachExisting(identity);
       if (retained && (retained.sessionId !== identity.sessionId || retained.cwd !== identity.cwd)) return unresolved;
-      if (retained) receipt = await this.input.port.outcome({ handleId: retained.handleId, operationId });
+      if (retained) receipt = antigravityInputOutcome(await this.input.port.outcome({ handleId: retained.handleId, operationId }));
     } catch (error) { operationMissing = error instanceof AntigravityError && error.code === "antigravity_operation_unknown"; }
     const cancelled = receipt?.status === "completed" && !!receipt.cancelledAtNativeRevision && (receipt.result as { stopReason?: string })?.stopReason === "cancelled";
     const history = steer || cancelled ? await read().catch(() => undefined) : undefined;

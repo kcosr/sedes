@@ -3586,8 +3586,10 @@ is idle.
   and Antigravity do not opt in. Grok has no Steer.
 - Commit receipt release, reservation restoration and the retry decision in
   one transaction. Keep the target, operation and sequence. Back off from one
-  second exponentially with up to 25% jitter, at most five retries and a
-  60-second delay cap. Recheck the saved deadline on wake and restart.
+  second exponentially with up to 25% jitter and a 60-second delay cap.
+  Conversation acquisition keeps trying at the cap through an outage.
+  Only adapter-confirmed transient failures spend the five delivery retries.
+  Recheck the saved deadline on wake and restart.
   When an exact target ends during backoff, demote immediately. Exhausted
   agent results also fall back to Queue. Demotion resets the retry budget.
 - Each Steer keeps its own exact evidence and resolves independently, out of

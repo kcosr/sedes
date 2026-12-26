@@ -949,11 +949,22 @@ describe("Antigravity driver authority and projection", () => {
     expect(f.port.request).toHaveBeenCalledTimes(1);
     await expect(f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken })).resolves.toMatchObject({ status: "unresolved" });
   });
+  it("retains unclassified input rejections without asserting nonacceptance during submission or recovery", async () => {
+    const f = fixture(); const handle = await f.driver.attach(f.attached);
+    const receipt = { status: "failed" as const, failure: { code: "antigravity_request_rejected", delivery: "rejected" as const } };
+    f.receipts.set("send", receipt);
+    vi.mocked(f.port.request).mockResolvedValueOnce(receipt);
+    await expect(handle.submit(submit)).rejects.toMatchObject({ category: "submission_unknown", crossedSubmissionBoundary: true });
+    await expect(f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken }))
+      .resolves.toMatchObject({ status: "unresolved" });
+    expect(f.port.request).toHaveBeenCalledOnce();
+    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+  });
   it.each(["not_sent", "rejected", "sent_outcome_unknown", "missing"] as const)(
     "only reports proof of non-dispatch for an exact not-sent receipt (%s)", async delivery => {
       const f = fixture();
       if (delivery === "missing") vi.mocked(f.port.outcome).mockRejectedValueOnce(new AntigravityError("antigravity_operation_unknown"));
-      else f.receipts.set("send", { status: "failed", failure: { code: "failed", delivery } });
+      else f.receipts.set("send", { status: "failed", failure: { code: delivery === "rejected" ? "antigravity_input_validation_failed" : "failed", delivery } });
       const result = await f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken });
       if (delivery === "not_sent") expect(result).toEqual({ status: "not_accepted", retryable: true, delivery: "not_sent" });
       else if (delivery === "rejected") expect(result).toEqual({ status: "not_accepted", retryable: false });

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { applyDatabaseMigrations, backendNormalizedMigrations } from "../../src/server/db/migrate.js";
 import { QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
+import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import {
   completionCallbackText,
   ThreadCompletionCallbackRepository,
@@ -145,6 +146,30 @@ describe("explicit Retry of an agent result", () => {
       expect(() => queue.retryFailed(scope, caller, original.id, request())).toThrow(/unacknowledged/);
       expect(() => queue.retryFailed(scope, caller, original.id, { ...request(), mutationId: retry.mutationId })).toThrow(/reused/);
       expect(queue.list(scope, caller)).toHaveLength(3);
+    } finally { database.close(); }
+  });
+
+  it("rechecks uncertainty before acknowledging a failed report or waking a parked thread", () => {
+    const { database, scope, caller, queue, inventory, report, request } = fixture();
+    try {
+      const original = report("steer");
+      queue.failPendingRequestedSteer(scope, caller, original.id, { now: 400, diagnostic: "Refused" });
+      const parked = inventory.parkThread(scope, caller, {
+        mutationId: randomUUID(), expectedRevision: inventory.getInventory(scope, caller).inventoryRevision, now: 410,
+      }).state;
+      const retry = request();
+      const operations = new ConversationOperationRepository(database);
+      const operationId = randomUUID();
+      operations.prepareInterrupt(scope, caller, { operationId, now: 420 });
+      operations.markInterruptStarted(scope, operationId);
+      expect(() => queue.retryFailed(scope, caller, original.id, retry))
+        .toThrow(expect.objectContaining({ code: "operation_outcome_uncertain" }));
+      expect(queue.get(scope, caller, original.id).failureAcknowledgedAt).toBeNull();
+      expect(queue.findByMutationId(scope, caller, retry.mutationId)).toBeUndefined();
+      expect(inventory.getInventory(scope, caller)).toEqual(parked);
+      operations.rejectInterruptProvenNotApplied(scope, operationId);
+      expect(queue.retryFailed(scope, caller, original.id, retry)).toMatchObject({ replayed: false });
+      expect(inventory.getInventory(scope, caller).inventoryState).toBe("active");
     } finally { database.close(); }
   });
 

@@ -47,6 +47,17 @@ export type AntigravityOutcome =
   | { readonly status: "pending"; readonly strandedAfterPermissionRejection?: true }
   | { readonly status: "completed"; readonly result: unknown; readonly cancelledAtNativeRevision?: string }
   | { readonly status: "failed"; readonly failure: AntigravityFailure };
+
+export const antigravityInputValidationFailure = "antigravity_input_validation_failed";
+
+/** Retained input receipts can outlive the host code that classified them.
+ * A generic JSON-RPC rejection does not prove the prompt handler never ran. */
+export function antigravityInputOutcome<T extends AntigravityOutcome>(outcome: T): T | Extract<AntigravityOutcome, { status: "failed" }> {
+  if (outcome.status !== "failed" || outcome.failure.delivery !== "rejected" || outcome.failure.code === antigravityInputValidationFailure)
+    return outcome;
+  return { status: "failed", failure: { code: outcome.failure.code, delivery: "sent_outcome_unknown" } };
+}
+
 export type AntigravityEvent = { readonly sequence: number } & (
   | { readonly kind: "update"; readonly notification: SessionNotification }
   | { readonly kind: "session_loaded"; readonly session: LoadSessionResponse }

@@ -637,9 +637,10 @@ shows **Steering** until its own message appears in history, and then
 disappears, independently of the others. Several steers the provider takes
 together appear in the order you sent them.
 
-If Sedes cannot reach the conversation or Codex confirms a temporary failure
-before delivery, Sedes retries the Steer up to five times with increasing
-delays. It keeps its place across restarts. If the exact turn ends while the
+If the conversation is offline, Sedes keeps trying to reconnect with
+increasing delays up to a minute. If Codex confirms a temporary failure
+before delivery, Sedes retries the Steer up to five times. The Steer keeps
+its place across restarts. If the exact turn ends while the
 Steer waits, it returns to Queue. An agent result that runs out of Steer
 retries also gets a chance to run through Queue. Manually promoting a queued
 message to Steer does not start these automatic retries.

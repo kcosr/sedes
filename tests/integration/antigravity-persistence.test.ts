@@ -367,7 +367,11 @@ describe("Antigravity persistence", () => {
       const setup: AntigravitySetup = { initialize: { protocolVersion: 1 }, session: {} };
       expect(store.apply(target, retained, { status: "completed", result: {} }, false, setup)).toBe(false);
       expect(operations.getSteer(scope, id).state).toBe("dispatched");
-      const rejected = { status: "failed" as const, failure: { code: "antigravity_request_rejected", delivery: "rejected" as const } };
+      expect(store.apply(target, retained, { status: "failed", failure: {
+        code: "antigravity_request_rejected", delivery: "rejected",
+      } }, false, setup)).toBe(false);
+      expect(operations.getSteer(scope, id).state).toBe("dispatched");
+      const rejected = { status: "failed" as const, failure: { code: "antigravity_input_validation_failed", delivery: "rejected" as const } };
       expect(store.apply(target, retained, rejected, false, setup)).toBe(true);
       expect(operations.findSteer(scope, id)).toBeUndefined();
       if (queuedId) expect(queue.get(scope, thread.id, queuedId)).toMatchObject({ state: "failed", failureReason: "not_sent" });

@@ -1994,7 +1994,12 @@ export class CodexConversationHandle implements ConversationHandle {
         );
         // Validate the provider generation for every Steer. Only images need
         // a fresh model/list, which can stall while the daemon runs a turn.
-        const modelProvider = this.#nativeCatalogProvider();
+        let modelProvider: string;
+        try {
+          modelProvider = this.#nativeCatalogProvider();
+        } catch (error) {
+          rejectCodexSteerRead(error);
+        }
         let nativeImages = false;
         if (input.attachments.some(({ kind }) => kind === "image")) {
           const model = this.#model.id;

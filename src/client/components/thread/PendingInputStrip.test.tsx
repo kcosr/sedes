@@ -1372,6 +1372,44 @@ describe("PendingInputStrip", () => {
     expect(screen.getByRole("button", { name: /Dismiss.*report/ })).toBeEnabled();
   });
 
+  it("waits for an unconfirmed delivery to clear before retrying a visible failed report", () => {
+    const report = queued("report", 1, "failed", {
+      origin: "agent_result", failureReason: "not_sent", nonBlockingFailure: true,
+    });
+    const pending = queued("pending", 2, "uncertain", { deliveryMode: "submit" });
+    const store = new FakeStripStore(snapshot([report, pending]));
+    renderStrip(store);
+    const retry = screen.getByRole("button", { name: /Retry agent result/ });
+    expect(retry).toBeDisabled();
+    expect(retry.title).toContain("Resolve the unconfirmed delivery");
+    fireEvent.click(retry);
+    expect(store.retryAgentResult).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Dismiss.*report/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Reconcile delivery" })).toBeEnabled();
+    act(() => store.replaceQueue([report]));
+    expect(retry).toBeEnabled();
+    expect(retry.title).toContain("end of the queue");
+  });
+
+  it("keeps Retry disabled while a thread operation needs recovery outside the queue", () => {
+    const report = queued("report", 1, "failed", { origin: "agent_result", failureReason: "not_sent" });
+    const store = new FakeStripStore(snapshot([report]));
+    renderStrip(store);
+    const retry = screen.getByRole("button", { name: /Retry agent result/ });
+    expect(retry).toBeEnabled();
+    act(() => store.replaceSnapshot({ recovery: {
+      kind: "operation_uncertain", operationCategory: "settings", recoverable: true,
+      diagnostic: { text: "Settings change unconfirmed." }, submissionMayHaveBeenAccepted: false,
+    } }));
+    expect(retry).toBeDisabled();
+    expect(retry.title).toContain("Resolve the pending thread operation");
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent(retry.title);
+    expect(screen.getByRole("button", { name: /Dismiss.*report/ })).toBeEnabled();
+    act(() => store.replaceSnapshot({ recovery: undefined }));
+    expect(retry).toBeEnabled();
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent("Retry this result");
+  });
+
   it("keeps a withdrawn Queue report blocking behind a visible failed report and surfaces a retry conflict", async () => {
     const failed = queued("failed", 1, "failed", {
       origin: "agent_result", failureReason: "not_sent", nonBlockingFailure: true,

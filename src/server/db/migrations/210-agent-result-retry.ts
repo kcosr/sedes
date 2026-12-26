@@ -32,6 +32,13 @@ export const agentResultRetryMigration: DatabaseMigration = {
   version: 210,
   name: "agent_result_retry",
   sql: `
+-- Waiting for an unreachable conversation must not consume the delivery budget.
+ALTER TABLE queued_inputs ADD COLUMN steer_acquisition_retry_count INTEGER NOT NULL DEFAULT 0
+  CHECK (steer_acquisition_retry_count BETWEEN 0 AND 30);
+-- Settlement checks target expiry even when the retry is behind a failed row.
+CREATE INDEX queued_inputs_retrying_steers
+  ON queued_inputs(tenant_id, owner_principal_id, application_thread_id, sequence)
+  WHERE state = 'retry_wait' AND resolved_delivery_mode = 'steer';
 ALTER TABLE queued_inputs ADD COLUMN retry_origin_id TEXT CHECK (
   retry_origin_id IS NULL OR (
     retry_of_id IS NOT NULL AND completion_callback_id IS NULL

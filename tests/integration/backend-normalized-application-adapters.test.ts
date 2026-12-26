@@ -1061,6 +1061,7 @@ describe("backend-normalized application adapters", () => {
           retry_origin_id: null,
           retry_thread_revision: null,
           non_blocking_failure: 0,
+          steer_acquisition_retry_count: 0,
         };
       });
       const beforeCompletion = current.database.prepare("SELECT * FROM submission_completion_observations").all();

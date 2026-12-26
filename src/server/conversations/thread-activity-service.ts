@@ -32,6 +32,7 @@ type DurableObservation = {
   workspaceRemovedAt: number | null;
   projectRemovedAt: number | null;
   pending: number;
+  blockingInputs: number;
   preparing: number;
   manualRecovery: number;
 };
@@ -157,10 +158,7 @@ export class ThreadActivityService {
       thread.user_input_revision AS userInputRevision, inventory.progress_park_revision AS progressParkRevision,
       workspace.availability AS workspaceAvailable, workspace.removed_at AS workspaceRemovedAt,
       project.removed_at AS projectRemovedAt,
-      (SELECT COUNT(*) FROM queued_inputs q WHERE q.tenant_id = thread.tenant_id
-        AND q.owner_principal_id = thread.owner_principal_id AND q.application_thread_id = thread.id
-        AND (q.state IN ('pending','retry_wait','dispatching','uncertain')
-          OR (q.state = 'failed' AND q.failure_acknowledged_at IS NULL))) AS pending,
+      queue.pending, queue.blockingInputs,
       EXISTS (SELECT 1 FROM mutation_receipts receipt WHERE receipt.tenant_id = thread.tenant_id
         AND receipt.principal_id = thread.owner_principal_id AND receipt.thread_id = thread.id
         AND receipt.result_code = 'prepared') AS preparing,
@@ -178,8 +176,15 @@ export class ThreadActivityService {
         AND workspace.owner_principal_id = thread.owner_principal_id AND workspace.id = thread.workspace_id
       JOIN projects project ON project.tenant_id = workspace.tenant_id
         AND project.owner_principal_id = workspace.owner_principal_id AND project.id = workspace.project_id
-      WHERE thread.tenant_id = ? AND thread.owner_principal_id = ? AND thread.id = ?
-    `).get(scope.tenantId, scope.principalId, threadId) as DurableObservation | undefined;
+      CROSS JOIN (
+        SELECT count(*) AS pending, count(*) FILTER (WHERE non_blocking_failure = 0) AS blockingInputs
+        FROM queued_inputs WHERE tenant_id = @tenantId AND owner_principal_id = @principalId
+          AND application_thread_id = @threadId
+          AND (state IN ('pending','retry_wait','dispatching','uncertain')
+            OR (state = 'failed' AND failure_acknowledged_at IS NULL))
+      ) queue
+      WHERE thread.tenant_id = @tenantId AND thread.owner_principal_id = @principalId AND thread.id = @threadId
+    `).get({ tenantId: scope.tenantId, principalId: scope.principalId, threadId }) as DurableObservation | undefined;
     if (!stored) throw new DomainError("not_found", "The input target is unavailable.");
     const observation = this.input.actors.observeInputRuntime(scope, threadId);
     const dormant = !observation && this.input.actors.isInputRuntimeDormant(scope, threadId);
@@ -253,7 +258,7 @@ export class ThreadActivityService {
         ...(observation?.sourceTurnId ? { sourceTurnId: observation.sourceTurnId } : {}),
         automaticListenEligible: !this.#closed && targetAvailable && authority === "current" &&
           observation!.settled && observation!.backendCapabilities.deliveryModes.includes("submit") && observation!.blockingInteractionIds.length === 0 &&
-          stored.pending === 0 && !operationBlocksSteer,
+          stored.pending < MAXIMUM_ACTIVE_QUEUED_INPUTS && stored.blockingInputs === 0 && !operationBlocksSteer,
         manualListenStatus,
         steer: authority !== "current" ? { availability: "unavailable" }
           : steerTarget ? { availability: "available", target: steerTarget }

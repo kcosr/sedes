@@ -125,6 +125,17 @@ export function projectQueuedInputPresentation(
   return parsed.data;
 }
 
+function queueDiagnostic(item: QueuedInputRecord) {
+  // Provider recovery text can direct a human to restore a draft. An agent
+  // result keeps its author and cannot be restored to the user's composer.
+  if (item.inputOrigin?.kind === "agent_result" && item.state === "failed" && !item.nonBlockingFailure) {
+    return boundDisplayText(item.failureReason === "not_sent"
+      ? "The agent did not use this result. Nothing was resent."
+      : "Delivery could not be confirmed. Review the conversation before dismissing this result.");
+  }
+  return boundDisplayText(item.diagnostic!);
+}
+
 /** One normalized projection for both snapshots and queue change events. */
 export function projectQueuedInputSummaries(
   records: readonly QueuedInputRecord[],
@@ -167,7 +178,7 @@ export function projectQueuedInputSummaries(
       : { nextAttemptAt: new Date(item.nextAttemptAt).toISOString() }),
     ...(item.diagnostic === null
       ? {}
-      : { diagnostic: boundDisplayText(item.diagnostic) }),
+      : { diagnostic: queueDiagnostic(item) }),
     ...(item.state === "failed" && item.failureReason !== null
       ? { failureReason: item.failureReason }
       : {}),

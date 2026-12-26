@@ -668,6 +668,20 @@ describe("ThreadMutationGateway project removal admission", () => {
 });
 
 describe("ThreadMutationGateway agent result retry", () => {
+  it("blocks fresh Retry at the delivery fence while an earlier operation is uncertain", async () => {
+    const subject = fixture();
+    subject.operations.findUncertainThreadOperation.mockReturnValue({
+      threadId: "target-thread", mutationId: "older-steer", operationKind: "conversation_steer",
+    });
+    const retryFailed = vi.fn();
+    Object.assign(subject.gateway.input.queue, { retryFailed });
+    await expect(subject.gateway.mutate(scope, "target-thread", {
+      kind: "retry_agent_result", queuedInputId: "report", mutationId: "retry", expectedThreadRevision: 7,
+    })).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
+    expect(retryFailed).not.toHaveBeenCalled();
+    expect(subject.publishThreadSnapshot).not.toHaveBeenCalled();
+  });
+
   it("publishes the admitted attempt once while returning the original report identity on replay", async () => {
     const subject = fixture();
     const request = {

@@ -18942,6 +18942,32 @@ describe("CodexConversationHandle", () => {
     return { harness, handle, input };
   }
 
+  it.each([
+    { state: "ready", generation: 2 },
+    { state: "unavailable", generation: 1 },
+  ] as const)("retries an unsent Steer when the catalog provider becomes $state in generation $generation", async lifecycle => {
+    const { harness, handle, input } = await runningSteerFixture();
+    const beforeSteer = harness.calls.length;
+    // The target check succeeds, then provider validation loses its generation.
+    const current = harness.facade.lifecycleSnapshot();
+    const snapshot = vi.spyOn(harness.facade, "lifecycleSnapshot")
+      .mockReturnValueOnce(current).mockReturnValueOnce(lifecycle);
+    try {
+      await expect(handle.steer(input)).rejects.toMatchObject({
+        backendCode: "codex_thread_model_provider_unresolved", retryable: true,
+        crossedSubmissionBoundary: false, steerRetryAvailable: true,
+      });
+      expect(harness.calls).toHaveLength(beforeSteer);
+    } finally {
+      snapshot.mockRestore();
+    }
+    harness.enqueue("turn/steer", { turnId: "turn-1" });
+    await expect(handle.steer(input)).resolves.toMatchObject({ status: "pending_materialization" });
+    expect(harness.calls.slice(beforeSteer).map(call => call.method)).toEqual(["turn/steer"]);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
   it.each(["model/list", "skills/list"])("allows the same Steer after a %s timeout before dispatch", async method => {
     const { harness, handle, input: base } = await runningSteerFixture();
     const image = { ...stagedAttachment, kind: "image" as const, fileName: "diagram.png",
