@@ -110,6 +110,7 @@ export interface SidebarViewControlsProps {
   readonly onShowThreadDetailCardsChange: (show: boolean) => void;
   readonly onPinnedOnlyToggle: () => void;
   readonly onHasOpenTasksToggle: () => void;
+  readonly onShowDisconnectedChange: (value: boolean) => void;
   readonly onShowToggle: (key: keyof SidebarShowFilters) => void;
   readonly onGroupForksToggle: () => void;
   readonly onBackendIconsToggle: () => void;
@@ -127,6 +128,7 @@ export function SidebarViewControls({
   onShowThreadDetailCardsChange,
   onPinnedOnlyToggle,
   onHasOpenTasksToggle,
+  onShowDisconnectedChange,
   onShowToggle,
   onGroupForksToggle,
   onBackendIconsToggle,
@@ -157,6 +159,7 @@ export function SidebarViewControls({
     (flatMode !== undefined && preferences.showThreadDetailCards) ||
     (flatMode !== undefined && flatMode.pinnedOnly) ||
     preferences.hasOpenTasks ||
+    preferences.showDisconnected ||
     !show.snoozed ||
     !show.parked ||
     !show.settled ||
@@ -367,6 +370,13 @@ export function SidebarViewControls({
               {label}
             </DropdownMenuCheckboxItem>
           ))}
+          <DropdownMenuCheckboxItem
+            checked={preferences.showDisconnected}
+            onCheckedChange={onShowDisconnectedChange}
+            onSelect={keepOpen()}
+          >
+            Disconnected threads
+          </DropdownMenuCheckboxItem>
           <DropdownMenuCheckboxItem checked={false} disabled>
             <span className="min-w-0 flex-1">
               Archived{" "}

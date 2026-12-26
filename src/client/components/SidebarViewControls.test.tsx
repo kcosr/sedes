@@ -48,6 +48,7 @@ function renderControls(overrides?: Partial<SidebarViewPreferences>) {
     onShowThreadDetailCardsChange: vi.fn(),
     onPinnedOnlyToggle: vi.fn(),
     onHasOpenTasksToggle: vi.fn(),
+    onShowDisconnectedChange: vi.fn(),
     onShowToggle: vi.fn(),
     onGroupForksToggle: vi.fn(),
     onBackendIconsToggle: vi.fn(),

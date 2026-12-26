@@ -32,6 +32,11 @@ details when you hover over its row or focus it with the keyboard. This option
 is off by default and applies across Timeline, State, and Flat list on this
 client. Stacks open their member lists on hover with either setting.
 
+The sidebar hides disconnected threads and threads on offline hosts by default.
+To include them, check **View options → Show → Disconnected threads**. Each
+client remembers this choice across views. Connected threads return automatically
+as their hosts come back online. This only affects the sidebar.
+
 Select **Has open tasks** in **View options**, or the Tasks icon immediately
 right of it, to show threads with open Tasks assigned directly to them. Both
 controls share one saved setting across views; the toolbar toggle is blue

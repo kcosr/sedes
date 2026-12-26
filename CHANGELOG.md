@@ -586,6 +586,15 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
+- The sidebar hides disconnected threads and threads on offline hosts by
+  default. Enable **View options → Show → Disconnected threads** to see them.
+  ([#269](https://github.com/kcosr/sedes/pull/269))
+
+- A confirmed [SSH host Stop](docs/operator/operations.md) pauses background
+  checks across Sedes restarts. **Start** resumes automatic connections.
+  **Disconnect** can now pause an offline outbound host without revoking its pairing.
+  ([#269](https://github.com/kcosr/sedes/pull/269))
+
 - While a turn runs, you can [queue a follow-up and still send a Steer](docs/user/conversations.md#work-with-queued-input).
   Steers go first in the order they arrive. Queued messages keep their order
   for later turns. Update [remote Antigravity sidecars](docs/operator/backends/antigravity.md)

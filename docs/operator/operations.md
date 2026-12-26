@@ -990,8 +990,12 @@ A service that answered but refused or deferred attachment (an upgrade blocked
 by active resources, an incompatible runtime, a pending saved revision,
 unproven cleanup, or retained results awaiting handoff) is reported with that
 reason and remains observable; only a host that could not be reached at all is
-reported as unreachable. Intentionally stopped or disconnected environments are
-still observed passively so their status stays current after a main restart.
+reported as unreachable. After a confirmed **Stop**, Sedes skips background SSH
+connections and status checks for that environment across main restarts.
+**Start** resumes automatic connections. **Disconnect** and unconfirmed stops
+still receive passive status checks. For an offline outbound host,
+**Disconnect** disables automatic attachment when the connector returns.
+It preserves the pairing and leaves the remote service alone.
 A restart or upgrade whose old service has already stopped replaces the
 environment runtime with the saved revision before the new service attaches.
 
