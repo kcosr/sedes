@@ -94,10 +94,7 @@ describe("automatic retry queue source", { timeout: 30_000 }, () => {
       const { item } = h.queueRepository.enqueue(h.scope, threadId, input);
       expect(item.automaticRetryExecutionSource).toEqual(executionSource);
       await h.queueDispatcher.dispatchAdmitted(h.scope, threadId);
-      expect(submit).toHaveBeenCalledWith(
-        expect.objectContaining({ source: executionSource, text, inputOrigin: { kind: "automatic_retry" } }),
-        undefined, expect.any(Function),
-      );
+      expect(submit).toHaveBeenCalledWith(expect.objectContaining({ source: executionSource, text, inputOrigin: { kind: "automatic_retry" } }));
       runtime.release();
       await vi.waitFor(() => expect(h.queueRepository.get(h.scope, threadId, item.id).state).toBe("accepted"));
       const stored = h.database.prepare(`SELECT original_text AS text, origin_json AS origin

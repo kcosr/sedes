@@ -1,4 +1,3 @@
-import { queuedMessageCount } from "../../shared/queued-input-order.js";
 import { turnSummaryDescriptor, type TurnSummaryDescriptor } from "../../shared/protocol/turn-summaries.js";
 import {
   MAXIMUM_NORMALIZED_TIMELINE_ITEMS,
@@ -11,7 +10,6 @@ import {
   type NormalizedDraft,
   type NormalizedThreadSnapshot,
   type QueuedInputSummary,
-  type QueuePause,
   type RuntimeNotice,
   type ThreadEventEnvelope,
 } from "../../shared/index.js";
@@ -36,7 +34,6 @@ export type NormalizedThreadApplyResult =
 type QueueProjection = {
   readonly threadRevision: number;
   readonly queue: NormalizedThreadSnapshot["queue"];
-  readonly queuePause?: QueuePause;
 };
 
 type StreamApplicationProjection = QueueProjection & {
@@ -216,7 +213,6 @@ export class NormalizedThreadStore {
     readonly generation: string;
     readonly threadRevision: number;
     readonly queue: readonly QueuedInputSummary[];
-    readonly queuePause?: QueuePause;
     readonly draft?: NormalizedDraft;
   }): NormalizedThreadApplyResult {
     const snapshot = this.#state.snapshot;
@@ -269,7 +265,6 @@ export class NormalizedThreadStore {
     this.#queueReceipt = {
       threadRevision: input.threadRevision,
       queue: [...input.queue],
-      queuePause: input.queuePause,
     };
     if (input.draft && input.draft.revision > snapshot.draft.revision) {
       this.#draftReceipt = input.draft;
@@ -283,8 +278,7 @@ export class NormalizedThreadStore {
       thread: {
         ...snapshot.thread,
         threadRevision: input.threadRevision,
-        queuedInputCount: queuedMessageCount(input.queue),
-        queuePause: input.queuePause,
+        queuedInputCount: input.queue.length,
       },
       queue: this.#queueReceipt.queue,
       draft:
@@ -537,8 +531,7 @@ export class NormalizedThreadStore {
           thread: {
             ...visible.thread,
             threadRevision: stream.threadRevision,
-            queuedInputCount: queuedMessageCount(stream.queue),
-            queuePause: stream.queuePause,
+            queuedInputCount: stream.queue.length,
           },
           queue: stream.queue,
           draft: stream.draft,
@@ -646,7 +639,6 @@ export class NormalizedThreadStore {
         if (conflict) return this.#invalidate(conflict);
         const visibleUnchanged =
           event.threadRevision <= visible.thread.threadRevision &&
-          sameValue(visible.thread.queuePause, event.queuePause) &&
           (this.#queueReceipt !== undefined ||
             sameValue(visible.queue, event.items));
         this.#streamQueueRevision = event.threadRevision;
@@ -659,8 +651,7 @@ export class NormalizedThreadStore {
               snapshot.thread.threadRevision,
               event.threadRevision,
             ),
-            queuedInputCount: queuedMessageCount(event.items),
-            queuePause: event.queuePause,
+            queuedInputCount: event.items.length,
           },
           queue: event.items,
         });
@@ -734,7 +725,7 @@ export class NormalizedThreadStore {
         }
         if (
           event.thread.runState !== snapshot.runState ||
-          event.thread.queuedInputCount !== queuedMessageCount(snapshot.queue)
+          event.thread.queuedInputCount !== snapshot.queue.length
         ) {
           return this.#invalidate("thread_derived_state_conflict");
         }
@@ -990,7 +981,6 @@ export class NormalizedThreadStore {
     this.#streamApplication = {
       threadRevision: snapshot.thread.threadRevision,
       queue: snapshot.queue,
-      queuePause: snapshot.thread.queuePause,
       draft: snapshot.draft,
     };
     this.#queueReceipt = undefined;
@@ -1038,8 +1028,7 @@ export class NormalizedThreadStore {
                     snapshot.thread.threadRevision,
                     receipt.threadRevision,
                   ),
-                  queuedInputCount: queuedMessageCount(receipt.queue),
-                  queuePause: receipt.queuePause,
+                  queuedInputCount: receipt.queue.length,
                 },
                 queue: receipt.queue,
               }
@@ -1054,7 +1043,6 @@ export class NormalizedThreadStore {
       {
         threadRevision: snapshot.thread.threadRevision,
         queue: snapshot.queue,
-        queuePause: snapshot.thread.queuePause,
         draft: snapshot.draft,
       },
     );
@@ -1361,7 +1349,7 @@ function validateSnapshotDerivedState(
 ): string | undefined {
   if (
     snapshot.thread.runState !== snapshot.runState ||
-    snapshot.thread.queuedInputCount !== queuedMessageCount(snapshot.queue)
+    snapshot.thread.queuedInputCount !== snapshot.queue.length
   ) {
     return "snapshot_derived_state_conflict";
   }

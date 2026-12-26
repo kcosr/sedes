@@ -930,21 +930,7 @@ export class ConversationOperationRepository {
 
   /** Browser input cleanup excludes unrelated abandoned actions and fork attempts. */
   listAbandonedOperations(scope: RequestScope, threadId: string, operationIds: readonly string[]): string[] {
-    // Resolve member identities for presentation only. Do not broaden the
-    // exact receipts that authorize provider-side abandonment.
-    const parents = prepareCached(this.database, `
-      SELECT member.mutation_id AS memberId, parent.mutation_id AS parentId
-      FROM queued_inputs AS member
-      JOIN queued_inputs AS parent ON parent.tenant_id = member.tenant_id
-        AND parent.owner_principal_id = member.owner_principal_id
-        AND parent.application_thread_id = member.application_thread_id
-        AND parent.id = member.combined_into_id
-      WHERE member.tenant_id = ? AND member.owner_principal_id = ? AND member.application_thread_id = ?
-        AND member.state = 'combined' AND member.mutation_id IN (SELECT value FROM json_each(?))`)
-      .all(scope.tenantId, scope.principalId, threadId, JSON.stringify(operationIds)) as { memberId: string; parentId: string }[];
-    const delivery = new Map(parents.map(row => [row.memberId, row.parentId]));
-    const deliveryIds = new Set(operationIds.map(id => delivery.get(id) ?? id));
-    const abandoned = new Set([...deliveryIds].filter(operationId => {
+    return operationIds.filter(operationId => {
       // Explicit cancellation, restoration, failure dismissal, and explicit
       // retry retire this application input even when another client performed
       // them. This is presentation authority, never proof of native nonreceipt.
@@ -959,8 +945,7 @@ export class ConversationOperationRepository {
           AND force_reset_at IS NOT NULL AND force_reset_mutation_id IS NOT NULL LIMIT 1`)
         .get(scope.tenantId, scope.principalId, threadId, operationId) !== undefined) return true;
       return this.#queuedInputAbandonment(scope, threadId, operationId) !== undefined;
-    }));
-    return operationIds.filter(id => abandoned.has(delivery.get(id) ?? id));
+    });
   }
 
   isOperationAbandoned(scope: RequestScope, threadId: string, operationId: string): boolean {

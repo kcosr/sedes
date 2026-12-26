@@ -992,14 +992,6 @@ rule's color and optional bold weight after question detection,
 once streaming and animation finish. Keep this decoration out of message
 content, provider contracts, tool output, and quoted text.
 
-Client protocol 222 carries ordered batch members, queue pauses and the
-operations for sending a paused queue and requeuing unused reports. The
-provider contract remains one ordinary text submission or Steer per
-delivery. Pi SDK, native Pi and Codex use their exact turn targets. Claude,
-OpenCode and Antigravity use their existing conversation target rules.
-Grok supports submission batches only. All seven use the same scoped
-delivery snapshot, member attribution and recovery rules.
-
 Client protocol 211 adds an optional Antigravity connection default for
 skipping tool permission prompts on newly created threads. Resolve this
 policy from the principal's destination connection when creating the thread,
@@ -3564,23 +3556,6 @@ continues to track while the provider has yet to show staging or consumption.
 Steer and Queue stay available while a turn runs, and Send is available when it
 is idle.
 
-**Automatic batching.** At reservation or claim, take the maximal consecutive
-prefix from the eligible head with the same destination, resolved mode and
-target. Only pristine plain composer text from the same registered client
-or distinct completion reports to the same caller qualify, in separate
-batches. Commands, structured input, attachments, ordinary agent sends and
-retries retain their own delivery. Never wait to enlarge a batch. Count
-all headings, separators and escaped report bodies in the 256 KiB limit.
-
-In one transaction retire the originals as `combined` and claim the parent
-at the first position with its own operation ID. Charge each active member
-once. One receipt, retry anchor, completion observation and provider item
-cover that operation. Each member retains its admission and operation IDs,
-content and authenticated origin. Expand members for display and agent reads,
-including reload and fork. Reconcile optimistic messages by these IDs.
-Never resubmit individual members of a claimed batch or infer grouping from
-provider text. The following receipt and evidence rules apply per delivery.
-
 - Choose the earliest pending Steer, skipping unclaimed ordinary inputs
   and Steers with matching `pending_materialization` receipts. Provider
   calls stay serial. A prepared, merely dispatched or uncertain Steer
@@ -3810,11 +3785,11 @@ older-contract parsers.
 The deadline includes pending-input withdrawal and carrier/SDK acknowledgement.
 An uncertain receipt is reconciled read-only; no internal retry can resend Stop
 or chase later work. Persist and preserve the original deadline on replay and
-startup recovery. Expiry rechecks preserved queued inputs, including after restart,
+startup recovery. Expiry wakes preserved queued inputs, including after restart,
 and terminal replay returns its stored diagnostic to the browser. Gateway expiry
 works independently of a stalled driver:
 possibly dispatched unresolved Stop becomes terminal `failed_unknown` with a
-bounded diagnostic. A separate user pause holds waiting work. Late acknowledgements
+bounded diagnostic, and stops blocking the durable Queue. Late acknowledgements
 cannot reopen it or mark a replacement turn stopping. Confirmed acceptance stays
 accepted while native events determine actual settlement. Proven nonapplication
 retains the established receipt-deletion policy for a later explicit invocation.
@@ -3836,21 +3811,9 @@ Steer. No Sedes Queue row that has not crossed its provider boundary is removed.
 
 **Stop and pending inputs.** The shared policy is:
 
-- An interactive Stop holds the scoped queue in the interrupt receipt
-  transaction. Recheck it before claim and inside the native effect fence.
-  Reconcile previous calls even during a hold. A proven rejection releases
-  only that hold. After authoritative settlement, return unsent exact-turn
-  Steers to Queue in place. Do the same for conversation targets unless
-  the backend supports steering a settled conversation. Admit ready reports
-  before clearing an empty hold. With work remaining, retain the pause
-  across clients and restarts. Natural completion alone never creates a pause.
-- The newest outstanding Stop identifies the pause. All overlapping Stops
-  must settle before Send becomes available. Return the current pause and
-  queue in the same projection for HTTP mutations and stream events.
-- **Send** resumes after checking pause identity, scope, revisions, draft
-  and eligibility. Appending a draft, clearing it and releasing the pause
-  share one transaction and replay receipt. An empty composer only resumes.
-  Wake the dispatcher after commit. Keep failure and uncertainty barriers.
+- Stop never removes Sedes's durable Queue, including a Steer intent Sedes has
+  not yet sent to the provider. That input is Sedes's own work and runs after
+  the stopped turn.
 - Every Steer the provider accepted but had not started or consumed when Stop
   landed returns to the user as not sent, each on its own evidence. It must
   neither start a turn after Stop nor disappear while Sedes records it
