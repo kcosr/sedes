@@ -45,7 +45,9 @@ function initialize(database: Database.Database) {
     CREATE TABLE mutation_receipts (tenant_id TEXT, principal_id TEXT, thread_id TEXT, mutation_id TEXT,
       operation_kind TEXT, result_code TEXT);
     CREATE TABLE queued_inputs (tenant_id TEXT, owner_principal_id TEXT, application_thread_id TEXT,
-      steer_original_operation_id TEXT, steer_resend_id TEXT, state TEXT, backend_correlation TEXT);
+      steer_original_operation_id TEXT, steer_resend_id TEXT, state TEXT, backend_correlation TEXT,
+      mutation_id TEXT DEFAULT 'app-operation', accepted_at INTEGER, failure_acknowledged_at INTEGER,
+      resolved_delivery_mode TEXT DEFAULT 'steer', steer_queue_allowed INTEGER, failure_reason TEXT);
     CREATE TABLE conversation_bindings (tenant_id TEXT, owner_principal_id TEXT,
     application_thread_id TEXT, backend_instance_id TEXT, execution_environment_id TEXT, backend_conversation_id TEXT, connection_profile_id TEXT);
     CREATE TABLE submission_completion_observations (tenant_id TEXT, owner_principal_id TEXT,
@@ -73,6 +75,23 @@ const steerTimeout: CodexRuntimeReceiptObservation = {
   failure: { kind: "delivery", code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown", generation: 1 },
 };
 
+function timedOutAttempts(manual: boolean, linked: boolean) {
+  const store = setup();
+  applicationState(store);
+  const queueId = manual ? "original-queue" : "app-operation";
+  store.database.prepare(`INSERT INTO queued_inputs (tenant_id, owner_principal_id, application_thread_id,
+    mutation_id, steer_original_operation_id, steer_resend_id, state, resolved_delivery_mode)
+    VALUES ('tenant', 'principal', 'app-thread', ?, 'app-operation', ?, 'uncertain', ?)`)
+    .run(queueId, linked ? "resend" : null, manual ? "queue" : "steer");
+  const attempts = [steer];
+  if (linked) attempts.push({ ...steer, operationId: "resend-wire", correlation: { ...steer.correlation, applicationOperationId: "resend" } });
+  for (const attempt of attempts) {
+    store.reserve(authority, attempt);
+    store.recordOutcome(authority, { ...steerTimeout, operationId: attempt.operationId });
+  }
+  return { store, attempts, queueId };
+}
+
 function acceptedTurn(kind: "start" | "steer" = "start") {
   const store = setup();
   applicationState(store);
@@ -90,6 +109,69 @@ function acceptedTurn(kind: "start" | "steer" = "start") {
 }
 
 describe("durable Codex critical receipt handoff", () => {
+  it.each([[true, true], [false, true], [true, false], [false, false]])(
+    "settles only dismissed timeout notes, retaining both fingerprints (manual %s, linked %s)", (manual, linked) => {
+      const { store, attempts } = timedOutAttempts(manual, linked);
+      store.database.exec(`UPDATE queued_inputs SET state = 'failed';
+        INSERT INTO mutation_receipts VALUES
+          ('tenant', 'principal', 'app-thread', 'app-operation', 'conversation_steer', 'failed_unknown')`);
+      expect(store.reconcileRecordedApplicationState(authority)).toBe(0);
+      expect(store.hasPendingForThread(authority.scope, "app-thread")).toBe(true);
+      store.database.exec("UPDATE queued_inputs SET failure_acknowledged_at = 100");
+      expect(store.reconcileRecordedApplicationState(authority)).toBe(attempts.length);
+      expect(store.hasPendingForThread(authority.scope, "app-thread")).toBe(false);
+      const reopened = new CodexRuntimeReceiptStore(store.database);
+      for (const attempt of attempts) {
+        expect(reopened.reserve(authority, { ...attempt, operationId: "new-wire" }))
+          .toMatchObject({ state: "reconciled", operationId: attempt.operationId });
+        expect(() => reopened.recordOutcome(authority, { ...observation, operationId: attempt.operationId, method: attempt.method,
+          receipt: { generation: 1, inboundSequence: 31, result: { turnId: "native-turn" } } })).toThrow("outcome_conflict");
+      }
+      expect(reopened.compactRetiredRuntime(authority, { disposition: "confirmed_retired", runtimeId: authority.runtimeId,
+        retirementOperationId: "retire", retiredAt: 500 })).toBe(attempts.length);
+    },
+  );
+
+  it.each(["accepted", "cancelled"] as const)("leaves no pending Steer receipt after a Queue fallback is %s", state => {
+    for (const manual of [false, true]) {
+      const { store, queueId, attempts } = timedOutAttempts(manual, true);
+      store.database.exec("UPDATE queued_inputs SET state = 'pending', resolved_delivery_mode = 'queue', steer_queue_allowed = 0");
+      expect(store.reconcileRecordedApplicationState(authority)).toBe(0);
+      if (state === "accepted") {
+        store.database.exec("UPDATE queued_inputs SET state = 'accepted', accepted_at = 5, backend_correlation = mutation_id");
+        expect(store.reconcileRecordedApplicationState(authority)).toBe(0);
+        store.database.prepare(`INSERT INTO submission_completion_observations
+          (tenant_id, owner_principal_id, application_thread_id, operation_id, backend_correlation)
+          VALUES ('tenant', 'principal', 'app-thread', ?, ?)`).run(queueId, queueId);
+      } else store.database.exec("UPDATE queued_inputs SET state = 'cancelled'");
+      expect(store.reconcileRecordedApplicationState(authority)).toBe(attempts.length);
+      expect(store.pending(authority)).toEqual([]);
+      for (const attempt of attempts) expect(store.reserve(authority, attempt).state).toBe("reconciled");
+    }
+  });
+
+  it.each(["app-operation", "resend", "original-queue"])("keeps dismissed timeout receipts on conflicting %s evidence", id => {
+    const { store } = timedOutAttempts(true, true);
+    store.database.exec(`UPDATE queued_inputs SET state = 'failed', failure_acknowledged_at = 100;
+      INSERT INTO mutation_receipts VALUES
+        ('tenant', 'principal', 'app-thread', 'app-operation', 'conversation_steer', 'failed_unknown')`);
+    store.database.prepare(`INSERT INTO submission_completion_observations
+      (tenant_id, owner_principal_id, application_thread_id, operation_id, backend_correlation)
+      VALUES ('tenant', 'principal', 'app-thread', 'other', ?)`).run(id);
+    expect(store.reconcileRecordedApplicationState(authority)).toBe(0);
+    expect(store.pending(authority)).toHaveLength(2);
+  });
+
+  it("does not infer acceptance from a missing winner on a single timed-out Steer", () => {
+    const { store } = timedOutAttempts(false, false);
+    store.database.exec(`UPDATE queued_inputs SET state = 'accepted', accepted_at = 5;
+      INSERT INTO submission_completion_observations
+        (tenant_id, owner_principal_id, application_thread_id, operation_id, backend_correlation)
+        VALUES ('tenant', 'principal', 'app-thread', 'app-operation', 'app-operation')`);
+    expect(store.reconcileRecordedApplicationState(authority)).toBe(0);
+    expect(store.pending(authority)).toHaveLength(1);
+  });
+
   it("requires a unique, generation-matched native Steer timeout with no application acceptance", () => {
     const store = setup();
     applicationState(store);
@@ -115,7 +197,8 @@ describe("durable Codex critical receipt handoff", () => {
   it.each(["app-operation", "resend"])("retains both Steer identities until %s is confirmed, then compacts both", winner => {
     const store = setup();
     applicationState(store);
-    store.database.exec(`INSERT INTO queued_inputs VALUES
+    store.database.exec(`INSERT INTO queued_inputs (tenant_id, owner_principal_id, application_thread_id,
+      steer_original_operation_id, steer_resend_id, state, backend_correlation) VALUES
       ('tenant', 'principal', 'app-thread', 'app-operation', 'resend', 'uncertain', NULL)`);
     store.reserve(authority, steer);
     store.recordOutcome(authority, steerTimeout);
@@ -163,7 +246,8 @@ describe("durable Codex critical receipt handoff", () => {
   it("does not allow a linked Steer to outlive abandonment of the original operation", () => {
     const store = setup();
     applicationState(store);
-    store.database.exec(`INSERT INTO queued_inputs VALUES
+    store.database.exec(`INSERT INTO queued_inputs (tenant_id, owner_principal_id, application_thread_id,
+      steer_original_operation_id, steer_resend_id, state, backend_correlation) VALUES
       ('tenant', 'principal', 'app-thread', 'app-operation', 'resend', 'failed', NULL);
       INSERT INTO mutation_receipts VALUES
       ('tenant', 'principal', 'app-thread', 'app-operation', 'conversation_steer', 'abandoned')`);

@@ -46,6 +46,10 @@ ALTER TABLE queued_inputs ADD COLUMN steer_unknown_at INTEGER;
 ALTER TABLE queued_inputs ADD COLUMN steer_original_operation_id TEXT;
 ALTER TABLE queued_inputs ADD COLUMN steer_resend_allowed INTEGER
   CHECK (steer_resend_allowed IN (0, 1));
+-- An unacknowledged write may turn out to be unused even when a second
+-- live write was never safe. Stop can veto either path before a reply.
+ALTER TABLE queued_inputs ADD COLUMN steer_queue_allowed INTEGER
+  CHECK (steer_queue_allowed IN (0, 1));
 ALTER TABLE queued_inputs ADD COLUMN steer_resend_id TEXT CHECK (
   steer_resend_id IS NULL OR (
     steer_original_operation_id IS NOT NULL AND steer_resend_id <> steer_original_operation_id
@@ -149,7 +153,7 @@ CREATE TRIGGER queued_inputs_report_failure_immutable
 BEFORE UPDATE OF non_blocking_failure, failure_reason ON queued_inputs
 WHEN OLD.state = 'failed' AND (OLD.retry_origin_id IS NOT NULL OR OLD.completion_callback_id IS NOT NULL)
   AND NOT (OLD.failure_reason IS NULL AND OLD.non_blocking_failure = 1
-    AND (NEW.state = 'accepted' OR (OLD.steer_resend_allowed IS 1 AND NEW.steer_resend_allowed IS 0
+    AND (NEW.state = 'accepted' OR (OLD.steer_queue_allowed IS 1 AND NEW.steer_queue_allowed IS 0
       AND NEW.state = 'pending' AND NEW.resolved_delivery_mode = 'queue'))
     AND NEW.non_blocking_failure = 0 AND NEW.failure_reason IS NULL AND OLD.failure_acknowledged_at IS NULL)
   AND (OLD.non_blocking_failure IS NOT NEW.non_blocking_failure OR OLD.failure_reason IS NOT NEW.failure_reason)

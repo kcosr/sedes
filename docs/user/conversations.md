@@ -655,9 +655,10 @@ track of the message, you may see **Delivery not confirmed**. Later messages
 can proceed. You can dismiss the note or copy your message. Check the
 conversation before repeating an instruction that could have side effects.
 
-When the turn finishes normally, Sedes checks again. If Codex proves it
-received none of the timed-out copies, Sedes puts the message in Queue once.
-You can edit or delete your waiting message as usual.
+When the turn finishes normally, Sedes checks again. If Codex never
+acknowledged the message and proves it used no copy, Sedes puts the message
+in Queue once. This also works after a disconnect or a Sedes restart.
+You can restore or delete your waiting message as usual.
 
 On Antigravity, **Steering** can last through a long tool call or the remainder
 of the turn. The message appears when Antigravity uses it, which can be in the

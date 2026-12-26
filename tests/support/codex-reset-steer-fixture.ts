@@ -9,8 +9,8 @@ import { ThreadForceResetRepository } from "../../src/server/db/repositories/thr
 import type { RequestScope } from "../../src/server/identity/identity-provider.js";
 
 /** Simulate losing the remote reply between reservation and durable handoff. */
-export function resetReservedSteer(database: Database.Database, scope: RequestScope, threadId: string, scenario: "steer" | "queue" | "resend" = "steer") {
-  const mode = scenario === "queue" ? "queue" : "steer";
+export function resetReservedSteer(database: Database.Database, scope: RequestScope, threadId: string, scenario: "steer" | "queue" | "resend" | "promoted" = "steer") {
+  const mode = scenario === "queue" || scenario === "promoted" ? "queue" : "steer";
   const binding = new ConversationBindingRepository(database).getBinding(scope, threadId)!;
   const authority = { scope: { ...scope, executionEnvironmentId: binding.executionEnvironmentId,
     backendInstanceId: binding.backendInstanceId }, runtimeId: randomUUID() };
@@ -38,11 +38,11 @@ export function resetReservedSteer(database: Database.Database, scope: RequestSc
   });
   operations.markSteerSubmissionStarted(scope, operationId, target);
   const applicationOperationId = scenario === "resend" ? randomUUID() : operationId;
-  if (scenario === "resend") {
+  if (scenario === "resend" || scenario === "promoted") {
     queue.markSteerUncertain(scope, threadId, item.id, {
-      steerOperationId: operationId, diagnostic: "Steer timed out.", allowResend: true, now,
+      steerOperationId: operationId, diagnostic: "Steer timed out.", allowResend: true, allowQueueIfUnused: true, now,
     });
-    if (!queue.reserveSteerResend(scope, threadId, item.id, operationId, applicationOperationId)) {
+    if (scenario === "resend" && !queue.reserveSteerResend(scope, threadId, item.id, operationId, applicationOperationId)) {
       throw new Error("Could not reserve a second Steer");
     }
   }

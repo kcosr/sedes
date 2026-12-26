@@ -984,9 +984,12 @@ export class QueuedInputDispatcher {
                 error instanceof BackendError
                   ? safeDiagnostic(error.safeMessage)
                   : "Steer acceptance could not be proven.",
-                error instanceof BackendError && error.category === "submission_unknown" &&
-                  error.crossedSubmissionBoundary && error.steerOutcomeUnknown === true &&
-                  !error.withdrawn && started.target?.kind === "turn",
+                {
+                  allowQueueIfUnused: started.target?.kind === "turn" && !(error instanceof BackendError && error.withdrawn),
+                  allowResend: error instanceof BackendError && error.category === "submission_unknown" &&
+                    error.crossedSubmissionBoundary && error.steerOutcomeUnknown === true &&
+                    !error.withdrawn && started.target?.kind === "turn",
+                },
               );
               this.#publishQueueChanged(
                 scope,
@@ -1103,7 +1106,7 @@ export class QueuedInputDispatcher {
     receipt: QueuedInputSteerOperationRecord,
     backendCorrelation: string | undefined,
     diagnostic: string,
-    allowResend = false,
+    recovery?: { readonly allowQueueIfUnused: boolean; readonly allowResend: boolean },
   ): QueuedInputRecord {
     const now = this.#clock.now();
     const item = this.#repository.database.transaction(() => {
@@ -1115,7 +1118,7 @@ export class QueuedInputDispatcher {
         {
           steerOperationId: receipt.mutationId,
           ...(backendCorrelation ? { backendCorrelation } : {}),
-          allowResend,
+          ...recovery,
           diagnostic: safeDiagnostic(diagnostic),
           now,
         },
@@ -1200,7 +1203,7 @@ export class QueuedInputDispatcher {
             !this.#repository.reserveSteerResend(scope, threadId, id, mutationId, operationId)) return missingSteerEvidence;
         const assertCurrent = () => {
           const live = this.#repository.steerRecovery(scope, threadId, id, mutationId);
-          if (live?.allowed !== 1 || live.resendId !== operationId || blocked()) {
+          if (live?.resendAllowed !== 1 || live.resendId !== operationId || blocked()) {
             throw new DomainError("invalid_transition", "The Steer retry is no longer current.");
           }
         };
@@ -1225,7 +1228,7 @@ export class QueuedInputDispatcher {
     const recovery = this.#repository.steerRecovery(scope, threadId, id, mutationId);
     if (!recovery) return "unresolved";
     const age = () => this.#clock.now() - recovery.since;
-    const canResend = !options?.settling && receipt.state === "uncertain" && recovery.allowed === 1 &&
+    const canResend = !options?.settling && receipt.state === "uncertain" && recovery.resendAllowed === 1 &&
       recovery.resendId === null && receipt.target?.kind === "turn" &&
       age() >= STEER_RESEND_AFTER_MS && age() < STEER_CONFIRMATION_WINDOW_MS;
     const read = async (operationId: string, token: string, check = false): Promise<SubmissionReconciliation> => {
@@ -1263,13 +1266,13 @@ export class QueuedInputDispatcher {
     }
     const outcome = reconciliation;
     if (outcome.status === "not_accepted" && outcome.unusedCompletedTurn && receipt.target?.kind === "turn" &&
-        recovery.allowed === 1 && this.#repository.queueUnusedSteer(scope, threadId, id, mutationId, this.#clock.now())) {
+        this.#repository.queueUnusedSteer(scope, threadId, id, mutationId, this.#clock.now())) {
       await this.#emitQueueChanged(scope, threadId);
       this.#scheduleCurrentHead(scope, threadId);
       this.schedulePendingDispatch(scope, threadId);
       return "not_accepted";
     }
-    // Revisit a passive timeout note on settlement. Only positive evidence
+    // Revisit an unconfirmed delivery on settlement. Only positive evidence
     // may change it. Never recreate an expired write or a blocking barrier.
     if (receipt.state === "failed_unknown" && outcome.status !== "accepted") return "failed_unknown";
     if (outcome.status === "unresolved") {
@@ -1629,6 +1632,7 @@ export class QueuedInputDispatcher {
               current.id,
               {
                 steerOperationId: receipt.mutationId,
+                allowQueueIfUnused: receipt.target?.kind === "turn",
                 diagnostic:
                   "The server restarted before Steer acceptance was proven.",
                 now: this.#clock.now(),

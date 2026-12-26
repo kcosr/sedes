@@ -1066,6 +1066,7 @@ describe("backend-normalized application adapters", () => {
           steer_unknown_at: null,
           steer_original_operation_id: null,
           steer_resend_allowed: null,
+          steer_queue_allowed: null,
           steer_resend_id: null,
         };
       });

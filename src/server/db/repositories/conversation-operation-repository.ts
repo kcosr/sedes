@@ -996,9 +996,16 @@ export class ConversationOperationRepository {
   /** Both the Steer and its queue entry must have been abandoned by the
    * same confirmed reset. A dismissal is never authority for this decision. */
   isUnacceptedResetSteer(scope: RequestScope, threadId: string, operationId: string): boolean {
-    const marker = this.#queuedInputAbandonment(scope, threadId, operationId);
+    // Manual promotion uses a separate Steer ID. Require the exact durable
+    // link before using the queue operation's abandonment marker.
+    const link = prepareCached(this.database, `SELECT mutation_id AS queueId FROM queued_inputs
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+        AND steer_original_operation_id = ?`)
+      .get(scope.tenantId, scope.principalId, threadId, operationId) as { queueId: string } | undefined;
+    const queueId = link?.queueId ?? operationId;
+    const marker = this.#queuedInputAbandonment(scope, threadId, queueId);
     if (!marker || marker.fingerprint !== queuedInputAbandonmentFingerprint(
-      threadId, marker.queuedInputId, operationId, marker.resetId,
+      threadId, marker.queuedInputId, queueId, marker.resetId,
     )) return false;
     return prepareCached(this.database, `SELECT 1 FROM mutation_receipts AS steer
       JOIN thread_force_reset_receipts AS reset
@@ -1006,7 +1013,8 @@ export class ConversationOperationRepository {
           AND reset.mutation_id = @resetId AND reset.reset_at = @resetAt
       JOIN queued_inputs AS input
         ON input.tenant_id = steer.tenant_id AND input.owner_principal_id = steer.principal_id
-          AND input.application_thread_id = steer.thread_id AND input.mutation_id = steer.mutation_id
+          AND input.application_thread_id = steer.thread_id AND input.mutation_id = @queueId
+          AND coalesce(input.steer_original_operation_id, input.mutation_id) = steer.mutation_id
           AND input.id = @queuedInputId
       WHERE steer.tenant_id = @tenantId AND steer.principal_id = @principalId
         AND steer.thread_id = @threadId AND steer.mutation_id = @operationId
@@ -1020,9 +1028,9 @@ export class ConversationOperationRepository {
         AND NOT EXISTS (SELECT 1 FROM submission_completion_observations AS observation
           WHERE observation.tenant_id = steer.tenant_id AND observation.owner_principal_id = steer.principal_id
             AND observation.application_thread_id = steer.thread_id
-            AND (observation.operation_id IN (steer.mutation_id, input.steer_resend_id)
-              OR observation.backend_correlation IN (steer.mutation_id, input.steer_resend_id)))`)
-      .get({ tenantId: scope.tenantId, principalId: scope.principalId, threadId, operationId,
+            AND (observation.operation_id IN (input.mutation_id, steer.mutation_id, input.steer_resend_id)
+              OR observation.backend_correlation IN (input.mutation_id, steer.mutation_id, input.steer_resend_id)))`)
+      .get({ tenantId: scope.tenantId, principalId: scope.principalId, threadId, operationId, queueId,
         queuedInputId: marker.queuedInputId, resetId: marker.resetId, resetAt: marker.resetAt }) !== undefined;
   }
 
@@ -1108,10 +1116,10 @@ export class ConversationOperationRepository {
       // Stop races the original write as well as the background probe.
       // A lost reply after this point must never arm another attempt.
       prepareCached(this.database, `
-        UPDATE queued_inputs SET steer_resend_allowed = 0
+        UPDATE queued_inputs SET steer_resend_allowed = 0, steer_queue_allowed = 0
         WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
           AND ((delivery_mode = 'steer' AND state IN ('dispatching', 'uncertain'))
-            OR (state = 'failed' AND steer_resend_allowed = 1 AND failure_acknowledged_at IS NULL))
+            OR (state = 'failed' AND steer_queue_allowed = 1 AND failure_acknowledged_at IS NULL))
       `).run(scope.tenantId, scope.principalId, threadId);
       return this.getInterrupt(scope, input.operationId);
     })();

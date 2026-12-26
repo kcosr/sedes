@@ -3760,6 +3760,69 @@ describe("QueuedInputDispatcher", () => {
       },
     );
 
+    it.each([5_000, 70_000])(
+      "queues a disconnected Steer only on proof of non-use after %ims, without a second live write", async elapsed => {
+        const { scope, threadId, repository, gateway, dispatcher, scheduler, steer } = await setupSteerRetry();
+        gateway.inputState = async () => ({
+          authoritative: true, ownerGeneration: "owner", steerSupported: true,
+          runState: gateway.authoritativelySettled ? "idle" : "running",
+        });
+        gateway.steerBehaviors.push(new BackendError({
+          category: "submission_unknown", safeMessage: "Connection lost while waiting for a reply.",
+          crossedSubmissionBoundary: true, retryable: false,
+        }));
+        gateway.reconciliationByOperation.set("operation-correction", healthyTurnWithoutReceipt);
+        await steer("correction");
+        await scheduler.advance(elapsed);
+        expect(gateway.steered).toHaveLength(1);
+        expect(gateway.submitted).toEqual([]);
+        expect(repository.get(scope, threadId, "correction").state).toBe(elapsed > 60_000 ? "failed" : "uncertain");
+        gateway.reconciliationByOperation.set("operation-correction", {
+          status: "not_accepted", retryable: false, unusedCompletedTurn: true,
+        });
+        gateway.authoritativelySettled = true;
+        gateway.activeTurnId = null;
+        await dispatcher.onAuthoritativeSettled(scope, threadId);
+        await dispatcher.onAuthoritativeSettled(scope, threadId);
+        expect(gateway.submitted.map(item => item.applicationOperationId)).toEqual(["operation-correction"]);
+        expect(repository.get(scope, threadId, "correction")).toMatchObject({
+          state: "accepted", resolvedDeliveryMode: "queue",
+        });
+      },
+    );
+
+    it.each(["Stop", "late acknowledgment"] as const)(
+      "vetoes Queue fallback after %s even if the exact turn completed normally", async veto => {
+        const { fixture, scope, threadId, repository, gateway, dispatcher, scheduler, steer, now } = await setupSteerTimeout();
+        await steer("correction");
+        await scheduler.advance(0);
+        if (veto === "Stop") {
+          const operations = new ConversationOperationRepository(fixture.database);
+          operations.prepareInterrupt(scope, threadId, { operationId: "stop", now: now.value });
+          operations.markInterruptStarted(scope, "stop");
+          operations.acceptInterrupt(scope, "stop");
+        } else {
+          gateway.reconciliationByOperation.set("operation-correction", { status: "pending_materialization" });
+          await dispatcher.onSteerStatusChanged(scope, threadId, "operation-correction");
+          gateway.reconciliationByOperation.clear();
+        }
+        gateway.authoritativelySettled = true;
+        gateway.activeTurnId = null;
+        await dispatcher.onAuthoritativeSettled(scope, threadId);
+        expect(repository.get(scope, threadId, "correction").state).toBe("uncertain");
+        gateway.reconciliationByOperation.set("operation-correction", {
+          status: "not_accepted", retryable: false, unusedCompletedTurn: true,
+        });
+        await dispatcher.onAuthoritativeSettled(scope, threadId);
+        await scheduler.advance(65_000);
+        expect(repository.get(scope, threadId, "correction")).toMatchObject({
+          state: "failed", failureReason: "not_sent", nonBlockingFailure: 0,
+        });
+        expect(gateway.steered).toHaveLength(1);
+        expect(gateway.submitted).toEqual([]);
+      },
+    );
+
     it("checks an acknowledged Steer after a failed history read at idle without repeating it", async () => {
       const { fixture, scope, threadId, repository, gateway, dispatcher, scheduler, steer } = await setupSteerRetry();
       gateway.steerBehaviors.push(pending("operation-correction"));
@@ -7636,6 +7699,7 @@ describe("QueuedInputDispatcher", () => {
   });
 
   it.each([
+    ["turn", "restart_before_reply"],
     ["turn", "not_accepted"],
     ["turn", "unresolved"],
     ["conversation", "unresolved"],
@@ -7681,16 +7745,14 @@ describe("QueuedInputDispatcher", () => {
         "pending-steer-operation",
         kind === "turn" ? { kind, turnId: "active-turn-1" } : { kind },
       );
-      operations.markSteerInFlight(
-        fixture.scope,
-        "pending-steer-operation",
-        1_051,
-        "pending_materialization",
-      );
+      if (outcome !== "restart_before_reply") {
+        operations.markSteerInFlight(fixture.scope, "pending-steer-operation", 1_051, "pending_materialization");
+      }
       const gateway = new FakeGateway();
       gateway.authoritativelySettled = false;
       gateway.reconciliationBehaviors.push(
         outcome === "error" ? new Error("owner unavailable")
+          : outcome === "restart_before_reply" ? { status: "not_accepted", retryable: false, unusedCompletedTurn: true }
           : outcome === "not_accepted" ? { status: "not_accepted", retryable: true }
           : outcome.startsWith("failed_unknown") && outcome !== "failed_unknown_recover" ? { status: "failed_unknown", diagnostic: { text: "The original delivery tracker ended." } }
           : { status: "unresolved", diagnostic: { text: "Native consumption is unknown" } },
@@ -7720,7 +7782,15 @@ describe("QueuedInputDispatcher", () => {
           mutationId: "pending-steer-operation", expectedThreadRevision,
         })).rejects.toThrow("Delivery not confirmed.");
       }
-      if (outcome === "not_accepted") {
+      if (outcome === "restart_before_reply") {
+        expect(repository.get(fixture.scope, threadId, "pending-steer")).toMatchObject({
+          state: "pending", resolvedDeliveryMode: "queue", steerOriginalOperationId: "pending-steer-operation",
+        });
+        gateway.authoritativelySettled = true;
+        gateway.activeTurnId = null;
+        await dispatcher.onAuthoritativeSettled(fixture.scope, threadId);
+        expect(gateway.submitted.map(input => input.applicationOperationId)).toEqual(["operation-pending-steer"]);
+      } else if (outcome === "not_accepted") {
         expect(repository.get(fixture.scope, threadId, "pending-steer")).toMatchObject({
           state: "pending", deliveryMode: null,
         });

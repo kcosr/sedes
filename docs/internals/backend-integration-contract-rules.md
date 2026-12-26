@@ -3611,11 +3611,13 @@ is idle.
   Both copies can execute. Restart never grants an extra attempt. Pi SDK, Pi,
   Claude, Antigravity and OpenCode check evidence only. No ordinary Submit
   enters this path.
-- A failed history read for acknowledged input at confirmed idle starts
-  background checks with resend disabled. Revisit undismissed timeout
-  notes on settlement. Only explicit `unusedCompletedTurn` proof for
-  every attempt on the same normally completed target can move a timed-out
-  Steer to ordinary Queue. Any Stop or acknowledgment vetoes this recovery.
+- Report `pending_materialization` when the provider still holds a Steer.
+  A failed history read for acknowledged input at confirmed idle starts
+  background checks with resend disabled. Revisit undismissed unconfirmed
+  deliveries on settlement. Only explicit `unusedCompletedTurn` proof for
+  every attempt on the same normally completed target can move an
+  unacknowledged Steer to ordinary Queue. This also covers a disconnect or
+  server restart mid-write. Any Stop or acknowledgment vetoes this recovery.
   Preserve the original queue position and attempt links. Mark that row
   `queueOnly` so it cannot re-enter Steer recovery through manual promotion.
 - Ordinary Submit and Queue work never passes a Steer awaiting materialization.

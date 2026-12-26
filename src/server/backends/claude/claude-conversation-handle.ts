@@ -170,6 +170,8 @@ type PendingSubmission = {
   readonly accept: () => void;
   readonly reject: (error: unknown) => void;
   accepted: boolean;
+  /** The owner acknowledged enqueue. A registered observer alone is not proof. */
+  admitted?: true;
   /** Claude dequeued it into a turn; a later `cancelled` ends that turn. */
   started?: true;
   admissionError?: BackendError;
@@ -1061,6 +1063,11 @@ export class ClaudeConversationHandle implements ConversationHandle {
       pending !== undefined && !pending.accepted && !pending.observationEnded;
   }
 
+  hasAdmittedSteer(operationId: string): boolean {
+    const pending = this.#submissions.get(operationId);
+    return pending?.steering === true && pending.admitted === true && this.hasPendingSubmissionObservation(operationId);
+  }
+
   hasUnconfirmedSubmission(operationId: string): boolean {
     const pending = this.#submissions.get(operationId);
     return pending !== undefined && !pending.accepted;
@@ -1281,6 +1288,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
               content: nativeContent,
               ...(steering ? { priority: "next" as const } : {}),
             });
+            pending.admitted = true;
             if (!steering) await acknowledgement;
           })(),
           MAXIMUM_ACKNOWLEDGEMENT_WAIT_MS,

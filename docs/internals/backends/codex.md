@@ -447,6 +447,12 @@ Ordinary receipt processing uses the same checks. The database transfers the
 replay proof under the original runtime and wire operation IDs atomically.
 The final archive check covers outstanding receipts across every runtime.
 
+A recorded native Steer timeout can also close after the user dismisses or
+resets the exact failed input, or the replacement Queue entry is cancelled
+or accepted. Sedes verifies generation, operation links and final queue
+state and checks for conflicting observations. The ledger retains the wire
+fingerprint to prevent replay. Closing the timeout does not prove delivery.
+
 Only a registered remote owner that confirms release can distinguish a
 different runtime's reserved `turn/steer` from its own. For this archive
 attempt alone, Sedes can disregard such a reservation if the tenant,
@@ -455,9 +461,9 @@ The Steer receipt and fingerprinted queue abandonment marker must identify
 the same operation and Force reset, including its affected thread and exact
 failed queue entry acknowledged by that reset. For a linked resend, Archive
 follows the durable link to the original Steer and checks both IDs for
-conflicting submission observations. A separate Steer of an
-already queued input uses a different operation ID. Reset clears the link
-between those IDs, so Archive cannot infer it later. A competing claim, acceptance
+conflicting submission observations. A manual Steer of a queued input
+has a separate operation ID. Archive can connect these IDs only through
+the exact link saved on the queue entry. A competing claim, acceptance
 or submission observation, or any recorded outcome prevents this exception.
 Sedes checks the evidence again at inventory commit. Unregistered external
 inspection and offline preparation cannot grant the exception.
@@ -777,8 +783,9 @@ proves that no active target remains or the expected turn changed before
 acceptance, the adapter classifies that rejection so Sedes can preserve it as
 ordinary next-turn queue work. A `turn/steer` overload reply with code
 `-32001` and disposition `rejected_not_accepted` permits a bounded retry
-of a user-requested Steer. Server-selected Steers fall back to Queue
-immediately on that refusal. The runtime records the rejected attempt and
+of a user-requested Steer. Agent results retry with backoff while their
+target is active. Other automated Steers fall back to Queue immediately
+on that refusal. The runtime records the rejected attempt and
 reserves `turn/start` separately for the same operation ID. Manually
 promoting an existing Queue entry to Steer remains a single attempt.
 
@@ -828,10 +835,11 @@ no `userMessage` anywhere in the thread carries the Steer's client identity,
 the Steer reconciles `not_accepted`. A withdrawal follows the
 [Stop rule](../backend-integration-contract-rules.md#interactions-input-and-interruption)
 and requires a decision. Only proof that the exact target completed
-normally permits the `unusedCompletedTurn` hint. If all attempts timed
-out and every attempt has that proof, Sedes can return the original row
-to ordinary Queue once. Any Stop, acknowledgment, interrupted turn or
-missing evidence vetoes this fallback.
+normally permits the `unusedCompletedTurn` hint. If every attempt has
+that proof, Sedes can return the original unacknowledged row to ordinary
+Queue once. A disconnect or a server restart mid-write qualifies for this
+recovery even though neither permits a second live Steer. Any Stop,
+acknowledgment, interrupted turn or missing evidence vetoes this fallback.
 An in-progress or missing target turn, an unstable or unavailable read, or a
 duplicate identity stays unresolved. A matching item is accepted with its
 turn, which is how a Steer Codex drained before Stop stays with the stopped

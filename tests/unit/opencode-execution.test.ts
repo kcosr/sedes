@@ -895,6 +895,12 @@ describe("OpenCode exact input delivery", () => {
     expect(f.attach.onSubmissionObserved).not.toHaveBeenCalled();
     await expect(f.delivery.steer({ ...f.steer("invalid-target"), target: { kind: "turn", turnId: "native-turn" } }))
       .rejects.toMatchObject({ crossedSubmissionBoundary: false });
+    f.observer.close();
+    const recovered = new OpenCodeConversationBackendDriver(f.context);
+    for (const id of ["steer-one", "steer-two"]) {
+      await expect(recovered.reconcileSubmission({ ...f.attach, applicationOperationId: id, reconciliationToken: id,
+        steerTarget: { kind: "conversation" } })).resolves.toEqual({ status: "pending_materialization" });
+    }
     expect(f.posts("/prompt")).toHaveLength(2);
   });
 

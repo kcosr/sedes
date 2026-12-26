@@ -1833,7 +1833,8 @@ export class QueuedInputRepository {
   ): void {
     this.database.transaction(() => {
       const resumed = prepareCached(this.database, `
-        UPDATE queued_inputs SET state = 'dispatching', diagnostic = NULL, steer_resend_allowed = 0
+        UPDATE queued_inputs SET state = 'dispatching', diagnostic = NULL,
+          steer_resend_allowed = 0, steer_queue_allowed = 0
         WHERE tenant_id = ? AND owner_principal_id = ?
           AND application_thread_id = ? AND id = ?
           AND state = 'uncertain' AND delivery_mode = 'steer' AND reconciliation_token = ?
@@ -1853,6 +1854,7 @@ export class QueuedInputRepository {
       readonly steerOperationId: string;
       readonly backendCorrelation?: string;
       readonly allowResend?: boolean;
+      readonly allowQueueIfUnused?: boolean;
       readonly diagnostic: string;
       readonly now: number;
     },
@@ -1865,6 +1867,7 @@ export class QueuedInputRepository {
               steer_unknown_at = coalesce(steer_unknown_at, ?),
               steer_original_operation_id = reconciliation_token,
               steer_resend_allowed = coalesce(steer_resend_allowed, ?),
+              steer_queue_allowed = coalesce(steer_queue_allowed, ?),
               backend_correlation = coalesce(?, backend_correlation),
               diagnostic = ?
             WHERE tenant_id = ? AND owner_principal_id = ?
@@ -1876,6 +1879,7 @@ export class QueuedInputRepository {
         .run(
           input.now,
           input.allowResend ? 1 : 0,
+          input.allowQueueIfUnused ? 1 : 0,
           input.backendCorrelation ?? null,
           input.diagnostic,
           scope.tenantId,
@@ -2076,14 +2080,14 @@ export class QueuedInputRepository {
   steerRecovery(scope: RequestScope, threadId: string, id: string, operationId: string) {
     return prepareCached(this.database, `
       SELECT coalesce(steer_unknown_at, dispatch_started_at) AS since,
-        steer_resend_allowed AS allowed, steer_resend_id AS resendId
+        steer_resend_allowed AS resendAllowed, steer_resend_id AS resendId
       FROM queued_inputs WHERE tenant_id = ? AND owner_principal_id = ?
         AND application_thread_id = ? AND id = ?
         AND ((delivery_mode = 'steer' AND state IN ('uncertain', 'dispatching') AND reconciliation_token = ?)
           OR (state = 'failed' AND non_blocking_failure = 1 AND failure_reason IS NULL
-            AND failure_acknowledged_at IS NULL AND steer_original_operation_id = ? AND steer_resend_allowed = 1))
+            AND failure_acknowledged_at IS NULL AND steer_original_operation_id = ? AND steer_queue_allowed = 1))
     `).get(scope.tenantId, scope.principalId, threadId, id, operationId, operationId) as
-      { since: number; allowed: number | null; resendId: string | null } | undefined;
+      { since: number; resendAllowed: number | null; resendId: string | null } | undefined;
   }
 
   reserveSteerResend(scope: RequestScope, threadId: string, id: string, operationId: string, resendId: string): boolean {
@@ -2095,7 +2099,7 @@ export class QueuedInputRepository {
     `).run(resendId, scope.tenantId, scope.principalId, threadId, id, operationId).changes === 1;
   }
 
-  /** The adapter proved every timed-out attempt unused on a normally
+  /** The adapter proved every unacknowledged attempt unused on a normally
    * completed turn. Keep the original row, position and callback. A Stop,
    * acknowledgment or dismissal during the evidence read vetoes fallback. */
   queueUnusedSteer(scope: RequestScope, threadId: string, id: string, operationId: string, now: number): boolean {
@@ -2107,9 +2111,9 @@ export class QueuedInputRepository {
           retry_count = 0, steer_acquisition_retry_count = 0, next_attempt_at = NULL,
           steer_fallback_at = CASE WHEN requested_steer_target_json IS NOT NULL THEN ? ELSE NULL END,
           resolved_delivery_mode = 'queue', resolved_steer_target_json = NULL,
-          non_blocking_failure = 0, steer_resend_allowed = 0
+          non_blocking_failure = 0, steer_resend_allowed = 0, steer_queue_allowed = 0
         WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND id = ?
-          AND steer_original_operation_id = ? AND steer_resend_allowed = 1
+          AND steer_original_operation_id = ? AND steer_queue_allowed = 1
           AND ((state = 'uncertain' AND delivery_mode = 'steer' AND reconciliation_token = ?)
             OR (state = 'failed' AND non_blocking_failure = 1 AND failure_reason IS NULL AND failure_acknowledged_at IS NULL))
       `).run(now, scope.tenantId, scope.principalId, threadId, id, operationId, operationId);
@@ -2247,7 +2251,8 @@ export class QueuedInputRepository {
             UPDATE queued_inputs
             SET state = ?, delivery_mode = NULL,
               dispatch_started_at = NULL, reconciliation_token = NULL,
-              steer_unknown_at = NULL, steer_resend_allowed = NULL, steer_original_operation_id = NULL,
+              steer_unknown_at = NULL, steer_resend_allowed = NULL, steer_queue_allowed = NULL,
+              steer_original_operation_id = NULL,
               retry_anchor = NULL, backend_correlation = NULL,
               next_attempt_at = ?, diagnostic = ?
             WHERE tenant_id = ? AND owner_principal_id = ?
@@ -2812,7 +2817,7 @@ export class QueuedInputRepository {
             AND q.application_thread_id = ?
             AND ((q.state IN ('dispatching', 'uncertain') AND q.delivery_mode = 'steer')
               OR (q.state = 'failed' AND q.non_blocking_failure = 1 AND q.failure_reason IS NULL
-                AND q.failure_acknowledged_at IS NULL AND q.steer_resend_allowed = 1))
+                AND q.failure_acknowledged_at IS NULL AND q.steer_queue_allowed = 1))
           ORDER BY q.sequence
         `,
       )

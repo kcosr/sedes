@@ -5182,9 +5182,11 @@ describe("Claude conversation-scoped native next delivery", () => {
     await handle.steer(steerInput);
     await provider.prompt()[Symbol.asyncIterator]().next();
     expect(handle.hasPendingSubmissionObservation(steerId)).toBe(true);
+    expect(handle.hasAdmittedSteer(steerId)).toBe(true);
     expect(handle.retirementBlocked).toBe(true);
     expect(handle.endSubmissionObservation(steerId)).toBe(true);
     expect(handle.hasPendingSubmissionObservation(steerId)).toBe(false);
+    expect(handle.hasAdmittedSteer(steerId)).toBe(false);
     expect(handle.retirementBlocked).toBe(false);
     const scope = { tenantId: BINDING.tenantId, principalId: BINDING.ownerPrincipalId };
     expect(settings.listSteerOperations(scope, BINDING.applicationThreadId).get(steerId)).toBeNull();
@@ -5208,6 +5210,8 @@ describe("Claude conversation-scoped native next delivery", () => {
     const { handle, settings } = createHandle(provider, vi.fn(), { runtimeClient: runtime });
     await snapshot(handle);
     await expect(handle.steer(steerInput)).rejects.toMatchObject({ crossedSubmissionBoundary: true });
+    expect(handle.hasPendingSubmissionObservation(steerId)).toBe(true);
+    expect(handle.hasAdmittedSteer(steerId)).toBe(false);
     expect(handle.retirementBlocked).toBe(true);
     const scope = { tenantId: BINDING.tenantId, principalId: BINDING.ownerPrincipalId };
     expect(settings.listSteerOperations(scope, BINDING.applicationThreadId).get(steerId)).toBeNull();

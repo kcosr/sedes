@@ -1565,9 +1565,12 @@ Steer needs 2.1.274 or newer, below the 2.1.287 runtime minimum. Testing
 consumption UUID, which cannot establish safe delivery tracking. Older
 runtimes fail the common admission guard; there is no separate compatibility
 path or version-specific Steer capability.
-The target contains no turn ID. Native enqueue stays pending until Claude
-starts the steer, which its own `started` lifecycle frame (or, failing that, a
-consumption stamp) proves. Stream order then associates it with the actual
+The target contains no turn ID. Reconciliation keeps an enqueued Steer in
+`pending_materialization` while its local observer is live after a successful
+send or the persistent owner reports the exact Steer as `submitted`. A local
+observer alone cannot prove admission after a lost send reply. Claude's own
+`started` lifecycle frame or a consumption stamp proves the Steer started.
+Stream order then associates it with the actual
 receiving turn, as described under
 [Input acceptance](#input-acceptance-and-turns-claude-starts). This can be the
 current turn or the next one if current work has completed. Transport loss
