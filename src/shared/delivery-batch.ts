@@ -1,4 +1,5 @@
 import type { DeliveryBatchMember, UserMessageItem } from "./protocol/conversation.js";
+import { formatInlineThreadReferenceText, threadReferenceDisplayText } from "./thread-references.js";
 
 /** Provider text and the admission byte budget must include the same separators. */
 export function deliveryBatchSeparator(previous: DeliveryBatchMember | undefined, current: DeliveryBatchMember): string {
@@ -8,6 +9,23 @@ export function deliveryBatchSeparator(previous: DeliveryBatchMember | undefined
 
 export function renderBatchText(members: readonly DeliveryBatchMember[]): string {
   return members.map((input, index) => deliveryBatchSeparator(members[index - 1], input) + input.text).join("");
+}
+
+/** Restore the original selected atoms, leaving literal links as text. */
+export function editableBatchText(members: readonly DeliveryBatchMember[]): string {
+  if (members.some(member => member.origin)) throw new Error("agent_result_in_composer_batch");
+  return formatInlineThreadReferenceText(members.flatMap((member, index) => [
+    deliveryBatchSeparator(members[index - 1], member),
+    ...(member.threadReferenceParts ?? [member.text]),
+  ]));
+}
+
+export function batchMemberDisplayText(member: DeliveryBatchMember): string {
+  return member.threadReferenceParts ? threadReferenceDisplayText(member.threadReferenceParts) : member.text;
+}
+
+export function batchMemberReferenceCount(member: DeliveryBatchMember): number {
+  return member.threadReferenceParts?.filter(part => typeof part !== "string").length ?? 0;
 }
 
 /** Any human contribution keeps the parent subject to user-input protections. */
@@ -31,7 +49,9 @@ export function expandDeliveryBatch(item: UserMessageItem): UserMessageItem[] {
     ...parent,
     id: `batch_member_${parent.deliveryOperationId}_${index}`,
     deliveryOperationId: member.deliveryOperationId,
-    content: [{ kind: "text", text: { text: member.text } }],
+    content: [member.threadReferenceParts
+      ? { kind: "thread_reference_body", parts: member.threadReferenceParts }
+      : { kind: "text", text: { text: member.text } }],
     ...(member.origin ? { origin: member.origin } : {}),
   }));
 }

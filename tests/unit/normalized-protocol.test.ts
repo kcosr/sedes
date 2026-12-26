@@ -467,6 +467,30 @@ describe("queued input actions", () => {
     expect(threadQueueMutationResultSchema.parse(receipt)).toEqual(receipt);
   });
 
+  it("binds selected references to their exact human member and never infers a chip from a link", () => {
+    const ref = { threadId: "51ed1648-34a8-4128-a0f2-e7d453ab0997", title: "Review" };
+    const text = `[Review](sedes-thread:${ref.threadId})`;
+    const selected = { ...human, text, threadReferenceParts: [ref] };
+    const literal = { ...report, text };
+    const batch = {
+      id: "item", turnId: "turn", revision: 0, kind: "user_message", status: "completed",
+      deliveryOperationId: "batch", content: [], batchMembers: [literal, selected],
+    };
+    const expanded = expandDeliveryBatch(userMessageItemSchema.parse(batch));
+    expect(expanded.map(item => item.content)).toEqual([
+      [{ kind: "text", text: { text } }],
+      [{ kind: "thread_reference_body", parts: [ref] }],
+    ]);
+    for (const batchMembers of [
+      [{ ...literal, threadReferenceParts: [ref] }, selected],
+      [literal, { ...selected, text: "mismatch" }],
+      [selected, { ...selected, deliveryOperationId: "other", queuedInputId: "q-other",
+        text: text.repeat(16), threadReferenceParts: Array(16).fill(ref) }],
+    ]) {
+      expect(userMessageItemSchema.safeParse({ ...batch, batchMembers }).success).toBe(false);
+    }
+  });
+
   it("preserves member identities while distinguishing two consumed attempts in history", () => {
     const batch = {
       id: "item", turnId: "turn", revision: 0, kind: "user_message", status: "completed",

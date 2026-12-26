@@ -1762,6 +1762,43 @@ describe("queue batch persistence", () => {
     } finally { database.close(); }
   });
 
+  it("counts repeated selected threads across members, stopping before the seventeenth", () => {
+    const current = createFixture();
+    const { database, scope, threadId } = current;
+    try {
+      const { queue, enqueue, claim } = setup(current);
+      const ref = { threadId: randomUUID(), title: "A [reference]" };
+      const linked = formatInlineThreadReferenceText([ref]);
+      const first = enqueue(formatInlineThreadReferenceText(Array(15).fill(ref)));
+      const last = enqueue(linked);
+      const overflow = enqueue(linked);
+      const tail = enqueue("next");
+      const parent = claim();
+      expect(parent.batchMembers?.map(member => member.queuedInputId)).toEqual([first.id, last.id]);
+      expect(parent.text).toContain(`\n\n[A %5Breference%5D](sedes-thread:${ref.threadId})`);
+      queue.markAccepted(scope, threadId, parent.id, { expectedState: "dispatching", acceptedAt: 701 });
+      expect(claim().batchMembers?.map(member => member.queuedInputId)).toEqual([overflow.id, tail.id]);
+    } finally { database.close(); }
+  });
+
+  it("takes the longest prefix that still fits as a draft with reference metadata and escaped text", () => {
+    const current = createFixture();
+    const { database } = current;
+    try {
+      const { enqueue, claim } = setup(current);
+      const ref = { threadId: randomUUID(), title: "Thread", project: "Project" };
+      const arbitrary = '"'.repeat(500);
+      const remaining = MAXIMUM_THREAD_INPUT_BYTES - Buffer.byteLength(formatInlineThreadReferenceText([ref, "\n\n" + arbitrary]));
+      const first = enqueue(formatInlineThreadReferenceText([ref]));
+      const last = enqueue(arbitrary + "x".repeat(remaining));
+      enqueue("a");
+      enqueue("b");
+      const parent = claim();
+      expect(parent.batchMembers?.map(member => member.queuedInputId)).toEqual([first.id, last.id]);
+      expect(Buffer.byteLength(parent.text)).toBeLessThan(MAXIMUM_THREAD_INPUT_BYTES - 6);
+    } finally { database.close(); }
+  });
+
   it("keeps skill, slash, voice, unknown-client and different-client inputs separate", () => {
     const current = createFixture();
     const { database, scope, threadId } = current;
@@ -1769,6 +1806,7 @@ describe("queue batch persistence", () => {
       const { queue, enqueue, claim } = setup(current);
       const expected = [
         enqueue("before"), enqueue("  /command args"), enqueue("after"),
+        enqueue(formatInlineThreadReferenceText([" /command ", { threadId: randomUUID(), title: "Thread" }])),
         enqueue("skill", { skill: "skill-id" }), enqueue("recording", { voiceRecording: true }),
         enqueue("unknown", { client: null }), enqueue("unknown twice", { client: null }),
         enqueue("another device", { client: randomUUID() }),

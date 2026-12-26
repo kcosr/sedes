@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ConversationItem, ConversationTurn } from "../../shared/protocol/conversation.js";
 import type { BackendItem } from "../../shared/protocol/backend.js";
 import { threadReferenceDisplayText } from "../../shared/thread-references.js";
+import { batchMemberDisplayText } from "../../shared/delivery-batch.js";
 import { boundText } from "./payload-policy.js";
 
 export interface SummarySourceTurn {
@@ -15,7 +16,7 @@ export interface SummarySourceTurn {
 }
 
 function ordinaryUserText(item: Extract<ConversationItem, { kind: "user_message" }>): string {
-  if (item.batchMembers) return item.batchMembers.map(member => member.text).join("\n\n");
+  if (item.batchMembers) return item.batchMembers.map(batchMemberDisplayText).join("\n\n");
   return item.content
     .flatMap((part) => {
       if (part.kind === "text") return [part.text.text];
@@ -36,7 +37,7 @@ export function summarySourceDigest(
     const item = items[id];
     if (!item || item.turnId !== turn.id) return undefined;
     if (item.kind === "user_message" && item.batchMembers) {
-      for (const member of item.batchMembers) hash.update(JSON.stringify([item.kind, member.text]));
+      for (const member of item.batchMembers) hash.update(JSON.stringify([item.kind, batchMemberDisplayText(member)]));
     } else if (item.kind === "user_message" || item.kind === "assistant_message") {
       const text = item.kind === "user_message" ? ordinaryUserText(item) : item.markdown.text;
       hash.update(JSON.stringify([item.kind, text]));

@@ -245,7 +245,7 @@ CREATE TABLE queued_inputs_v211 (
     AND trigger_kind = 'user' AND dispatch_started_at IS NULL AND delivery_mode IS NULL
     AND prior_claim IS NULL AND steer_original_operation_id IS NULL AND steer_retry_started_at IS NULL
     AND retry_count = 0 AND invalid_state_requeues = 0 AND immediate_submit_only = 0
-    AND selected_skill_id IS NULL AND has_thread_reference_body = 0 AND input_origin_json IS NULL
+    AND selected_skill_id IS NULL AND input_origin_json IS NULL
     AND initiating_agent_thread_id IS NULL AND initiating_tool_client_id IS NULL
     AND context_excerpts_json = '[]' AND task_contexts_json = '[]'
   )),

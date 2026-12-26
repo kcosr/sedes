@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { deliveryBatchSeparator, renderBatchText } from "../../../shared/delivery-batch.js";
+import { batchMemberReferenceCount, deliveryBatchSeparator, editableBatchText, renderBatchText } from "../../../shared/delivery-batch.js";
 import {
   deliveryBatchMembersSchema,
   type DeliveryBatchMember,
@@ -8,6 +8,7 @@ import {
 import { MAXIMUM_THREAD_INPUT_BYTES } from "../../../shared/protocol/context-excerpts.js";
 import { boundedDisplayTextSchema } from "../../../shared/protocol/payload.js";
 import { MAXIMUM_ACTIVE_QUEUED_INPUTS } from "../../../shared/queued-input-order.js";
+import { MAXIMUM_THREAD_REFERENCES, threadReferenceMessagePart, threadReferenceProviderParts } from "../../../shared/thread-references.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import { prepareCached } from "../prepared-statements.js";
@@ -17,6 +18,7 @@ type MemberRow = {
   readonly id: string;
   readonly mutationId: string;
   readonly text: string;
+  readonly hasThreadReferenceBody: number;
   readonly callbackId: string | null;
   readonly sourceThreadId: string | null;
   readonly labelJson: string | null;
@@ -34,7 +36,7 @@ type Candidate = MemberRow & {
 const memberColumns = `
   q.id, q.mutation_id AS mutationId, q.text, q.completion_callback_id AS callbackId,
   cb.target_thread_id AS sourceThreadId, cb.source_thread_label_json AS labelJson,
-  q.callback_outcome AS outcome
+  q.callback_outcome AS outcome, q.has_thread_reference_body AS hasThreadReferenceBody
 `;
 
 const callbackJoin = `
@@ -46,6 +48,13 @@ const callbackJoin = `
 
 function member(row: MemberRow): DeliveryBatchMember {
   const input = { queuedInputId: row.id, deliveryOperationId: row.mutationId, text: row.text };
+  if (row.hasThreadReferenceBody) {
+    const body = threadReferenceMessagePart(row.text);
+    if (row.callbackId || body.kind !== "thread_reference_body") {
+      throw new DomainError("conflict", "A batched message has invalid thread references.");
+    }
+    return { ...input, text: threadReferenceProviderParts(body.parts), threadReferenceParts: body.parts };
+  }
   if (!row.callbackId) return input;
   if (!row.sourceThreadId || !row.labelJson || !row.outcome) {
     throw new DomainError("conflict", "A batched report is missing its source.");
@@ -114,7 +123,7 @@ export function combineQueuedInputs(
         AND q.delivery_mode IS NULL AND q.dispatch_started_at IS NULL
         AND q.reconciliation_token IS NULL AND q.retry_anchor IS NULL
         AND q.initiating_agent_thread_id IS NULL AND q.initiating_tool_client_id IS NULL
-        AND q.selected_skill_id IS NULL AND q.has_thread_reference_body = 0
+        AND q.selected_skill_id IS NULL
         AND q.input_origin_json IS NULL AND q.context_excerpts_json = '[]' AND q.task_contexts_json = '[]'
         AND NOT EXISTS (
           SELECT 1 FROM queued_input_composer_attachments a
@@ -153,19 +162,37 @@ export function combineQueuedInputs(
   let first: Candidate | undefined;
   let firstHuman: Candidate | undefined;
   let bytes = 0;
+  let references = 0;
   const selected: DeliveryBatchMember[] = [];
   for (const row of rows) {
-    if (!row.eligible || row.text.trimStart().startsWith("/")) break;
+    if (!row.eligible) break;
     first ??= row;
     if (first.id !== headId || row.mode !== first.mode || row.targetJson !== first.targetJson ||
         (!row.callbackId && firstHuman && row.clientId !== firstHuman.clientId)) break;
     const input = member(row);
+    if (input.text.trimStart().startsWith("/")) break;
+    references += batchMemberReferenceCount(input);
+    if (references > MAXIMUM_THREAD_REFERENCES) break;
     bytes += Buffer.byteLength(input.text) + Buffer.byteLength(deliveryBatchSeparator(selected.at(-1), input));
     if (bytes > MAXIMUM_THREAD_INPUT_BYTES) break;
     if (!row.callbackId) firstHuman ??= row;
     selected.push(input);
   }
   if (!first || selected.length < 2) return undefined;
+  // Restoring a human batch must fit the composer too. The editable body
+  // includes chip metadata and JSON escapes. Only search smaller prefixes
+  // when the full group would overflow, to avoid serializing every prefix.
+  if (!selected.some(input => input.origin) && Buffer.byteLength(editableBatchText(selected)) > MAXIMUM_THREAD_INPUT_BYTES) {
+    let low = 1;
+    let high = selected.length;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (Buffer.byteLength(editableBatchText(selected.slice(0, mid))) <= MAXIMUM_THREAD_INPUT_BYTES) low = mid;
+      else high = mid;
+    }
+    if (low < 2) return undefined;
+    selected.length = low;
+  }
   const text = renderBatchText(deliveryBatchMembersSchema.parse(selected));
   const id = randomUUID();
   const mutationId = randomUUID();

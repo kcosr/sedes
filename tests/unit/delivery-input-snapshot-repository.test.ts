@@ -6,6 +6,7 @@ import {
   completionCallbackText,
   ThreadCompletionCallbackRepository,
 } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
+import { formatInlineThreadReferenceText } from "../../src/shared/thread-references.js";
 import { applicationSummaryFixture } from "../support/application-summary-fixture.js";
 
 const target = { kind: "turn", turnId: "active-turn" } as const;
@@ -52,29 +53,39 @@ function fixture(mode: "steer" | "queue", mixed = true) {
     origin: { kind: "agent_result", sourceThreadId: agent, sourceThreadLabel, callbackId: source.callbackId },
   });
   if (mixed) {
+    const clientId = randomUUID();
+    const enqueueHuman = (body: string, now: number) => {
+      const draft = inventory.saveDraft(scope, thread, {
+        text: body, contextExcerpts: [], taskReferenceIds: [], attachmentIds: [],
+        expectedRevision: inventory.getDraft(scope, thread).revision, now,
+      });
+      return queue.enqueue(scope, thread, {
+        mutationId: randomUUID(), origin: { clientId }, text: body, contextExcerpts: [],
+        attachmentIds: [], taskReferences: [], now: now + 1,
+        source: {
+          kind: "composer", expectedThreadRevision: revision(), expectedDraftRevision: draft.revision,
+          ...(mode === "steer"
+            ? { requestedDeliveryMode: "steer", resolvedDeliveryMode: "steer",
+                requestedSteerTarget: target, resolvedSteerTarget: target } as const
+            : { requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue" } as const),
+        },
+      }).item;
+    };
     // Identical user text must never acquire a callback origin from its neighbor.
-    const draft = inventory.saveDraft(scope, thread, {
-      text, contextExcerpts: [], taskReferenceIds: [], attachmentIds: [],
-      expectedRevision: inventory.getDraft(scope, thread).revision, now: 360,
-    });
-    const human = queue.enqueue(scope, thread, {
-      mutationId: randomUUID(), origin: { clientId: randomUUID() }, text, contextExcerpts: [],
-      attachmentIds: [], taskReferences: [], now: 370,
-      source: {
-        kind: "composer", expectedThreadRevision: revision(), expectedDraftRevision: draft.revision,
-        ...(mode === "steer"
-          ? { requestedDeliveryMode: "steer", resolvedDeliveryMode: "steer",
-              requestedSteerTarget: target, resolvedSteerTarget: target } as const
-          : { requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue" } as const),
-      },
-    }).item;
+    const human = enqueueHuman(text, 360);
     members.push({ queuedInputId: human.id, deliveryOperationId: human.mutationId, text });
+    const threadReferenceParts = ["See ", { threadId: agent, title: "Reviewer", project: "Follow-ups" }, " for details."];
+    const linked = enqueueHuman(formatInlineThreadReferenceText(threadReferenceParts), 370);
+    members.push({
+      queuedInputId: linked.id, deliveryOperationId: linked.mutationId,
+      text: `See [Reviewer](sedes-thread:${agent}) for details.`, threadReferenceParts,
+    });
   }
   return { database, scope, thread, fork, queue, callbacks, report, source, completion, operations, snapshots, members, revision, register };
 }
 
 describe("delivery snapshots across queue recovery", () => {
-  it.each(["late acceptance", "unused turn"] as const)("retains mixed authors for both linked Steers and a fork after %s", outcome => {
+  it.each(["late acceptance", "unused turn"] as const)("retains authors and inline references for both linked Steers and a fork after %s", outcome => {
     const { database, scope, thread, fork, queue, operations, snapshots, members, report, completion, revision } = fixture("steer");
     try {
       const expectedThreadRevision = revision();
@@ -91,6 +102,9 @@ describe("delivery snapshots across queue recovery", () => {
       const original = snapshots.prepare(scope, thread, input);
       expect(original.batchMembers).toEqual(members);
       expect(Object.isFrozen(original.batchMembers?.[0]?.origin?.sourceThreadLabel.truncation)).toBe(true);
+      const parts = original.batchMembers![2]!.threadReferenceParts!;
+      expect(Object.isFrozen(parts)).toBe(true);
+      expect(Object.isFrozen(parts[1])).toBe(true);
       queue.markSteerUncertain(scope, thread, id, {
         steerOperationId: mutationId, now: 400, diagnostic: "Lost reply", allowResend: true, allowQueueIfUnused: true,
       });

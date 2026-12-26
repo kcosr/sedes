@@ -1448,21 +1448,24 @@ describe("queue dispatch and existing conversation Stop control", () => {
   });
 
   it.each(["late acceptance", "unused turn", "Stop"] as const)(
-    "keeps a mixed Steer intact across its one linked resend and %s", async outcome => {
+    "keeps a referenced mixed Steer intact across its one linked resend and %s", async outcome => {
       const { fixture, scope, threadId, repository, gateway, dispatcher, scheduler, report } = await setupSteerTimeout();
       const target = { kind: "turn", turnId: "active-turn-1" } as const;
-      enqueueUser(fixture, repository, threadId, "correction", 630, "Use the result", {
+      const source = fixture.threadIds[1];
+      const threadReferenceParts = ["Use the result from ", { threadId: source, title: "Second" }];
+      const correction = `Use the result from [Second](sedes-thread:${source})`;
+      enqueueUser(fixture, repository, threadId, "correction", 630, formatInlineThreadReferenceText(threadReferenceParts), {
         clientId: randomUUID(), steerTarget: target,
       });
       gateway.steerBehaviors.push(lostSteerReply());
       const callbackId = await report();
       await scheduler.advance(0);
       const parent = repository.resolveDelivery(scope, threadId, callbackId);
-      const text = "Use the result\n\n---\n\nAgent result from Second (completed):\n\nCallback result";
+      const text = `${correction}\n\n---\n\nAgent result from Second (completed):\n\nCallback result`;
       expect(parent).toMatchObject({
-        state: "uncertain", isUserInput: 1, text,
+        state: "uncertain", isUserInput: 1, text, hasThreadReferenceBody: 0,
         batchMembers: [
-          { queuedInputId: "correction", deliveryOperationId: "operation-correction" },
+          { queuedInputId: "correction", deliveryOperationId: "operation-correction", text: correction, threadReferenceParts },
           { queuedInputId: callbackId, origin: { kind: "agent_result", callbackId } },
         ],
       });
@@ -7258,6 +7261,50 @@ describe("QueuedInputDispatcher", () => {
     } finally { fixture.database.close(); }
   });
 
+  it("restores selected references and identical literal links in one editable draft after a failed batch", async () => {
+    const fixture = createFixture();
+    const { scope, database, threadIds: [threadId, target] } = fixture;
+    const repository = new QueuedInputRepository(database);
+    const gateway = new FakeGateway();
+    const { dispatcher } = createDispatcher(repository, gateway, { now: { value: 600 } });
+    try {
+      const client = { clientId: randomUUID() };
+      const reference = { threadId: target, title: "Review [v2]", project: "Tests", environment: "Local" };
+      const link = `[Review %5Bv2%5D](sedes-thread:${target})`;
+      const first = ["Compare ", reference];
+      const last = [reference, " again."];
+      enqueueUser(fixture, repository, threadId, "first", 500, formatInlineThreadReferenceText(first), client);
+      enqueueUser(fixture, repository, threadId, "literal", 510, link, client);
+      enqueueUser(fixture, repository, threadId, "last", 520, formatInlineThreadReferenceText(last), client);
+      gateway.submitBehaviors.push(new BackendError({
+        category: "rejected", retryable: false, crossedSubmissionBoundary: false,
+        delivery: "not_sent", safeMessage: "Request rejected.",
+      }));
+      await dispatcher.recover(scope);
+      const text = `Compare ${link}\n\n${link}\n\n${link} again.`;
+      const parent = repository.resolveDelivery(scope, threadId, "first");
+      expect(parent).toMatchObject({ state: "failed", text, hasThreadReferenceBody: 0 });
+      expect(parent.batchMembers?.map(member => member.threadReferenceParts)).toEqual([first, undefined, last]);
+      const [summary] = projectQueuedInputSummaries([parent]);
+      expect(summary?.batchMembers?.map(member => member.preview.text)).toEqual([
+        "Compare Review [v2]", link, "Review [v2] again.",
+      ]);
+      expect(gateway.submitted).toMatchObject([{ applicationOperationId: parent.mutationId, text }]);
+
+      const drafts = new ConversationDraftRepository(database);
+      const restored = await dispatcher.restoreUserInput(scope, threadId, parent.id, {
+        mutationId: randomUUID(), expectedThreadRevision: revision(fixture, threadId),
+        expectedDraftRevision: drafts.get(scope, threadId).revision, now: 620,
+      });
+      const draftText = formatInlineThreadReferenceText([...first, `\n\n${link}\n\n`, ...last]);
+      expect(restored).toMatchObject({ draft: { text: draftText }, queue: [] });
+      expect(drafts.get(scope, threadId).text).toBe(draftText);
+    } finally {
+      await dispatcher.close();
+      database.close();
+    }
+  });
+
   it("keeps a rejected setting and later input in order without scheduling another attempt", async () => {
     const fixture = createFixture();
     const repository = new QueuedInputRepository(fixture.database);
@@ -9129,7 +9176,9 @@ describe("deferred completion callbacks", () => {
     const first = h.ready();
     await h.deliver();
     enqueueUser(fixture, repository, caller, "a", 710, "First follow-up", client);
-    enqueueUser(fixture, repository, caller, "b", 715, "Second follow-up", client);
+    const threadReferenceParts = ["Second follow-up for ", { threadId: target, title: "Second" }];
+    const followUp = `Second follow-up for [Second](sedes-thread:${target})`;
+    enqueueUser(fixture, repository, caller, "b", 715, formatInlineThreadReferenceText(threadReferenceParts), client);
     const second = h.ready();
     await h.deliver();
     enqueueUser(fixture, repository, caller, "c", 720, "Other client", { clientId: randomUUID() });
@@ -9138,13 +9187,13 @@ describe("deferred completion callbacks", () => {
     await queue.onAuthoritativeSettled(scope, caller);
     const parent = repository.resolveDelivery(scope, caller, first);
     const report = "Agent result from Second (completed):\n\nCallback result";
-    const text = `${report}\n\n---\n\nFirst follow-up\n\nSecond follow-up\n\n---\n\n${report}`;
+    const text = `${report}\n\n---\n\nFirst follow-up\n\n${followUp}\n\n---\n\n${report}`;
     expect(parent).toMatchObject({
       state: "accepted", isUserInput: 1, text,
       batchMembers: [
         { queuedInputId: first, text: report, origin: { kind: "agent_result", sourceThreadId: target, callbackId: first } },
         { queuedInputId: "a", deliveryOperationId: "operation-a", text: "First follow-up" },
-        { queuedInputId: "b", deliveryOperationId: "operation-b", text: "Second follow-up" },
+        { queuedInputId: "b", deliveryOperationId: "operation-b", text: followUp, threadReferenceParts },
         { queuedInputId: second, text: report, origin: { kind: "agent_result", sourceThreadId: target, callbackId: second } },
       ],
     });

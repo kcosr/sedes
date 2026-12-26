@@ -597,7 +597,8 @@ User-facing changes are collected here before release. See the
 
 - [Steer and Queue](docs/user/conversations.md#work-with-queued-input) send
   compatible follow-ups and agent results together in order. Chat keeps
-  each message separate. **Stop** pauses waiting work. Press **Send** to
+  each message separate with its selected thread references intact.
+  **Stop** pauses waiting work. Press **Send** to
   resume, optionally adding a new message.
   ([#272](https://github.com/kcosr/sedes/pull/272))
 

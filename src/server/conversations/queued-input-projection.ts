@@ -1,4 +1,4 @@
-import { deliveryBatchOrigin } from "../../shared/delivery-batch.js";
+import { batchMemberDisplayText, deliveryBatchOrigin } from "../../shared/delivery-batch.js";
 import { threadReferenceMessagePart } from "../../shared/thread-references.js";
 import type { QueuedInputSummary } from "../../shared/protocol/conversation.js";
 import { threadReferencePreview } from "../../shared/thread-reference-preview.js";
@@ -191,7 +191,7 @@ export function projectQueuedInputSummaries(
         queuedInputId: member.queuedInputId,
         deliveryOperationId: member.deliveryOperationId,
         ...(member.origin ? { origin: member.origin } : {}),
-        preview: boundDisplayText(member.text.trim(), QUEUE_PREVIEW_LIMITS),
+        preview: boundDisplayText(batchMemberDisplayText(member).trim() || member.text.trim(), QUEUE_PREVIEW_LIMITS),
       })),
     } : {}),
     createdAt: new Date(item.createdAt).toISOString(),

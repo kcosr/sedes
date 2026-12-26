@@ -8,8 +8,8 @@ import { backgroundActivitySchema } from "./background-activity.js";
 import { questionRequestsResultSchema } from "./questions.js";
 import { nonblockingQuestionsPayloadSchema } from "./questions.js";
 import { z } from "zod";
-import { threadReferencePartsSchema } from "../thread-references.js";
-import { deliveryBatchOrigin, deliveryBatchSeparator } from "../delivery-batch.js";
+import { MAXIMUM_THREAD_REFERENCES, threadReferencePartsSchema, threadReferenceProviderParts } from "../thread-references.js";
+import { batchMemberReferenceCount, deliveryBatchOrigin, deliveryBatchSeparator } from "../delivery-batch.js";
 import { MAXIMUM_ACTIVE_QUEUED_INPUTS, queuedMessageCount } from "../queued-input-order.js";
 import { turnThroughputSchema } from "./turn-throughput.js";
 import {
@@ -331,10 +331,14 @@ export const deliveryBatchMemberSchema = z.strictObject({
   queuedInputId: z.string().min(1).max(128),
   deliveryOperationId: z.string().min(1).max(160),
   text: z.string().max(MAXIMUM_THREAD_INPUT_BYTES).refine(text => text.trim().length > 0),
+  threadReferenceParts: threadReferencePartsSchema.optional(),
   origin: agentResultOriginSchema.optional(),
   outcome: z.enum(["completed", "interrupted", "failed"]).optional(),
 }).refine(member => Boolean(member.origin) === Boolean(member.outcome), {
   message: "Only agent results carry a source and outcome, and require both.",
+}).refine(member => !member.threadReferenceParts ||
+  (!member.origin && threadReferenceProviderParts(member.threadReferenceParts) === member.text), {
+  message: "Only a composer message can carry selected threads and they must match its provider text.",
 });
 export type DeliveryBatchMember = z.infer<typeof deliveryBatchMemberSchema>;
 
@@ -365,7 +369,13 @@ export const deliveryBatchMembersSchema = z.array(deliveryBatchMemberSchema)
   .superRefine((members, context) => {
     const encoder = new TextEncoder();
     let totalBytes = 0;
+    let references = 0;
     for (const [index, member] of members.entries()) {
+      references += batchMemberReferenceCount(member);
+      if (references > MAXIMUM_THREAD_REFERENCES) {
+        context.addIssue({ code: "custom", path: [index], message: "Too many thread references in this batch." });
+        return;
+      }
       const bytes = encoder.encode(member.text).byteLength;
       totalBytes += bytes + encoder.encode(deliveryBatchSeparator(members[index - 1], member)).byteLength;
       if ((member.origin && bytes > 65_536) || totalBytes > MAXIMUM_THREAD_INPUT_BYTES) {

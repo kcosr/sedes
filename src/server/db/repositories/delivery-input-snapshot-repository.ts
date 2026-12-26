@@ -264,6 +264,12 @@ function snapshotFingerprint(
 function present(row: SnapshotRow): DeliveryInputSnapshot {
   const batchMembers = row.batchMembersJson === null ? undefined : Object.freeze(
     deliveryBatchMembersSchema.parse(JSON.parse(row.batchMembersJson)).map(member => {
+      if (member.threadReferenceParts) {
+        for (const part of member.threadReferenceParts) {
+          if (typeof part !== "string") Object.freeze(part);
+        }
+        Object.freeze(member.threadReferenceParts);
+      }
       if (member.origin) {
         if (member.origin.sourceThreadLabel.truncation) Object.freeze(member.origin.sourceThreadLabel.truncation);
         Object.freeze(member.origin.sourceThreadLabel);

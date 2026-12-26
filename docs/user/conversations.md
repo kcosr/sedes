@@ -604,16 +604,19 @@ turn ends normally, the provider gets one message containing all three
 instructions in order. Chat shows three separate messages. If a follow-up
 depends on an answer, wait for that answer before sending it.
 
-Plain messages from the same client can travel together with agent
-results. The provider sees a blank line between your messages and a divider
+Messages from the same client can include selected thread references and
+travel together with agent results. Each reference stays clickable in its
+original message. The provider sees a blank line between your messages and a divider
 around each report, which keeps its original label. Each report opens
 separately in chat. Sedes sends whatever is ready, so an agent finishing a
 moment later can still send a separate Steer.
 
-A file, image, skill, slash command, Task, thread reference, excerpt,
+A file, image, skill, slash command, Task, excerpt,
 GPT-Live request or ordinary message from another agent keeps its own
-delivery. Sedes stops a batch at the first incompatible message or the
-256 KiB text limit, including separators. The rest follows in order.
+delivery. Sedes stops at the first incompatible message or before exceeding
+16 selected thread references or 256 KiB of text, including separators.
+Messages you can restore together must also fit in one draft. The rest
+follows in order.
 
 Results from another agent and answers to nonblocking questions also try to
 steer a running turn, even when the preference is **Queue**. They take their

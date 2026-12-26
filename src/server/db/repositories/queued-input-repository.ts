@@ -1,4 +1,5 @@
 import { formatInlineThreadReferenceText, hasInlineThreadReferenceBody } from "../../../shared/thread-references.js";
+import { editableBatchText } from "../../../shared/delivery-batch.js";
 import { assertAutomationDispatchClaim } from "./automation-dispatch-claim.js";
 import { z } from "zod";
 import { AutomationDeferredError } from "../../domain/automation-deferred.js";
@@ -1643,9 +1644,10 @@ export class QueuedInputRepository {
         }
         // A raw/direct submission may literally equal a serialized composer body.
         // Preserve that distinction when moving it into the draft's text field.
-        const draftText = !item.hasThreadReferenceBody && hasInlineThreadReferenceBody(item.text)
-          ? formatInlineThreadReferenceText([item.text])
-          : item.text;
+        const draftText = item.batchMembers ? editableBatchText(item.batchMembers)
+          : !item.hasThreadReferenceBody && hasInlineThreadReferenceBody(item.text)
+            ? formatInlineThreadReferenceText([item.text])
+            : item.text;
         if (draftText !== item.text && composerInputUtf8Bytes({
           text: draftText, contextExcerpts: item.contextExcerpts, taskContexts: item.taskContexts,
         }) > MAXIMUM_THREAD_INPUT_BYTES) {

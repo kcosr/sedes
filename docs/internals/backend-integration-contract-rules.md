@@ -3567,11 +3567,15 @@ is idle.
 **Automatic batching.** At reservation or claim, take the longest consecutive
 group starting at the eligible head, with the same principal, thread,
 resolved mode and target. Skip passive nonblocking failures. Allow unsent
-plain composer messages from one registered client and terminal completion
-reports in their original order. Commands, structured input, attachments,
+composer text with optional inline thread references from one registered
+client and terminal completion reports in their original order. Commands,
+skills, tasks, excerpts, attachments,
 realtime voice requests, ordinary agent sends, previously claimed deliveries
 and retries retain their own delivery. Never wait to enlarge a batch. Count
-UTF-8 bytes of the original texts and separators against the 256 KiB limit.
+UTF-8 bytes of provider text and separators against the 256 KiB limit.
+Check leading slashes after projecting references. Count each selected
+reference toward the limit of 16 across the group. For a human-only batch,
+also check the 256 KiB limit on the editable draft with chip metadata.
 Separate adjacent human messages with a blank line. Use a blank line,
 `---` and a blank line at each report boundary. Keep the existing agent
 report text unchanged.
@@ -3962,6 +3966,10 @@ Up to 16 selected thread references carry a bounded title snapshot and a
 Sedes thread UUID. Preserve the ordered text and reference parts in the
 existing draft, stash, queue, retry and immutable delivery source. A typed
 composer snapshot uses fingerprint version 3 and retains its format on fork.
+In a version 4 batch snapshot, keep the typed parts on each originating
+human member alongside its exact provider text. Restore from those parts
+and literal text in order. Never infer a selection from a Markdown link
+or a report. The parent carries only the combined provider text.
 The shared delivery path expands each reference to a Markdown link with a
 `sedes-thread:` UUID target for the provider. Browser history gets the ordered
 `thread_reference_body` part only from an ordinary composer's captured source.
