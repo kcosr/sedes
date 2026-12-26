@@ -65,6 +65,7 @@ import { ThreadCompletionCallbackDispatcher } from "../../src/server/conversatio
 import { ComposerAttachmentRepository } from "../../src/server/db/repositories/composer-attachment-repository.js";
 import { AutomationRepository } from "../../src/server/db/repositories/automation-repository.js";
 import { AutomationService } from "../../src/server/domain/automation-service.js";
+import { DomainError } from "../../src/server/domain/errors.js";
 import { AutomationQueueRunObserver, AutomationTurnSettlementObserver } from "../../src/server/runtime/automation-conversation-gateway.js";
 import { readThreadAutomationSummary } from "../../src/server/application/thread-automation-summary.js";
 import { TaskRepository } from "../../src/server/db/repositories/task-repository.js";
@@ -1167,7 +1168,10 @@ describe("queue dispatch and existing conversation Stop control", () => {
     } finally { await mutations.close(); }
   });
 
-  it.each(["waiting_for_approval", "waiting_for_input", "before first scan", "admission failure", "acquisition failure", "overlapping Stops", "rejected Stop"] as const)(
+  it.each([
+    "waiting_for_approval", "waiting_for_input", "before first scan", "admission failure",
+    "capacity conflict", "acquisition failure", "overlapping Stops", "rejected Stop",
+  ] as const)(
     "interrupts without awaiting callback publication during %s", async scenario => {
       const fixture = createFixture();
       const { scope, database, threadIds: [caller, source] } = fixture;
@@ -1217,8 +1221,11 @@ describe("queue dispatch and existing conversation Stop control", () => {
         expect(repository.listActive(scope, caller)).toEqual([]);
         expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);
         native.onWithConversationBoundary = () => activity.push("projection");
-        if (scenario === "admission failure") {
-          vi.spyOn(queue, "enqueueAdmitted").mockImplementationOnce(() => { throw new Error("injected admission failure"); });
+        const failure = scenario === "capacity conflict"
+          ? new DomainError("conflict", "injected capacity conflict")
+          : new Error(`injected ${scenario}`);
+        if (scenario === "admission failure" || scenario === "capacity conflict") {
+          vi.spyOn(queue, "enqueueAdmitted").mockImplementationOnce(() => { throw failure; });
         }
         const operationId = randomUUID();
         const stop = gateway.mutate(scope, caller, { kind: "interrupt", operationId });
@@ -1249,11 +1256,11 @@ describe("queue dispatch and existing conversation Stop control", () => {
         native.authoritativelySettled = true;
         native.activeTurnId = null;
         if (scenario === "acquisition failure") {
-          native.withConversationFailures.push(new Error("injected acquisition failure"));
+          native.withConversationFailures.push(failure);
         }
         await queue.onAuthoritativeSettled(scope, caller);
-        if (scenario === "admission failure" || scenario === "acquisition failure") {
-          expect(errors).toEqual([new Error(`injected ${scenario}`)]);
+        if (scenario === "admission failure" || scenario === "acquisition failure" || scenario === "capacity conflict") {
+          expect(errors).toEqual([failure]);
           expect(callbacks.countRegisteredForThread(scope, caller)).toBe(2);
           expect(pauses.isStopping(scope, caller)).toBe(true);
           // No second event is coming. A held queue must retry settlement itself.

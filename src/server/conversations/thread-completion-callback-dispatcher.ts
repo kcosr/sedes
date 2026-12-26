@@ -364,6 +364,10 @@ export class ThreadCompletionCallbackDispatcher {
         // Each enqueue runs in a savepoint. Commit the prefix that fits and
         // leave this registration and every later one for the next wake.
         if (!this.#isRetryableMaterializationRace(scope, item, error)) throw error;
+        // A full queue of passive failures has no resumable head. Keep
+        // Stop unsettled until a report can occupy a slot, otherwise the
+        // first available slot would start a turn without Send.
+        if (plan === "stopped" && !this.#pauses.summary(scope, threadId)) throw error;
         retry = true;
         break;
       }
