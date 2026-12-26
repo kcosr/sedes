@@ -524,11 +524,9 @@ call it is running finishes, and it never interrupts work. If the turn is still
 running, the message joins it at that point; otherwise it starts the next turn.
 OpenCode v2 also steers the conversation at its next native opportunity. Its
 input remains pending until exact native consumption is observed. Stop tries
-to withdraw each unconsumed native input; an uncertain outcome stays visible
-for review and is never resent automatically.
-Antigravity also steers the conversation. Writing the request alone does not
-confirm consumption: Sedes waits for exact native input evidence, and an
-unconfirmed outcome stays in recovery rather than being resent.
+to withdraw each unconsumed native input. Sedes checks the result in the background.
+Antigravity also steers the conversation. Sedes waits for exact evidence
+of consumption. Neither backend automatically repeats an uncertain write.
 Grok has no Steer, so active-turn input waits in Queue.
 
 During a turn, the selector shows only modes the current backend supports.
@@ -637,13 +635,24 @@ shows **Steering** until its own message appears in history, and then
 disappears, independently of the others. Several steers the provider takes
 together appear in the order you sent them.
 
-If the conversation is offline, Sedes keeps trying to reconnect with
-increasing delays up to a minute. If Codex confirms a temporary failure
-before delivery, Sedes retries the Steer up to five times. The Steer keeps
-its place across restarts. If the exact turn ends while the
-Steer waits, it returns to Queue. An agent result that runs out of Steer
-retries also gets a chance to run through Queue. Manually promoting a queued
-message to Steer does not start these automatic retries.
+If a Steer hits a temporary problem before delivery, Sedes keeps its place
+and tries again. A new Steer wakes the first one so they can continue in
+order. Reconnection and temporary capacity problems for agent results use
+increasing delays up to a minute. Most other temporary delivery failures get
+up to five retries. An unsent Steer waiting to retry moves to Queue when the
+turn ends. Manually promoting a Queue item does not start these retries.
+
+If Sedes loses the reply to a Steer, the message stays above the composer
+while Sedes checks delivery. You don't need to do anything. After 30 seconds,
+**Codex may receive one more copy** if Sedes can verify that the same turn is
+running and the request timed out without an acknowledgment. Both copies
+could run. Sedes never repeats a Steer that the provider has acknowledged
+or a Steer you stopped.
+
+If Sedes still cannot confirm delivery after a minute, or the provider loses
+track of the message, you may see **Delivery not confirmed**. Later messages
+can proceed. You can dismiss the note or copy your message. Check the
+conversation before repeating an instruction that could have side effects.
 
 On Antigravity, **Steering** can last through a long tool call or the remainder
 of the turn. The message appears when Antigravity uses it, which can be in the
@@ -675,15 +684,13 @@ Stop preserves these input distinctions:
   resends it automatically. A failed correction from you pauses even earlier queued work
   until you restore or dismiss it. For a confirmed unused automated Steer,
   earlier work can run and later entries wait for your decision.
-- An unknown outcome pauses delivery until it is resolved. OpenCode can
-  leave an input unconfirmed when native
-  withdrawal fails or exceeds the Stop deadline; that pending input may still run.
+- If Sedes cannot confirm whether a Steer arrived, it checks automatically.
+  OpenCode may still use the input if withdrawal fails or takes too long.
+  An uncertain Stop request itself still requires recovery.
 - A Steer the provider already used stays with the stopped turn.
 
-If the provider's runtime ends or Sedes restarts before the provider used a
-Steer, Sedes also returns it as not sent when it can prove that. When it
-cannot, the card stays unconfirmed or says the outcome is unknown. Either way
-Sedes never resends it automatically.
+A restart preserves the original Steer and any second attempt. Sedes
+checks both before deciding whether the provider used the message.
 
 | Backend | How Stop handles a Steer the provider has not used |
 | --- | --- |

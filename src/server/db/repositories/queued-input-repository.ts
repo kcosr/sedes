@@ -114,6 +114,8 @@ export type QueuedInputRecord = {
   readonly acceptedAt: number | null;
   readonly resolvedAt: number | null;
   readonly reconciliationToken: string | null;
+  /** The one receipt and completion owner for a Steer with a lost reply. */
+  readonly steerOriginalOperationId: string | null;
   readonly retryAnchor: string | null;
   readonly backendCorrelation: string | null;
   readonly retryCount: number;
@@ -123,7 +125,7 @@ export type QueuedInputRecord = {
   readonly diagnostic: string | null;
   /** Normalized reason recorded with a failure; `not_sent` is a proven-unused input. */
   readonly failureReason: "not_sent" | null;
-  /** Proven delivery failure of an agent report, distinct from a Stop withdrawal. */
+  /** Unsent agent report or retired unconfirmed Steer. Never a Stop withdrawal. */
   readonly nonBlockingFailure: 0 | 1;
   readonly failureAcknowledgedAt: number | null;
   readonly cancellationMutationId: string | null;
@@ -253,6 +255,7 @@ const columns = `
   accepted_at AS acceptedAt,
   resolved_at AS resolvedAt,
   reconciliation_token AS reconciliationToken,
+  steer_original_operation_id AS steerOriginalOperationId,
   retry_anchor AS retryAnchor,
   backend_correlation AS backendCorrelation,
   retry_count AS retryCount,
@@ -308,6 +311,7 @@ const qualifiedColumns = `
   q.accepted_at AS acceptedAt,
   q.resolved_at AS resolvedAt,
   q.reconciliation_token AS reconciliationToken,
+  q.steer_original_operation_id AS steerOriginalOperationId,
   q.retry_anchor AS retryAnchor,
   q.backend_correlation AS backendCorrelation,
   q.retry_count AS retryCount,
@@ -1424,7 +1428,7 @@ export class QueuedInputRepository {
           `
             UPDATE queued_inputs
             SET state = 'cancelled', resolved_at = ?, next_attempt_at = NULL,
-              diagnostic = NULL, cancellation_mutation_id = ?,
+              non_blocking_failure = 0, diagnostic = NULL, cancellation_mutation_id = ?,
               cancellation_request_fingerprint = ?
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
@@ -1647,7 +1651,7 @@ export class QueuedInputRepository {
             `
             UPDATE queued_inputs
             SET state = 'cancelled', resolved_at = ?, next_attempt_at = NULL,
-              diagnostic = 'Restored to composer.'
+              non_blocking_failure = 0, diagnostic = 'Restored to composer.'
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
               AND is_user_input = 1
@@ -1826,7 +1830,7 @@ export class QueuedInputRepository {
   ): void {
     this.database.transaction(() => {
       const resumed = prepareCached(this.database, `
-        UPDATE queued_inputs SET state = 'dispatching', diagnostic = NULL
+        UPDATE queued_inputs SET state = 'dispatching', diagnostic = NULL, steer_resend_allowed = 0
         WHERE tenant_id = ? AND owner_principal_id = ?
           AND application_thread_id = ? AND id = ?
           AND state = 'uncertain' AND delivery_mode = 'steer' AND reconciliation_token = ?
@@ -1845,6 +1849,7 @@ export class QueuedInputRepository {
     input: {
       readonly steerOperationId: string;
       readonly backendCorrelation?: string;
+      readonly allowResend?: boolean;
       readonly diagnostic: string;
       readonly now: number;
     },
@@ -1854,6 +1859,9 @@ export class QueuedInputRepository {
           `
             UPDATE queued_inputs
             SET state = 'uncertain',
+              steer_unknown_at = coalesce(steer_unknown_at, ?),
+              steer_original_operation_id = reconciliation_token,
+              steer_resend_allowed = coalesce(steer_resend_allowed, ?),
               backend_correlation = coalesce(?, backend_correlation),
               diagnostic = ?
             WHERE tenant_id = ? AND owner_principal_id = ?
@@ -1863,6 +1871,8 @@ export class QueuedInputRepository {
           `,
         )
         .run(
+          input.now,
+          input.allowResend ? 1 : 0,
           input.backendCorrelation ?? null,
           input.diagnostic,
           scope.tenantId,
@@ -1954,7 +1964,7 @@ export class QueuedInputRepository {
     applicationThreadId: string,
     id: string,
     input: {
-      readonly reason: "acquisition" | "adapter";
+      readonly reason: "acquisition" | "adapter" | "preparation";
       readonly now: number;
       readonly diagnostic: string;
       readonly policy: QueueRetryPolicy;
@@ -1972,7 +1982,8 @@ export class QueuedInputRepository {
           (acquisition && item.state === "retry_wait" && (item.nextAttemptAt === null || item.nextAttemptAt > now))) {
         throw new DomainError("invalid_transition", "The Steer is no longer eligible for retry.");
       }
-      if (!acquisition && item.retryCount >= policy.maximumRetries) {
+      const keepTrying = item.inputOrigin?.kind === "agent_result" && input.reason === "adapter";
+      if (!acquisition && !keepTrying && item.retryCount >= policy.maximumRetries) {
         return item.inputOrigin?.kind === "agent_result"
           ? this.demotePendingRequestedSteer(scope, applicationThreadId, id, { now })
           : this.failPendingRequestedSteer(scope, applicationThreadId, id, { now, diagnostic });
@@ -1982,11 +1993,11 @@ export class QueuedInputRepository {
       const delay = retryDelay(policy, count, input.random() * 0.25);
       const changed = prepareCached(this.database, `
         UPDATE queued_inputs SET state = 'retry_wait', retry_count = ?, steer_acquisition_retry_count = ?,
-          next_attempt_at = ?, diagnostic = ?
+          steer_retry_started_at = ?, next_attempt_at = ?, diagnostic = ?
         WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
           AND id = ? AND state = ? AND resolved_delivery_mode = 'steer' AND retry_count = ?
       `).run(acquisition ? item.retryCount : item.retryCount + 1, acquisition ? Math.min(count + 1, 30) : 0,
-        now + delay, diagnostic, scope.tenantId, scope.principalId, applicationThreadId,
+        now, now + delay, diagnostic, scope.tenantId, scope.principalId, applicationThreadId,
         id, item.state, item.retryCount);
       if (changed.changes !== 1) {
         throw new DomainError("invalid_transition", "The Steer changed before retry was scheduled.");
@@ -2033,6 +2044,52 @@ export class QueuedInputRepository {
       this.#touchThread(scope, applicationThreadId, input.now, false);
       return this.get(scope, applicationThreadId, id);
     })();
+  }
+
+  /** Bring an earlier waiting Steer forward on a new Steer. Bursts share
+   * one deadline and cannot bypass the minimum spacing between attempts. */
+  nudgeSteer(scope: RequestScope, threadId: string, now: number, cooldown: number): void {
+    this.database.transaction(() => {
+      const { head } = this.#dispatchOrder(scope, threadId);
+      if (head?.state !== "retry_wait" || !isSteerRow(head)) return;
+      const result = prepareCached(this.database, `
+        UPDATE queued_inputs
+        SET next_attempt_at = max(?, steer_retry_started_at + ?)
+        WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+          AND id = ? AND state = 'retry_wait' AND resolved_delivery_mode = 'steer'
+          AND next_attempt_at > max(?, steer_retry_started_at + ?)
+      `).run(now, cooldown, scope.tenantId, scope.principalId, threadId, head.id, now, cooldown);
+      if (result.changes) this.#touchThread(scope, threadId, now, false);
+    })();
+  }
+
+  /** Only the registered alias can resolve a different logical operation. */
+  originalSteerId(scope: RequestScope, threadId: string, correlation: string): string {
+    const row = prepareCached(this.database, `
+      SELECT steer_original_operation_id AS original FROM queued_inputs
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND steer_resend_id = ?
+    `).get(scope.tenantId, scope.principalId, threadId, correlation) as { original: string } | undefined;
+    return row?.original ?? correlation;
+  }
+
+  steerRecovery(scope: RequestScope, threadId: string, id: string, operationId: string) {
+    return prepareCached(this.database, `
+      SELECT coalesce(steer_unknown_at, dispatch_started_at) AS since,
+        steer_resend_allowed AS allowed, steer_resend_id AS resendId
+      FROM queued_inputs WHERE tenant_id = ? AND owner_principal_id = ?
+        AND application_thread_id = ? AND id = ? AND delivery_mode = 'steer'
+        AND state IN ('uncertain', 'dispatching') AND reconciliation_token = ?
+    `).get(scope.tenantId, scope.principalId, threadId, id, operationId) as
+      { since: number; allowed: number | null; resendId: string | null } | undefined;
+  }
+
+  reserveSteerResend(scope: RequestScope, threadId: string, id: string, operationId: string, resendId: string): boolean {
+    return prepareCached(this.database, `
+      UPDATE queued_inputs SET steer_resend_id = ?
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND id = ?
+        AND state = 'uncertain' AND delivery_mode = 'steer' AND reconciliation_token = ?
+        AND steer_resend_allowed = 1 AND steer_resend_id IS NULL
+    `).run(resendId, scope.tenantId, scope.principalId, threadId, id, operationId).changes === 1;
   }
 
   /** Terminal tracking without proof either way. The failed head stays
@@ -2107,11 +2164,12 @@ export class QueuedInputRepository {
         SET state = 'failed', resolved_at = ?, next_attempt_at = NULL,
           reconciliation_token = NULL, retry_anchor = NULL,
           delivery_mode = NULL, backend_correlation = NULL, diagnostic = ?,
-          failure_reason = ?
+          failure_reason = ?, non_blocking_failure = ?,
+          steer_original_operation_id = reconciliation_token
         WHERE tenant_id = ? AND owner_principal_id = ?
           AND application_thread_id = ? AND id = ? AND state = ?
           AND delivery_mode = 'steer' AND reconciliation_token = ?
-      `).run(input.now, input.diagnostic, failureReason, scope.tenantId, scope.principalId,
+      `).run(input.now, input.diagnostic, failureReason, failureReason === null ? 1 : 0, scope.tenantId, scope.principalId,
         applicationThreadId, id, input.expectedState, input.steerOperationId);
       if (changed.changes !== 1) {
         throw new DomainError("invalid_transition", conflict);
@@ -2155,6 +2213,7 @@ export class QueuedInputRepository {
             UPDATE queued_inputs
             SET state = ?, delivery_mode = NULL,
               dispatch_started_at = NULL, reconciliation_token = NULL,
+              steer_unknown_at = NULL, steer_resend_allowed = NULL, steer_original_operation_id = NULL,
               retry_anchor = NULL, backend_correlation = NULL,
               next_attempt_at = ?, diagnostic = ?
             WHERE tenant_id = ? AND owner_principal_id = ?
@@ -2200,6 +2259,7 @@ export class QueuedInputRepository {
           `
             UPDATE queued_inputs
             SET state = 'accepted', delivery_mode = NULL,
+              non_blocking_failure = 0,
               accepted_at = ?, resolved_at = ?,
               reconciliation_token = NULL, retry_anchor = NULL,
               backend_correlation = coalesce(?, backend_correlation),
@@ -2544,7 +2604,7 @@ export class QueuedInputRepository {
       let deliveryOperationId =
         record.deliveryMode === "steer"
           ? record.reconciliationToken
-          : record.mutationId;
+          : record.steerOriginalOperationId ?? record.mutationId;
       if (record.state === "accepted") {
         // Dispatch correlates acceptance to an application operation. Verify
         // its scoped durable anchor before exposing that ID; the correlation
@@ -2552,7 +2612,7 @@ export class QueuedInputRepository {
         // accepted the row under a different operation from its admission.
         const accepted = record.backendCorrelation === null
           ? undefined
-          : this.#completion.find(scope, applicationThreadId, record.backendCorrelation);
+          : this.#completion.find(scope, applicationThreadId, record.steerOriginalOperationId ?? record.backendCorrelation);
         if (!accepted || accepted.backendCorrelation !== record.backendCorrelation) {
           throw new Error("queued_input_acceptance_identity_missing");
         }
@@ -2628,6 +2688,7 @@ export class QueuedInputRepository {
           WHERE tenant_id = ? AND owner_principal_id = ?
             AND application_thread_id = ? AND state = 'failed'
             AND failure_acknowledged_at IS NULL
+            AND (non_blocking_failure = 0 OR failure_reason IS NOT NULL)
           ORDER BY sequence
           LIMIT 1
         `,
@@ -2691,22 +2752,21 @@ export class QueuedInputRepository {
   }
 
   /** Target expiry applies even when an earlier failure temporarily blocks dispatch. */
-  listRetryingTurnSteers(scope: RequestScope, applicationThreadId: string): {
+  listRetryingSteers(scope: RequestScope, applicationThreadId: string): {
     readonly id: string;
-    readonly turnId: string;
+    readonly turnId: string | null;
   }[] {
     return prepareCached(this.database, `
       SELECT id, json_extract(resolved_steer_target_json, '$.turnId') AS turnId
       FROM queued_inputs INDEXED BY queued_inputs_retrying_steers
       WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
         AND state = 'retry_wait' AND resolved_delivery_mode = 'steer'
-        AND json_extract(resolved_steer_target_json, '$.kind') = 'turn'
       ORDER BY sequence
-    `).all(scope.tenantId, scope.principalId, applicationThreadId) as { id: string; turnId: string }[];
+    `).all(scope.tenantId, scope.principalId, applicationThreadId) as { id: string; turnId: string | null }[];
   }
 
   /** Queued Steers awaiting an outcome, including writes still held by their owner. */
-  listDispatchingSteers(
+  listUnconfirmedSteers(
     scope: RequestScope,
     applicationThreadId: string,
   ): QueuedInputRecord[] {
@@ -2716,7 +2776,7 @@ export class QueuedInputRepository {
           FROM queued_inputs AS q
           WHERE q.tenant_id = ? AND q.owner_principal_id = ?
             AND q.application_thread_id = ?
-            AND q.state = 'dispatching' AND q.delivery_mode = 'steer'
+            AND q.state IN ('dispatching', 'uncertain') AND q.delivery_mode = 'steer'
           ORDER BY q.sequence
         `,
       )

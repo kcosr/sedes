@@ -64,6 +64,8 @@ export class CodexRuntimeClient {
     this.serverRequests = input.serverRequests ?? new CodexServerRequestRouter();
     this.client = new CodexSharedClientFacade({
       persistentSessions: {
+        confirmTimedOutSteer: (threadId, operationId) => this.#attached && !!this.#current &&
+          this.#receipts.confirmTimedOutSteer?.(this.#authority, threadId, operationId, this.#providerGeneration) === true,
         reattachThread: async (threadId, options) => {
           if (options.signal?.aborted) throw options.signal.reason;
           const started = performance.now();
@@ -380,7 +382,9 @@ export class CodexRuntimeClient {
         this.#waiters.set(operationId, { notify: resolve, disconnect: () => reject(new CodexRpcDeliveryError({ code: "codex_runtime_attachment_lost", delivery: "sent_outcome_unknown", generation, method: specification.method })) });
         abort = () => reject(new CodexRpcDeliveryError({ code: "codex_runtime_request_aborted", delivery: "sent_outcome_unknown", generation, method: specification.method }));
         options.signal?.addEventListener("abort", abort, { once: true });
-        timer = setTimeout(abort, options.timeoutMilliseconds);
+        timer = setTimeout(options.runtimeCorrelation?.kind === "steer"
+          ? () => reject(new CodexRpcDeliveryError({ code: "codex_runtime_steer_timeout", delivery: "sent_outcome_unknown", generation, method: specification.method }))
+          : abort, options.timeoutMilliseconds);
         timer.unref();
         void this.#connection.submit(this.#authority, { operationId, generation: this.#providerGeneration, method: specification.method, params: encoded, environmentVariablesFingerprint: options.environmentVariablesFingerprint, timeoutMilliseconds: options.timeoutMilliseconds }).then(settle, error => reject(error instanceof CodexRpcDeliveryError ? error : new CodexRpcDeliveryError({ code: "codex_runtime_submit_unconfirmed", delivery: "sent_outcome_unknown", generation, method: specification.method, cause: error })));
       });

@@ -124,18 +124,18 @@ export class DirectInputRepository {
             ON retry.tenant_id = ? AND retry.owner_principal_id = ? AND retry.application_thread_id = ?
             AND retry.retry_of_id = chain.id
           WHERE chain.depth < 64)
-        SELECT q.state, q.resolved_delivery_mode AS mode, q.diagnostic FROM chain JOIN queued_inputs q
+        SELECT q.state, q.resolved_delivery_mode AS mode, q.delivery_mode AS deliveryMode, q.diagnostic FROM chain JOIN queued_inputs q
           ON q.tenant_id = ? AND q.owner_principal_id = ? AND q.application_thread_id = ? AND q.id = chain.id
         ORDER BY chain.depth DESC LIMIT 1
       `).get(
         scope.tenantId, scope.principalId, record.threadId, record.queuedInputId, record.mutationId,
         scope.tenantId, scope.principalId, record.threadId,
         scope.tenantId, scope.principalId, record.threadId,
-      ) as { state: string; mode: DirectInputReceipt["currentMode"]; diagnostic: string | null } | undefined;
+      ) as { state: string; mode: DirectInputReceipt["currentMode"]; deliveryMode: string | null; diagnostic: string | null } | undefined;
       if (queued) {
         currentMode = queued.mode;
         status = queued.state === "pending" || queued.state === "retry_wait" ? "queued"
-          : queued.state === "dispatching" ? "submitting"
+          : queued.state === "dispatching" || (queued.state === "uncertain" && queued.deliveryMode === "steer") ? "submitting"
           : queued.state === "uncertain" ? "recovery_required"
           : queued.state === "accepted" ? "accepted"
           : queued.state === "cancelled" ? "cancelled" : "failed";

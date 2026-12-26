@@ -42,6 +42,7 @@ function queued(
     retryOriginId: null,
     retryThreadRevision: null,
     steerAcquisitionRetryCount: 0,
+    steerOriginalOperationId: null,
     createdAt: Date.parse("2026-08-07T07:00:00.000Z"),
     dispatchStartedAt: null,
     acceptedAt: null,

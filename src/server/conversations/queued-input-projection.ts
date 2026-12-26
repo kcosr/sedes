@@ -126,6 +126,7 @@ export function projectQueuedInputPresentation(
 }
 
 function queueDiagnostic(item: QueuedInputRecord) {
+  if (item.nonBlockingFailure && item.failureReason === null) return boundDisplayText("Delivery not confirmed.");
   // Provider recovery text can direct a human to restore a draft. An agent
   // result keeps its author and cannot be restored to the user's composer.
   if (item.inputOrigin?.kind === "agent_result" && item.state === "failed" && !item.nonBlockingFailure) {
@@ -150,7 +151,7 @@ export function projectQueuedInputSummaries(
     deliveryOperationId:
       item.deliveryMode === "steer"
         ? (item.reconciliationToken ?? item.mutationId)
-        : item.mutationId,
+        : item.steerOriginalOperationId ?? item.mutationId,
     sequence: item.sequence,
     origin: queuedInputOrigin(item),
     ...(item.inputOrigin === null ? {} : { inputOrigin: item.inputOrigin }),
@@ -162,7 +163,7 @@ export function projectQueuedInputSummaries(
       : { initiatingToolClientId: item.initiatingToolClientId }),
     isHead: index === 0,
     state: item.state as QueuedInputSummary["state"],
-    resolvedDeliveryMode: item.resolvedDeliveryMode,
+    resolvedDeliveryMode: item.nonBlockingFailure && item.failureReason === null ? "steer" : item.resolvedDeliveryMode,
     attachmentCount: item.attachments.length,
     taskCount: item.taskContexts.length,
     ...(item.requestedDeliveryMode === null

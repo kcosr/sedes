@@ -722,6 +722,7 @@ export class DatabaseThreadApplicationRecoveryReader implements ThreadApplicatio
     const operation = this.operations.findUncertainThreadOperation(
       scope,
       applicationThreadId,
+      "manual_recovery",
     );
     if (!operation) return undefined;
     return {

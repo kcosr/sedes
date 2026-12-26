@@ -3280,7 +3280,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
       category: "overloaded", retryable: true, crossedSubmissionBoundary: false,
       backendCode: "claude_submission_tracking_full",
       safeMessage: "Too many Claude submissions are awaiting acknowledgement.",
-      ...(steering ? { delivery: "not_sent" as const, steerRejectionReason: "queue_fallback_available" as const } : {}),
+      ...(steering ? { delivery: "not_sent" as const, steerRejectionReason: "queue_fallback_available" as const, steerRetryAvailable: true as const } : {}),
     });
   }
 

@@ -640,6 +640,8 @@ export class CodexConversationHandle implements ConversationHandle {
         readonly contextExcerptsFingerprint: string;
         readonly attachmentsFingerprint: string;
         readonly state: "outcome_unknown";
+        readonly steerOutcomeUnknown?: true;
+        readonly backendTurnId: string;
       }
     | {
         readonly reconciliationToken: string;
@@ -1998,7 +2000,7 @@ export class CodexConversationHandle implements ConversationHandle {
         try {
           modelProvider = this.#nativeCatalogProvider();
         } catch (error) {
-          rejectCodexSteerRead(error);
+          rejectCodexSteerRead(error, "provider");
         }
         let nativeImages = false;
         if (input.attachments.some(({ kind }) => kind === "image")) {
@@ -2027,6 +2029,19 @@ export class CodexConversationHandle implements ConversationHandle {
         });
         // An approval or a turn change can arrive during skill or model lookup.
         this.#steerTurnId(expectedBackendTurnId);
+        if (input.steerResendOf !== undefined) {
+          const original = input.steerResendOf;
+          const persistent = this.#client.persistentSessions;
+          if (!input.assertSteerResendCurrent || original === input.applicationOperationId ||
+              !this.#steerStillUnconfirmed(original, expectedBackendTurnId) ||
+              (persistent && persistent.confirmTimedOutSteer?.(this.binding.applicationThreadId, original) !== true)) {
+            throw new BackendError({
+              category: "invalid_state", retryable: false, crossedSubmissionBoundary: false,
+              safeMessage: "The original Codex Steer is no longer eligible for another attempt.",
+            });
+          }
+        }
+        input.assertSteerResendCurrent?.();
         steerDispatched = true;
         const response = await this.#client.requestWithReceipt(
           codexTurnSteerMethod,
@@ -2139,11 +2154,33 @@ export class CodexConversationHandle implements ConversationHandle {
             contextExcerptsFingerprint,
             attachmentsFingerprint,
             state: "outcome_unknown",
+            steerOutcomeUnknown: failure.steerOutcomeUnknown,
+            backendTurnId: expectedBackendTurnId,
           }, (receipt) => settledCodexSteer(receipt, this.#nativeThread));
         }
         throw failure;
       }
     });
+  }
+
+  /** The installed projection or an acknowledged enqueue may be ahead of
+   * thread/read. Either is sufficient to veto a duplicate attempt. */
+  #steerStillUnconfirmed(operationId: string, backendTurnId: string, token?: string): boolean {
+    const prior = this.#steerOperations.get(operationId);
+    return !this.#closing && !this.#closed && this.#pendingNotificationWork === 0 && this.#inflightNotificationProjection === 0 &&
+      (!prior || (prior.state === "outcome_unknown" && prior.steerOutcomeUnknown === true &&
+        prior.backendTurnId === backendTurnId && (token === undefined || prior.reconciliationToken === token))) &&
+      !this.#steerMaterialized(operationId, backendTurnId);
+  }
+
+  canResendTimedOutSteer(operationId: string, token: string, backendTurnId: string): boolean {
+    if (this.#mutationInFlight || !this.#steerStillUnconfirmed(operationId, backendTurnId, token)) return false;
+    try {
+      this.#steerTurnId(backendTurnId);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   #steerTurnId(expectedBackendTurnId: string): string {

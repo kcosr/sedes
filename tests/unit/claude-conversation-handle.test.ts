@@ -4962,21 +4962,27 @@ describe("Claude conversation-scoped native next delivery", () => {
     await handle.close();
   });
 
-  it("refuses a Steer before registration when all local submission records remain unconfirmed", async () => {
+  it("can retry the same Steer when a local submission record becomes available", async () => {
     const provider = fixture();
     const { handle, settings } = createHandle(provider);
     await snapshot(handle);
     const input = provider.prompt()[Symbol.asyncIterator]();
+    const first = crypto.randomUUID();
     for (let index = 0; index < 1_024; index++) {
-      const id = crypto.randomUUID();
+      const id = index === 0 ? first : crypto.randomUUID();
       await handle.steer({ ...steerInput, applicationOperationId: id, mutationId: id, reconciliationToken: id });
       expect((await input.next()).value.uuid).toBe(id);
     }
     await expect(handle.steer(steerInput)).rejects.toMatchObject({
       crossedSubmissionBoundary: false, delivery: "not_sent", steerRejectionReason: "queue_fallback_available",
+      retryable: true, steerRetryAvailable: true,
     });
     expect(handle.hasUnconfirmedSubmission(steerId)).toBe(false);
     expect(settings.listSteerOperations(scope, BINDING.applicationThreadId).has(steerId)).toBe(false);
+    provider.messages.push(nativeFrames.lifecycle(first, "started"));
+    await vi.waitFor(() => expect(handle.hasUnconfirmedSubmission(first)).toBe(false));
+    await expect(handle.steer(steerInput)).resolves.toMatchObject({ status: "pending_materialization" });
+    expect((await input.next()).value.uuid).toBe(steerId);
     await handle.close();
   });
 
@@ -5125,7 +5131,9 @@ describe("Claude conversation-scoped native next delivery", () => {
     });
     const { handle } = createHandle(provider, vi.fn(), { runtimeClient: runtime, initialMessages: [initialUser] });
     await snapshot(handle);
-    await expect(handle.steer(steerInput)).rejects.toMatchObject({ category: "submission_unknown", crossedSubmissionBoundary: true });
+    await expect(handle.steer(steerInput)).rejects.toMatchObject({
+      category: "submission_unknown", crossedSubmissionBoundary: true, steerRetryAvailable: undefined,
+    });
     const native = await provider.prompt()[Symbol.asyncIterator]().next();
     expect(native.value.priority).toBe("next");
     expect(handle.retirementBlocked).toBe(true);
@@ -5288,7 +5296,7 @@ describe("Claude conversation-scoped native next delivery", () => {
     expect(settings.listSteerOperations(scope, BINDING.applicationThreadId).get(steerId)).toBeNull();
     // Claude already holds this identity, so a replay is refused, not resent.
     await expect(handle.steer(steerInput)).rejects.toMatchObject({ category: "rejected",
-      backendCode: "claude_submission_withdrawn", crossedSubmissionBoundary: false });
+      backendCode: "claude_submission_withdrawn", crossedSubmissionBoundary: false, steerRetryAvailable: undefined });
     provider.messages.push(result([OPERATION_ID]));
     provider.messages.push(nativeFrames.state("idle"));
     await vi.waitFor(async () => expect((await snapshot(handle)).runState).toBe("idle"));

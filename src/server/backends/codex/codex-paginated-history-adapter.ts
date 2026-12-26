@@ -88,6 +88,8 @@ export type CodexPaginatedUserMessageEvidence = {
   readonly matched: boolean;
   readonly duplicate: boolean;
   readonly terminalTurn?: CodexTurn;
+  /** A live negative observation, never evidence of terminal non-acceptance. */
+  readonly activeSteerTurnId?: string;
 };
 
 export type CodexPaginatedCompletedTurnEvidence = {
@@ -426,6 +428,7 @@ export class CodexPaginatedHistoryAdapter {
   async findUserMessageByClientIds(
     clientIds: readonly string[],
     signal: AbortSignal,
+    checkSteerResend = false,
   ): Promise<CodexPaginatedUserMessageEvidence> {
     const expectedClientIds = new Set(clientIds);
     if (expectedClientIds.size !== clientIds.length || clientIds.length === 0) {
@@ -491,6 +494,25 @@ export class CodexPaginatedHistoryAdapter {
           continue;
         }
         return { matched, duplicate, terminalTurn };
+      }
+      if (checkSteerResend && this.#thread.status.type === "active") {
+        // One extra head check after the complete scan. Do not wait for a
+        // streaming thread to go quiet or treat a live miss as a withdrawal.
+        const current = await this.#requestMetadata(signal);
+        if (current.status.type === "active" && !current.status.activeFlags.length &&
+            current.cwd === this.#thread.cwd && head.thread.status.type === "active" &&
+            terminalTurn?.status === "inProgress" && !terminalTurn.items.some(item =>
+              item.type === "userMessage" && item.clientId !== null && expectedClientIds.has(item.clientId))) {
+          const latest = (await this.#requestTurns(undefined, 1, signal)).data[0];
+          if (latest?.id === terminalTurn.id && latest.status === "inProgress" &&
+              firstPageDigest === paginatedEvidenceDigest(await this.#requestItems(undefined, signal))) {
+            return { matched: false, duplicate: false, activeSteerTurnId: latest.id };
+          }
+        }
+        throw reconciliationError(
+          "Codex could not confirm the active Steer target.",
+          "codex_paginated_submission_not_quiet",
+        );
       }
       const firstCut = await this.#readSubmissionAbsenceCut(signal);
       const secondCut = await this.#readSubmissionAbsenceCut(signal);

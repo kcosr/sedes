@@ -57,6 +57,7 @@ function queued(state: QueuedInputRecord["state"]): QueuedInputRecord {
     retryOriginId: null,
     retryThreadRevision: null,
     steerAcquisitionRetryCount: 0,
+    steerOriginalOperationId: null,
     createdAt: 1_000,
     dispatchStartedAt: state === "pending" ? null : 1_001,
     acceptedAt: state === "accepted" ? 1_002 : null,

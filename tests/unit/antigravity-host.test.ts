@@ -1041,7 +1041,7 @@ describe("Antigravity execution host", () => {
     expect(await settled(f.host, handleId, "paused")).toMatchObject({ status: "completed" });
     expect(prompt).toHaveBeenCalledTimes(3);
   });
-  it("leaves the operation reusable for Submit when the active prompt limit refuses Steer", async () => {
+  it.each(["prompt", "steer"] as const)("leaves the operation reusable for %s when the active prompt limit refuses Steer", async type => {
     const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" });
     const { handleId } = await f.host.attach(identity);
     const finish: (() => void)[] = [];
@@ -1057,9 +1057,10 @@ describe("Antigravity execution host", () => {
     const input = { handleId, operationId: "callback", command };
     await expect(f.host.request(input)).rejects.toMatchObject({ code: "antigravity_steering_capacity", delivery: "not_sent" });
     expect(prompt).toHaveBeenCalledTimes(32);
+    if (type === "steer") finish.pop()!();
+    else for (const done of finish.splice(0)) done();
+    await f.host.request({ ...input, command: { ...command, type } });
     for (const done of finish.splice(0)) done();
-    await f.host.request({ ...input, command: { ...command, type: "prompt" } });
-    finish[0]!();
     expect(await settled(f.host, handleId, "callback")).toMatchObject({ status: "completed" });
     expect(prompt).toHaveBeenCalledTimes(33);
   });

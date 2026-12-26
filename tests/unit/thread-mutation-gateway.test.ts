@@ -2427,12 +2427,16 @@ describe("ThreadMutationGateway incremental publication", () => {
     );
   });
 
-  it("admits an idle Send as queue work behind queue-owned Steers awaiting materialization", async () => {
+  it.each(["pending_materialization", "uncertain"])("admits an idle Send behind a queue-owned Steer in %s", async state => {
     const subject = fixture({
       runState: "idle",
       deliveryMode: "submit",
-      pendingMaterializationSteerSource: "queued_input",
+      ...(state === "pending_materialization" ? { pendingMaterializationSteerSource: "queued_input" as const } : {}),
     });
+    if (state === "uncertain") {
+      subject.operations.findUncertainThreadOperation.mockImplementation((_scope, threadId, purpose?: string) =>
+        purpose === "manual_recovery" ? undefined : { threadId, mutationId: "earlier-steer", operationKind: "conversation_steer" });
+    }
     subject.enqueue.mockReturnValueOnce({
       item: {
         id: "send-behind-steers",
@@ -3549,11 +3553,12 @@ describe("ThreadMutationGateway incremental publication", () => {
       operations: {
         database,
         expireInterrupts: vi.fn(() => []),
-        findUncertainThreadOperation: vi.fn(() => ({
-          threadId: "thread-1",
-          mutationId: "prior-steer",
-          operationKind: "conversation_steer",
-        })),
+        findUncertainThreadOperation: vi.fn((_scope: RequestScope, _threadId: string, purpose?: string) =>
+          purpose === "manual_recovery" && priorSource === "queued_input" ? undefined : {
+            threadId: "thread-1",
+            mutationId: "prior-steer",
+            operationKind: "conversation_steer",
+          }),
         hasPendingMaterializationSteer: vi.fn(() => false),
         hasPendingMaterializationDraftSteer: vi.fn(() => false),
         findSteer: vi.fn((_scope: RequestScope, mutationId: string) =>

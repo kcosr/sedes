@@ -437,8 +437,11 @@ authenticate the connection, or verify the endpoint identity, archive remains
 pending until it can inspect the thread. Once a registered runtime or the
 verified external endpoint confirms release, the main server rechecks the
 inspected binding. It can then settle a successful turn start or steer from an
-earlier runtime of the same backend. The submission observation must identify the
-exact application operation in both its operation ID and backend correlation.
+earlier runtime of the same backend. The submission observation identifies the
+exact application operation. Its backend correlation matches that operation
+or the one linked Steer attempt confirmed by the queue. A timed-out Steer can
+also settle on this evidence. Each attempt keeps its own replay proof on the
+same observation.
 Competing claims or a conflicting stored proof keep the receipt pending.
 Ordinary receipt processing uses the same checks. The database transfers the
 replay proof under the original runtime and wire operation IDs atomically.
@@ -741,15 +744,27 @@ checks the target again after any model and skill lookups. It waits during
 a blocking interaction or while Codex reports activity without a unique
 in-progress turn.
 
-The adapter authorizes bounded retries of the same Steer with
+The adapter authorizes retries of the same Steer with
 `steerRetryAvailable` on transient failures of those read-only lookups
 and on specific transport failures proved unsent with a reusable operation
-identity. The RPC timeout remains 10 seconds. A lost response after
-dispatch of `turn/steer` leaves delivery uncertain and requires reconciliation.
+identity. Image and skill lookups spend the input preparation retry budget.
+The RPC timeout remains 10 seconds. A lost response after dispatch of
+`turn/steer` leaves delivery uncertain and requires reconciliation.
 For both `turn/steer` and `turn/start`, an unexpected remote error, a reply
 for a different method, or a conflicting prior receipt likewise requires
 reconciliation. A refusal for receipt capacity proves that this new operation
 was never dispatched because the runtime checks for a prior identity first.
+
+Only a timed-out `turn/steer` write can qualify for one automatic resend.
+Between 30 and 60 seconds after the timeout Sedes checks for the original
+message in complete history and confirms that the exact target remains
+active. A persistent runtime must have recorded the native timeout in the
+current generation. An outstanding request, an acknowledged Steer awaiting
+its item, conflicting evidence or an unsuccessful history read prevents
+the resend. Sedes reserves a fresh operation ID before the attempt and
+checks the live projection, runtime receipt and queue again immediately
+before writing. Either exact message can confirm delivery. Both copies
+can reach the model if the first one was still pending.
 
 Codex exposes no normalized operation to retract a Steer
 after that provider boundary. If the exact reviewed invalid-request response

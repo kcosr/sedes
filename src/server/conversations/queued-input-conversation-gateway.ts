@@ -68,6 +68,7 @@ export interface QueuedInputConversationGateway {
     input: {
       readonly applicationOperationId: string;
       readonly preserveUnknownOutcome?: true;
+      readonly checkSteerResend?: true;
       readonly reconciliationToken?: string;
       readonly retryAnchor?: string;
       readonly attachments?: readonly ComposerAttachmentDescriptor[];
@@ -193,6 +194,7 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
     input: {
       readonly applicationOperationId: string;
       readonly preserveUnknownOutcome?: true;
+      readonly checkSteerResend?: true;
       readonly reconciliationToken?: string;
       readonly retryAnchor?: string;
       readonly attachments?: readonly ComposerAttachmentDescriptor[];
@@ -221,6 +223,7 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
       workspace: target.workspace,
       applicationOperationId: input.applicationOperationId,
       ...(input.preserveUnknownOutcome ? { preserveUnknownOutcome: true } : {}),
+      ...(input.checkSteerResend ? { checkSteerResend: true } : {}),
       ...(input.reconciliationToken
         ? { reconciliationToken: input.reconciliationToken }
         : {}),

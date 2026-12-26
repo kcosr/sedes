@@ -39,6 +39,38 @@ ALTER TABLE queued_inputs ADD COLUMN steer_acquisition_retry_count INTEGER NOT N
 CREATE INDEX queued_inputs_retrying_steers
   ON queued_inputs(tenant_id, owner_principal_id, application_thread_id, sequence)
   WHERE state = 'retry_wait' AND resolved_delivery_mode = 'steer';
+-- One logical submission owns both attempts. The resend slot is spent
+-- before dispatch, even if the process exits before observing a reply.
+ALTER TABLE queued_inputs ADD COLUMN steer_retry_started_at INTEGER;
+ALTER TABLE queued_inputs ADD COLUMN steer_unknown_at INTEGER;
+ALTER TABLE queued_inputs ADD COLUMN steer_original_operation_id TEXT;
+ALTER TABLE queued_inputs ADD COLUMN steer_resend_allowed INTEGER
+  CHECK (steer_resend_allowed IN (0, 1));
+ALTER TABLE queued_inputs ADD COLUMN steer_resend_id TEXT CHECK (
+  steer_resend_id IS NULL OR (
+    steer_original_operation_id IS NOT NULL AND steer_resend_id <> steer_original_operation_id
+    AND steer_unknown_at IS NOT NULL
+  )
+);
+CREATE UNIQUE INDEX queued_inputs_steer_resend ON queued_inputs(
+  tenant_id, owner_principal_id, steer_resend_id) WHERE steer_resend_id IS NOT NULL;
+CREATE UNIQUE INDEX queued_inputs_steer_original ON queued_inputs(
+  tenant_id, owner_principal_id, steer_original_operation_id) WHERE steer_original_operation_id IS NOT NULL;
+CREATE INDEX submission_completion_observations_codex_resend_receipt ON submission_completion_observations(
+  tenant_id, owner_principal_id, json_extract(codex_runtime_receipts_json, '$.steerResend.operationId'));
+CREATE INDEX submission_completion_observations_codex_resend_input ON submission_completion_observations(
+  tenant_id, owner_principal_id, application_thread_id, json_extract(codex_runtime_receipts_json, '$.steerResend.applicationOperationId'));
+CREATE TRIGGER queued_inputs_steer_resend_once
+BEFORE UPDATE OF steer_resend_id, steer_original_operation_id, steer_resend_allowed ON queued_inputs
+WHEN (OLD.steer_resend_id IS NOT NULL AND (
+    OLD.steer_resend_id IS NOT NEW.steer_resend_id OR OLD.steer_original_operation_id IS NOT NEW.steer_original_operation_id
+  )) OR (OLD.steer_resend_id IS NULL AND NEW.steer_resend_id IS NOT NULL AND (
+    OLD.state <> 'uncertain' OR OLD.delivery_mode IS NOT 'steer' OR OLD.steer_resend_allowed IS NOT 1
+    OR OLD.reconciliation_token IS NOT NEW.steer_original_operation_id
+  ))
+BEGIN
+  SELECT RAISE(ABORT, 'Invalid linked Steer attempt');
+END;
 ALTER TABLE queued_inputs ADD COLUMN retry_origin_id TEXT CHECK (
   retry_origin_id IS NULL OR (
     retry_of_id IS NOT NULL AND completion_callback_id IS NULL
@@ -56,9 +88,11 @@ ALTER TABLE queued_inputs ADD COLUMN retry_thread_revision INTEGER CHECK (
 -- to pass them from a cleared dispatch timestamp or the "not sent" label.
 ALTER TABLE queued_inputs ADD COLUMN non_blocking_failure INTEGER NOT NULL DEFAULT 0 CHECK (
   non_blocking_failure = 0 OR (
-    non_blocking_failure = 1 AND state = 'failed' AND failure_reason IS 'not_sent'
-    AND (completion_callback_id IS NOT NULL OR retry_origin_id IS NOT NULL)
-    AND is_user_input = 0 AND dispatch_started_at IS NULL
+    non_blocking_failure = 1 AND state = 'failed' AND (
+      (failure_reason IS 'not_sent' AND (completion_callback_id IS NOT NULL OR retry_origin_id IS NOT NULL)
+        AND is_user_input = 0 AND dispatch_started_at IS NULL)
+      OR (failure_reason IS NULL AND dispatch_started_at IS NOT NULL AND steer_original_operation_id IS NOT NULL)
+    )
   )
 );
 
@@ -105,6 +139,8 @@ END;
 CREATE TRIGGER queued_inputs_report_failure_immutable
 BEFORE UPDATE OF non_blocking_failure, failure_reason ON queued_inputs
 WHEN OLD.state = 'failed' AND (OLD.retry_origin_id IS NOT NULL OR OLD.completion_callback_id IS NOT NULL)
+  AND NOT (OLD.failure_reason IS NULL AND OLD.non_blocking_failure = 1 AND NEW.state = 'accepted'
+    AND NEW.non_blocking_failure = 0 AND NEW.failure_reason IS NULL AND OLD.failure_acknowledged_at IS NULL)
   AND (OLD.non_blocking_failure IS NOT NEW.non_blocking_failure OR OLD.failure_reason IS NOT NEW.failure_reason)
 BEGIN
   SELECT RAISE(ABORT, 'Queued agent result failure evidence is immutable');

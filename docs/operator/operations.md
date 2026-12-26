@@ -720,8 +720,9 @@ stays on each client.
 
 Client protocol 223 adds [Retry for failed agent results](../user/conversations.md#work-with-queued-input).
 Upgrade the server and clients together. Migration 210 preserves existing
-failure barriers, records the original callback for each new retry and
-tracks connection attempts separately from delivery retries. The provider
+failure barriers, records the original callback for each new retry,
+tracks connection attempts separately from delivery retries and links
+both attempts of a timed-out Codex Steer. The provider
 wire protocols and Codex timeout are unchanged.
 
 The **Quota** tool group requires version 9 of the local Sedes agent-tool
@@ -1405,7 +1406,12 @@ does.
 
 ### An operation is uncertain
 
-When the composer shows **Queue paused: an earlier delivery needs reconciliation**,
+For a queued Steer, Sedes checks automatically. Codex can receive one
+additional copy after a write timeout on the same running turn. Check for
+duplicate effects if both copies arrived. **Delivery not confirmed** lets
+later work proceed without manual intervention.
+
+For ordinary sends, when the composer shows **Queue paused: an earlier delivery needs reconciliation**,
 use **Reconcile delivery** to check that earlier message. Additional queued
 messages cannot dispatch until it is resolved. Your draft and queued messages
 remain intact; an unresolved check keeps the notice visible. When the backend

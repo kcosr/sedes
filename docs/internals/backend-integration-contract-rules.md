@@ -3581,24 +3581,35 @@ is idle.
   or an explicit adapter guarantee (`steerRetryAvailable`) that a transient
   failure left the operation ID safe to use again. Require a retryable error
   before the submission boundary and reject unknown outcomes. Manual promotion
-  restores the prior Queue state. Automated capacity fallback takes precedence.
-  Codex opts in for proven transient failures. Claude, Pi SDK, Pi, OpenCode
-  and Antigravity do not opt in. Grok has no Steer.
+  restores the prior Queue state. Codex opts in for safe preflight and
+  capacity failures. Claude and Antigravity opt in for specific pre-admission
+  capacity limits. Pi SDK, Pi and OpenCode provide no retry proof. Grok has
+  no Steer.
 - Commit receipt release, reservation restoration and the retry decision in
   one transaction. Keep the target, operation and sequence. Back off from one
   second exponentially with up to 25% jitter and a 60-second delay cap.
-  Conversation acquisition keeps trying at the cap through an outage.
-  Only adapter-confirmed transient failures spend the five delivery retries.
-  Recheck the saved deadline on wake and restart.
-  When an exact target ends during backoff, demote immediately. Exhausted
-  agent results also fall back to Queue. Demotion resets the retry budget.
-- Each Steer keeps its own exact evidence and resolves independently, out of
-  queue order if its evidence arrives first: acceptance on its own
-  materialization, not sent on its own withdrawal or absence proof, unresolved
-  otherwise. Settlement, reattachment, replay, recovery, and restart reconcile
-  every pending Steer individually, in queue order; one unresolved Steer never
-  decides another's outcome, an uncertain one stays uncertain, and nothing is
-  resent automatically.
+  A new Steer can shorten the head's wait subject to the base cooldown.
+  Recheck the saved deadline on wake and restart. Acquisition failures keep
+  trying at the cap. So do transient agent result Steers, including proven
+  overload. Other automated capacity refusals retain immediate Queue fallback.
+  Input preparation and other eligible deliveries have five retries.
+  Exhausted result preparation falls back to Queue. Demote waiting retries
+  when the thread settles or an exact target ends. Reset the Queue budget.
+- Each Steer keeps its own evidence. Reconcile each on settlement and restart,
+  including uncertain writes. An acknowledged enqueue awaiting materialization
+  never authorizes a replacement. Uncertain writes use background checks for
+  up to one minute. A new Steer can advance an earlier check. Late exact
+  acceptance of either attempt resolves the original input.
+- One narrow exception permits a duplicate after a lost reply. Only a Codex
+  write timeout recorded as `steerOutcomeUnknown` can qualify, after 30 seconds
+  and before the confirmation window closes. Require fresh adapter proof
+  (`steerResendAvailable`) for the same live turn, recheck runtime readiness
+  and target, and reserve one fresh operation ID on the original row before
+  sending. Stop disarms it, including during preparation. Force reset retires
+  it. Preserve both identities and the original callback and completion owner.
+  Both copies can execute. Restart never grants an extra attempt. Pi SDK, Pi,
+  Claude, Antigravity and OpenCode check evidence only. No ordinary Submit
+  enters this path.
 - Ordinary Submit and Queue work never passes a Steer awaiting materialization.
   **Idle Send behind unconfirmed Steers** is admitted as durable queue work
   behind them and dispatched only after each earlier Steer has resolved and the
@@ -3608,12 +3619,12 @@ is idle.
   input the user sent earlier. Queue ordering keeps the user's order, keeps
   every Steer's exact evidence unambiguous, and needs no provider queue: the
   Send is Sedes's own work, visible and cancellable until dispatch. A
-  withdrawn Steer becomes a failed entry. A failed user Steer or unknown
-  outcome pauses all delivery, even earlier queued work. A confirmed
+  withdrawn Steer becomes a failed entry. A failed user Steer with a known
+  refusal or a still-uncertain write pauses all delivery, even earlier queued work. A confirmed
   `not_sent` automated Steer allows earlier entries to proceed. Later
   entries wait for resolution unless this is a clean pre-delivery failure of
-  an agent result. Only these reports are marked `nonBlockingFailure` and
-  excluded from dispatch order. Withdrawals and historical failures keep
+  an agent result. These reports and terminal unconfirmed Steers carry
+  `nonBlockingFailure` and leave dispatch order. Withdrawals and historical failures keep
   their barrier. Explicit Retry of a proven-unused report adds a fresh
   operation at the tail and preserves the original agent attribution.
 - A legacy draft-source Steer (admitted before queue-owned Steer) keeps its
@@ -3709,21 +3720,16 @@ The owner-scoped operation and native message identity survive reconnects;
 uncertain delivery never triggers a replacement send. Grok advertises no Steer;
 active Submit resolves to durable Queue and direct Steer fails closed.
 
-For conversation Steer, terminal loss of the original delivery tracker may be
-reported as `failed_unknown` reconciliation. This proves neither acceptance nor
-nonacceptance and must never authorize an automatic resend. Atomically close the
-scoped receipt with that distinct outcome and mark its queue item failed with a
-diagnostic that explicitly preserves the unknown outcome. Retain the operation
-identity to reject duplicate mutation replay. Existing failure acknowledgment
-and restoration to the draft provide user recovery; restoration itself does
-not send. Late exact consumption evidence may still accept an untouched,
-unacknowledged failed item; it must not revive one already restored or
-acknowledged by the user. A live or merely unreachable tracker remains unresolved. Codex/Pi
-exact-turn reconciliation retains its existing conservative uncertainty
-handling and does not adopt this terminal Steer recovery path.
+For a queue-owned Steer, terminal tracking loss or expiration of the
+confirmation window closes the scoped receipt as `failed_unknown` and
+marks its queue row failed in one transaction. This is an unknown outcome.
+Do not offer Retry or silently create another Queue item. Retain the
+original identity to reject mutation replay. A passive **Delivery not
+confirmed** note allows dismissal without blocking later delivery. Late
+exact consumption evidence can accept an untouched failure until dismissal.
 
-An ordinary queued Submit whose explicit or recovery reconciliation returns
-`failed_unknown` follows the same user recovery. Its uncertain head becomes a
+For an ordinary Submit, explicit or recovery reconciliation can also return
+`failed_unknown`. Its uncertain head becomes a
 failed, unacknowledged item with a diagnostic that preserves the unknown
 outcome and asks the user to review the conversation first. It still blocks
 later queued input until the user dismisses, deletes, or restores it;

@@ -58,15 +58,15 @@ export function assertCodexHistoryMode(thread: CodexThread): "legacy" | "paginat
   }
 }
 
-export function mutationOutcomeUnknown(operation: string): BackendError {
-  return codexError(
-    "submission_unknown",
-    "Codex may have accepted the mutation; reconcile authoritative thread state before retrying.",
-    `codex_${operation}_outcome_unknown`,
-    true,
-    undefined,
-    true,
-  );
+export function mutationOutcomeUnknown(operation: string, steerOutcomeUnknown?: true): BackendError {
+  return new BackendError({
+    category: "submission_unknown",
+    safeMessage: "Codex may have accepted the mutation. Reconcile authoritative thread state before retrying.",
+    backendCode: `codex_${operation}_outcome_unknown`,
+    retryable: true,
+    crossedSubmissionBoundary: true,
+    steerOutcomeUnknown,
+  });
 }
 
 export function codexContextExcerptMutationFingerprint(
@@ -130,7 +130,7 @@ const retryableUnsentSteerCodes = new Set([
   "codex_runtime_receipt_capacity_exhausted",
 ]);
 
-function allowSteerRetry(error: BackendError): BackendError {
+function allowSteerRetry(error: BackendError, steerInputPreparation?: true): BackendError {
   if (!error.retryable || error.crossedSubmissionBoundary ||
       (error.category !== "unavailable" && error.category !== "overloaded")) return error;
   return new BackendError({
@@ -140,13 +140,14 @@ function allowSteerRetry(error: BackendError): BackendError {
     safeMessage: error.safeMessage,
     backendCode: error.backendCode,
     steerRetryAvailable: true,
+    steerInputPreparation,
   }, { cause: error });
 }
 
 /** A lost response to a read before turn/steer leaves the mutation unsent. */
-export function rejectCodexSteerRead(error: unknown): never {
+export function rejectCodexSteerRead(error: unknown, source: "input" | "provider" = "input"): never {
   if (error instanceof Error && error.message === "codex_skill_unavailable") throw error;
-  throw allowSteerRetry(mapCodexReadError(error));
+  throw allowSteerRetry(mapCodexReadError(error), source === "input" ? true : undefined);
 }
 
 export function mapCodexMutationError(
@@ -206,7 +207,12 @@ export function mapCodexMutationError(
   }
   if (error instanceof CodexRpcDeliveryError) {
     if (error.delivery !== "not_sent") {
-      return mutationOutcomeUnknown(operation);
+      // Only a timed-out write can be checked for one fresh Steer. A runtime
+      // deadline must also have a matching native timeout in the durable ledger.
+      const timedOut = dispatched && operation === "steer" && error.method === codexTurnSteerMethod.method &&
+        error.delivery === "sent_outcome_unknown" &&
+        (error.message === "codex_rpc_request_timeout" || error.message === "codex_runtime_steer_timeout");
+      return mutationOutcomeUnknown(operation, timedOut ? true : undefined);
     }
     const failure = codexError(
       "unavailable",

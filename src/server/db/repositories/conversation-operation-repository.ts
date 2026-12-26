@@ -218,6 +218,22 @@ const rowColumns = `
   replayable, created_at AS createdAt
 `;
 
+/** Only a live queue reservation owns automatic Steer reconciliation.
+ * Keep unmatched receipts visible for recovery, including legacy draft Steers. */
+export const automaticallyCheckedSteerSql = `(
+  receipt.operation_kind = 'conversation_steer'
+  AND json_extract(receipt.result_json, '$.source') IS 'queued_input'
+  AND EXISTS (
+    SELECT 1 FROM queued_inputs AS q
+    WHERE q.tenant_id = receipt.tenant_id AND q.owner_principal_id = receipt.principal_id
+      AND q.application_thread_id = receipt.thread_id AND q.id = json_extract(receipt.result_json, '$.queuedInputId')
+      AND q.delivery_mode = 'steer' AND q.state IN ('dispatching', 'uncertain')
+      AND q.reconciliation_token = receipt.mutation_id
+      AND q.reconciliation_token = json_extract(receipt.result_json, '$.applicationOperationId')
+      AND q.reconciliation_token = json_extract(receipt.result_json, '$.reconciliationToken')
+  )
+)`;
+
 function fingerprint(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -931,6 +947,13 @@ export class ConversationOperationRepository {
   /** Browser input cleanup excludes unrelated abandoned actions and fork attempts. */
   listAbandonedOperations(scope: RequestScope, threadId: string, operationIds: readonly string[]): string[] {
     return operationIds.filter(operationId => {
+      // A linked copy materialized under a different ID. Retire just the
+      // original browser card, without claiming the original was unused.
+      if (prepareCached(this.database, `SELECT 1 FROM queued_inputs
+        WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+          AND steer_original_operation_id = ? AND steer_resend_id IS NOT NULL
+          AND state = 'accepted' AND backend_correlation = steer_resend_id`)
+        .get(scope.tenantId, scope.principalId, threadId, operationId) !== undefined) return true;
       // Explicit cancellation, restoration, failure dismissal, and explicit
       // retry retire this application input even when another client performed
       // them. This is presentation authority, never proof of native nonreceipt.
@@ -1081,6 +1104,13 @@ export class ConversationOperationRepository {
           JSON.stringify(result),
           input.now,
         );
+      // Stop races the original write as well as the background probe.
+      // A lost reply after this point must never arm another attempt.
+      prepareCached(this.database, `
+        UPDATE queued_inputs SET steer_resend_allowed = 0
+        WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+          AND delivery_mode = 'steer' AND state IN ('dispatching', 'uncertain')
+      `).run(scope.tenantId, scope.principalId, threadId);
       return this.getInterrupt(scope, input.operationId);
     })();
   }
@@ -1910,7 +1940,7 @@ export class ConversationOperationRepository {
     return this.database.transaction(() => {
       const current = this.getSteer(scope, mutationId);
       if (current.state === "failed_unknown") return current;
-      if (current.target?.kind !== "conversation" ||
+      if ((current.target?.kind !== "conversation" && current.source !== "queued_input") ||
           (current.state !== "pending_materialization" && current.state !== "dispatched" && current.state !== "uncertain") ||
           diagnostic.length < 1 || diagnostic.length > 500) {
         throw new DomainError("invalid_transition", "This steering operation cannot close with an unknown outcome.");
@@ -2180,6 +2210,7 @@ export class ConversationOperationRepository {
     scope: RequestScope,
     threadId: string,
     purpose: "submit" | "steer" = "submit",
+    exceptSteerId?: string,
   ): boolean {
     const row = prepareCached(this.database,
         `
@@ -2187,6 +2218,7 @@ export class ConversationOperationRepository {
           FROM mutation_receipts
           WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
             AND operation_kind = 'conversation_steer'
+            AND mutation_id IS NOT ?
             AND (
               result_code IN ('prepared', 'uncertain', 'dispatched')
               OR (
@@ -2200,7 +2232,7 @@ export class ConversationOperationRepository {
           LIMIT 1
         `,
       )
-      .get(scope.tenantId, scope.principalId, threadId, purpose);
+      .get(scope.tenantId, scope.principalId, threadId, exceptSteerId ?? null, purpose);
     return row !== undefined;
   }
 
@@ -2258,24 +2290,32 @@ export class ConversationOperationRepository {
     scope: RequestScope,
     threadId: string,
     purpose: "submit" | "steer" = "submit",
+    exceptSteerId?: string,
   ): boolean {
     return (
-      this.findUncertainThreadOperation(scope, threadId) !== undefined ||
-      this.hasBlockingSteer(scope, threadId, purpose)
+      (exceptSteerId
+        ? this.hasUncertainNonSteerOperation(scope, threadId)
+        : this.findUncertainThreadOperation(scope, threadId) !== undefined) ||
+      this.hasBlockingSteer(scope, threadId, purpose, exceptSteerId)
     );
   }
 
   findUncertainThreadOperation(
     scope: RequestScope,
     threadId: string,
+    purpose: "all" | "manual_recovery" = "all",
   ): UncertainThreadOperationRecord | undefined {
+    // A pending permission response must not be replayed through a newer
+    // uncertain Stop. Surface the operation fencing that response first.
+    const manual = purpose === "manual_recovery";
     const row = prepareCached(this.database,
         `
           SELECT ${rowColumns}
-          FROM mutation_receipts
+          FROM mutation_receipts AS receipt
           WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
             AND result_code = 'uncertain'
-          ORDER BY created_at, mutation_id
+            ${manual ? `AND NOT ${automaticallyCheckedSteerSql}` : ""}
+          ORDER BY ${manual ? "operation_kind = 'conversation_interaction_response'," : ""} created_at, mutation_id
           LIMIT 1
         `,
       )

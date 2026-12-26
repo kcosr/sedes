@@ -1302,7 +1302,7 @@ describe("ThreadClientStore normalized operations", () => {
     const queued: QueuedInputSummary = { ...serverQueueRow(), id: "queued-reset", requestedDeliveryMode: "queue", resolvedDeliveryMode: "queue",
       ...(race === "failed source input" ? { deliveryOperationId: "question:20000000-0000-4000-8000-000000000001:2" } : {}) };
     current.queue = [queued]; current.thread = { ...current.thread, queuedInputCount: 1 }; installSnapshot(transport, current);
-    const request = store.steerQueuedInput(queued.id).catch(error => error);
+    const request = store.steerQueuedInput(queued.id);
     await vi.waitFor(() => expect(operateThread).toHaveBeenCalledOnce());
     const operationId = store.getSnapshot().pendingQueuedSteers[0]!.operationId;
     if (race !== "late recovery receipt") {
@@ -1317,7 +1317,7 @@ describe("ThreadClientStore normalized operations", () => {
     await vi.waitFor(() => expect(store.getSnapshot().pendingQueuedSteers).toEqual([]));
     if (race === "late recovery receipt") {
       resolve({ status: "queue_steer_recovery_required", queuedInputId: queued.id, operationId, retryable: true, threadRevision: 9, queue: [] });
-      expect(await request).toBeInstanceOf(Error);
+      await expect(request).resolves.toBeUndefined();
     }
     expect(store.getSnapshot().pendingQueuedSteers).toEqual([]);
     expect(operateThread).toHaveBeenCalledOnce();
@@ -3334,9 +3334,41 @@ describe("ThreadClientStore normalized operations", () => {
     await vi.waitFor(() => expect(store.getSnapshot().pendingQueuedSteers).toEqual([]));
     if (delivery !== "batched reset") emitServerQueue(transport, 3, []);
     resolveRequest({ status: "queue_steer_recovery_required", queuedInputId: queued.id, operationId, retryable: true, threadRevision: 10, queue: [] });
-    await expect(request).rejects.toThrow("Steer delivery is unconfirmed");
+    await expect(request).resolves.toBeUndefined();
     expect(store.getSnapshot().pendingQueuedSteers).toEqual([]);
     store.dispose();
+  });
+
+  it("hands a promoted Steer's unconfirmed receipt to automatic recovery without requiring a manual action", async () => {
+    const queued: QueuedInputSummary = { ...serverQueueRow(), resolvedDeliveryMode: "queue" };
+    const operateThread = vi.fn(async (_threadId: string, operation: ThreadApplicationOperation) => {
+      if (operation.kind !== "steer_queued_input") throw new Error("unexpected operation");
+      return {
+        status: "queue_steer_recovery_required", queuedInputId: queued.id, operationId: operation.mutationId,
+        retryable: false, threadRevision: 8,
+        queue: [{ ...queued, deliveryOperationId: operation.mutationId, state: "uncertain", deliveryMode: "steer" }],
+      };
+    });
+    const transport = new FakeTransport();
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    await store.start();
+    const current = snapshotWithDeliveryModes("running");
+    current.queue = [queued];
+    current.thread.queuedInputCount = 1;
+    installSnapshot(transport, current);
+    const phases: string[] = [];
+    const unsubscribe = store.subscribe(() => {
+      for (const steer of store.getSnapshot().pendingQueuedSteers) phases.push(steer.phase);
+    });
+    await store.steerQueuedInput(queued.id);
+    unsubscribe();
+    expect(phases).toContain("steering");
+    expect(phases).not.toContain("unconfirmed");
+    expect(store.getSnapshot().pendingQueuedSteers).toEqual([]);
+    expect(store.getSnapshot().snapshot?.queue).toMatchObject([{ id: queued.id, state: "uncertain", deliveryMode: "steer" }]);
+    expect(store.getSnapshot().pendingDeliveryThreadRevision).toBeUndefined();
+    expect(() => store.stageComposerTransfer("next-steer", "steer", composerDraft("Next"))).not.toThrow();
+    expect(operateThread).toHaveBeenCalledOnce();
   });
 
   it("keeps a Queue-to-Steer notification until exact materialization", async () => {

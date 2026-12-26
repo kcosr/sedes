@@ -125,7 +125,7 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread, Realtime
           if (item?.state === "accepted" && item.backendCorrelation && item.backendCorrelation !== operationId) {
             // A manual Steer of this queue item records the sole completion
             // under the Steer's operation ID and links it to this exact row.
-            completion = this.input.completions.find(scope, threadId, item.backendCorrelation);
+            completion = this.input.completions.find(scope, threadId, item.steerOriginalOperationId ?? item.backendCorrelation);
           }
           if (completion?.completionOutcome && completion.applicationTurnId) {
             if (completion.completionOutcome !== "completed") {

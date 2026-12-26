@@ -40,6 +40,26 @@ function fixture(message = "no active turn to steer", code = -32600, maximumRece
 }
 
 describe("Codex persistent rejection handoff", () => {
+  it.each(["success", "timeout"] as const)("waits for native evidence after a Steer timer expires, then sees a late %s", async outcome => {
+    const f = fixture();
+    f.submit.mockImplementation(async (_, input) => ({ status: "pending", operationId: input.operationId, method: input.method }));
+    await f.remote.start();
+    await expect(f.remote.client.requestWithReceipt(method, params, { ...options, timeoutMilliseconds: 5 }))
+      .rejects.toMatchObject({ message: "codex_runtime_steer_timeout", delivery: "sent_outcome_unknown" });
+    const check = () => f.remote.client.persistentSessions?.confirmTimedOutSteer?.("application-thread", "application-operation");
+    expect(check()).toBe(false);
+    const { operationId } = f.receipts.pending(authority)[0]!;
+    f.receipts.recordOutcome(authority, outcome === "success" ? {
+      status: "completed", operationId, method: "turn/steer",
+      receipt: { generation: 1, inboundSequence: 2, result: { turnId: "turn" } },
+    } : {
+      status: "failed", operationId, method: "turn/steer",
+      failure: { kind: "delivery", code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown", generation: 1 },
+    });
+    expect(check()).toBe(outcome === "timeout");
+    expect(f.submit).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { method: "turn/steer", kind: "steer", input: params },
     { method: "turn/start", kind: "start", input: { threadId: "thread", input: params.input } },

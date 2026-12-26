@@ -800,10 +800,11 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
-- Codex Steers without images skip an unnecessary model lookup. Safe transient
-  failures retry in order. An unsent agent result can be [retried from the
-  pending list](docs/user/conversations.md#work-with-queued-input) without
-  copying it into your draft. Uncertain deliveries stay paused for review.
+- Steers recover automatically after temporary failures. New Steers wake
+  earlier retries. Codex skips a model lookup for messages without images
+  and can [send a second copy after a lost reply](docs/user/conversations.md#send-more-than-one-steer).
+  Unconfirmed Steers let later work proceed. You can retry a proven-unused
+  agent result without copying it into your draft.
   ([#271](https://github.com/kcosr/sedes/pull/271))
 
 - Upgrading a remote sidecar with an open [Antigravity session](docs/operator/backends/antigravity.md#sessions-and-lifecycle)

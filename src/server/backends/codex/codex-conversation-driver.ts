@@ -2150,6 +2150,9 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
       // Whether the Steer's target turn has provably ended, so its pending
       // input can no longer be recorded or used.
       let steerTargetEnded = false;
+      let activeSteerTurnId: string | undefined;
+      const checkSteerResend = input.checkSteerResend === true && input.steerTarget?.kind === "turn" &&
+        metadata.status.type === "active" && !metadata.status.activeFlags.length;
       if (metadata.historyMode === "legacy") {
         const completeReceipt = await this.#client.requestWithReceipt(
           codexThreadReadMethod,
@@ -2205,6 +2208,13 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
             : undefined;
         steerTargetEnded =
           steerTurn !== undefined && steerTurn.status !== "inProgress";
+        if (checkSteerResend && steerTurn?.status === "inProgress" &&
+            evidenceThread.status.type === "active" && !evidenceThread.status.activeFlags.length &&
+            evidenceThread.turns.at(-1) === steerTurn &&
+            evidenceThread.turns.filter(turn => turn.status === "inProgress").length === 1 &&
+            evidenceThread.turns.every(turn => turn.itemsView === "full")) {
+          activeSteerTurnId = steerTurn.id;
+        }
       } else if (metadata.historyMode === "paginated") {
         const adapter = new CodexPaginatedHistoryAdapter({
           client: this.#client,
@@ -2218,6 +2228,7 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
         const evidence = await adapter.findUserMessageByClientIds(
           expectedClientIds,
           operationSignal,
+          checkSteerResend,
         );
         matched = evidence.matched;
         duplicate = evidence.duplicate;
@@ -2225,13 +2236,11 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
           ...metadata,
           turns: evidence.terminalTurn ? [evidence.terminalTurn] : [],
         };
-        // Unmatched paginated evidence is returned only from repeated stable
-        // cuts taken while the thread is neither active nor failed. Codex
-        // keeps a thread active until it has handled the turn's terminal
-        // event, which it persists after every item of that turn, so the
-        // target turn can no longer record the input.
+        // Only repeated settled absence cuts prove withdrawal. A live check
+        // can leave exactly the same Steer absent but still eligible to land.
+        activeSteerTurnId = evidence.activeSteerTurnId;
         steerTargetEnded =
-          input.steerTarget?.kind === "turn" && !evidence.matched;
+          input.steerTarget?.kind === "turn" && !evidence.matched && !activeSteerTurnId;
         const current = this.#client.lifecycleSnapshot();
         if (
           current.state !== "ready" ||
@@ -2304,11 +2313,20 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
         );
       }
       if (input.steerTarget) {
-        return steerTargetEnded
-          ? codexUnusedSteerReconciliation()
-          : unresolvedSubmission(
-              "Codex has not ended the steered turn, so this steering message may still be used.",
-            );
+        if (steerTargetEnded) return codexUnusedSteerReconciliation();
+        const target = activeSteerTurnId && codexBackendTurnId(binding.backendConversationId, activeSteerTurnId);
+        const owner = this.#ownership.current(binding.backendConversationId);
+        const persistent = this.#client.persistentSessions;
+        const canResend = checkSteerResend && target && input.steerTarget.kind === "turn" &&
+          input.steerTarget.matchesBackendTurnId(target) &&
+          (!owner || (owner.binding.applicationThreadId === binding.applicationThreadId &&
+            owner.canResendTimedOutSteer(input.applicationOperationId, input.reconciliationToken, target))) &&
+          (!persistent || persistent.confirmTimedOutSteer?.(binding.applicationThreadId, input.applicationOperationId) === true);
+        return {
+          status: "unresolved",
+          diagnostic: boundDisplayText("Codex has not ended the steered turn, so this steering message may still be used."),
+          ...(canResend ? { steerResendAvailable: true as const } : {}),
+        };
       }
       if (
         input.retryAnchor &&

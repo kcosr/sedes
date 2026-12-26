@@ -58,6 +58,7 @@ interface SendRecords {
 
 interface SendAnchor {
   readonly operationId: string;
+  readonly deliveryOperationId: string;
   readonly applicationTurnId: string | null;
 }
 
@@ -87,14 +88,15 @@ function resolveSendAnchor(
     if (send.state === "failed" && !records.queue.hasFailedSteerReceipt(scope, threadId, send.id)) return missingAnchor();
     if (send.state !== "accepted") return pendingAnchor();
     // A queue entry manually promoted to Steer is accepted under the promotion's operation ID.
-    operationId = send.backendCorrelation ?? sendId;
+    operationId = send.steerOriginalOperationId ?? send.backendCorrelation ?? sendId;
   } else {
     if (send.creationKind !== "first_input" || send.forceResetAt !== null || send.phase === "aborted_unpersisted") return missingAnchor();
     if (send.phase !== "bound") return pendingAnchor();
   }
   const accepted = records.completions.find(scope, threadId, operationId);
-  if (!accepted || (operationId !== sendId && accepted.backendCorrelation !== operationId)) return missingAnchor();
-  return { operationId: accepted.operationId, applicationTurnId: accepted.applicationTurnId };
+  const deliveryOperationId = queued?.backendCorrelation ?? operationId;
+  if (!accepted || (deliveryOperationId !== sendId && accepted.backendCorrelation !== deliveryOperationId)) return missingAnchor();
+  return { operationId: accepted.operationId, deliveryOperationId, applicationTurnId: accepted.applicationTurnId };
 }
 
 export interface ThreadMessagesInput {
@@ -641,13 +643,13 @@ export class ThreadMessagesService {
     if (liveTurnId === null) {
       // Before settlement only the attributed user item identifies the consuming turn.
       const matches = Object.values(timeline.itemsById).filter(item =>
-        item.kind === "user_message" && item.deliveryOperationId === anchor.operationId);
+        item.kind === "user_message" && item.deliveryOperationId === anchor.deliveryOperationId);
       if (matches.length > 1) return missingAnchor();
       liveTurnId = matches[0]?.turnId ?? null;
     }
     const live = liveTurnId === null ? undefined : timeline.turnsById[liveTurnId];
     if (live) {
-      const page = pageAfterSend(live, timeline.itemsById, terminal(live) && liveTurnForkable(live, state), anchor.operationId);
+      const page = pageAfterSend(live, timeline.itemsById, terminal(live) && liveTurnForkable(live, state), anchor.deliveryOperationId);
       if (page) return page;
     }
 
@@ -664,7 +666,7 @@ export class ThreadMessagesService {
     if (located.status !== "found") return missingAnchor();
     const turn = located.page.turnsById[settledId];
     if (!turn || !terminal(turn)) return missingAnchor();
-    return pageAfterSend(turn, located.page.itemsById, located.page.forksByTurnId[settledId]?.available === true, anchor.operationId) ?? missingAnchor();
+    return pageAfterSend(turn, located.page.itemsById, located.page.forksByTurnId[settledId]?.available === true, anchor.deliveryOperationId) ?? missingAnchor();
   }
 
   async #capture(

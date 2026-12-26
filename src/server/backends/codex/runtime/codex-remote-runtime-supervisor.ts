@@ -206,6 +206,8 @@ export class CodexRemoteRuntimeSupervisor {
       current: () => this.#current, latestGeneration: () => this.#generation,
       retireGeneration: async (generation, reason) => { await this.#remote?.client.retireGeneration(generation, reason); },
       persistentSessions: {
+        confirmTimedOutSteer: (threadId, operationId) =>
+          this.#remote?.client.persistentSessions?.confirmTimedOutSteer?.(threadId, operationId) === true,
         reattachThread: async (threadId, options) => await this.#remote?.client.persistentSessions?.reattachThread(threadId, options),
         detachThread: async (threadId, generation, evicted) => { await this.#remote?.client.persistentSessions?.detachThread(threadId, generation, evicted); },
       },

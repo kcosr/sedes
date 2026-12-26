@@ -1094,7 +1094,7 @@ export const queuedInputSummarySchema = z
     diagnostic: boundedDisplayTextSchema.optional(),
     /** The provider never accepted this input or proved it was withdrawn unused. */
     failureReason: z.enum(["not_sent"]).optional(),
-    /** Only a proven delivery failure of an agent report may let later work pass. */
+    /** An unsent agent report or a Steer whose delivery checks ended without confirmation. */
     nonBlockingFailure: z.literal(true).optional(),
   })
   .superRefine((item, context) => {
@@ -1105,11 +1105,12 @@ export const queuedInputSummarySchema = z
         path: ["failureReason"],
       });
     }
-    if (item.nonBlockingFailure &&
-        (item.origin !== "agent_result" || item.state !== "failed" || item.failureReason !== "not_sent")) {
+    const unsentReport = item.origin === "agent_result" && item.failureReason === "not_sent";
+    const unconfirmedSteer = item.resolvedDeliveryMode === "steer" && item.failureReason === undefined;
+    if (item.nonBlockingFailure && (item.state !== "failed" || !(unsentReport || unconfirmedSteer))) {
       context.addIssue({
         code: "custom",
-        message: "Only a failed, unsent agent result can be nonblocking.",
+        message: "Only a failed unsent agent result or an unconfirmed Steer can be nonblocking.",
         path: ["nonBlockingFailure"],
       });
     }

@@ -1348,7 +1348,11 @@ the new turn. Settlement, timeout or lost authority ends that wait. A
 Steer-capable caller waiting for approval or input keeps the registration
 until it resumes or settles. These waits preserve result order for that
 caller and let other callers proceed. A revision race retries admission.
-An unavailable or unsupported runtime uses ordinary delivery.
+If a normally available caller temporarily loses its connection or turn
+identity, the planner tries again for up to a minute before using Queue.
+Reports waiting on the same caller share the deadline. Restarting Sedes
+rebuilds this wait from the registered callbacks. An unavailable caller
+or unsupported runtime uses ordinary delivery immediately.
 
 The existing queued-input dispatcher then owns Steer, stale-turn demotion, retry,
 delivery uncertainty, idle submission, and restart recovery. Callback queue
@@ -1356,8 +1360,11 @@ rows carry immutable `agent_result` provenance distinct from composer or
 ordinary agent-control input: the `callbackId`, the source thread, and its
 display label captured at materialization.
 
-Automatic retries keep the same delivery identity and queue position.
-An exhausted Steer for a result falls back to Queue with a fresh retry budget.
+A proven-unsent report keeps its operation and queue position across
+transient delivery retries while its turn remains live. An ended target or
+exhausted input preparation retries move it to Queue with a fresh budget.
+A [timed-out Codex Steer](backend-integration-contract-rules.md) may get
+one linked attempt. Both IDs refer to the same report and callback owner.
 A report that fails cleanly before delivery stays visible without holding up
 later inputs. An unused report withdrawn by Stop still blocks later inputs.
 For either proven case, explicit Retry acknowledges the failed row and appends

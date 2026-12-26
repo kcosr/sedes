@@ -481,18 +481,27 @@ describe("queued input actions", () => {
     }
   });
 
-  it("allows only failed, unsent agent reports to let later work pass", () => {
+  it("lets unsent agent reports and terminal unconfirmed Steers pass without making other failures nonblocking", () => {
     const report = {
       ...queue[0], origin: "agent_result", state: "failed", deliveryMode: undefined,
       inputOrigin: { kind: "agent_result", callbackId: "callback", sourceThreadId: "review", sourceThreadLabel: { text: "Reviewer" } },
       failureReason: "not_sent", nonBlockingFailure: true,
     };
-    expect(queuedInputSummarySchema.parse(report)).toEqual(report);
+    const unconfirmed = { ...report, failureReason: undefined };
+    for (const valid of [
+      report, { ...report, resolvedDeliveryMode: "queue" }, unconfirmed,
+      { ...unconfirmed, origin: "user", inputOrigin: undefined },
+    ]) {
+      expect(queuedInputSummarySchema.parse(valid)).toEqual(valid);
+    }
     for (const invalid of [
       { ...report, origin: "user", inputOrigin: undefined },
       { ...report, origin: "automation", inputOrigin: undefined },
-      { ...report, failureReason: undefined },
+      { ...unconfirmed, resolvedDeliveryMode: "queue" },
+      { ...unconfirmed, resolvedDeliveryMode: "submit" },
+      { ...unconfirmed, origin: "user", inputOrigin: undefined, resolvedDeliveryMode: "queue" },
       { ...report, state: "pending", failureReason: undefined },
+      { ...report, state: "retry_wait", failureReason: undefined },
       { ...report, state: "uncertain", failureReason: undefined, deliveryMode: "steer" },
     ]) {
       expect(queuedInputSummarySchema.safeParse(invalid).success).toBe(false);

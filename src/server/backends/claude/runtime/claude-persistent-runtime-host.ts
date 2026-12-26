@@ -11,7 +11,7 @@ import type { CanUseTool, PermissionResult, SDKMessage } from "@anthropic-ai/cla
 import type { ClaudeOwnedRuntimeClient, ClaudeOwnedRuntimeSession, ClaudeRuntimeClient, ClaudeRuntimeForkResult, ClaudeRuntimeSession } from "../claude-runtime-client.js";
 import { claudeForkLaunchFailure } from "../claude-fork-launch.js";
 import { SidecarOperationError } from "../../../../internal/sidecar-protocol/operation-registry.js";
-import { CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS, claudeRuntimeCompactResponseSchema, type ClaudeRuntimeAgentToolMcp } from "../worker/claude-runtime-v5.js";
+import { CLAUDE_ACCOUNT_USAGE_TIMEOUT_MS, CLAUDE_RUNTIME_MAXIMUM_JSON_BYTES, claudeRuntimeCompactResponseSchema, type ClaudeRuntimeAgentToolMcp } from "../worker/claude-runtime-v5.js";
 import type { PersistentSidecarServiceRegistry } from "../../../sidecar/persistent-sidecar-service-registry.js";
 import { SidecarResourceHandoffPendingError } from "../../../sidecar/persistent-sidecar-service-registry.js";
 import type { SidecarUpgradeBlocker } from "../../../../internal/sidecar-protocol/service-management-v1.js";
@@ -146,6 +146,12 @@ export class ClaudePersistentRuntimeHost {
 
   get #journalLimit(): number {
     return this.input.maximumJournaledOperations ?? MAXIMUM_JOURNALED_OPERATIONS;
+  }
+
+  get #eventByteLimit(): number {
+    // Production always fits a single schema-validated send. Only retained
+    // events or other pending inputs can cause an input-capacity refusal.
+    return this.input.maximumEventBytes ?? CLAUDE_RUNTIME_MAXIMUM_JSON_BYTES;
   }
 
   detach(epoch?: number): void {
@@ -538,7 +544,7 @@ export class ClaudePersistentRuntimeHost {
           if (session.runtime.closed || session.failureCode) return { accepted: false, code: "claude_persistent_query_closed" };
           if (this.#hasLiveCompaction(session) || (session.active.size && command.request.priority !== "next")) return { accepted: false, code: "claude_persistent_query_busy" };
           const inputBytes = Buffer.byteLength(JSON.stringify(command.request.content), "utf8");
-          if (retainedBytes(session) + session.pendingInputBytes + inputBytes > (this.input.maximumEventBytes ?? 64 * 1024 * 1024)) return { accepted: false, code: "claude_persistent_input_capacity_exceeded" };
+          if (retainedBytes(session) + session.pendingInputBytes + inputBytes > this.#eventByteLimit) return { accepted: false, code: "claude_persistent_input_capacity_exceeded" };
           if (session.sends.size >= this.#journalLimit && !this.#forgetSettledSend(session)) return { accepted: false, code: "claude_persistent_operation_capacity_exceeded" };
           session.sends.set(operationId, fingerprint); session.active.add(operationId); session.pendingInputs.set(operationId, command.request as Parameters<ClaudeRuntimeSession["send"]>[0]); session.pendingInputBytes += inputBytes; this.#revision++;
           try { await session.runtime.send(command.request as Parameters<ClaudeRuntimeSession["send"]>[0]); }
@@ -1318,7 +1324,7 @@ export class ClaudePersistentRuntimeHost {
     const size = eventSize(merged ?? event);
     // Each retained event counts once, although an unacknowledged message is
     // both a journal entry and a replay entry.
-    if (!reserve && (retainedBytes(session) - released + session.pendingInputBytes + size > (this.input.maximumEventBytes ?? 64 * 1024 * 1024) ||
+    if (!reserve && (retainedBytes(session) - released + session.pendingInputBytes + size > this.#eventByteLimit ||
         retainedCount(session) - (merged ? 1 : 0) >= CLAUDE_PERSISTENT_RETAINED_EVENT_LIMIT)) {
       this.#fail(session, "claude_persistent_event_capacity_exceeded");
       void session.runtime.close().catch(() => { this.#cleanupUnproven = true; this.#revision++; });

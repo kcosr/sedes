@@ -377,15 +377,58 @@ describe("PendingInputStrip", () => {
     expect((screen.getByRole("button", { name: "Reconcile delivery" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("shows recovery even when the uncertain input already appears in history", () => {
-    const guidance = "Antigravity still holds this steer after the permission was denied. Stop the execution to resolve delivery.";
-    const value = snapshot([queued("head", 1, "uncertain", { deliveryMode: "steer", diagnostic: { text: guidance } })]);
+  it("keeps manual recovery available when an uncertain Submit already appears in history", () => {
+    const value = snapshot([queued("head", 1, "uncertain", { deliveryMode: "submit" })]);
     const store = new FakeStripStore({ ...value, itemsById: {
       message: { kind: "user_message", deliveryOperationId: "operation-head" },
     } } as unknown as NormalizedThreadSnapshot);
     renderStrip(store);
-    expect(screen.getByTestId("queue-paused")).toHaveTextContent(guidance);
+    expect(screen.getByRole("button", { name: "Reconcile delivery" })).toBeEnabled();
     expect(screen.queryByText("Prompt head")).toBeNull();
+  });
+
+  it("keeps a promoted Steer pending while automatic checks run and lets unrelated Retry resume afterwards", () => {
+    const checking = queued("head", 1, "uncertain", {
+      deliveryMode: "steer", diagnostic: { text: "Stop the execution to resolve delivery." },
+    });
+    const report = queued("report", 2, "failed", {
+      origin: "agent_result", failureReason: "not_sent", nonBlockingFailure: true,
+    });
+    const store = new FakeStripStore(snapshot([checking, report]));
+    renderStrip(store);
+    const steer = within(screen.getByRole("list", { name: "Steers" }));
+    expect(steer.getByText("Prompt head")).toBeVisible();
+    expect(steer.getByText("Pending steer")).toBeVisible();
+    expect(steer.queryByRole("button")).toBeNull();
+    expect(screen.queryByTestId("queue-paused")).toBeNull();
+    expect(screen.queryByText(checking.diagnostic!.text)).toBeNull();
+    const retry = screen.getByRole("button", { name: /Retry agent result/ });
+    expect(retry).toBeDisabled();
+    expect(retry.title).toContain("Wait while Sedes checks");
+    act(() => store.replaceQueue([{ ...report, isHead: true }]));
+    expect(retry).toBeEnabled();
+  });
+
+  it.each(["user", "agent_result"] as const)("allows dismissal of a terminal unconfirmed %s Steer while work continues", async origin => {
+    const final = queued("unknown", 1, "failed", {
+      origin, resolvedDeliveryMode: "steer", nonBlockingFailure: true,
+      diagnostic: { text: "Check the provider before sending more input." },
+      ...(origin === "agent_result" ? { inputOrigin: {
+        kind: "agent_result" as const, callbackId: "report", sourceThreadId: "worker", sourceThreadLabel: { text: "Reviewer" },
+      } } : {}),
+    });
+    const next = queued("next", 2, "pending");
+    const store = new FakeStripStore(snapshot([final, next]));
+    renderStrip(store);
+    const steer = within(screen.getByRole("list", { name: "Steers" }));
+    expect(steer.getByText("Delivery not confirmed")).toBeVisible();
+    expect(steer.queryByText(final.diagnostic!.text)).toBeNull();
+    expect(screen.queryByTestId("queue-paused")).toBeNull();
+    expect(screen.getByRole("button", { name: "Steer queued input: Prompt next" })).toBeEnabled();
+    expect(steer.queryByRole("button", { name: /Retry|Restore/ })).toBeNull();
+    if (origin === "user") expect(steer.getByRole("button", { name: /Copy full text/ })).toBeEnabled();
+    await act(async () => fireEvent.click(steer.getByRole("button", { name: /Dismiss unconfirmed Steer/ })));
+    expect(store.dismissQueueFailure).toHaveBeenCalledExactlyOnceWith("unknown");
   });
 
   it("preserves recovery guidance and queued inputs after a reconciliation error", async () => {
@@ -1007,7 +1050,7 @@ describe("PendingInputStrip", () => {
     expect(screen.getByText("Steering")).toBeVisible();
     expect(screen.getByText("Sending")).toBeVisible();
     expect(screen.getByText("Delivery unconfirmed")).toBeVisible();
-    expect(screen.getByText("Steer unconfirmed")).toBeVisible();
+    expect(screen.getByText("Pending steer")).toBeVisible();
     expect(screen.getByText("Failed")).toBeVisible();
     expect(
       screen.getByRole("button", {
@@ -1436,7 +1479,7 @@ describe("PendingInputStrip", () => {
     const store = new FakeStripStore({ ...snapshot([report, send, retry]), runState: "idle" });
     store.setServerSubmissions([serverSubmission(send)]);
     renderStrip(store);
-    expect(screen.getByText("Steer retry scheduled")).toBeVisible();
+    expect(screen.getByText("Pending steer")).toBeVisible();
     expect(screen.getByText("Prompt send")).toBeVisible();
     act(() => store.replaceQueue([report, send]));
     expect(screen.queryByText("Prompt send")).toBeNull();

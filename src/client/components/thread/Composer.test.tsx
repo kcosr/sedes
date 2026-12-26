@@ -1981,6 +1981,28 @@ describe("Composer delivery guards", () => {
     expect(screen.getByRole("button", { name: "Retry agent result: Follow-up 1" })).toBeEnabled();
   });
 
+  it.each(["retry_wait", "uncertain", "failed"] as const)("admits another Steer during automatic recovery (%s)", async state => {
+    const active = snapshot("running");
+    active.capabilities.deliveryModes = [
+      { id: "steer", steerTarget: "turn", label: { text: "Steer" }, available: true },
+      { id: "queue", steerTarget: null, label: { text: "Queue" }, available: true },
+    ];
+    active.queue = [{
+      ...unconfirmedSteerRow(1), state, deliveryMode: state === "uncertain" ? "steer" : undefined,
+      nonBlockingFailure: state === "failed" ? true : undefined,
+      diagnostic: { text: "The device did not respond." },
+    }];
+    const store = new FakeComposerStore(active, "Another correction");
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    expect(screen.getByText(state === "failed" ? "Delivery not confirmed" : "Pending steer")).toBeVisible();
+    expect(screen.queryByTestId("queue-paused")).toBeNull();
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeEnabled();
+    pressEnter(store);
+    await waitFor(() => expect(store.deliver).toHaveBeenCalledOnce());
+    expect(store.deliver.mock.calls[0]?.[0]).toBe("steer");
+    expect(screen.getByText("Earlier steer 1")).toBeVisible();
+  });
+
   it("rechecks Steer against queue changes without disabling a full queue's head promotion", () => {
     const active = snapshot("running");
     active.capabilities.deliveryModes = [

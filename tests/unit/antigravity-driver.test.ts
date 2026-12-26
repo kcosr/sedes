@@ -1120,11 +1120,11 @@ describe("Antigravity driver authority and projection", () => {
     const f = fixture(), handle = await f.driver.attach(f.attached);
     const steer = { ...submit, target: { kind: "conversation" as const } };
     vi.mocked(f.port.request).mockRejectedValueOnce(new AntigravityError(code));
-    await expect(handle.steer(steer)).rejects.toMatchObject({ crossedSubmissionBoundary: false,
-      delivery: "not_sent", steerRejectionReason });
+    await expect(handle.steer(steer)).rejects.toMatchObject({ crossedSubmissionBoundary: false, retryable: true,
+      delivery: "not_sent", steerRejectionReason, steerRetryAvailable: code === "antigravity_steering_capacity" ? true : undefined });
     expect(handle.retirementBlocked).toBe(false);
     expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
-    if (steerRejectionReason === "interaction_pending" || steerRejectionReason === "runtime_transition") {
+    if (steerRejectionReason !== "target_no_longer_active") {
       vi.mocked(f.port.request).mockResolvedValueOnce({ status: "pending" });
       expect(await handle.steer(steer)).toMatchObject({ status: "dispatched", completionCorrelation: submit.applicationOperationId });
     } else {
@@ -1196,7 +1196,8 @@ describe("Antigravity driver authority and projection", () => {
       else vi.mocked(f.port.request).mockRejectedValueOnce(new AntigravityError(code,
         kind === "unknown" ? "sent_outcome_unknown" : kind === "rejected" ? "rejected" : "not_sent"));
       const sent = kind === "submit" ? handle.submit(submit) : handle.steer({ ...submit, target: { kind: "conversation" } });
-      await expect(sent).rejects.toMatchObject({ crossedSubmissionBoundary: kind === "unknown", steerRejectionReason: undefined });
+      await expect(sent).rejects.toMatchObject({ crossedSubmissionBoundary: kind === "unknown", steerRejectionReason: undefined,
+        steerRetryAvailable: undefined });
       expect(f.port.request).toHaveBeenCalledOnce();
     });
   it("does not hold a native permission behind an unmaterialized Steer or replay that Steer", async () => {

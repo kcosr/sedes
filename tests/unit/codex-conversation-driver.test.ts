@@ -4841,6 +4841,42 @@ describe("CodexConversationBackendDriver", () => {
     });
   });
 
+  it("advertises a resend only on a requested, healthy, live, exact-target observation", async () => {
+    const harness = new RpcHarness();
+    const target = driver(harness);
+    const input = {
+      ...attachInput(), applicationOperationId: "timeout", reconciliationToken: "timeout",
+      steerTarget: { kind: "turn" as const, matchesBackendTurnId: (id: string) => id === codexBackendTurnId("thread-1", "turn-1") },
+    };
+    const status = { type: "active", activeFlags: [] };
+    const active = { ...nativeTurn(1), status: "inProgress", completedAt: null, durationMs: null };
+    const thread = nativeThread({ status, turns: [active] });
+    enqueueCompleteLegacyRead(harness, thread);
+    await expect(target.reconcileSubmission(input)).resolves.not.toHaveProperty("steerResendAvailable");
+    const check = { ...input, checkSteerResend: true as const };
+    enqueueCompleteLegacyRead(harness, thread);
+    await expect(target.reconcileSubmission(check)).resolves.toMatchObject({ status: "unresolved", steerResendAvailable: true });
+    const clientId = codexClientUserMessageId({
+      toolProvenanceKey, tenantId: scope.tenantId, principalId: scope.principalId, backendInstanceId: instance.id,
+      nativeThreadId: "thread-1", correlationAncestorThreadIds: [], applicationOperationId: "timeout", reconciliationToken: "timeout",
+    });
+    const item = { ...active.items[0]!, clientId };
+    for (const observed of [
+      nativeThread({ status, turns: [{ ...active, id: "replacement" }] }),
+      nativeThread({ status, turns: [active, { ...active, id: "replacement" }] }),
+      nativeThread({ status, turns: [{ ...active, items: [item, { ...item, id: "duplicate" }] }] }),
+      nativeThread({ status, turns: [{ ...active, items: [], itemsView: "notLoaded" }] }),
+      nativeThread({ status: { type: "active", activeFlags: ["waitingOnApproval"] }, turns: [active] }),
+    ]) {
+      enqueueCompleteLegacyRead(harness, observed);
+      await expect(target.reconcileSubmission(check)).resolves.not.toHaveProperty("steerResendAvailable");
+    }
+    enqueueCompleteLegacyRead(harness, nativeThread({ status, turns: [{ ...active, items: [item] }] }));
+    await expect(target.reconcileSubmission(check)).resolves.toMatchObject({ status: "accepted" });
+    harness.enqueue("thread/read", new Error("read unavailable"));
+    await expect(target.reconcileSubmission(check)).resolves.not.toHaveProperty("steerResendAvailable");
+  });
+
   it("reconciles the projected Steer target of a stopped legacy fork under its own binding", async () => {
     const harness = new RpcHarness();
     const target = driver(harness);
@@ -4966,6 +5002,18 @@ describe("CodexConversationBackendDriver", () => {
     await expect(
       driver(active).reconcileSubmission(reconcileInput),
     ).resolves.toMatchObject({ status: "unresolved" });
+
+    const liveTurns = { ...settledTurns, data: [{ ...notLoadedTurn(0), status: "inProgress", completedAt: null, durationMs: null }] };
+    for (const current of [liveTurns, settledTurns]) {
+      const check = new RpcHarness();
+      check.enqueue("thread/read", { thread: activeMetadata }, { thread: activeMetadata });
+      check.enqueue("thread/turns/list", liveTurns, current);
+      check.enqueue("thread/items/list", paginatedItems(0), paginatedItems(0), paginatedItems(0));
+      const result = await driver(check).reconcileSubmission({ ...reconcileInput, checkSteerResend: true });
+      expect(result.status).toBe("unresolved");
+      expect("steerResendAvailable" in result).toBe(current === liveTurns);
+      expect(check.calls.filter(call => call.method === "thread/turns/list")).toHaveLength(2);
+    }
   });
 
   it("reconciles exact pre-rename client identities and retry anchors", async () => {
@@ -18929,9 +18977,10 @@ describe("CodexConversationHandle", () => {
     await handle.close();
   });
 
-  async function runningSteerFixture() {
-    const harness = new RpcHarness();
-    const handle = await attachIdle(harness);
+  async function runningSteerFixture(persistentSessions?: CodexPersistentSessionAccess) {
+    const harness = new RpcHarness(persistentSessions);
+    const backend = driver(harness);
+    const handle = await attachIdle(harness, backend);
     await establish(harness, handle);
     await startSubagentParentTurn(harness, handle);
     const input = {
@@ -18939,8 +18988,85 @@ describe("CodexConversationHandle", () => {
       contextExcerpts: [], taskContexts: [], attachments: [], text: "Inspect this.",
       target: { kind: "turn" as const, turnId: codexBackendTurnId("thread-1", "turn-1") },
     };
-    return { harness, handle, input };
+    return { harness, handle, input, backend };
   }
+
+  it("checks the resend guard after input preparation and immediately before dispatch", async () => {
+    const { harness, handle, input } = await runningSteerFixture();
+    const before = harness.calls.length;
+    const stale = new BackendError({
+      category: "invalid_state", retryable: false, crossedSubmissionBoundary: false, safeMessage: "Original already arrived.",
+    });
+    harness.enqueue("skills/list", nativeSkillCatalog("review"));
+    const guard = vi.fn(() => { throw stale; });
+    await expect(handle.steer({
+      ...input, selectedSkillId: codexSkillId("review", "/workspace/.agents/skills/review/SKILL.md"),
+      assertSteerResendCurrent: guard,
+    })).rejects.toBe(stale);
+    expect(guard).toHaveBeenCalledOnce();
+    expect(harness.calls.slice(before).map(call => call.method)).toEqual(["skills/list"]);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it.each(["acknowledged", "timeout"] as const)("checks the live owner before offering another Steer after %s", async state => {
+    const { harness, handle, input, backend } = await runningSteerFixture();
+    harness.enqueue("turn/steer", state === "acknowledged" ? { turnId: "turn-1" } : new CodexRpcDeliveryError({
+      method: "turn/steer", generation: 1, code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown",
+    }));
+    if (state === "acknowledged") await expect(handle.steer(input)).resolves.toMatchObject({ status: "pending_materialization" });
+    else await expect(handle.steer(input)).rejects.toMatchObject({ steerOutcomeUnknown: true });
+    enqueueCompleteLegacyRead(harness, nativeThread({ status: { type: "active", activeFlags: [] },
+      turns: [{ ...nativeTurn(1), status: "inProgress", completedAt: null, durationMs: null }] }));
+    const result = await backend.reconcileSubmission({
+      ...attachInput(), applicationOperationId: input.applicationOperationId, reconciliationToken: input.reconciliationToken,
+      steerTarget: { kind: "turn", matchesBackendTurnId: id => id === input.target.turnId }, checkSteerResend: true,
+    });
+    expect(result.status).toBe("unresolved");
+    expect("steerResendAvailable" in result).toBe(state === "timeout");
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it.each(["timeout", "acknowledged", "materialized", "late receipt"] as const)(
+    "checks the original Steer again at the linked write boundary after %s", async state => {
+      const confirmTimedOutSteer = vi.fn(() => state !== "late receipt");
+      const { harness, handle, input: base } = await runningSteerFixture({
+        confirmTimedOutSteer, reattachThread: async () => undefined, detachThread: async () => undefined,
+      });
+      const input = { ...base, reconciliationToken: "original-token" };
+      harness.enqueue("turn/steer", state === "acknowledged" ? { turnId: "turn-1" } : new CodexRpcDeliveryError({
+        method: "turn/steer", generation: 1, code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown",
+      }));
+      if (state === "acknowledged") await expect(handle.steer(input)).resolves.toMatchObject({ status: "pending_materialization" });
+      else await expect(handle.steer(input)).rejects.toMatchObject({ steerOutcomeUnknown: true });
+      if (state === "materialized") {
+        const original = harness.calls.at(-1)!.params as { clientUserMessageId: string };
+        harness.notify("item/started", {
+          threadId: "thread-1", turnId: "turn-1", startedAtMs: 1_700_000_002_000,
+          item: { type: "userMessage", id: "original-steer", clientId: original.clientUserMessageId,
+            content: [{ type: "text", text: input.text, text_elements: [] }] },
+        });
+      }
+      const guard = vi.fn();
+      harness.enqueue("turn/steer", { turnId: "turn-1" });
+      const attempt = handle.steer({
+        ...input, mutationId: "fresh", applicationOperationId: "fresh", reconciliationToken: "fresh",
+        steerResendOf: input.applicationOperationId, assertSteerResendCurrent: guard,
+      });
+      if (state === "timeout") {
+        await expect(attempt).resolves.toMatchObject({ status: "pending_materialization", completionCorrelation: "fresh" });
+        expect(confirmTimedOutSteer).toHaveBeenCalledWith(binding().applicationThreadId, input.applicationOperationId);
+        expect(guard).toHaveBeenCalledOnce();
+      } else {
+        await expect(attempt).rejects.toMatchObject({ category: "invalid_state", crossedSubmissionBoundary: false, retryable: false });
+        expect(guard).not.toHaveBeenCalled();
+      }
+      expect(harness.calls.filter(call => call.method === "turn/steer")).toHaveLength(state === "timeout" ? 2 : 1);
+      harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+      await handle.close();
+    },
+  );
 
   it.each([
     { state: "ready", generation: 2 },
@@ -18955,7 +19081,7 @@ describe("CodexConversationHandle", () => {
     try {
       await expect(handle.steer(input)).rejects.toMatchObject({
         backendCode: "codex_thread_model_provider_unresolved", retryable: true,
-        crossedSubmissionBoundary: false, steerRetryAvailable: true,
+        crossedSubmissionBoundary: false, steerRetryAvailable: true, steerInputPreparation: undefined,
       });
       expect(harness.calls).toHaveLength(beforeSteer);
     } finally {
@@ -18985,6 +19111,7 @@ describe("CodexConversationHandle", () => {
       : nativeSkillCatalog("review"));
     await expect(handle.steer(input)).rejects.toMatchObject({
       category: "unavailable", retryable: true, crossedSubmissionBoundary: false, steerRetryAvailable: true,
+      steerInputPreparation: true, steerOutcomeUnknown: undefined,
     });
     expect(harness.calls.slice(beforeSteer).map(call => call.method)).toEqual([method]);
     harness.enqueue("turn/steer", { turnId: "turn-1" });
@@ -19024,6 +19151,8 @@ describe("CodexConversationHandle", () => {
     { code: "codex_runtime_receipt_reservation_failed", delivery: "sent_outcome_unknown", canRetry: false },
     { code: "codex_rpc_request_encoding_failed", delivery: "not_sent", canRetry: false },
     { code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown", canRetry: false },
+    { code: "codex_runtime_steer_timeout", delivery: "sent_outcome_unknown", canRetry: false },
+    { code: "codex_runtime_request_aborted", delivery: "sent_outcome_unknown", canRetry: false },
   ] as const)("checks retry evidence for turn/steer $code ($delivery)", async ({ code, delivery, canRetry }) => {
     const { harness, handle, input } = await runningSteerFixture();
     harness.enqueue("turn/steer", new CodexRpcDeliveryError({ code, delivery, generation: 1, method: "turn/steer" }),
@@ -19031,6 +19160,8 @@ describe("CodexConversationHandle", () => {
     await expect(handle.steer(input)).rejects.toMatchObject({
       crossedSubmissionBoundary: delivery === "sent_outcome_unknown",
       steerRetryAvailable: canRetry ? true : undefined,
+      steerOutcomeUnknown: delivery === "sent_outcome_unknown" &&
+        (code === "codex_rpc_request_timeout" || code === "codex_runtime_steer_timeout") ? true : undefined,
     });
     if (canRetry) {
       await expect(handle.steer(input)).resolves.toMatchObject({ status: "pending_materialization" });
@@ -19059,7 +19190,7 @@ describe("CodexConversationHandle", () => {
     const { harness, handle, input } = await runningSteerFixture();
     harness.enqueue("turn/steer", response, { turnId: "turn-1" });
     await expect(handle.steer(input)).rejects.toMatchObject({
-      crossedSubmissionBoundary: true, steerRetryAvailable: undefined, steerRejectionReason: undefined,
+      crossedSubmissionBoundary: true, steerRetryAvailable: undefined, steerRejectionReason: undefined, steerOutcomeUnknown: undefined,
     });
     await expect(handle.steer({ ...input, attachments: [stagedAttachment] })).rejects.toMatchObject({
       backendCode: "codex_steer_replay_mismatch", crossedSubmissionBoundary: true,

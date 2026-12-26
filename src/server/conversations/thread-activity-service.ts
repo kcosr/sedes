@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import { prepareCached } from "../db/prepared-statements.js";
 import type { ClientOrigin, ThreadInputContext } from "../../shared/protocol/thread-input.js";
 import { DirectInputRepository } from "../db/repositories/direct-input-repository.js";
+import { automaticallyCheckedSteerSql } from "../db/repositories/conversation-operation-repository.js";
 import { MAXIMUM_ACTIVE_QUEUED_INPUTS, QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
 import { runningSteerTarget } from "./steer-target.js";
 import type { RequestScope } from "../identity/identity-provider.js";
@@ -164,7 +165,7 @@ export class ThreadActivityService {
         AND receipt.result_code = 'prepared') AS preparing,
       (EXISTS (SELECT 1 FROM mutation_receipts receipt WHERE receipt.tenant_id = thread.tenant_id
         AND receipt.principal_id = thread.owner_principal_id AND receipt.thread_id = thread.id
-        AND (receipt.result_code = 'uncertain' OR (receipt.operation_kind = 'conversation_steer'
+        AND ((receipt.result_code = 'uncertain' AND NOT ${automaticallyCheckedSteerSql}) OR (receipt.operation_kind = 'conversation_steer'
           AND receipt.result_code IN ('dispatched','pending_materialization') AND json_extract(receipt.result_json, '$.source') IS NOT 'queued_input')))
         OR EXISTS (SELECT 1 FROM conversation_creation_attempts attempt WHERE attempt.tenant_id = thread.tenant_id
           AND attempt.owner_principal_id = thread.owner_principal_id AND attempt.application_thread_id = thread.id

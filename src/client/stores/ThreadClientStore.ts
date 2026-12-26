@@ -1507,21 +1507,14 @@ export class ThreadClientStore {
       }
       this.#queuedInputMutationIds.delete(requestKey);
       this.#updatePendingQueuedSteer(mutationId, {
-        phase:
-          result.status === "queue_steer_recovery_required"
-            ? "unconfirmed"
-            : "steering",
+        // A valid receipt hands any remaining delivery checks to the server.
+        phase: "steering",
         requestState: "receipt_received",
       });
       // The receipt's queue projection is applied at its revision, so an
       // unconfirmed Steer needs no delivery fence; its card waits for its own
       // exact materialization while later Steer and Queue stay available.
       this.#applyQueueMutationResult(generation, result);
-      if (result.status === "queue_steer_recovery_required") {
-        throw new Error(
-          "Steer delivery is unconfirmed. Use recovery before sending more input.",
-        );
-      }
     });
     return queuedMutation.catch((error: unknown) => {
       if (!requestStarted) {

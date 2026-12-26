@@ -23,22 +23,20 @@ const STATE_LABELS: Readonly<Record<QueuedInputSummary["state"], string>> = {
   failed: "Failed",
 };
 
+function isUnconfirmedSteer(item: QueuedInputSummary): boolean {
+  return isNonBlockingFailure(item) && item.failureReason === undefined;
+}
+
 function statusLabel(item: QueuedInputSummary): string | undefined {
-  if (item.state === "pending") {
-    return item.resolvedDeliveryMode === "steer" ? "Pending steer" : undefined;
+  if (((item.state === "pending" || item.state === "retry_wait") && item.resolvedDeliveryMode === "steer") ||
+      (item.state === "uncertain" && item.deliveryMode === "steer")) {
+    return "Pending steer";
   }
-  if (
-    item.state === "retry_wait" &&
-    item.resolvedDeliveryMode === "steer"
-  ) {
-    return "Steer retry scheduled";
-  }
+  if (item.state === "pending") return undefined;
   if (item.state === "dispatching" && item.deliveryMode === "steer") {
     return "Steering";
   }
-  if (item.state === "uncertain" && item.deliveryMode === "steer") {
-    return "Steer unconfirmed";
-  }
+  if (isUnconfirmedSteer(item)) return "Delivery not confirmed";
   if (isNonBlockingFailure(item)) return "Delivery failed";
   if (item.state === "failed" && item.failureReason === "not_sent") {
     return "Not sent";
@@ -50,7 +48,7 @@ function statusLabel(item: QueuedInputSummary): string | undefined {
 }
 
 function restorableUserInput(item: QueuedInputSummary): boolean {
-  return item.origin === "user" && item.inputOrigin?.kind !== "page_response" &&
+  return item.origin === "user" && item.inputOrigin?.kind !== "page_response" && !isUnconfirmedSteer(item) &&
     (item.state === "pending" || item.state === "retry_wait" || item.state === "failed");
 }
 
@@ -269,22 +267,25 @@ export function PendingInputStrip({
   const steerCapability = state.snapshot?.capabilities.deliveryModes.find(
     ({ id }) => id === "steer",
   );
-  const uncertainHead = authoritativeQueue.find((item) => item.state === "uncertain");
-  const pausedFailure = uncertainHead ? undefined : pausingFailure(authoritativeQueue);
+  // The server checks queued Steers automatically. Only an uncertain Submit needs manual recovery.
+  const uncertainSubmit = authoritativeQueue.find(item => item.state === "uncertain" && item.deliveryMode !== "steer");
+  const pausedFailure = uncertainSubmit ? undefined : pausingFailure(authoritativeQueue);
   const retryUnavailableReason = state.snapshot?.thread.inventoryState === "snoozed"
     ? "Wake this thread before retrying the agent result."
-    : uncertainHead
+    : uncertainSubmit
       ? "Resolve the unconfirmed delivery before retrying the agent result."
       : state.snapshot?.recovery
         ? "Resolve the pending thread operation before retrying the agent result."
-        : undefined;
+        : authoritativeQueue.some(item => item.state === "uncertain")
+          ? "Wait while Sedes checks Steer delivery."
+          : undefined;
   const recoverOperation = state.snapshot?.capabilities.operations.find(
     ({ id }) => id === "recover_uncertain",
   );
   const [reconciling, setReconciling] = useState(false);
   const reconcilingRef = useRef(false);
   const [recoveryError, setRecoveryError] = useState<string>();
-  useEffect(() => setRecoveryError(undefined), [uncertainHead?.id]);
+  useEffect(() => setRecoveryError(undefined), [uncertainSubmit?.id]);
   const reconcile = async (): Promise<void> => {
     if (reconcilingRef.current) return;
     reconcilingRef.current = true;
@@ -360,7 +361,7 @@ export function PendingInputStrip({
   );
 
   if (
-    !uncertainHead &&
+    !uncertainSubmit &&
     pendingSteers.length === 0 &&
     sendingQuestionReplies.length === 0 &&
     queue.length === 0 &&
@@ -428,9 +429,11 @@ export function PendingInputStrip({
       } else {
         await store.dismissQueueFailure(item.id);
         setAnnouncement(
-          item.failureReason === "not_sent"
-            ? `Dismissed not-sent input ${item.sequence}: ${item.preview.text}`
-            : `Dismissed queued input ${item.sequence} failure: ${item.preview.text}`,
+          isUnconfirmedSteer(item)
+            ? `Dismissed unconfirmed Steer ${item.sequence}: ${item.preview.text}`
+            : item.failureReason === "not_sent"
+              ? `Dismissed not-sent input ${item.sequence}: ${item.preview.text}`
+              : `Dismissed queued input ${item.sequence} failure: ${item.preview.text}`,
         );
       }
     } catch (error) {
@@ -498,6 +501,9 @@ export function PendingInputStrip({
     const userRestorable = restorableUserInput(item);
     const failed = item.state === "failed";
     const notSent = failed && item.failureReason === "not_sent";
+    const unconfirmed = isUnconfirmedSteer(item);
+    const canCopy = item.origin === "user" && (failed ||
+      ((userMutable || item.inputOrigin?.kind === "page_response") && item.preview.truncation?.truncated));
     const pendingAction = pendingActions[item.id];
     const rowPending = pendingAction !== undefined;
     const awaitingProjection = !state.snapshot?.queue.some(
@@ -605,7 +611,7 @@ export function PendingInputStrip({
               <Undo size={15} strokeWidth={1.9} aria-hidden="true" />
             </button>
           )}
-          {(userRestorable || item.inputOrigin?.kind === "page_response") && (item.state === "failed" || item.preview.truncation?.truncated) && (
+          {canCopy && (
             <button
               type="button"
               className="pending-input-action pending-input-copy"
@@ -655,9 +661,11 @@ export function PendingInputStrip({
               type="button"
               className="pending-input-action pending-input-dismiss"
               aria-label={
-                notSent
-                  ? `Dismiss not-sent input: ${item.preview.text}`
-                  : `Dismiss queued input failure: ${item.preview.text}`
+                unconfirmed
+                  ? `Dismiss unconfirmed Steer: ${item.preview.text}`
+                  : notSent
+                    ? `Dismiss not-sent input: ${item.preview.text}`
+                    : `Dismiss queued input failure: ${item.preview.text}`
               }
               disabled={disabled || awaitingProjection || rowPending}
               onClick={(event) =>
@@ -673,7 +681,7 @@ export function PendingInputStrip({
             {steerUnavailableReason}
           </span>
         )}
-        {failed && item.diagnostic && (
+        {failed && !unconfirmed && item.diagnostic && (
           <span className="pending-input-detail">{item.diagnostic.text}</span>
         )}
         {rowErrors[item.id] && (
@@ -691,11 +699,10 @@ export function PendingInputStrip({
       aria-label="Pending inputs"
       data-testid="pending-input-strip"
     >
-      {uncertainHead && (
+      {uncertainSubmit && (
         <div className="pending-input-recovery" role="status" data-testid="queue-paused">
           <strong>Queue paused: an earlier delivery needs reconciliation</strong>
           <p>Queued messages cannot dispatch until this is resolved. Your draft and queued messages are preserved.</p>
-          {isSteerRow(uncertainHead) && uncertainHead.diagnostic && <p>{uncertainHead.diagnostic.text}</p>}
           <button
             type="button"
             className="pending-input-reconcile"
