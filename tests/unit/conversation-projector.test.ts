@@ -136,6 +136,11 @@ describe("ConversationProjector", () => {
     const linked = expandDeliveryBatch(userMessageItemSchema.parse({ ...batch, deliveryOperationId: "linked" }));
     expect(linked.map(item => item.deliveryOperationId)).toEqual(original.map(item => item.deliveryOperationId));
     expect(new Set([...original, ...linked].map(item => item.id)).size).toBe(4);
+    const limit = 256 * 1024;
+    const second = { queuedInputId: "q2", deliveryOperationId: "m2", text: "z".repeat(limit - 7) };
+    expect(deliveryBatchMembersSchema.safeParse([human, second]).success).toBe(true);
+    expect(deliveryBatchMembersSchema.safeParse([human, { ...second, text: second.text + "z" }]).success).toBe(false);
+    expect(deliveryBatchMembersSchema.safeParse([{ ...a, text: human.text }, second]).success).toBe(false);
     for (const members of [
       [], [a], [a, a], [a, { ...b, origin: a.origin }],
       [a, { ...b, outcome: undefined }], [a, { ...b, text: "ä".repeat(32_769) }],

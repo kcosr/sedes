@@ -1,5 +1,11 @@
 import type { DeliveryBatchMember, UserMessageItem } from "./protocol/conversation.js";
 
+/** Provider text and the admission byte budget must include the same separators. */
+export function deliveryBatchSeparator(previous: DeliveryBatchMember | undefined, current: DeliveryBatchMember): string {
+  if (!previous) return "";
+  return previous.origin || current.origin ? "\n\n---\n\n" : "\n\n";
+}
+
 /** Any human contribution keeps the parent subject to user-input protections. */
 export function deliveryBatchOrigin(
   members: readonly Pick<DeliveryBatchMember, "origin">[],

@@ -9,7 +9,7 @@ import { questionRequestsResultSchema } from "./questions.js";
 import { nonblockingQuestionsPayloadSchema } from "./questions.js";
 import { z } from "zod";
 import { threadReferencePartsSchema } from "../thread-references.js";
-import { deliveryBatchOrigin } from "../delivery-batch.js";
+import { deliveryBatchOrigin, deliveryBatchSeparator } from "../delivery-batch.js";
 import { MAXIMUM_ACTIVE_QUEUED_INPUTS, queuedMessageCount } from "../queued-input-order.js";
 import { turnThroughputSchema } from "./turn-throughput.js";
 import {
@@ -367,7 +367,7 @@ export const deliveryBatchMembersSchema = z.array(deliveryBatchMemberSchema)
     let totalBytes = 0;
     for (const [index, member] of members.entries()) {
       const bytes = encoder.encode(member.text).byteLength;
-      totalBytes += bytes;
+      totalBytes += bytes + encoder.encode(deliveryBatchSeparator(members[index - 1], member)).byteLength;
       if ((member.origin && bytes > 65_536) || totalBytes > MAXIMUM_THREAD_INPUT_BYTES) {
         context.addIssue({
           code: "custom", path: [index],

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import { deliveryBatchSeparator } from "../../../shared/delivery-batch.js";
 import {
   deliveryBatchMembersSchema,
   type DeliveryBatchMember,
@@ -61,13 +62,8 @@ function member(row: MemberRow): DeliveryBatchMember {
   };
 }
 
-function separator(previous: DeliveryBatchMember | undefined, current: DeliveryBatchMember): string {
-  if (!previous) return "";
-  return previous.origin || current.origin ? "\n\n---\n\n" : "\n\n";
-}
-
 export function renderBatchText(members: readonly DeliveryBatchMember[]): string {
-  return members.map((input, index) => separator(members[index - 1], input) + input.text).join("");
+  return members.map((input, index) => deliveryBatchSeparator(members[index - 1], input) + input.text).join("");
 }
 
 /** A fresh delivery (including an explicit retry) uses its immutable originals. */
@@ -168,7 +164,7 @@ export function combineQueuedInputs(
     if (first.id !== headId || row.mode !== first.mode || row.targetJson !== first.targetJson ||
         (!row.callbackId && firstHuman && row.clientId !== firstHuman.clientId)) break;
     const input = member(row);
-    bytes += Buffer.byteLength(input.text) + Buffer.byteLength(separator(selected.at(-1), input));
+    bytes += Buffer.byteLength(input.text) + Buffer.byteLength(deliveryBatchSeparator(selected.at(-1), input));
     if (bytes > MAXIMUM_THREAD_INPUT_BYTES) break;
     if (!row.callbackId) firstHuman ??= row;
     selected.push(input);
