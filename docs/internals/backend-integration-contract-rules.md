@@ -1203,6 +1203,8 @@ request bodies or draft emptiness. Once accepted, composer alone owns submission
 and recovery through its ordinary APIs. Pending uploads may retain the combined
 draft without sending; refused adoption leaves native recovery intact. Other
 thread views and background voice retain direct-input submission and receipts.
+Android widget recordings always use this direct path, including when the
+destination Chat becomes visible before the recording ends.
 All compiled backends implement this through their existing
 normalized composer/native input paths and attachment capabilities. Their
 provider protocols and private input mappings are unchanged; Grok remains

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/voice_widget_description"
+    android:initialLayout="@layout/voice_widget"
+    android:previewLayout="@layout/voice_widget"
+    android:widgetCategory="home_screen|not_keyguard"
+    android:targetCellWidth="4"
+    android:targetCellHeight="1"
+    android:minWidth="264dp"
+    android:minResizeWidth="@dimen/voice_widget_min_width"
+    android:minHeight="48dp"
+    android:resizeMode="horizontal"
+    android:updatePeriodMillis="0" />

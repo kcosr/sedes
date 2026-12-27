@@ -1,6 +1,6 @@
 import { App as CapacitorApp } from "@capacitor/app";
 import { isAvailableThreadDestination } from "../app/thread-destination.js";
-import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { ArrowUp, AudioLines, ChevronDown, ChevronsDown, ChevronsUp, Infinity as InfinityIcon, LoaderCircle, Locate, Mic, MicOff, Repeat2, RotateCcw, Settings2, SkipForward, TriangleAlert, X } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { navigate, parseRoute, settingsPath, useRoute } from "../app/router.js";
@@ -90,6 +90,13 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   const closeDiscard = useCallback(() => setDiscarding(null), []);
   const statusId = useId();
   const threadId = route.name === "thread" ? route.threadId : null;
+  const revealThread = useCallback((id: string) => {
+    if (id === threadId) {
+      requestThreadChatPanel(id);
+      closeDrawer?.();
+    } else openThreadRoute(id, undefined, closeDrawer);
+  }, [threadId, closeDrawer]);
+  useLayoutEffect(() => store.registerNativeThreadOpener(revealThread), [store, revealThread]);
   const android = isAndroidClient();
   const threads = useVoiceDestinationThreads(inventory, {
     applicationStore: state.native && isSpeechMode(state.native.settings.audioMode) ? applicationStore : undefined,
@@ -286,13 +293,6 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   if (picker && (pickerGeneration.current !== native.connectionGeneration || off || realtime ||
       (picker === "retarget" ? !retargets || capture?.id !== pickerRecording.current?.recordingId : active !== null))) setPicker(null);
   const opens = cardThread != null && (realtime !== null || cardThread !== threadId || closeDrawer !== undefined);
-  const openCardThread = () => {
-    if (!opens) return;
-    if (cardThread === threadId) {
-      requestThreadChatPanel(cardThread);
-      closeDrawer?.();
-    } else openThreadRoute(cardThread, undefined, closeDrawer);
-  };
   const keepBlocked = state.pending ? "A voice action is in progress" : keepListeningBlockedReason(native.actions.keepListeningBlockedReason);
   // Hidden actions can free space under a repeat tap before it arrives.
   const repeatsLastAction = (event: MouseEvent) => {
@@ -310,7 +310,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
       setPicker(current => current === targetPicker ? null : targetPicker);
     }}><ChevronDown aria-hidden="true" /></button> : null;
   const openButton = opens ? <button type="button" className="voice-card-open" aria-label={`Open thread: ${cardTitle ?? "Untitled thread"}`}
-    onClick={event => { if (!repeatsLastAction(event)) openCardThread(); }} /> : null;
+    onClick={event => { if (!repeatsLastAction(event)) revealThread(cardThread); }} /> : null;
   const canExpand = android && isSpeechMode(settings.audioMode);
   const sendProgress = phase === "recognizing" || phase === "submitting" || phase === "recovering" ? voicePhaseLabel(phase) : undefined;
   // Both surfaces use the same native commands, identifiers, and availability.

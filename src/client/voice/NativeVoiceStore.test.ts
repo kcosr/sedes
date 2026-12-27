@@ -30,6 +30,8 @@ describe("saved dictation to composer", () => {
   }
   it("opens the original thread, waits for its composer, and adds once without discarding or sending", async () => {
     const f = await recovery();
+    const reveal = vi.fn();
+    const unregisterOpener = f.store.registerNativeThreadOpener(reveal);
     const wrong = vi.fn(), append = vi.fn();
     f.store.registerComposer("other-thread", wrong);
     const work = f.store.addRecordingToComposer(context);
@@ -45,6 +47,8 @@ describe("saved dictation to composer", () => {
     expect(f.plugin.sendRecoveredRecording).not.toHaveBeenCalled();
     await f.store.addRecordingToComposer(context);
     expect(append).toHaveBeenCalledTimes(1);
+    expect(reveal).not.toHaveBeenCalled();
+    unregisterOpener();
     unregister(); f.store.dispose();
   });
   it("rejects a text response from an earlier connection before navigation", async () => {

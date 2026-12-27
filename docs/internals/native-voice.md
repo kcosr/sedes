@@ -1271,6 +1271,27 @@ uses `queue.audibleCount` during playback and listening. An early opening and
 its sealed notification occupy one position. Silent follow-up listens contribute
 only to the total count.
 
+## Android home screen widget
+
+`NativeVoiceRuntime.publish()` projects the current session into a
+`NativeVoiceWidgetState` for all widget instances, including when the service
+detaches. The widget reuses the notification's target precedence and the
+runtime's action flags. The launcher receives a title, status and immutable
+pending intents. Each control carries an opaque process-local key scoped to
+the connection, service session, idle destination, default, interaction and
+recording. Explicit broadcasts only reach the existing runtime. A cold
+receiver refreshes the bar with **Open Sedes**.
+
+The native picker runs in a separate task and never reports WebView visibility.
+It pages through all-scope mention candidates, supplementing the omitted anchor
+and saved default from thread summaries. With no usable anchor it accepts a
+typed thread search. Both picker and Home recheck the selected summary and
+the original session, settings and destination on the voice handler before
+using the same next-target or recording retarget operation as the voice card.
+The encrypted recording manifest carries a widget-origin marker only on
+widget captures. It preserves speech-only delivery through recovery Send.
+These controls require no additional service, persistent target or bridge fields.
+
 ## Foreground composer handoff
 
 Before native direct-input admission, a completed nonblank recording can transfer
@@ -1279,7 +1300,9 @@ foreground thread identify a possible destination. The client rechecks document
 visibility and its registered active live Chat composer against that exact
 thread, publishing `foreground.composerAvailable`; an empty draft is eligible,
 and keyboard focus is irrelevant. TUI, historical views, another thread, and
-background recording retain native direct input. The Sedes server does not choose this route or receive client-selected
+background recording retain native direct input. Widget-initiated recordings
+also retain direct input if the matching composer becomes visible before
+capture finishes. The Sedes server does not choose this route or receive client-selected
 foreground authority.
 
 Native offers completed text through the transient `composerHandoff` event,

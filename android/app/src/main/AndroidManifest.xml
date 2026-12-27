@@ -33,6 +33,25 @@
             android:supportsPictureInPicture="true"
             android:theme="@style/AppTheme.Camera" />
 
+        <receiver
+            android:name=".NativeVoiceWidgetProvider"
+            android:exported="false"
+            android:label="@string/voice_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/voice_widget_info" />
+        </receiver>
+
+        <activity
+            android:name=".NativeVoiceWidgetPickerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:theme="@style/VoicePickerTheme" />
+
         <service
             android:name=".NativeVoiceRuntimeService"
             android:exported="false"

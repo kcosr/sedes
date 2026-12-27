@@ -72,6 +72,22 @@ public class NativeDictationStoreTest {
         journal.complete(ordinal, text);
     }
 
+    @Test public void widgetRestrictionSurvivesRetargetAndJournalReopen() throws Exception {
+        try (NativeDictationStore store = open()) {
+            NativeDictationStore.Journal journal = store.create(BINDING, "widget", "target", "Title", config(), true);
+            journal.adopt(true);
+            store.retarget(BINDING, "widget", "other", "Other");
+            completedSegment(journal, 0, "Saved words");
+            journal.finish("send", 1);
+        }
+        try (NativeDictationStore store = open()) {
+            NativeDictationStore.Recording saved = store.journal(BINDING, "widget").load();
+            assertEquals("other", saved.threadId);
+            assertTrue(saved.widgetOrigin);
+            assertFalse(create(store, "ordinary").load().widgetOrigin);
+        }
+    }
+
     @Test public void recordingAnnouncementPreferenceDoesNotInvalidateCurrentSavedDictation() throws Exception {
         String title = NativeVoiceTitle.target("x".repeat(511) + "\ud83d\ude80");
         try (NativeDictationStore store = open()) {

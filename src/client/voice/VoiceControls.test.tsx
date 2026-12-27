@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizedApplicationThreadSummary } from "../../../tests/support/normalized-thread-snapshot.js";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
-import { installNavigationBlocker, navigate, threadPath } from "../app/router.js";
+import { installNavigationBlocker, navigate, routeHistoryIndex, threadPath, threadTurnPath } from "../app/router.js";
 import { DefaultThreadResolutionProvider } from "../app/default-thread.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
 import { disconnectedVoiceSnapshot, fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, VOICE_IDENTITY, voiceActions, voiceSettings, voiceSnapshot } from "./native-voice-test-fixture.js";
@@ -1569,6 +1569,26 @@ describe("voice controls card", () => {
       expect(closeDrawer).toHaveBeenCalledOnce();
       expect(closeDrawer).toHaveReturnedWith(threadPath("named"));
     } finally { removeBlocker(); }
+  });
+  it("reveals the current Chat for native widget and notification opens without losing the turn or adding history", async () => {
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    const path = threadTurnPath("named", "earlier");
+    navigate(path, { replace: true });
+    const initial = routeHistoryIndex();
+    const closeDrawer = vi.fn();
+    render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+      <VoiceControls threads={threads} closeDrawer={closeDrawer} />
+    </VoiceProvider>);
+    await findCard();
+    const requests: ThreadPanelOpenRequest[] = [];
+    const stop = installThreadPanelOpenRequestListener(window, request => requests.push(request));
+    try {
+      act(() => voice.fake.emit("openThread", { ...VOICE_CONNECTION, connectionGeneration: 1, threadId: "named" }));
+      expect(requests).toEqual([{ threadId: "named" }]);
+      expect(closeDrawer).toHaveBeenCalledOnce();
+      expect(window.location.pathname + window.location.hash).toBe(path);
+      expect(routeHistoryIndex()).toBe(initial);
+    } finally { stop(); }
   });
   it("opens a native notification's thread through the shell's panel request", async () => {
     voice.fake.plugin.setConnection.mockResolvedValue(ready());

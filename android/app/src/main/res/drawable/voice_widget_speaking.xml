@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static version of the voice card's five-bar waveform. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="27dp" android:height="24dp"
+    android:viewportWidth="27" android:viewportHeight="24">
+    <path android:strokeColor="@color/voice_widget_content" android:strokeWidth="3"
+        android:strokeLineCap="round" android:pathData="M1.5,9 V15 M7.5,5 V19 M13.5,1.5 V22.5 M19.5,6.5 V17.5 M25.5,9.5 V14.5" />
+</vector>

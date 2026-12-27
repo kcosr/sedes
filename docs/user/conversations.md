@@ -34,6 +34,12 @@ keeps the speech available in voice recovery.
 Background voice, another viewed thread, TUI, and historical Chat views use
 native submission and preserve the unsent composer draft.
 
+Add the [Sedes Voice widget](../operator/clients/voice.md#android-home-screen-widget)
+to your Android home screen to use the same voice controls there. Tap the
+thread name to choose a target or the house to target your saved default.
+Both leave the open conversation in place. Recordings started from the widget
+send only speech, even if you open the matching Chat before sending.
+
 Enable **Pin default thread** to use your default thread as the initial
 recording target while browsing elsewhere. The row picker can override it for
 one recording. If no initial target is available, Start asks you to choose one

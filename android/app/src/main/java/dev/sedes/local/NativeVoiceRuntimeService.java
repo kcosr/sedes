@@ -274,10 +274,12 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
     private static boolean handsFree(JSONObject active) {
         return active != null && active.optBoolean("continuous");
     }
-    static String voiceLabel(String phase, JSONObject active) {
+    static boolean interruptionArmed(JSONObject active) {
         JSONObject interruption = active == null ? null : active.optJSONObject("interruption");
-        boolean armed = interruption != null && interruption.optBoolean("armed");
-        if (armed) return phase.equals("speaking") ? "Speaking · Listening" : "Listening";
+        return interruption != null && interruption.optBoolean("armed");
+    }
+    static String voiceLabel(String phase, JSONObject active) {
+        if (interruptionArmed(active)) return phase.equals("speaking") ? "Speaking · Listening" : "Listening";
         return label(phase);
     }
     private Notification build(JSONObject state) {

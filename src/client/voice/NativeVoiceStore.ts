@@ -77,7 +77,15 @@ export class NativeVoiceStore {
   #submissionComposerListeners = new Set<() => void>();
   #seenHandoffs = new Set<string>();
   #seenUncertainInputs: readonly NativeVoiceError[] = [];
-  constructor(readonly plugin: NativeVoicePlugin, readonly connection: { profileId: string; serverOrigin: string; identity: string }, readonly openThread: (threadId: string) => void) {}
+  #openFromNative: (threadId: string) => void;
+  constructor(readonly plugin: NativeVoicePlugin, readonly connection: { profileId: string; serverOrigin: string; identity: string }, readonly openThread: (threadId: string) => void) {
+    this.#openFromNative = openThread;
+  }
+  /** The mounted card can reveal Chat behind the drawer. Saved dictation closes it only after a successful append. */
+  registerNativeThreadOpener(open: (threadId: string) => void): () => void {
+    this.#openFromNative = open;
+    return () => { if (this.#openFromNative === open) this.#openFromNative = this.openThread; };
+  }
   getSnapshot = (): VoiceClientState => this.#state;
   subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };
   /** Live UI intent only: new subscribers do not receive earlier submissions. */
@@ -402,7 +410,7 @@ export class NativeVoiceStore {
         this.plugin.addListener("openThread", event => {
           if (this.#disposed || event.profileId !== this.connection.profileId || event.serverOrigin !== this.connection.serverOrigin ||
             event.identity !== this.connection.identity || event.connectionGeneration < this.#generation) return;
-          if (this.#connected) this.openThread(event.threadId);
+          if (this.#connected) this.#openFromNative(event.threadId);
           else this.#pendingOpenThread = event.threadId;
         }),
         this.plugin.addListener("inputSubmitted", raw => {
@@ -488,7 +496,7 @@ export class NativeVoiceStore {
     this.#connected = true;
     const threadId = this.#pendingOpenThread;
     this.#pendingOpenThread = undefined;
-    if (threadId) this.openThread(threadId);
+    if (threadId) this.#openFromNative(threadId);
     return state;
   }
   async refresh(): Promise<void> {

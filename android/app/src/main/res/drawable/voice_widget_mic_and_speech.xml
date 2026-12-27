@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/camera_mic" android:right="11dp" />
+    <item android:left="24dp">
+        <vector android:width="11dp" android:height="24dp"
+            android:viewportWidth="11" android:viewportHeight="24">
+            <path android:strokeColor="@color/voice_widget_content" android:strokeWidth="2.25"
+                android:strokeLineCap="round" android:pathData="M1.5,9.75 V14.25 M5.5,6.75 V17.25 M9.5,4 V20" />
+        </vector>
+    </item>
+</layer-list>

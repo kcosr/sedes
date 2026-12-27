@@ -51,6 +51,7 @@ type VoiceFixture = {
   recoveredText: string;
   publish(patch: Partial<NativeVoiceState>): void;
   setForeground(context: NativeVoiceState["foreground"]): void;
+  emitOpenThread(threadId: string): void;
   emitInputSubmitted(event: NativeVoiceInputSubmitted): void;
   emitComposerHandoff(event: NativeVoiceComposerHandoff): void;
   emitRecognizedRecording(event: NativeVoiceComposerHandoff): void;
@@ -224,6 +225,10 @@ export async function installVoiceFixture(page: Page): Promise<void> {
           }
         }
         fixture.publish({ foreground: { visible, threadId, threadTitle, composerAvailable }, retainedVoiceTarget, idleTargetRevision });
+      },
+      emitOpenThread(threadId) {
+        const { profileId, serverOrigin, identity, connectionGeneration } = fixture.state;
+        emit("openThread", { threadId, profileId, serverOrigin, identity, connectionGeneration });
       },
       emitInputSubmitted(event) { emit("inputSubmitted", event); },
       emitComposerHandoff(event) {
