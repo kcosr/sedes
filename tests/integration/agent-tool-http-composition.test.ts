@@ -559,7 +559,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
         "thread.set_pinned",
         "thread.set_group",
         "thread_group.create",
-        "client.list", "client.end_interaction", "client.switch_thread", "client.settings.get", "client.settings.update", "client.replay_turn",
+        "client.list", "client.end_interaction", "client.switch_thread", "client.settings.get", "client.settings.update", "client.replay_turn", "client.open_url",
         "voice.list_pending", "voice.submit_result", "voice.send_update",
       ]);
       expect(providerTools.eligibleCatalog("cli").map(({ id }) => id)).toEqual(

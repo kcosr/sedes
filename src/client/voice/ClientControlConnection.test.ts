@@ -29,6 +29,7 @@ describe("browser client controls", () => {
     await vi.waitFor(() => expect(polls).toBe(1));
     await vi.advanceTimersByTimeAsync(5000);
     expect(registrations).toHaveLength(2);
+    expect(registrations[0]).toMatchObject({ capabilities: { openUrl: false } });
     expect(registrations[0]).not.toHaveProperty("resumeToken");
     expect(registrations[1]).toHaveProperty("resumeToken", "r".repeat(43));
     expect(client.registration?.clientId).toBe(clientId);
@@ -53,6 +54,7 @@ describe("browser client controls", () => {
     expect(client.execute(command({ action: "settings.get" }))).toMatchObject({ status: "applied", state: { settings: null, runtime: { voiceReady: false } } });
     expect(client.execute(command({ action: "end_interaction" }))).toMatchObject({ status: "noop", reason: "no_active_voice_interaction" });
     expect(client.execute(command({ listen: true }))).toMatchObject({ status: "accepted", reason: "navigation_accepted_voice_unsupported" });
+    expect(client.execute(command({ action: "open_url", url: "https://store.example/" }))).toMatchObject({ status: "noop", reason: "open_url_unsupported" });
     expect(navigate).not.toHaveBeenCalled();
     client.execute(command({ action: "turn_settled", id: "another" }));
     expect(navigate).not.toHaveBeenCalled();

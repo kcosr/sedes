@@ -1,7 +1,9 @@
 package dev.sedes.local;
 
 import android.app.KeyguardManager;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.view.ViewGroup;
@@ -19,6 +21,7 @@ public class MainActivity extends BridgeActivity {
     private volatile long cameraGeneration;
     private final Object cameraOwner = new Object();
     private boolean resumed, topResumed, focused;
+    private final NativeClientLinks.Host linkHost = this::openLink;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -91,21 +94,25 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         NativeVoiceRuntime.get(this).nativeVisibility(true);
         resumed = true;
+        updateLinkVisibility();
         startup.resumed(getWindow().getDecorView());
     }
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
         topResumed = top;
+        updateLinkVisibility();
         if (!top) cameraGeneration++;
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         focused = hasFocus;
+        updateLinkVisibility();
         if (!hasFocus) cameraGeneration++;
         if (hasFocus) startup.mark(Mark.windowFocus);
     }
     @Override public void onPause() {
         resumed = false;
+        updateLinkVisibility();
         cameraGeneration++;
         startup.pause();
         NativeVoiceRuntime.get(this).nativeVisibility(false);
@@ -145,6 +152,20 @@ public class MainActivity extends BridgeActivity {
     }
 
     boolean cameraVisible() { return resumed && topResumed && focused && unlocked(); }
+
+    private void updateLinkVisibility() {
+        NativeVoiceRuntime.get(this).links.visibility(linkHost, bridge != null && resumed && topResumed && focused);
+    }
+
+    NativeClientLinks.Result openLink(String url) {
+        if (!cameraVisible()) return NativeClientLinks.Result.BACKGROUND;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
+            return NativeClientLinks.Result.OPENED;
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            return NativeClientLinks.Result.UNAVAILABLE;
+        }
+    }
 
     void openRealtimeCamera(NativeRealtimeCameraSession session, NativeRealtimeCameraSession.ScreenOff screenOff) {
         if (!cameraVisible() || !session.valid()) { session.close(); return; }

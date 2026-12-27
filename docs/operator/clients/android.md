@@ -20,6 +20,8 @@ comparison, compatibility policy, and security boundary.
   Codex managed-TUI presentation.
 - Multiple named HTTP or HTTPS Sedes connections, with pairing per connection.
 - Android Back and keyboard behavior integrated with the mobile shell.
+- Optional [Open link](voice.md#open-links-on-android) agent control for
+  foreground HTTPS handoff to Android’s browser or associated app.
 - The system file chooser for composer uploads, with no storage or media
   permission.
 - System document-picker downloads that stream workspace files and saved HTML

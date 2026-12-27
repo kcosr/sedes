@@ -135,6 +135,12 @@ add or remove tools, and change the resource scope during a turn. Changes apply
 to subsequent tool requests; work already admitted continues. The agent sees
 added tools when it next requests discovery. Native-tool changes and changes
 to the surface or mode require an idle thread.
+
+On Android, enable [Client controls > Open link](../operator/clients/voice.md#open-links-on-android)
+in a trusted thread to let the agent open an HTTPS link when you ask. Keep
+Sedes in the foreground and the device unlocked. Ask “Show me the link” if
+you only want a link in the reply.
+
 Presentation has two controls:
 
 - **Surface** chooses Native tools or the generated CLI. This selector appears

@@ -351,6 +351,32 @@ told which; this tool cannot turn voice on. A reply with nothing to speak or a
 full queue is reported as a failure. Browser clients report voice
 as unsupported.
 
+### Open links on Android
+
+In **Agent tools → Client controls**, enable **Open link** on a trusted thread.
+Existing grants stay unchanged. Ask “Find this product and open it” to let the
+agent hand an HTTPS link to Android immediately, even with Audio mode Off.
+Android uses your usual browser, an app associated with that site, or a chooser.
+Ask “Show me the link” for a clickable reply instead.
+
+Only the device that started the turn can open the link. A later Steer from
+another device keeps that original target. Keep Sedes in front, focused and
+unlocked while the agent searches. If the phone locks or Sedes loses focus,
+the request can be skipped. The full-screen camera panel also prevents a
+launch. The request never waits for you to return. If the agent sends several
+links at once, Android tries only the first, even if it fails. Browser and
+Electron clients report this action as unsupported. Use the link in chat
+if the handoff is skipped or unconfirmed. A successful handoff confirms
+Android received the request. The agent cannot see whether the page loaded.
+
+The grant allows the agent to send a URL to another app without a Sedes
+confirmation tap. A provider may still require approval. For example, Codex's
+default approval mode asks before using this MCP tool. The agent is instructed
+to open links only at your request, but untrusted web content could mislead it
+into sending private data in a URL or triggering an action in another app.
+Grant it only where you accept that risk. Leaving Sedes for a link can also
+cancel pending thread navigation.
+
 ## Configure a session
 
 1. Pair the Android app with Sedes as described in [Android](android.md).

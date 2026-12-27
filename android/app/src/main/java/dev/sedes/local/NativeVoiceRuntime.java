@@ -63,6 +63,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private final Set<String> discardedDictations = new HashSet<>();
     private final NativeVoiceHttp http = new NativeVoiceHttp();
     private final NativeClientControls clientControls;
+    final NativeClientLinks links;
     private final NativeRealtimeVoice realtime;
     private volatile String clientConnectionToken;
     private String voiceStreamId, earlyToken, lastOutputOwner;
@@ -314,7 +315,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         HandlerThread thread = new HandlerThread("sedes-native-voice"); thread.start(); handler = new Handler(thread.getLooper());
         composerSubmissionScheduler = (callback, delayMs) -> handler.postDelayed(callback, delayMs);
         audio = new NativeVoiceAudio(context, this, diagnostics);
-        clientControls = new NativeClientControls(http, handler, this);
+        clientControls = new NativeClientControls(http, handler::post, handler::postDelayed, this);
+        links = new NativeClientLinks(main::post, handler::post, handler::postDelayed);
         realtime = new NativeRealtimeVoice(context, handler, main, new NativeRealtimeVoice.Owner() {
             @Override public boolean registered(long generation, String clientId) {
                 return generation == connectionGeneration && binding != null && csrf != null && clientConnectionToken != null &&
@@ -588,6 +590,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         report("client_connection_replaced");
     }
     public void clientDisconnected() {
+        links.disconnect();
         clientConnectionToken = null; clientActions.clear();
         audio.disableInterruption();
         // Registration retries can finish much later. Never resume a mic from an interrupted session.
@@ -604,6 +607,13 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         JSONObject result = NativeVoiceJson.object("status", status, "state", clientState());
         if (reason != null) NativeVoiceJson.put(result, "reason", reason);
         return result;
+    }
+    public void openLink(JSONObject command, Consumer<JSONObject> reply) {
+        if (clientConnectionToken == null || !nativeVisible) {
+            reply.accept(clientResult("noop", "client_in_background"));
+            return;
+        }
+        links.open(command, outcome -> reply.accept(clientResult(outcome.status, outcome.reason)));
     }
     public JSONObject clientCommand(JSONObject command) {
         try {

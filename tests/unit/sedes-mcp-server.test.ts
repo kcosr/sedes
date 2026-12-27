@@ -203,7 +203,7 @@ describe("sedes mcp server", () => {
     expect(tools.map(({ name }) => name)).toEqual([
       "sedes_agent_context",
       "sedes_thread_status",
-      "sedes_client_list", "sedes_client_end_interaction", "sedes_client_switch_thread", "sedes_client_settings_get", "sedes_client_settings_update", "sedes_client_replay_turn",
+      "sedes_client_list", "sedes_client_end_interaction", "sedes_client_switch_thread", "sedes_client_settings_get", "sedes_client_settings_update", "sedes_client_replay_turn", "sedes_client_open_url",
       "sedes_voice_list_pending",
       "sedes_voice_submit_result",
       "sedes_voice_send_update",
@@ -221,6 +221,10 @@ describe("sedes mcp server", () => {
     });
     expect(status.inputSchema).not.toHaveProperty("$schema");
     expect(status.outputSchema).not.toHaveProperty("$schema");
+    expect(tools.find(({ name }) => name === "sedes_client_open_url")).toMatchObject({
+      inputSchema: { required: ["url"], additionalProperties: false, maxProperties: 1 },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    });
     expect(tools.find(({ name }) => name === "sedes_task_create")!.annotations).toEqual({
       title: "Create task",
       readOnlyHint: false,

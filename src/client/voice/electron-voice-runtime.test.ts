@@ -1111,6 +1111,13 @@ describe("Electron app-session voice", () => {
     expect(h.speech.speak).not.toHaveBeenCalled(); expect(h.audio.startCapture).not.toHaveBeenCalled();
   });
 
+  it("reports external link commands as unsupported", async () => {
+    const h = harness(); await h.runtime.setConnection(BINDING);
+    await expect(h.current().callbacks.command({ id: crypto.randomUUID(), action: "open_url", sourceThreadId: THREAD,
+      sourceTurnId: "turn", url: "https://store.example/", expiresAt: Date.now() + 60_000 }))
+      .resolves.toMatchObject({ status: "noop", reason: "open_url_unsupported" });
+  });
+
   it("rechecks the source after summary playback and honors a settled end action", async () => {
     const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries" }); h.emitPolicy();
     let latest = "turn-1";

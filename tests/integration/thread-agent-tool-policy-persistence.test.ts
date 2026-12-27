@@ -760,7 +760,7 @@ describe("thread agent tool policy persistence", () => {
         "thread_template.list",
         "thread_template.get",
         "thread_template.update",
-        "client.list", "client.end_interaction", "client.switch_thread", "client.settings.get", "client.settings.update", "client.replay_turn",
+        "client.list", "client.end_interaction", "client.switch_thread", "client.settings.get", "client.settings.update", "client.replay_turn", "client.open_url",
         "voice.list_pending", "voice.submit_result", "voice.send_update",
         "saved_agent.list",
         "saved_agent.get",

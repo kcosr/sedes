@@ -217,7 +217,7 @@ it.each([
   const coordinator = new TurnVoiceCompletion({finishEarlyReply: vi.fn()}, controls);
   const state = {runtime: {foreground: true, voiceReady: true, interactionActive: false}, settings: null};
   const client = controls.register(scope, undefined, {platform: "android",
-    capabilities: {navigate: true, voice: true, voiceSettings: true}, state});
+    capabilities: {navigate: true, openUrl: true, voice: true, voiceSettings: true}, state});
   const signal = new AbortController().signal;
   try {
     const request = controls.request(controls.target(scope, client.clientId), {action: "switch_thread",

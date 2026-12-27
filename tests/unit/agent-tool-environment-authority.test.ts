@@ -201,7 +201,11 @@ describe("agent-tool environment authority", () => {
   });
 
   it("declares an explicit disposition for the complete canonical catalog", () => {
-    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(100);
+    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(101);
+    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES.find(tool => tool.id === "client.open_url")).toMatchObject({
+      callerEligibility: ["thread_agent"], environmentAuthority: { kind: "source_only" },
+      effects: { application: "write", external: "durable_side_effect" },
+    });
     expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES.find(tool => tool.id === "quota.get")).toMatchObject({
       callerEligibility: ["thread_agent"], environmentAuthority: { kind: "scoped_query", resource: "quota" },
     });

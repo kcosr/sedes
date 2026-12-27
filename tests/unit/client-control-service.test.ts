@@ -9,7 +9,7 @@ import { serializedUtf8Bytes } from "../../src/shared/protocol/payload.js";
 
 const scope = { tenantId: "tenant", principalId: "principal" };
 const state: ClientState = { runtime: { foreground: true, voiceReady: false, interactionActive: false }, settings: null };
-const registration = { platform: "browser" as const, capabilities: { navigate: true, voice: false, voiceSettings: false }, state };
+const registration = { platform: "browser" as const, capabilities: { navigate: true, openUrl: false, voice: false, voiceSettings: false }, state };
 const services: ClientControlService[] = [];
 const fixture = (now?: () => number) => { const service = new ClientControlService(now); services.push(service); return service; };
 afterEach(() => { for (const service of services.splice(0)) service.close(); vi.useRealTimers(); });
@@ -22,9 +22,30 @@ const replayTurn = (text: string, turnId = "ended-turn"): Omit<ClientCommand, "i
 });
 
 describe("registered client authority", () => {
+  it("delivers only a canonical, immediate open_url and accepts its acknowledgement after backgrounding", async () => {
+    const service = fixture(() => 1_000);
+    const { clientId, connectionToken } = service.register(scope, undefined, { platform: "android",
+      capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true }, state });
+    const url = "https://store.example/p?size=M|L#green";
+    const request = service.request(service.target(scope, clientId), {
+      action: "open_url", url, sourceThreadId: "source", sourceTurnId: "turn",
+    }, new AbortController().signal);
+    const [command] = (await poll(service, connectionToken)).commands;
+    expect(clientCommandSchema.parse(command)).toMatchObject({ url, expiresAt: 121_000 });
+    for (const change of [{ url: undefined }, { url: "http://x/" }, { url: "https://x" }, { listen: false }, { action: "settings.get" }]) {
+      expect(clientCommandSchema.safeParse({ ...command, ...change }).success).toBe(false);
+    }
+    const hidden = { ...state, runtime: { ...state.runtime, foreground: false } };
+    await service.poll(scope, connectionToken, undefined, { state: hidden, acknowledgements: [
+      { id: command!.id, result: { status: "applied", reason: "handed_to_android", state: hidden } },
+    ] }, aborted());
+    await expect(request).resolves.toMatchObject({ status: "applied", reason: "handed_to_android", state: hidden });
+    await service.complete(scope, "source", "turn");
+    expect(service.target(scope, clientId).commands).toEqual([]);
+  });
   it.each(["voice client", "no native recipients", "browser"] as const)("publishes complete recipient streams for a %s", async kind => {
     const service = fixture();
-    const nativeRegistration = { ...registration, platform: "android" as const, capabilities: { navigate: true, voice: true, voiceSettings: true } };
+    const nativeRegistration = { ...registration, platform: "android" as const, capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true } };
     const native = service.register(scope, undefined, kind === "browser" ? registration : nativeRegistration);
     const request = service.request(service.target(scope, native.clientId), {
       action: "switch_thread", sourceThreadId: "source", sourceTurnId: "turn", threadId: randomUUID(), listen: true,
@@ -256,7 +277,7 @@ describe("registered client authority", () => {
 
   it("settles only the captured turn after publication, keeping the playback event identity", async () => {
     const service = fixture();
-    const registered = service.register(scope, undefined, { ...registration, platform: "android", capabilities: { navigate: true, voice: true, voiceSettings: true } });
+    const registered = service.register(scope, undefined, { ...registration, platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true } });
     const requested = service.request(service.target(scope, registered.clientId), {
       action: "switch_thread", sourceThreadId: "thread", sourceTurnId: "turn", threadId: randomUUID(), listen: true,
     }, new AbortController().signal);

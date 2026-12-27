@@ -718,7 +718,12 @@ Migration 208 creates a per-user rule library. Migration 209 sets bold to off
 on existing rules, preserving their order and revisions. Question highlighting
 stays on each client.
 
-Upgrade the server and clients together for client protocol 224, which adds
+Upgrade the server and clients together for client protocol 225. It adds the
+`openUrl` capability and [Open link](clients/voice.md#open-links-on-android)
+control on Android. Refresh tool discovery for the six existing `client.*`
+tools at version 4. Existing grants do not include `client.open_url@1`.
+
+Client protocol 224 adds
 [automatic input batching and paused delivery after Stop](../user/conversations.md#work-with-queued-input).
 Migration 210 records the original callback for a retried report, tracks
 connection attempts separately from delivery retries and links both

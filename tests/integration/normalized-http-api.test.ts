@@ -1840,7 +1840,7 @@ describe("normalized HTTP application contract", () => {
       const register = async (platform: "android" | "browser" | "electron") =>
         (await current.mutate(request(current.app).post("/api/client-registration")).send({
           platform,
-          capabilities: { navigate: true, voice: platform !== "browser", voiceSettings: platform !== "browser" },
+          capabilities: { navigate: true, openUrl: platform === "android", voice: platform !== "browser", voiceSettings: platform !== "browser" },
           state: { runtime: { foreground: true, voiceReady: false, interactionActive: false }, settings: null },
         }).expect(200)).body as { clientId: string; connectionToken: string };
       await status().expect(409);
@@ -5746,7 +5746,7 @@ describe("normalized HTTP application contract", () => {
       const unboundThreadId = await createThread("Unbound direct input");
       current.bindThread(threadId);
       current.bindThread(otherThreadId);
-      const registration = { platform: "android", capabilities: { navigate: true, voice: true, voiceSettings: true },
+      const registration = { platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true },
         state: { runtime: { foreground: true, voiceReady: false, interactionActive: false,
           }, settings: null,
         },
@@ -6157,7 +6157,7 @@ describe("normalized HTTP application contract", () => {
         delivery: { ...settings.delivery, "turn.completed": { script: false, sendToThread: false, voice: "speak" },
         },
       });
-      const input = { platform: "android", capabilities: { navigate: true, voice: true, voiceSettings: true },
+      const input = { platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true },
         state: { runtime: { foreground: false, voiceReady: true, interactionActive: false,
           }, settings: null,
         },

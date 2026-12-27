@@ -506,7 +506,7 @@ describe("client.replay_turn over stored replies", () => {
   function replayTool(current: Fixture, runningTurnId: string, scope: RequestScope = current.scope) {
     const clients = new ClientControlService(); services.push(clients);
     const registered = clients.register(scope, undefined,
-      { platform: "android", capabilities: { navigate: true, voice: true, voiceSettings: true }, state });
+      { platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true }, state });
     const request = vi.spyOn(clients, "request")
       .mockImplementation(async (target) => ({ status: "applied", reason: "replay_queued", state, client: clients.describe(target) }));
     const authority = new DatabaseAgentToolSourceAuthority(current.database, new Uint8Array(32));

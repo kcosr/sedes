@@ -46,7 +46,7 @@ export class ClientControlConnection {
         this.registration = registeredClientSchema.parse(await request("/api/client-registration", {
           platform: window.location.protocol === "capacitor-electron:" ? "electron" : "browser",
           ...(this.#resumeToken ? { resumeToken: this.#resumeToken } : {}),
-          capabilities: { navigate: true, voice: false, voiceSettings: false }, state: this.state(),
+          capabilities: { navigate: true, openUrl: false, voice: false, voiceSettings: false }, state: this.state(),
         }));
         this.#resumeToken = this.registration.resumeToken;
         let acknowledgements: Array<{ id: string; result: ClientActionResult }> = [];
@@ -67,6 +67,7 @@ export class ClientControlConnection {
     const result = (status: ClientActionResult["status"], reason?: string): ClientActionResult => ({ status, ...(reason ? { reason } : {}), state: this.state() });
     for (const [id, pending] of this.#deferred) if (pending.command.expiresAt <= Date.now()) this.#deferred.delete(id);
     if (command.expiresAt <= Date.now()) return result("noop", "expired");
+    if (command.action === "open_url") return result("noop", "open_url_unsupported");
     if (command.action === "settings.get") return result("applied");
     if (command.action === "settings.update") return result("noop", "voice_settings_unsupported");
     if (command.action === "end_interaction") return result("noop", "no_active_voice_interaction");

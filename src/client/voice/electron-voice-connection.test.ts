@@ -73,7 +73,7 @@ describe("Electron voice application connection", () => {
     const { client, calls, callbacks } = fixture();
     await client.connect();
     expect(calls.map(call => call.path)).toEqual(["/api/auth/status", "/api/application/session", "/api/client-registration", "/api/client-controls/poll"]);
-    expect(JSON.parse(calls[2]!.init.body as string)).toEqual({ platform: "electron", capabilities: { navigate: true, voice: true, voiceSettings: true }, state });
+    expect(JSON.parse(calls[2]!.init.body as string)).toEqual({ platform: "electron", capabilities: { navigate: true, openUrl: false, voice: true, voiceSettings: true }, state });
     expect(callbacks.registered).toHaveBeenCalledExactlyOnceWith(registration);
     for (const call of calls) {
       expect(new Headers(call.init.headers).get("Authorization")).toBe("Bearer secret");
