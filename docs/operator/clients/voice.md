@@ -1060,18 +1060,20 @@ widget is optional.
 - Pause to send automatically with silence detection, tap the arrow to
   send now, or tap × to cancel. With ∞ on, tap the arrow to send. Voice
   collapses to its icon once the server accepts the message, including
-  queued messages. A cancelled recording, empty result or failed send
-  leaves the panel open.
+  queued messages. A regular shortcut window moves to the background.
+  Cancelling, an empty result or a failed send leaves the panel open.
 - Tap outside or tap the floating icon to collapse it yourself. Recording,
   playback and Hands-free continue. Reopen to stop playback or record a
   reply when available. The panel shows no transcript or reply text.
   Android controls the size, position and collapsed icon.
 - Recordings started here, including **Record reply** and **Listen now**,
-  send speech alone. So does tapping **Send** here or finishing a recording
-  while Voice is the top activity over Chat, including when you pull down
-  the notification shade. Your draft and attachments stay in Chat. With the
-  bubble collapsed, an ordinary app or headset recording that ends in the
-  matching live Chat still uses its composer.
+  send speech alone. Starting Hands-free here keeps follow-up messages
+  speech-only after collapse, even over Chat. Tapping **Send** here or
+  finishing a recording while Voice is the top activity over Chat also
+  sends speech alone, even with the notification shade open. Your draft
+  and attachments stay in Chat. With the bubble collapsed, an ordinary
+  app or headset recording that ends in the matching live Chat still uses
+  its composer.
 - Use **Open Sedes** for setup, a stopped session, saved dictation or
   Realtime. If Sedes is already visible behind Voice, this collapses the
   panel. Otherwise Android may open Sedes in a separate bubble. Tap the

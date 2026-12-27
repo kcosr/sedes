@@ -3369,6 +3369,68 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void panelHandsFreeKeepsTheSecondMessageSpeechOnlyAfterCollapseWhileChatStillOffersDrafts() throws Exception {
+        for (String path : new String[] { "immediate", "waiting", "progress", "playback", "chat" }) try (Fixture f = new Fixture(false, false)) {
+            boolean wait = path.equals("waiting") || path.equals("progress");
+            if (path.equals("chat")) f.settleContinuous(f.conversationalHandoff(), "submit");
+            else {
+                f.readyClientVoice("speak");
+                f.settings(NativeVoiceJson.object("waitForFirstUpdate", wait, "interruptByVoice", path.equals("playback"),
+                    "announceEvents", false, "readAloud", "messages"));
+                f.policy(true, false, "speak", new JSONArray().put("final"), "turn.progress");
+                f.foregroundComposer(f.target, true, "queue");
+                Feedback panel = new Feedback(error -> fail(error));
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> NativeVoiceRuntime.panelFocused(panel, true));
+                try {
+                    String capture = f.startPanelRecording(panel, NativeVoiceWidgetState.Action.START_HANDS_FREE);
+                    f.result(capture, true, "First message");
+                    if (wait) f.takeClientTarget(f.target).done(200, Fixture.inputContext(f.target), null);
+                    NativeVoiceHttp.Result post = f.inputs.poll(10, TimeUnit.SECONDS); assertNotNull(path, post);
+                    JSONObject receipt = f.submissionReceipt("submit", "accepted");
+                    NativeVoiceJson.put(receipt, "mutationId", f.lastRequest.get().getString("mutationId"));
+                    post.done(200, receipt, null); f.flushEvents();
+                } finally {
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                        NativeVoiceRuntime.panelFocused(panel, false); panel.detach();
+                    });
+                }
+            }
+            JSONObject fresh = Fixture.inputContext(f.target);
+            NativeVoiceJson.put(fresh, "userInputRevision", 1);
+            if (wait) assertEquals("waiting_for_update", f.runtime.snapshot().getString("phase"));
+            if (path.equals("waiting")) f.expireFirstUpdate();
+            if (path.equals("playback") || path.equals("progress")) {
+                if (wait) f.itemNotice("turn.progress", UUID.randomUUID().toString(), "item", "Working.", 1);
+                else {
+                    f.takeClientTarget(f.target); // The incoming reply replaces this pending mic start.
+                    f.receiveReply("Working.", false);
+                }
+                SpeechJob reply = f.nextSpoken("Working.");
+                f.runtime.playbackSubmitted(reply.id); f.runtime.drained(reply.id); f.flush();
+            }
+            f.takeClientTarget(f.target).done(200, fresh, null);
+            f.takeClientTarget(f.target).done(200, fresh, null);
+            f.synthetic = f.nextRecognition();
+            f.runtime.captureStarted(f.synthetic.captureId); f.flush();
+            assertTrue(path, f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
+            JSONObject foreground = f.runtime.snapshot().getJSONObject("foreground");
+            assertEquals(path, f.target, foreground.getString("threadId"));
+            assertTrue(path, foreground.getBoolean("composerAvailable"));
+            f.result(f.synthetic.captureId, true, "Second message");
+            if (wait) f.takeClientTarget(f.target).done(200, fresh, null);
+            f.flushEvents();
+            if (path.equals("chat")) {
+                assertEquals("Second message", f.handoffs.remove().getString("text"));
+                assertEquals(0, f.inputAttempts.get());
+            } else {
+                assertTrue(path, f.handoffs.isEmpty());
+                assertEquals(path, 2, f.inputAttempts.get());
+                assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
+                assertEquals("Second message", f.lastRequest.get().getString("text"));
+            }
+        }
+    }
+
     @Test public void panelSentFollowsConfirmedLocalAdmissionOnlyForTheAttachedPanelInBackground() throws Exception {
         for (String source : new String[] { "automatic", "manual", "held", "handsFree", "failed", "reopened", "session" }) {
             List<Looper> sent = new java.util.ArrayList<>();
