@@ -5,8 +5,8 @@ import org.json.JSONObject;
 
 /** Only the presentation and an opaque, process-local action key go to the launcher. */
 record NativeVoiceWidgetState(String title, String status, boolean listening, boolean held, boolean holdDefault,
-    boolean picking, boolean home, Action secondary, Action stop, Action primary) {
-    enum Action { OPEN, PICK, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN }
+    boolean picking, boolean home, Action secondary, Action stop, Action primary, Action body) {
+    enum Action { OPEN, OPEN_THREAD, PICK, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN }
 
     /** Actions stay valid through cosmetic updates, never through a change of owner or destination. */
     record Scope(long connection, String session, long targetRevision, String target, String interaction,
@@ -35,6 +35,7 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
     boolean allows(Action action) {
         if (action == null || action == Action.OPEN) return false;
         return switch (action) {
+            case OPEN_THREAD -> body == Action.OPEN_THREAD;
             case PICK -> picking;
             case HOME -> home;
             default -> action == primary || action == stop || action == secondary;
@@ -42,17 +43,15 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
     }
 
     static NativeVoiceWidgetState open(String reason) {
-        return new NativeVoiceWidgetState("Sedes Voice", reason, false, false, false, false, false, null, null, Action.OPEN);
+        return new NativeVoiceWidgetState("Sedes Voice", reason, false, false, false, false, false, null, null, Action.OPEN, Action.OPEN);
     }
 
     NativeVoiceWidgetState checking() {
-        return new NativeVoiceWidgetState(title, "Checking thread…", listening, held, holdDefault, false, false, null, stop, null);
+        return new NativeVoiceWidgetState(title, "Checking thread…", listening, held, holdDefault, false, false, null, stop, null, body);
     }
 
-    Action titleAction() {
-        if (picking) return Action.PICK;
-        // During lookup or submission a cached bar still needs a way out after process death.
-        return primary == null && secondary == null && stop == null ? Action.OPEN : null;
+    boolean busy() {
+        return !picking && primary == null && secondary == null && stop == null;
     }
 
     private static NativeVoiceWidgetState project(JSONObject state, boolean session, JSONObject settings,
@@ -109,6 +108,6 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
             if (listening && recording.optBoolean("reconnecting")) label = "Listening · Reconnecting";
         }
         return new NativeVoiceWidgetState(name, label, listening, held, settings.optBoolean("keepListeningByDefault"),
-            pick, pick && hasDefault, secondary, stop, primary);
+            pick, pick && hasDefault, secondary, stop, primary, id == null ? Action.OPEN : Action.OPEN_THREAD);
     }
 }

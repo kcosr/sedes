@@ -124,7 +124,13 @@ public class MainActivity extends BridgeActivity {
         openVoiceThread(intent);
     }
     private void openVoiceThread(Intent intent) {
-        if (intent != null && NativeVoiceRuntimeService.ACTION_OPEN.equals(intent.getAction()))
+        if (intent == null) return;
+        if (NativeVoiceWidgetProvider.OPEN_THREAD.equals(intent.getAction())) {
+            String token = intent.getIdentifier();
+            intent.setIdentifier(null);
+            if (token != null && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
+                NativeVoiceRuntime.get(this).openWidgetThread(token);
+        } else if (NativeVoiceRuntimeService.ACTION_OPEN.equals(intent.getAction()))
             NativeVoiceRuntime.get(this).openThread(intent.getStringExtra("voiceThreadId"), intent.getStringExtra("voiceProfileId"),
                 intent.getStringExtra("voiceServerOrigin"), intent.getStringExtra("voiceIdentity"));
     }

@@ -371,6 +371,15 @@ test("Android voice controls keep the thread drawer open until the card body is 
   await page.touchscreen.tap(title.x + 4, title.y + title.height / 2);
   await expect(drawer).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`${targetPath}$`, "u"));
+
+  // A widget or notification can bring Sedes back with the drawer still covering Chat.
+  for (const id of [targetId, defaultId]) {
+    await openDrawer.tap();
+    await expect(drawer).toBeVisible();
+    await page.evaluate(threadId => window.__voiceFixture.emitOpenThread(threadId), id);
+    await expect(drawer).toBeHidden();
+    await expect(page).toHaveURL(new RegExp(`/${id}$`, "u"));
+  }
 });
 
 test("Android voice color follows the notice being spoken and then the recording destination", async ({ page }, testInfo) => {

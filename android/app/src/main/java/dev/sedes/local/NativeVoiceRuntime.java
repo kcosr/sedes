@@ -4805,8 +4805,20 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         stopInteraction(); return Headset.STOP;
     }
+    void openWidgetThread(String token) {
+        handler.post(() -> {
+            // Resolve the displayed destination on the owner. A stale bar can only open the app.
+            if (!widgetCurrent(token, Action.OPEN_THREAD)) { refreshWidget(); return; }
+            requestOpen(widget.scope().target(), profileId, origin, identity);
+        });
+    }
     void openThread(String threadId, String profileId, String serverOrigin, String expectedIdentity) {
-        handler.post(() -> { pendingOpenThread = threadId; pendingOpenProfile = profileId; pendingOpenOrigin = serverOrigin; pendingOpenIdentity = expectedIdentity; deliverPendingOpen(); });
+        handler.post(() -> requestOpen(threadId, profileId, serverOrigin, expectedIdentity));
+    }
+    private void requestOpen(String threadId, String profile, String serverOrigin, String expectedIdentity) {
+        pendingOpenThread = threadId; pendingOpenProfile = profile;
+        pendingOpenOrigin = serverOrigin; pendingOpenIdentity = expectedIdentity;
+        deliverPendingOpen();
     }
     private void deliverPendingOpen() {
         if (pendingOpenProfile != null && pendingOpenProfile.equals(profileId) && pendingOpenOrigin != null && pendingOpenOrigin.equals(origin) &&

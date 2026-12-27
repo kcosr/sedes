@@ -6,21 +6,23 @@
         android:layout_width="match_parent" android:layout_height="wrap_content"
         android:minHeight="60dp" android:layout_gravity="center"
         android:orientation="horizontal" android:gravity="center_vertical"
-        android:paddingHorizontal="4dp" android:background="@drawable/voice_widget_panel">
+        android:paddingHorizontal="8dp" android:background="@drawable/voice_widget_panel">
         <ImageButton
             android:id="@+id/voice_widget_home" style="@style/VoiceWidgetButton"
             android:src="@drawable/voice_widget_home" android:contentDescription="@string/voice_widget_home" />
 
-        <!-- The title and chevron share one hit area even with three actions visible. -->
+        <!-- Only the measured title and chevron pick a target. The rest opens the displayed thread. -->
         <LinearLayout
-            android:id="@+id/voice_widget_picker"
+            android:id="@+id/voice_widget_thread"
             android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
             android:orientation="vertical" android:gravity="center_vertical"
-            android:paddingHorizontal="3dp" android:paddingVertical="3dp"
             android:background="?android:attr/selectableItemBackground">
             <TextView
                 android:id="@+id/voice_widget_title"
                 android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:minWidth="@dimen/voice_widget_touch_target" android:minHeight="24dp"
+                android:paddingHorizontal="4dp" android:paddingTop="3dp" android:gravity="center_vertical"
+                android:background="?android:attr/selectableItemBackground"
                 android:singleLine="true" android:ellipsize="end"
                 android:fontFamily="sans-serif-medium" android:textSize="15sp"
                 android:includeFontPadding="false" android:textColor="@color/voice_widget_content"
@@ -29,6 +31,7 @@
             <TextView
                 android:id="@+id/voice_widget_status"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:paddingHorizontal="4dp" android:paddingBottom="3dp"
                 android:layout_marginTop="2dp" android:singleLine="true" android:ellipsize="end"
                 android:includeFontPadding="false" android:textColor="@color/voice_widget_status"
                 android:textSize="13sp" android:text="@string/voice_widget_prompt" />

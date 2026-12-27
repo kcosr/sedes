@@ -982,11 +982,15 @@ Add **Sedes Voice** from your launcher's widget picker. The bar shows the
 current voice thread title on your home screen. Widen it to see longer titles.
 The widget, voice card, and notification all control the same session.
 
-- Tap the thread name to choose from recent threads or search. Tap the
-  house to target your saved **Default thread** when you have one. Neither
-  action opens Chat or edits the default or pin. While idle the choice applies
-  to your next manual recording. While listening it moves the current recording
-  once Sedes confirms the new destination.
+- Tap the status line or the space beside the title to open the displayed
+  thread in Chat. With no target, this opens Sedes.
+- Tap the title or its chevron to choose a thread or search. The widget
+  lists the saved **Default thread** first, then the current voice target if
+  different, then other available threads by most recent activity.
+- Tap the house to target your saved **Default thread**. The house and
+  picker both leave Chat, the saved default and the pin unchanged. While idle
+  the choice applies to your next manual recording. While listening it moves
+  the current recording once Sedes confirms the new destination.
 - Recording continues while the picker is open. Silence can finish it
   on the original thread before you choose. Turn on **Keep listening** (∞)
   if you need time. A late choice cannot change the next recording.

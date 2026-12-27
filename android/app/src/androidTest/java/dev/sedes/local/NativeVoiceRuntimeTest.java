@@ -3036,6 +3036,28 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void widgetOpensOnlyTheDisplayedTargetWithoutConsumingTheNextRecordingChoice() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            String previous = f.runtime.widgetFrame().token(), selected = UUID.randomUUID().toString();
+            assertNull(f.command("setNextRecordingTarget", NativeVoiceJson.object("threadId", selected)));
+            f.runtime.openWidgetThread(previous);
+            f.flushEvents();
+            assertTrue(f.openThreads.isEmpty());
+            f.runtime.openWidgetThread(f.runtime.widgetFrame().token());
+            f.flushEvents();
+            JSONObject state = f.runtime.snapshot();
+            JSONObject opened = f.openThreads.remove();
+            assertEquals(selected, opened.getString("threadId"));
+            for (String key : new String[] { "profileId", "serverOrigin", "identity", "connectionGeneration" })
+                assertEquals(state.get(key), opened.get(key));
+            assertEquals(selected, state.getJSONObject("nextRecordingTarget").getString("threadId"));
+            assertTrue(state.isNull("active"));
+            assertTrue(f.openThreads.isEmpty());
+            assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
     @Test public void widgetStartRequiresTheCurrentSessionAndAWritableDestination() throws Exception {
         String thread = UUID.randomUUID().toString(), stale;
         JSONObject previous;
@@ -3147,8 +3169,15 @@ public class NativeVoiceRuntimeTest {
             assertEquals(recording, active.getJSONObject("recording").getString("id"));
             assertEquals(f.target, active.getString("recognitionThreadId"));
             assertEquals("Verified title", active.getString("recognitionThreadTitle"));
+            String listening = f.runtime.widgetFrame().token();
+            f.runtime.openWidgetThread(listening);
+            f.flushEvents();
+            assertEquals(f.target, f.openThreads.remove().getString("threadId"));
+            assertEquals(recording, f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id"));
             f.runtime.widgetSelect(f.runtime.widgetFrame().token(), f.target, result::set); f.flush();
             assertNull(f.command("stopCurrentInteraction", new JSONObject()));
+            f.runtime.openWidgetThread(listening);
+            f.flushEvents();
             f.replyToWidgetSummary(true); assertNotNull(result.get());
             assertTrue(f.runtime.snapshot().isNull("nextRecordingTarget"));
             assertTrue(f.openThreads.isEmpty()); assertEquals(0, f.inputAttempts.get());

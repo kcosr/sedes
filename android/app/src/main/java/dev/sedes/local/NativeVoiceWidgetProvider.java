@@ -11,9 +11,10 @@ import android.net.Uri;
 import android.os.SystemClock;
 import dev.sedes.local.NativeVoiceWidgetState.Action;
 
-/** A launcher tap never creates the voice runtime or starts a service. */
+/** Control broadcasts never create the voice runtime or start a service. */
 public final class NativeVoiceWidgetProvider extends AppWidgetProvider {
     private static final String CONTROL = "dev.sedes.local.voice.WIDGET";
+    static final String OPEN_THREAD = "dev.sedes.local.voice.WIDGET_OPEN_THREAD";
     private static final int FLAGS = PendingIntent.FLAG_IMMUTABLE;
     private static long lastPrimaryTap = -1, lastSecondaryTap = -1, lastStopTap = -1;
 
@@ -40,6 +41,12 @@ public final class NativeVoiceWidgetProvider extends AppWidgetProvider {
             return PendingIntent.getActivity(context, 0, open, FLAGS);
         }
         // PendingIntent identity ignores extras. A cached launcher button must retain its original scope.
+        if (action == Action.OPEN_THREAD) {
+            // An identifier keeps launches distinct without exposing a deep link to Capacitor.
+            Intent open = new Intent(context, MainActivity.class).setAction(OPEN_THREAD).setIdentifier(token)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            return PendingIntent.getActivity(context, 0, open, FLAGS);
+        }
         Uri uri = new Uri.Builder().scheme("sedes-voice").authority("widget")
             .appendPath(action.name()).appendPath(token).build();
         if (action == Action.PICK) {

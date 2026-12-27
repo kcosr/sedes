@@ -23,6 +23,8 @@ public class NativeVoiceWidgetStateTest {
     @Test public void usesActualNotificationTargetAndManualReadinessEvenWhenNotificationsAreDown() throws Exception {
         Frame f = frame();
         assertEquals("Other", f.view().title());
+        assertEquals(OPEN_THREAD, f.view().body());
+        assertTrue(f.accepts(f.token(), OPEN_THREAD));
         assertTrue(f.accepts(f.token(), HOME));
         assertTrue(f.accepts(f.token(), PICK));
         assertTrue(f.accepts(f.token(), START));
@@ -34,6 +36,8 @@ public class NativeVoiceWidgetStateTest {
         state.put("nextRecordingTarget", JSONObject.NULL);
         assertEquals("Home", frame().view().title());
         settings.put("voiceThreadId", JSONObject.NULL);
+        assertEquals(OPEN, frame().view().body());
+        assertFalse(frame().view().allows(OPEN_THREAD));
         assertTrue(frame().view().allows(PICK));
         assertFalse(frame().view().allows(HOME));
         assertFalse(frame().view().allows(START));
@@ -45,14 +49,17 @@ public class NativeVoiceWidgetStateTest {
             settings.put("audioMode", mode);
             assertEquals("Sedes Voice", frame().view().title());
             assertEquals(OPEN, frame().view().primary());
+            assertEquals(OPEN, frame().view().body());
         }
         settings.put("audioMode", "input");
         Frame cold = Frame.from(prior, state, null, null);
         assertEquals("Sedes Voice", cold.view().title());
         assertEquals(OPEN, cold.view().primary());
         assertFalse(cold.accepts(prior.token(), START));
+        assertFalse(cold.accepts(prior.token(), OPEN_THREAD));
         state.put("recordingRecovery", object("threadId", "unsent"));
         assertEquals(OPEN, frame().view().primary());
+        assertEquals(OPEN, frame().view().body());
         assertFalse(frame().view().picking());
     }
 
@@ -82,6 +89,7 @@ public class NativeVoiceWidgetStateTest {
         settings.put("autoListen", true);
         NativeVoiceWidgetState speech = frame().view();
         assertEquals("Reply", speech.title());
+        assertEquals(OPEN_THREAD, speech.body());
         assertEquals(SKIP, speech.secondary());
         assertEquals(STOP, speech.stop());
         assertEquals(RECORD, speech.primary());
@@ -105,6 +113,7 @@ public class NativeVoiceWidgetStateTest {
         assertTrue(first.view().home());
         assertTrue(first.view().picking());
         assertFalse(first.view().checking().allows(SEND));
+        assertEquals(OPEN_THREAD, first.view().checking().body());
         assertTrue(first.view().checking().allows(CANCEL));
         recording.put("keepListening", true);
         Frame held = Frame.from(first, state, "session", null);
@@ -112,6 +121,7 @@ public class NativeVoiceWidgetStateTest {
         assertTrue(held.view().allows(RELEASE));
         active.put("recognitionThreadId", "changed");
         Frame moved = Frame.from(held, state, "session", null);
+        assertFalse(moved.accepts(held.token(), OPEN_THREAD));
         assertFalse(moved.accepts(held.token(), SEND));
         recording.put("id", "replacement");
         Frame next = Frame.from(moved, state, "session", null);
