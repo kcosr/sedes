@@ -1053,12 +1053,19 @@ widget is optional.
   widget's thread list and search. Changing the voice target leaves Chat
   where it was. Recording continues while choosing a thread. Tap **Keep
   listening** (∞) for more time.
-- Use the arrow to send or × to cancel. The waveform indicates the voice
-  state. During playback you can stop or record a reply when available.
-  The panel shows no transcript or reply text.
-- Tap outside the panel or tap the floating icon to collapse it. Existing
-  silence, send and playback rules continue. Reopen to see the current
-  recording or reply. Android controls the size and placement.
+- Hold the microphone to start [Hands-free](#hands-free). Hold **Send**
+  while recording to turn Hands-free on or off without sending. The purple
+  waveform and repeat icon mean Hands-free is active. The ∞ button applies
+  to this message only.
+- Pause to send automatically with silence detection, tap the arrow to
+  send now, or tap × to cancel. With ∞ on, tap the arrow to send. Voice
+  collapses to its icon once the server accepts the message, including
+  queued messages. A cancelled recording, empty result or failed send
+  leaves the panel open.
+- Tap outside or tap the floating icon to collapse it yourself. Recording,
+  playback and Hands-free continue. Reopen to stop playback or record a
+  reply when available. The panel shows no transcript or reply text.
+  Android controls the size, position and collapsed icon.
 - Recordings started here, including **Record reply** and **Listen now**,
   send speech alone. So does tapping **Send** here or finishing a recording
   while Voice is the top activity over Chat, including when you pull down

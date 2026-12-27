@@ -87,6 +87,33 @@ public class NativeVoiceWidgetStateTest {
         assertFalse(Frame.from(original, state, "session", null, 0, false).accepts(original.token(), START));
     }
 
+    @Test public void longPressFollowsTheCurrentRecordingAndNeverTogglesKeepListening() throws Exception {
+        Frame idle = frame();
+        assertEquals(START_HANDS_FREE, idle.view().longPress());
+        assertTrue(idle.accepts(idle.token(), START_HANDS_FREE));
+        state.put("phase", "listening").put("active", active);
+        recording.put("keepListening", true);
+        active.put("recording", recording);
+        actions.put("canSend", true).put("canSetKeepListening", true);
+        Frame first = Frame.from(idle, state, "session", null, 10, false);
+        assertFalse(first.accepts(idle.token(), START_HANDS_FREE));
+        assertTrue(first.accepts(first.token(), ENABLE_HANDS_FREE));
+        assertNull(first.view().checking().longPress());
+        active.put("continuous", true);
+        Frame loop = Frame.from(first, state, "session", null, 10, false);
+        assertFalse(loop.accepts(first.token(), ENABLE_HANDS_FREE));
+        assertTrue(loop.accepts(first.token(), DISABLE_HANDS_FREE));
+        assertEquals(SEND, loop.view().primary());
+        assertEquals(RELEASE, loop.view().secondary());
+        assertTrue(loop.view().checking().handsFree());
+        for (String phase : new String[] { "recognizing", "sending", "waiting_for_update", "speaking" }) {
+            state.put("phase", phase);
+            assertTrue(frame().view().handsFree());
+            assertNull(frame().view().longPress());
+        }
+        assertFalse(NativeVoiceWidgetState.open("Open Sedes").handsFree());
+    }
+
     @Test public void waveformTracksActualSpeechEvenWhenPlaybackControlsStayTheSame() throws Exception {
         state.put("active", active);
         actions.put("canSkip", true).put("canStop", true);

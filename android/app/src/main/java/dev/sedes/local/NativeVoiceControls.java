@@ -37,8 +37,14 @@ final class NativeVoiceControls {
     /** Main-thread destination shared by commands on one visible panel. */
     static final class Feedback {
         private Consumer<String> display;
-        Feedback(Consumer<String> display) { this.display = display; }
-        void detach() { display = null; }
+        private Runnable sent;
+        Feedback(Consumer<String> display) { this(display, null); }
+        Feedback(Consumer<String> display, Runnable sent) {
+            this.display = display;
+            this.sent = sent;
+        }
+        void detach() { display = null; sent = null; }
+        void sent() { if (sent != null) sent.run(); }
         boolean deliver(String message) {
             if (display == null) return false;
             display.accept(message);

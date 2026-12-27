@@ -5,10 +5,16 @@
     <string name="voice_panel_return">Sedes is already open. Tap outside Voice to return.</string>
     <string name="voice_panel_speak">Tap to speak</string>
     <string name="voice_panel_send">Tap to send</string>
+    <string name="voice_panel_hands_free_status">%1$s. Hands-free</string>
+    <string name="voice_panel_start_hands_free">Start Hands-free</string>
+    <string name="voice_panel_enable_hands_free">Turn on Hands-free</string>
+    <string name="voice_panel_disable_hands_free">Turn off Hands-free</string>
+    <string name="voice_panel_end_hands_free">End Hands-free</string>
     <string name="voice_panel_held">%1$s · Keep listening</string>
     <string name="voice_panel_back">Back to voice controls</string>
 
     <item name="voice_panel_waveform" type="id" />
+    <color name="voice_panel_hands_free">#D6AFFF</color>
 
     <style name="VoicePanelLabel">
         <item name="android:layout_width">wrap_content</item>

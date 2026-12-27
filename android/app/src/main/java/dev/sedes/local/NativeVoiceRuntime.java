@@ -10,6 +10,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import androidx.core.content.ContextCompat;
+import dev.sedes.local.NativeVoiceControls.Feedback;
 import dev.sedes.local.NativeVoiceDiagnostics.Headset;
 import dev.sedes.local.NativeVoiceWidgetState.Action;
 import dev.sedes.local.NativeVoiceWidgetState.Frame;
@@ -50,9 +51,10 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
      */
     static final long POLICY_AFTER_LIVE_MS = 2000;
     private static NativeVoiceRuntime instance;
-    // Opaque tokens only. Panel focus can overlap across tasks and is independent of WebView visibility.
-    private static final Set<Object> focusedPanels = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
-    static void panelFocused(Object owner, boolean focused) {
+    // Detachable, per-attachment callbacks. Panel focus can overlap across tasks and is independent of WebView visibility.
+    private static final Set<Feedback> focusedPanels = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+    static void panelFocused(Feedback owner, boolean focused) {
+        if (owner == null) return;
         if (focused) focusedPanels.add(owner);
         else focusedPanels.remove(owner);
     }
@@ -194,6 +196,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         boolean backgroundControlStart;
         boolean widgetOrigin;
         WidgetCommand widgetCommand;
+        List<Feedback> panelsAtFinish = Collections.emptyList();
+        String panelSession;
         boolean speechOnlyFinish;
         boolean speechOnly() { return widgetOrigin || speechOnlyFinish; }
         NativeClientActionQueue.Action clientAction;
@@ -2659,12 +2663,12 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     /** All background controls use the same next destination as the idle voice card. */
     private void startBackgroundRecording() {
-        startBackgroundRecording(null);
+        startBackgroundRecording(null, false);
     }
-    private void startBackgroundRecording(WidgetCommand command) {
+    private void startBackgroundRecording(WidgetCommand command, boolean continuous) {
         startManualRecording(manualTarget(null, nextRecordingTarget, settings.value, retainedVoiceTarget,
             NativeVoiceJson.object("visible", foregroundVisible, "threadId", foregroundThread, "threadTitle", foregroundTitle)),
-            ManualStartOrigin.BACKGROUND_CONTROL, command, false);
+            ManualStartOrigin.BACKGROUND_CONTROL, command, continuous);
     }
     private enum ManualStartOrigin { APP, BACKGROUND_CONTROL }
     private void startManualRecording(JSONObject selected, ManualStartOrigin source, WidgetCommand command, boolean continuous) {
@@ -2845,9 +2849,9 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
     }
     private void sendRecording(JSONObject args) {
-        sendRecording(args, false);
+        sendRecording(args, null);
     }
-    private void sendRecording(JSONObject args, boolean panel) {
+    private void sendRecording(JSONObject args, Feedback panel) {
         NativeVoiceJson.keys(args, "recordingId");
         Active item = requireRecording(NativeVoiceJson.string(args, "recordingId", 160));
         finishCapture(item, NativeVoiceRecording.FinishReason.SEND, panel);
@@ -3566,9 +3570,9 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         finishCapturedRecording(item);
     }); }
     private void finishCapture(Active item, NativeVoiceRecording.FinishReason reason) {
-        finishCapture(item, reason, false);
+        finishCapture(item, reason, null);
     }
-    private void finishCapture(Active item, NativeVoiceRecording.FinishReason reason, boolean panel) {
+    private void finishCapture(Active item, NativeVoiceRecording.FinishReason reason, Feedback panel) {
         if (active != item || item.stopped) return;
         synchronized (item.captureLock) {
             if (reason == NativeVoiceRecording.FinishReason.SEND) {
@@ -3582,7 +3586,9 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (item.inputTrace != null) item.inputTrace.stop(reason.name());
             item.recording.beginFinish(reason);
             // Only the winning finish can override the live Chat route. Keep the start origin intact.
-            item.speechOnlyFinish = panel || !focusedPanels.isEmpty();
+            item.panelsAtFinish = panel == null ? new ArrayList<>(focusedPanels) : Collections.singletonList(panel);
+            item.panelSession = attachedSessionId;
+            item.speechOnlyFinish = !item.panelsAtFinish.isEmpty();
         }
         // Navigation can leave captured speech on a different thread from the visible composer.
         boolean visible = freezeComposerRoute(item);
@@ -4455,15 +4461,31 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (status.equals("failed") || status.equals("recovery_required") || status.equals("cancelled"))
             report("input_" + status, receipt.has("diagnostic") ? receipt.optString("diagnostic") : null);
     }
+    /** A receipt can close only the panels that saw this recording finish. Never replay it on reopen. */
+    private void panelSubmitted(Active item, long generation) {
+        if (item.panelsAtFinish.isEmpty() || item.panelSession == null || !sessionStarted ||
+                !item.panelSession.equals(attachedSessionId)) return;
+        List<Feedback> recipients = item.panelsAtFinish;
+        String session = item.panelSession;
+        item.panelsAtFinish = Collections.emptyList();
+        main.post(() -> {
+            NativeVoiceWidgetState.Scope scope = widget.scope();
+            if (scope.connection() != generation || !session.equals(scope.session()) ||
+                    !NativeVoiceControls.unlocked(context)) return;
+            for (Feedback panel : recipients) panel.sent();
+        });
+    }
     /** A current local Send may move its visible transcript; journal recovery and other devices never do. */
     private void inputSubmitted(String ownerBinding, String id, JSONObject receipt, JSONObject acceptedEntry, long generation) {
         final Object submittedContext = inputSubmissionContext;
         final String threadId = receipt.optString("threadId"), status = receipt.optString("status");
         if (generation != connectionGeneration || !ownerBinding.equals(binding) || !activeAdmission(id) ||
             active.stopped || active.submissionNotified || active.admission.optBoolean("cancelled") ||
-            cancelledAdmissions.contains(ownerBinding + "\n" + id) || !nativeVisible || !foregroundVisible ||
-            !threadId.equals(foregroundThread) || !receipt.optString("admittedMode").equals("submit") ||
+            cancelledAdmissions.contains(ownerBinding + "\n" + id) ||
             !(status.equals("queued") || status.equals("submitting") || status.equals("accepted"))) return;
+        panelSubmitted(active, generation);
+        if (!nativeVisible || !foregroundVisible || !threadId.equals(foregroundThread) ||
+                !receipt.optString("admittedMode").equals("submit")) return;
         // Use the exact authenticated request before admission cleanup removes it; snapshots never carry this text.
         JSONObject request = acceptedEntry.optJSONObject("request");
         Object value = request == null ? null : request.opt("text");
@@ -4737,13 +4759,13 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     /** One accepted control owns its feedback, even across deferred microphone startup. */
     private final class WidgetCommand {
-        final NativeVoiceControls.Feedback panel;
+        final Feedback panel;
         final long generation = connectionGeneration;
         final String session = attachedSessionId;
         String interaction = active == null ? null : active.id;
         boolean reported;
 
-        WidgetCommand(NativeVoiceControls.Feedback panel) { this.panel = panel; }
+        WidgetCommand(Feedback panel) { this.panel = panel; }
 
         void feedback(String error) {
             if (error == null || reported) return;
@@ -4763,7 +4785,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
     }
     void widgetAction(String token, Action action) { widgetAction(token, action, null); }
-    void widgetAction(String token, Action action, NativeVoiceControls.Feedback panel) {
+    void widgetAction(String token, Action action, Feedback panel) {
         handler.post(() -> {
             if (!widgetCurrent(token, action) || !NativeVoiceControls.unlocked(context)) { refreshWidget(); return; }
             WidgetCommand command = new WidgetCommand(panel);
@@ -4773,9 +4795,13 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                         checkWidgetTarget(token, settings.text("voiceThreadId"), action, command::feedback);
                         return;
                     }
-                    case START -> {
+                    case START, START_HANDS_FREE -> {
                         if (!canListen()) throw new IllegalStateException("voice_not_ready");
-                        startBackgroundRecording(command);
+                        startBackgroundRecording(command, action == Action.START_HANDS_FREE);
+                    }
+                    case ENABLE_HANDS_FREE, DISABLE_HANDS_FREE -> {
+                        setContinuousDictation(NativeVoiceJson.object("recordingId", active.recordingId,
+                            "enabled", action == Action.ENABLE_HANDS_FREE));
                     }
                     case HOLD, RELEASE -> {
                         setKeepListening(NativeVoiceJson.object("recordingId", active.recordingId, "enabled", action == Action.HOLD),
@@ -4784,7 +4810,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                     }
                     case SEND -> {
                         Active item = active;
-                        sendRecording(NativeVoiceJson.object("recordingId", item.recordingId), panel != null);
+                        sendRecording(NativeVoiceJson.object("recordingId", item.recordingId), panel);
                         if (panel != null && item.finishReason == NativeVoiceRecording.FinishReason.SEND)
                             item.widgetCommand = command;
                     }

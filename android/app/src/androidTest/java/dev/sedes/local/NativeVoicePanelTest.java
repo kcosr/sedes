@@ -6,8 +6,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
 import android.view.ContextThemeWrapper;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Chronometer;
 import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
@@ -60,9 +62,9 @@ public class NativeVoicePanelTest {
             Chronometer timer = panel.findViewById(R.id.voice_panel_elapsed);
             long started = SystemClock.elapsedRealtime() - 2000;
             NativeVoiceWidgetState listening = new NativeVoiceWidgetState("First", "Listening", true, false,
-                false, true, Leading.HOME, HOLD, CANCEL, SEND, OPEN_THREAD);
+                false, true, Leading.HOME, HOLD, CANCEL, SEND, OPEN_THREAD, false);
             panel.render(new NativeVoiceWidgetState("First", "Ready", false, false, false, true,
-                Leading.HOME, null, null, START, OPEN_THREAD), 0, false);
+                Leading.HOME, null, null, START, OPEN_THREAD, false), 0, false);
             layout(panel, 379, 687);
             int origin = title.getLeft(), top = primary.getTop();
             assertTrue(title.getHeight() >= dp(panel, 48));
@@ -84,7 +86,7 @@ public class NativeVoicePanelTest {
                 assertEquals(started, timer.getBase());
             }
             panel.render(new NativeVoiceWidgetState("First", "Recognizing", false, false, false, false,
-                Leading.WORKING, null, CANCEL, null, OPEN_THREAD), 0, true);
+                Leading.WORKING, null, CANCEL, null, OPEN_THREAD, false), 0, true);
             layout(panel, 320, 296);
             assertEquals(0, cancel.getWidth());
             assertTrue(panel.pickerHost().getHeight() > 0);
@@ -93,7 +95,7 @@ public class NativeVoicePanelTest {
             assertFalse(title.performClick());
             assertFalse(home.performClick());
             panel.render(new NativeVoiceWidgetState("Second", "Speaking", false, false, false, false,
-                Leading.SPEAKING, SKIP, STOP, RECORD, OPEN_THREAD), 0, false);
+                Leading.SPEAKING, SKIP, STOP, RECORD, OPEN_THREAD, false), 0, false);
             layout(panel, 379, 687);
             assertEquals(origin, title.getLeft());
             assertEquals(View.GONE, timer.getVisibility());
@@ -107,6 +109,96 @@ public class NativeVoicePanelTest {
         });
         InstrumentationRegistry.getInstrumentation().runOnMainSync(check);
         check.get(10, TimeUnit.SECONDS);
+    }
+
+    @Test public void handsFreePressNeverSendsOnReleaseAndKeepsTheModeVisible() throws Exception {
+        FutureTask<Void> check = new FutureTask<>(() -> {
+            Context context = new ContextThemeWrapper(app(), R.style.VoicePanelTheme);
+            List<Action> taps = new ArrayList<>();
+            NativeVoicePanelView panel = new NativeVoicePanelView(context, new NativeVoicePanelView.Listener() {
+                public void action(View view, Action action) { taps.add(action); }
+                public void back() { fail(); }
+            });
+            View primary = panel.findViewById(R.id.voice_panel_primary);
+            View secondary = panel.findViewById(R.id.voice_panel_secondary);
+            TextView status = panel.findViewById(R.id.voice_panel_status);
+            TextView caption = panel.findViewById(R.id.voice_panel_caption);
+            Chronometer timer = panel.findViewById(R.id.voice_panel_elapsed);
+            NativeVoiceWidgetState ordinary = new NativeVoiceWidgetState("First", "Listening", true, true,
+                false, true, Leading.HOME, RELEASE, CANCEL, SEND, OPEN_THREAD, false);
+            NativeVoiceWidgetState handsFree = new NativeVoiceWidgetState("First", "Listening", true, true,
+                false, true, Leading.HOME, RELEASE, CANCEL, SEND, OPEN_THREAD, true);
+            long started = SystemClock.elapsedRealtime();
+            panel.render(new NativeVoiceWidgetState("First", "Ready", false, false, false, true,
+                Leading.HOME, null, null, START, OPEN_THREAD, false), 0, false);
+            layout(panel, 379, 687);
+            assertLongPress(primary, R.string.voice_panel_start_hands_free);
+            assertFalse(panel.accept(primary, ENABLE_HANDS_FREE));
+            assertTrue(panel.accept(primary, START_HANDS_FREE));
+            assertFalse(panel.accept(primary, START)); // Both gestures guard the same physical slot.
+            touch(primary, MotionEvent.ACTION_DOWN);
+            assertTrue(primary.performLongClick());
+            panel.render(handsFree, started, false);
+            touch(primary, MotionEvent.ACTION_UP);
+            assertEquals(List.of(START_HANDS_FREE), taps);
+
+            int purple = context.getColor(R.color.voice_panel_hands_free);
+            assertEquals(purple, timer.getCurrentTextColor());
+            assertEquals(purple, status.getCurrentTextColor());
+            assertNotNull(status.getCompoundDrawablesRelative()[0]);
+            assertEquals(RELEASE, secondary.getTag());
+            assertEquals(context.getString(R.string.voice_panel_send), caption.getText().toString());
+            assertLongPress(primary, R.string.voice_panel_disable_hands_free);
+            touch(primary, MotionEvent.ACTION_DOWN);
+            assertTrue(primary.performLongClick());
+            touch(primary, MotionEvent.ACTION_UP);
+            assertEquals(List.of(START_HANDS_FREE, DISABLE_HANDS_FREE), taps);
+
+            // A mode change can replace the long press while the tap still means Send.
+            touch(primary, MotionEvent.ACTION_DOWN);
+            panel.render(ordinary, started, false);
+            touch(primary, MotionEvent.ACTION_UP);
+            assertNull(status.getCompoundDrawablesRelative()[0]);
+            assertNotEquals(purple, status.getCurrentTextColor());
+            assertEquals(RELEASE, secondary.getTag());
+            assertLongPress(primary, R.string.voice_panel_enable_hands_free);
+            assertTrue(primary.performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null));
+            touch(primary, MotionEvent.ACTION_DOWN);
+            panel.cancelPresses(); // A different recording can have exactly the same appearance.
+            touch(primary, MotionEvent.ACTION_UP);
+            assertEquals(List.of(START_HANDS_FREE, DISABLE_HANDS_FREE, ENABLE_HANDS_FREE), taps);
+
+            for (NativeVoiceWidgetState phase : List.of(
+                    handsFree.checking(),
+                    new NativeVoiceWidgetState("First", "Sending", false, false, false, false,
+                        Leading.WORKING, null, null, null, OPEN_THREAD, true),
+                    new NativeVoiceWidgetState("First", "Waiting", false, false, false, false,
+                        Leading.WORKING, null, END, LISTEN, OPEN_THREAD, true),
+                    new NativeVoiceWidgetState("First", "Speaking", false, false, false, false,
+                        Leading.SPEAKING, null, END, LISTEN, OPEN_THREAD, true))) {
+                panel.render(phase, 0, false);
+                assertFalse(primary.isLongClickable());
+                assertEquals(purple, status.getCurrentTextColor());
+                assertNotNull(status.getCompoundDrawablesRelative()[0]);
+            }
+            panel.stop();
+            return null;
+        });
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(check);
+        check.get(10, TimeUnit.SECONDS);
+    }
+
+    private static void assertLongPress(View view, int label) {
+        assertTrue(view.isLongClickable());
+        assertTrue(view.createAccessibilityNodeInfo().getActionList().stream().anyMatch(action ->
+            action.getId() == AccessibilityNodeInfo.ACTION_LONG_CLICK && view.getContext().getString(label).equals(action.getLabel())));
+    }
+
+    private static void touch(View view, int action) {
+        long now = SystemClock.uptimeMillis();
+        MotionEvent event = MotionEvent.obtain(now, now, action, view.getWidth() / 2f, view.getHeight() / 2f, 0);
+        try { view.dispatchTouchEvent(event); }
+        finally { event.recycle(); }
     }
 
     private static int dp(View view, int size) {

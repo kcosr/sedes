@@ -17,6 +17,7 @@ import android.util.SparseArray;
 import android.view.Gravity;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.animation.LinearInterpolator;
 import android.widget.Button;
 import android.widget.Chronometer;
@@ -48,6 +49,7 @@ final class NativeVoicePanelView extends FrameLayout {
     private final FrameLayout picker;
     private final Drawable chevron;
     private NativeVoiceWidgetState state;
+    private Action longPress;
     private boolean picking, keyboard;
 
     NativeVoicePanelView(Context context, Listener listener) {
@@ -82,6 +84,15 @@ final class NativeVoicePanelView extends FrameLayout {
             @Override public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(view, info);
                 info.setClassName(Button.class.getName());
+                if (longPress != null) {
+                    int label = switch (longPress) {
+                        case START_HANDS_FREE -> R.string.voice_panel_start_hands_free;
+                        case ENABLE_HANDS_FREE -> R.string.voice_panel_enable_hands_free;
+                        case DISABLE_HANDS_FREE -> R.string.voice_panel_disable_hands_free;
+                        default -> throw new IllegalStateException("Unexpected long press " + longPress);
+                    };
+                    info.addAction(new AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, context.getString(label)));
+                }
             }
         });
         ViewCompat.setOnApplyWindowInsetsListener(this, (view, insets) -> {
@@ -116,6 +127,7 @@ final class NativeVoicePanelView extends FrameLayout {
         waveform.stop();
         title.setText(null);
         status.setText(null);
+        status.setContentDescription(null);
         message(null);
     }
 
@@ -139,8 +151,7 @@ final class NativeVoicePanelView extends FrameLayout {
         brand.setVisibility(picking ? GONE : VISIBLE);
         heading.setText(picking ? R.string.voice_widget_prompt : R.string.voice_panel_name);
         picker.setVisibility(picking ? VISIBLE : GONE);
-        waveform.render(next.listening(), next.leading() == Leading.SPEAKING
-            || next.leading() == Leading.MIC_AND_SPEECH, picking);
+        waveform.render(next, picking);
 
         boolean setup = next.primary() == Action.OPEN;
         title.setText(setup ? getContext().getString(R.string.voice_panel_session) : next.title());
@@ -154,11 +165,15 @@ final class NativeVoicePanelView extends FrameLayout {
         if (next.primary() == Action.START && next.holdDefault())
             detail = getContext().getString(R.string.voice_panel_held, detail);
         status.setText(detail);
-        status.setTextColor(next.listening() ? 0xffff999d : 0xffb8bec9);
+        int accent = getContext().getColor(R.color.voice_panel_hands_free);
+        status.setTextColor(next.handsFree() ? accent : next.listening() ? 0xffff999d : 0xffb8bec9);
+        status.setCompoundDrawablesRelativeWithIntrinsicBounds(next.handsFree() ? R.drawable.voice_panel_repeat : 0, 0, 0, 0);
+        status.setContentDescription(next.handsFree() ? getContext().getString(R.string.voice_panel_hands_free_status, detail) : null);
+        elapsed.setTextColor(next.handsFree() ? accent : 0xffff898d);
         side(home, next.leading() == Leading.HOME ? Action.HOME : null);
         if (next.leading() != Leading.HOME) {
             home.setImageResource(NativeVoiceWidgetViews.indicator(next.leading()));
-            home.setImageTintList(ColorStateList.valueOf(0xffacd0ff));
+            home.setImageTintList(ColorStateList.valueOf(next.handsFree() ? accent : 0xffacd0ff));
             home.setBackground(null);
             home.setVisibility(next.leading() == Leading.NONE ? GONE : VISIBLE);
         }
@@ -174,11 +189,13 @@ final class NativeVoicePanelView extends FrameLayout {
 
     boolean accept(View source, Action action) {
         NativeVoiceControls.Tap tap = taps.get(source.getId());
-        return tap != null && source.getTag() == action && tap.accept();
+        return tap != null && action != null && source.getVisibility() == VISIBLE &&
+            (source.getTag() == action || source == primary && action == longPress) && tap.accept();
     }
 
     private void bind(View view, Action action, String description) {
-        if (view.getTag() != action || view.isClickable() != (action != null)) {
+        Action hold = view == primary && action != null ? state.longPress() : null;
+        if (view.getTag() != action || view.isClickable() != (action != null) || view == primary && longPress != hold) {
             view.cancelPendingInputEvents();
             view.setPressed(false);
             NativeVoiceControls.Tap tap = taps.get(view.getId());
@@ -186,6 +203,16 @@ final class NativeVoicePanelView extends FrameLayout {
             tap.bind(action, SystemClock.elapsedRealtime());
             view.setTag(action);
             view.setOnClickListener(action == null ? null : button -> listener.action(button, action));
+            if (view == primary) {
+                longPress = hold;
+                view.setOnLongClickListener(hold == null ? null : button -> {
+                    // A release must never become Send, including when the owner rejects the hold.
+                    button.setPressed(false);
+                    listener.action(button, hold);
+                    return true;
+                });
+                view.setLongClickable(hold != null);
+            }
             view.setClickable(action != null);
             view.setFocusable(action != null);
         }
@@ -204,30 +231,33 @@ final class NativeVoicePanelView extends FrameLayout {
         bind(button, action, getContext().getString(icon.label()));
         boolean selected = action == Action.RELEASE;
         button.setImageResource(icon.drawable());
-        button.setImageTintList(ColorStateList.valueOf(selected ? 0xffd5e9ff : 0xffeceef1));
-        GradientDrawable fill = circle(selected ? 0xff25476e : button == home ? 0xff34373d : 0xff363940);
+        // Keep listening remains a separate blue toggle, including during Hands-free.
+        button.setImageTintList(ColorStateList.valueOf(selected ? 0xffd5e9ff : state.handsFree() ? 0xffeddcff : 0xffeceef1));
+        GradientDrawable fill = circle(selected ? 0xff25476e : state.handsFree() ? 0xff42344f : button == home ? 0xff34373d : 0xff363940);
         if (selected) fill.setStroke(dp(1.5f), 0xff91beff);
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), fill, null));
     }
 
     private void center(Action action) {
         boolean red = state.listening();
+        boolean purple = state.handsFree();
         boolean missing = state.picking() && !red && action == null;
         NativeVoiceWidgetViews.Icon icon = action == null ? null : NativeVoiceWidgetViews.icon(action, state);
         int label = action == Action.START ? R.string.voice_panel_speak
             : action == Action.SEND ? R.string.voice_panel_send
+            : action == Action.END ? R.string.voice_panel_end_hands_free
             : icon != null ? icon.label() : missing ? R.string.voice_widget_prompt : 0;
         bind(primary, action, icon == null ? null : getContext().getString(icon.label()));
         primary.setAlpha(action == null ? .48f : 1f);
         caption.setText(label == 0 ? null : getContext().getString(label));
-        caption.setTextColor(red ? 0xffffb9ba : 0xffd5e6fb);
+        caption.setTextColor(purple ? 0xffe6ceff : red ? 0xffffb9ba : 0xffd5e6fb);
         symbol.setImageResource(icon != null ? icon.drawable() : missing ? R.drawable.camera_mic : R.drawable.voice_widget_working);
-        symbol.setImageTintList(ColorStateList.valueOf(red ? 0xff47090e : 0xff122a46));
+        symbol.setImageTintList(ColorStateList.valueOf(purple ? 0xff361451 : red ? 0xff47090e : 0xff122a46));
         LayerDrawable halo = new LayerDrawable(new Drawable[]{
-            circle(red ? 0x0aff7e87 : 0x0a8ac0ff),
-            new InsetDrawable(circle(red ? 0x1fff7e87 : 0x1a85bcff), 10f / 144),
+            circle(purple ? 0x0dcc8fff : red ? 0x0aff7e87 : 0x0a8ac0ff),
+            new InsetDrawable(circle(purple ? 0x22c488ff : red ? 0x1fff7e87 : 0x1a85bcff), 10f / 144),
             new InsetDrawable(new RippleDrawable(ColorStateList.valueOf(0x33000000),
-                circle(red ? 0xffff9b9e : 0xffacd0ff), null), 18f / 144)
+                circle(purple ? 0xffd2a7ff : red ? 0xffff9b9e : 0xffacd0ff), null), 18f / 144)
         });
         halo.setPaddingMode(LayerDrawable.PADDING_MODE_STACK);
         symbol.setBackground(halo);
@@ -373,10 +403,11 @@ final class NativeVoicePanelView extends FrameLayout {
             pulse.addUpdateListener(frame -> invalidate());
         }
 
-        void render(boolean listening, boolean speaking, boolean picking) {
-            active = !picking && (listening || speaking);
-            bars.setColor(listening ? 0xffff898d : 0xff9bc2ef);
-            glow.setShader(new RadialGradient(0, 0, 1, listening ? 0x19ef646e : 0x1661a0f1, 0, Shader.TileMode.CLAMP));
+        void render(NativeVoiceWidgetState state, boolean picking) {
+            active = !picking && (state.listening() || state.leading() == Leading.SPEAKING || state.leading() == Leading.MIC_AND_SPEECH);
+            bars.setColor(state.handsFree() ? 0xffcc9dff : state.listening() ? 0xffff898d : 0xff9bc2ef);
+            int tint = state.handsFree() ? 0x22b068f7 : state.listening() ? 0x19ef646e : 0x1661a0f1;
+            glow.setShader(new RadialGradient(0, 0, 1, tint, 0, Shader.TileMode.CLAMP));
             setVisibility(picking ? GONE : VISIBLE);
             if (!active) pulse.cancel();
             else if (isShown() && getWindowVisibility() == VISIBLE) start();

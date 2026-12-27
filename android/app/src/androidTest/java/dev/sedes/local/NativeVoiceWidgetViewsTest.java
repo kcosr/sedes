@@ -71,7 +71,7 @@ public class NativeVoiceWidgetViewsTest {
             EnumSet<Action> controls = EnumSet.noneOf(Action.class);
             Function<Action, PendingIntent> intent = action -> { controls.add(action); return tap; };
             NativeVoiceWidgetState idle = new NativeVoiceWidgetState(title, "Ready · Input", false, false, false,
-                true, Leading.HOME, null, null, Action.START, Action.OPEN_THREAD);
+                true, Leading.HOME, null, null, Action.START, Action.OPEN_THREAD, false);
             View bar = NativeVoiceWidgetViews.render(context, idle, intent).apply(context, null);
             View home = bar.findViewById(R.id.voice_widget_home);
             ImageView indicator = bar.findViewById(R.id.voice_widget_indicator);
@@ -100,7 +100,7 @@ public class NativeVoiceWidgetViewsTest {
 
             controls.clear();
             NativeVoiceWidgetState speaking = new NativeVoiceWidgetState(title, "Speaking", false, false,
-                false, false, Leading.SPEAKING, Action.SKIP, Action.STOP, Action.RECORD, Action.OPEN_THREAD);
+                false, false, Leading.SPEAKING, Action.SKIP, Action.STOP, Action.RECORD, Action.OPEN_THREAD, false);
             NativeVoiceWidgetViews.render(context, speaking, intent).reapply(context, bar);
             layout(bar);
             assertEquals(EnumSet.of(Action.OPEN_THREAD, Action.SKIP, Action.STOP, Action.RECORD), controls);
@@ -114,7 +114,7 @@ public class NativeVoiceWidgetViewsTest {
 
             controls.clear();
             NativeVoiceWidgetState arming = new NativeVoiceWidgetState(title, "Preparing microphone", false, false,
-                false, false, Leading.WORKING, null, Action.CANCEL, null, Action.OPEN_THREAD);
+                false, false, Leading.WORKING, null, Action.CANCEL, null, Action.OPEN_THREAD, false);
             NativeVoiceWidgetViews.render(context, arming, intent).reapply(context, bar);
             layout(bar);
             assertEquals(EnumSet.of(Action.CANCEL, Action.OPEN_THREAD), controls);
@@ -129,7 +129,7 @@ public class NativeVoiceWidgetViewsTest {
 
             controls.clear();
             NativeVoiceWidgetState listening = new NativeVoiceWidgetState("A long private title to fit on one line", "Listening",
-                true, true, false, true, Leading.HOME, Action.RELEASE, Action.CANCEL, Action.SEND, Action.OPEN_THREAD);
+                true, true, false, true, Leading.HOME, Action.RELEASE, Action.CANCEL, Action.SEND, Action.OPEN_THREAD, false);
             NativeVoiceWidgetViews.render(context, listening, intent).reapply(context, bar);
             layout(bar);
             assertEquals(EnumSet.of(Action.HOME, Action.PICK, Action.OPEN_THREAD, Action.RELEASE, Action.CANCEL, Action.SEND), controls);

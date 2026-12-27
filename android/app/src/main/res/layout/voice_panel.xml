@@ -18,7 +18,7 @@
         android:minWidth="48dp" android:drawablePadding="6dp" android:letterSpacing="-0.019"
         android:background="?attr/selectableItemBackground" />
     <TextView android:id="@+id/voice_panel_status" style="@style/VoicePanelLabel"
-        android:fontFamily="sans-serif" android:textSize="17sp"
+        android:fontFamily="sans-serif" android:textSize="17sp" android:drawablePadding="5dp"
         android:accessibilityLiveRegion="polite" />
     <Chronometer android:id="@+id/voice_panel_elapsed" style="@style/VoicePanelLabel"
         android:fontFamily="sans-serif" android:textColor="#ff898d"

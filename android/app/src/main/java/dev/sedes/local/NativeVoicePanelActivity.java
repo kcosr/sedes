@@ -18,7 +18,6 @@ import java.util.Objects;
 
 /** A shortcut can run full-screen and in a bubble at once. Neither task owns the microphone. */
 public final class NativeVoicePanelActivity extends AppCompatActivity implements NativeVoicePanelView.Listener {
-    private final Object focusOwner = new Object();
     private final Runnable observer = this::refresh;
     private final Runnable clearMessage = () -> showMessage(null);
     private final OnBackPressedCallback pickerBack = new OnBackPressedCallback(false) {
@@ -75,7 +74,7 @@ public final class NativeVoicePanelActivity extends AppCompatActivity implements
     @Override protected void onPause() {
         resumed = false;
         topResumed = false;
-        NativeVoiceRuntime.panelFocused(focusOwner, false);
+        NativeVoiceRuntime.panelFocused(feedback, false);
         super.onPause();
     }
     @Override protected void onStop() {
@@ -85,7 +84,7 @@ public final class NativeVoicePanelActivity extends AppCompatActivity implements
         super.onStop();
     }
     @Override protected void onDestroy() {
-        NativeVoiceRuntime.panelFocused(focusOwner, false);
+        NativeVoiceRuntime.panelFocused(feedback, false);
         super.onDestroy();
     }
 
@@ -95,7 +94,11 @@ public final class NativeVoicePanelActivity extends AppCompatActivity implements
             runtime.unobserveWidgetLookup(observer);
             runtime = null;
         }
-        if (feedback != null) { feedback.detach(); feedback = null; }
+        if (feedback != null) {
+            NativeVoiceRuntime.panelFocused(feedback, false);
+            feedback.detach();
+            feedback = null;
+        }
         displayed = null;
         disposePicker();
         panel.removeCallbacks(clearMessage);
@@ -107,7 +110,6 @@ public final class NativeVoicePanelActivity extends AppCompatActivity implements
     private void refresh() {
         if (!started) return;
         boolean unlocked = unlocked();
-        NativeVoiceRuntime.panelFocused(focusOwner, resumed && topResumed && unlocked);
         if (!unlocked) { detach(); return; }
         NativeVoiceRuntime current = NativeVoiceRuntime.current();
         if (runtime != current) {
@@ -118,6 +120,8 @@ public final class NativeVoicePanelActivity extends AppCompatActivity implements
                 runtime.observeWidgetLookup(observer);
             }
         }
+        if (feedback == null) feedback = new NativeVoiceControls.Feedback(this::showMessage, this::collapseAfterSend);
+        NativeVoiceRuntime.panelFocused(feedback, resumed && topResumed);
         Frame next = runtime == null ? null : runtime.widgetFrame();
         NativeVoiceWidgetState view = next == null ? NativeVoiceWidgetState.open("Open Sedes") : next.view();
         if (displayed != null && (next == null || !displayed.token().equals(next.token()))) {
@@ -161,10 +165,15 @@ public final class NativeVoicePanelActivity extends AppCompatActivity implements
             refresh();
             return;
         }
-        if (action != Action.HOLD && action != Action.RELEASE) disposePicker();
-        if (feedback == null) feedback = new NativeVoiceControls.Feedback(this::showMessage);
+        if (action != Action.HOLD && action != Action.RELEASE && action != Action.ENABLE_HANDS_FREE &&
+                action != Action.DISABLE_HANDS_FREE) disposePicker();
         runtime.widgetAction(displayed.token(), action, feedback);
         refresh();
+    }
+
+    private void collapseAfterSend() {
+        if (!resumed || !topResumed || !unlocked() || isFinishing()) return;
+        moveTaskToBack(true);
     }
 
     @Override public void back() {

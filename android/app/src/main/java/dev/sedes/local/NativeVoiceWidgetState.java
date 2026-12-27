@@ -6,9 +6,10 @@ import org.json.JSONObject;
 
 /** Only the presentation and an opaque, process-local action key go to the launcher. */
 record NativeVoiceWidgetState(String title, String status, boolean listening, boolean held, boolean holdDefault,
-    boolean picking, Leading leading, Action secondary, Action stop, Action primary, Action body) {
+    boolean picking, Leading leading, Action secondary, Action stop, Action primary, Action body, boolean handsFree) {
     enum Leading { NONE, HOME, AUDIO, WORKING, SPEAKING, MIC, MIC_AND_SPEECH }
-    enum Action { OPEN, OPEN_THREAD, PICK, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN }
+    enum Action { OPEN, OPEN_THREAD, PICK, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN,
+        START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE }
 
     /** Actions stay valid through cosmetic updates, never through a change of owner or destination. */
     record Scope(long connection, String session, long targetRevision, String target, String interaction,
@@ -48,22 +49,28 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
         }
     }
 
+    Action longPress() {
+        if (primary == Action.START) return Action.START_HANDS_FREE;
+        if (primary == Action.SEND) return handsFree ? Action.DISABLE_HANDS_FREE : Action.ENABLE_HANDS_FREE;
+        return null;
+    }
+
     boolean allows(Action action) {
         if (action == null || action == Action.OPEN) return false;
         return switch (action) {
             case OPEN_THREAD -> body == Action.OPEN_THREAD;
             case PICK -> picking;
             case HOME -> leading == Leading.HOME;
-            default -> action == primary || action == stop || action == secondary;
+            default -> action == primary || action == stop || action == secondary || action == longPress();
         };
     }
 
     static NativeVoiceWidgetState open(String reason) {
-        return new NativeVoiceWidgetState("Sedes Voice", reason, false, false, false, false, Leading.NONE, null, null, Action.OPEN, Action.OPEN);
+        return new NativeVoiceWidgetState("Sedes Voice", reason, false, false, false, false, Leading.NONE, null, null, Action.OPEN, Action.OPEN, false);
     }
 
     NativeVoiceWidgetState checking() {
-        return new NativeVoiceWidgetState(title, "Checking thread…", listening, held, holdDefault, false, Leading.WORKING, null, stop, null, body);
+        return new NativeVoiceWidgetState(title, "Checking thread…", listening, held, holdDefault, false, Leading.WORKING, null, stop, null, body, handsFree);
     }
 
     boolean busy() {
@@ -134,6 +141,6 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
             if (listening && recording.optBoolean("reconnecting")) label = "Listening · Reconnecting";
         }
         return new NativeVoiceWidgetState(name, label, listening, held, settings.optBoolean("keepListeningByDefault"),
-            pick, leading, secondary, stop, primary, id == null ? Action.OPEN : Action.OPEN_THREAD);
+            pick, leading, secondary, stop, primary, id == null ? Action.OPEN : Action.OPEN_THREAD, handsFree);
     }
 }
