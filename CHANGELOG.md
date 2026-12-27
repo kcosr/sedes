@@ -812,6 +812,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Selecting text across message boundaries no longer makes the chat go
+  blank or stop responding to swipes.
+
 - Large Codex threads spend less time processing command updates, reducing
   delays when switching threads. Terminal polls no longer trigger a full
   history reload.

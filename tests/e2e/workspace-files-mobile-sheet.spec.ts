@@ -24,6 +24,25 @@ async function openMobileFilesPanel(page: Page) {
   await openPanelFromMenu(page, "Files");
 }
 
+async function swipeVertically(page: Page, x: number, from: number, to: number) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x, y: from }],
+    });
+    for (let step = 1; step <= 12; step++) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x, y: from + (to - from) * step / 12 }],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+}
+
 test("mobile rendered Markdown selection actions open notes and attach to the composer", async ({
   page,
 }, testInfo) => {
@@ -215,7 +234,7 @@ test("mobile rendered Markdown selection actions open notes and attach to the co
   await quoteSaved;
   await expect(chatActions).toBeHidden();
   await expect(
-    assistant.locator(".context-selection-confirmation"),
+    page.locator(".message-viewport-frame .context-selection-confirmation"),
   ).toHaveCount(0);
   const chatExcerpt = page.getByTestId("composer").getByLabel("Context excerpts");
   const summary = quoteText.replace(/\s+/gu, " ").trim();
@@ -268,6 +287,45 @@ test("mobile rendered Markdown selection actions open notes and attach to the co
   await chatExcerpt.getByRole("button", { name: `Remove quote ${boundedQuote}`, exact: true }).tap();
   await quoteRemoved;
   await expect(chatExcerpt).toBeHidden();
+
+  // Copy feedback must stay in the pane even a full screen down the chat.
+  await page.setViewportSize({ width: 360, height: 420 });
+  const messages = page.getByRole("region", { name: "Messages", exact: true });
+  const frame = page.locator(".message-viewport-frame");
+  await page.context().grantPermissions(["clipboard-write"]);
+  await messages.evaluate((viewport) => {
+    viewport.scrollTop = viewport.scrollHeight;
+  });
+  await assistant.locator("p").last().evaluate((p) => document.getSelection()!.selectAllChildren(p));
+  await chatActions.getByRole("button", { name: "Copy", exact: true }).tap();
+  await expect(frame.locator(".context-selection-confirmation")).toBeInViewport({ ratio: 0.99 });
+
+  // A user gesture makes Chromium reveal the selection endpoint. Start just
+  // above the bottom so an incorrect jump inside the pane is observable too.
+  const before = await messages.evaluate((viewport) => {
+    const reply = viewport.querySelector('[data-item-kind="assistant_message"] [data-markdown-block]');
+    const time = viewport.querySelector(".turn-fork-time")?.firstChild;
+    if (!reply || !time) throw new Error("Missing completed reply or timestamp");
+    viewport.focus({ preventScroll: true });
+    viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight - 36;
+    document.getSelection()!.setBaseAndExtent(reply, 0, time, time.textContent!.length);
+    return viewport.scrollTop;
+  });
+  expect(before).toBeGreaterThan(100);
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  const description = messages.locator('[id^="turn-fork-description-"]');
+  expect(await description.evaluate((label) =>
+    label.contains(document.getSelection()?.focusNode ?? null),
+  )).toBe(true);
+  await expect(messages).toBeInViewport({ ratio: 0.99 });
+  expect(await frame.evaluate((el) => [el.scrollTop, el.scrollLeft])).toEqual([0, 0]);
+  const scrollTop = () => messages.evaluate((viewport) => viewport.scrollTop);
+  expect(await scrollTop()).toBe(before);
+
+  const box = (await messages.boundingBox())!;
+  await swipeVertically(page, box.x + box.width / 2, box.y + box.height / 4, box.y + box.height * 3 / 4);
+  await expect.poll(scrollTop).toBeLessThan(before - 20);
 });
 
 // Regression: the panel stops wheel/touchmove itself so the tree's scroller —
@@ -397,26 +455,7 @@ test("mobile panel file list scrolls by touch and fallback ellipsis CSS applies"
   const touchStartY = firstTreeBox!.y + firstTreeBox!.height - 15;
   const touchEndY = firstTreeBox!.y + 15;
 
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [{ x: touchX, y: touchStartY }],
-  });
-  for (let step = 1; step <= 12; step += 1) {
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchMove",
-      touchPoints: [
-        {
-          x: touchX,
-          y: touchStartY - ((touchStartY - touchEndY) * step) / 12,
-        },
-      ],
-    });
-  }
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchEnd",
-    touchPoints: [],
-  });
+  await swipeVertically(page, touchX, touchStartY, touchEndY);
   await expect.poll(scrollTop, { timeout: 5_000 }).toBeGreaterThan(100);
 
   // One surface at a time: tapping a file swaps the full-width browser for

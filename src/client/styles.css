@@ -5274,7 +5274,8 @@ textarea:disabled {
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
-  overflow: hidden;
+  /* Only the viewport should scroll when the browser reveals a selection. */
+  overflow: clip;
 }
 
 .message-viewport-frame {
@@ -5283,7 +5284,7 @@ textarea:disabled {
   min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
-  overflow: hidden;
+  overflow: clip;
   container-type: inline-size;
 }
 
@@ -5678,6 +5679,9 @@ textarea:disabled {
 }
 
 .message-viewport {
+  /* Keep absolutely positioned screen-reader labels with their messages so
+     extending a selection to a label reveals the correct line. */
+  position: relative;
   /* Inline media uses this scrollport's height directly. Updating an inherited
      custom property on resize restyles the entire loaded conversation during
      keyboard/composer transitions, interrupting the seek animation. */
