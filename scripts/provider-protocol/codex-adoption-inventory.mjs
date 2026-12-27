@@ -83,6 +83,7 @@ export const serverNotifications = [
   ["item/agentMessage/delta", "AgentMessageDeltaNotification"],
   ["item/plan/delta", "PlanDeltaNotification"],
   ["item/commandExecution/outputDelta", "CommandExecutionOutputDeltaNotification"],
+  ["item/commandExecution/terminalInteraction", "TerminalInteractionNotification", "live_turns", "ignored_informational", ["route_identity"]],
   ["item/fileChange/outputDelta", "FileChangeOutputDeltaNotification"],
   ["item/fileChange/patchUpdated", "FileChangePatchUpdatedNotification"],
   ["item/mcpToolCall/progress", "McpToolCallProgressNotification"],

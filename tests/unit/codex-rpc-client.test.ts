@@ -974,7 +974,30 @@ describe("Codex RPC client", () => {
     expect(JSON.stringify(notifications)).not.toContain("private-invalid-turn");
   });
 
-  it("marks replayed starts across concurrent metadata updates until the thread's next live delta", async () => {
+  it("routes malformed terminal interactions without retaining input and fails closed without a bounded thread route", async () => {
+    const { client, transport } = createClient();
+    const notifications: CodexRpcNotification[] = [];
+    client.subscribeNotifications(notification => notifications.push(notification));
+    const method = "item/commandExecution/terminalInteraction";
+    const ids = { threadId: "a", turnId: "turn", itemId: "command", processId: "4242" };
+    transport.emit({ method, params: ids });
+    transport.emit({ method, params: { ...ids, stdin: 42 } });
+    transport.emit({ method, params: { ...ids, processId: 42, stdin: "private terminal input" } });
+    await vi.waitFor(() => expect(notifications).toHaveLength(3));
+    expect(notifications).toEqual([1, 2, 3].map(sequence => ({
+      kind: "undecodable_notification", generation: 7, sequence,
+      method, nativeThreadId: "a", code: CODEX_RPC_UNDECODABLE_NOTIFICATION_CODE,
+    })));
+    transport.emit({ method, params: { ...ids, threadId: "x".repeat(513) } });
+    await expect(client.closed).resolves.toMatchObject({ reason: "codex_rpc_invalid_notification" });
+  });
+
+  it.each([
+    { method: "item/plan/delta", params: { threadId: "a", turnId: "turn", itemId: "first", delta: "more" } },
+    { method: "item/commandExecution/terminalInteraction", params: {
+      threadId: "a", turnId: "turn", itemId: "command", processId: "4242", stdin: "",
+    } },
+  ])("marks replayed starts across concurrent metadata updates until the thread's next live $method", async update => {
     const { client, transport } = createClient();
     const notifications: CodexRpcNotification[] = [];
     client.subscribeNotifications(notification => notifications.push(notification));
@@ -998,7 +1021,7 @@ describe("Codex RPC client", () => {
     start("b", "other");
     transport.emit({ method: "serverRequest/resolved", params: { threadId: "a", requestId: "approval" } });
     start("a", "second");
-    transport.emit({ method: "item/plan/delta", params: { threadId: "a", turnId: "turn", itemId: "first", delta: "more" } });
+    transport.emit(update);
     start("a", "after");
     const receipt = await request;
     await vi.waitFor(() => expect(notifications).toHaveLength(8));

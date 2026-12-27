@@ -752,6 +752,7 @@ class RpcHarness {
       | "item/agentMessage/delta"
       | "item/plan/delta"
       | "item/commandExecution/outputDelta"
+      | "item/commandExecution/terminalInteraction"
       | "item/fileChange/outputDelta"
       | "item/fileChange/patchUpdated"
       | "item/mcpToolCall/progress"
@@ -11851,7 +11852,14 @@ describe("CodexConversationHandle", () => {
     await handleB.close();
   });
 
+  const terminalInteraction = {
+    method: "item/commandExecution/terminalInteraction",
+    metadata: { turnId: "turn-1", itemId: "command-1", processId: "4242", stdin: "" },
+  } as const;
+  const terminalPoll = { threadId: "thread-1", ...terminalInteraction.metadata };
+
   const conversationAdvisoryFixtures = [
+    terminalInteraction,
     { method: "turn/moderationMetadata", metadata: { turnId: "turn-1", metadata: { classification: ["reviewed"] } } },
     { method: "model/verification", metadata: { turnId: "turn-1", verifications: ["trustedAccessForCyber"] } },
     { method: "model/safetyBuffering/updated", metadata: {
@@ -11868,6 +11876,123 @@ describe("CodexConversationHandle", () => {
       .map(([method]) => method)
       .sort();
     expect(conversationAdvisoryFixtures.map(({ method }) => method).sort()).toEqual(informationalMethods);
+  });
+
+  it("keeps paginated command output and completion delivery intact across terminal polls and writes", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    const thread = paginatedThread({ status: { type: "active", activeFlags: [] } });
+    const active = { ...notLoadedTurn(1), status: "inProgress" as const, completedAt: null, durationMs: null };
+    const command = nativeCommandTurn(1).items[1]!;
+    const ids = { threadId: thread.id, turnId: active.id, itemId: command.id };
+    const poll = (stdin: string) => harness.notify(terminalInteraction.method, { ...ids, processId: terminalPoll.processId, stdin });
+    const previous = paginatedItems(0);
+    const clientId = codexClientUserMessageId({
+      ...scope, toolProvenanceKey, backendInstanceId: instance.id, nativeThreadId: thread.id,
+      correlationAncestorThreadIds: [], applicationOperationId: "previous", reconciliationToken: "previous-token",
+    });
+    harness.enqueue("thread/read", { thread });
+    harness.enqueue("thread/resume", paginatedResumeResult({ thread, shells: [active, notLoadedTurn(0)] }));
+    harness.enqueue("thread/turns/list", { data: [active], nextCursor: "after-active", backwardsCursor: "turns-head" });
+    harness.enqueue("thread/items/list", () => {
+      harness.notify("item/started", { threadId: thread.id, turnId: active.id, startedAtMs: 1_700_000_001_100,
+        item: { ...command, status: "inProgress", aggregatedOutput: null, exitCode: null, durationMs: null } });
+      poll("");
+      harness.notify("item/commandExecution/outputDelta", { ...ids, delta: "all tests" });
+      return paginatedItems(1);
+    }, {
+      ...previous,
+      data: previous.data.map(entry => ({ ...entry, item: { ...entry.item, clientId } })),
+    });
+    const events: BackendConversationEvent[] = [];
+    handle.subscribe(event => events.push(event));
+    const completions: string[] = [];
+    const actor = new ConversationActor({
+      handle,
+      projector: new ConversationProjector({ backendInstanceId: instance.id, bindingIdentity: binding().applicationThreadId }),
+      attachmentDelivery: {} as ComposerAttachmentDeliveryService,
+      initialObserver: event => {
+        if (event.type === "authoritative_completion") completions.push(event.backendCorrelation);
+      },
+    });
+    try {
+      await actor.start({ signal: new AbortController().signal });
+      const currentCommand = async () => Object.values((await handle.readCurrent()).snapshot.itemsById)
+        .find(item => item.semanticKind === "command");
+      await vi.waitFor(async () => expect(await currentCommand()).toMatchObject({
+        status: "streaming", output: { text: "all tests" },
+      }));
+      expect(completions).toEqual(["previous"]);
+      const before = await handle.readCurrent();
+      const calls = harness.calls.length;
+      poll("");
+      poll("private terminal input\n");
+      await actor.captureSnapshotState();
+      expect(await handle.readCurrent()).toEqual(before);
+      expect(completions).toEqual(["previous"]);
+      harness.notify("item/commandExecution/outputDelta", { ...ids, delta: " passed" });
+      await vi.waitFor(async () => expect(await currentCommand()).toMatchObject({
+        status: "streaming", output: { text: "all tests passed" },
+      }));
+      harness.notify("item/completed", { threadId: thread.id, turnId: active.id, item: command, completedAtMs: 1_700_000_001_350 });
+      harness.notify("turn/completed", { threadId: thread.id, turn: notLoadedTurn(1) });
+      await vi.waitFor(() => expect(actor.timeline.runState).toBe("idle"));
+      expect(completions).toEqual(["previous", codexBackendTurnId(thread.id, active.id)]);
+      expect(events.filter(event => event.type === "resnapshot_required")).toEqual([]);
+      expect(JSON.stringify(events)).not.toContain("private terminal input");
+      expect(harness.calls).toHaveLength(calls);
+      expect(harness.calls.filter(call => call.method === "thread/resume")).toHaveLength(1);
+      expect(harness.calls.filter(call => call.method === "thread/items/list")).toHaveLength(2);
+    } finally {
+      harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+      await actor.close();
+    }
+  });
+
+  it("preserves Steer admission and the exact Stop target across terminal interactions", async () => {
+    const { harness, handle, input } = await runningSteerFixture();
+    const before = harness.calls.length;
+    harness.notify(terminalInteraction.method, terminalPoll);
+    harness.enqueue("turn/steer", { turnId: terminalPoll.turnId });
+    await expect(handle.steer(input)).resolves.toMatchObject({ status: "pending_materialization" });
+    harness.notify(terminalInteraction.method, { ...terminalPoll, stdin: "continue\n" });
+    harness.enqueue("turn/interrupt", {});
+    await handle.interrupt({ applicationOperationId: "stop-after-poll", deadlineAt: Date.now() + 30_000 });
+    expect(harness.calls.slice(before)).toEqual([
+      expect.objectContaining({ method: "turn/steer" }),
+      { method: "turn/interrupt", params: { threadId: terminalPoll.threadId, turnId: terminalPoll.turnId } },
+    ]);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it("isolates terminal interactions across thread and generation changes while retaining gap recovery", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    const established = await establish(harness, handle);
+    const events: BackendConversationEvent[] = [];
+    established.subscribeFromNext(({ event }) => events.push(event));
+    harness.notify(terminalInteraction.method, { ...terminalPoll, threadId: "foreign-thread" });
+    harness.notify(terminalInteraction.method, { ...terminalPoll, threadId: "foreign-thread", processId: "" });
+    harness.notify(terminalInteraction.method, terminalPoll);
+    expect(events).toEqual([]);
+    harness.lifecycle("unavailable", 1);
+    harness.lifecycle("ready", 2);
+    expect(events).toContainEqual({ type: "resnapshot_required", reason: "sequence_gap" });
+    const recovered = await establish(harness, handle);
+    const recoveredEvents: BackendConversationEvent[] = [];
+    recovered.subscribeFromNext(({ event }) => recoveredEvents.push(event));
+    harness.facade.forwardNotification(1, {
+      kind: "undecodable_notification", generation: 1, sequence: ++harness.sequence,
+      method: terminalInteraction.method, nativeThreadId: terminalPoll.threadId, code: CODEX_RPC_UNDECODABLE_NOTIFICATION_CODE,
+    });
+    harness.notify(terminalInteraction.method, terminalPoll);
+    expect(recoveredEvents).toEqual([]);
+    harness.notify("thread/compacted", { threadId: terminalPoll.threadId, turnId: terminalPoll.turnId });
+    expect(recoveredEvents).toEqual([{ type: "resnapshot_required", reason: "sequence_gap" }]);
+    expect(harness.calls.filter(call => call.method === "thread/resume")).toHaveLength(2);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
   });
 
   it.each(["final_answer", "commentary", "partial_answer", null] as const)(
@@ -11988,6 +12113,12 @@ describe("CodexConversationHandle", () => {
   });
 
   it.each([
+    { method: terminalInteraction.method, label: "invalid turn identity", params: { ...terminalPoll, turnId: "" }, attest: true },
+    { method: terminalInteraction.method, label: "empty item identity", params: { ...terminalPoll, itemId: "" }, attest: true },
+    { method: terminalInteraction.method, label: "oversized item identity", params: { ...terminalPoll, itemId: "x".repeat(513) }, attest: true },
+    { method: terminalInteraction.method, label: "empty process identity", params: { ...terminalPoll, processId: "" }, attest: true },
+    { method: terminalInteraction.method, label: "oversized process identity", params: { ...terminalPoll, processId: "x".repeat(513) }, attest: true },
+    { method: terminalInteraction.method, label: "unattested envelope", params: terminalPoll, attest: false },
     { method: "turn/moderationMetadata", label: "missing metadata", params: { threadId: "thread-1", turnId: "turn-1" }, attest: true },
     { method: "turn/moderationMetadata", label: "invalid turn identity", params: { threadId: "thread-1", turnId: "", metadata: null }, attest: true },
     { method: "turn/moderationMetadata", label: "unattested envelope", params: { threadId: "thread-1", turnId: "turn-1", metadata: null }, attest: false },
@@ -12078,7 +12209,7 @@ describe("CodexConversationHandle", () => {
     await handle.close();
   });
 
-  it.each(["turn/started", "turn/moderationMetadata"] as const)("recovers only the matching thread from an attributable undecodable %s notification", async (method) => {
+  it.each(["turn/started", "turn/moderationMetadata", terminalInteraction.method] as const)("recovers only the matching thread from an attributable undecodable %s notification", async (method) => {
     const harness = new RpcHarness();
     const target = driver(harness);
     const threadA = nativeThread({ id: "thread-a", sessionId: "session-a" });

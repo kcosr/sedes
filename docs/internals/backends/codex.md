@@ -201,11 +201,13 @@ RPC admission recognizes the official stable server notifications, including
 `thread/readState/changed`, decoded with its selected experimental artifact. The generated
 inventory records each reviewed thread-routing path for bounded resnapshot
 recovery. Adopted notification directions have explicit dispositions. The exact
-`turn/moderationMetadata`, `model/verification`, `model/safetyBuffering/updated`
-and `thread/prediction/updated` advisories, plus native `thread/section/changed`
-metadata, are validated, including bounded routing identities, then ignored
-before transcript queuing or mutation
-accounting. Native section changes do not alter Sedes-owned groups. These
+`turn/moderationMetadata`, `model/verification`, `model/safetyBuffering/updated`,
+`thread/prediction/updated`, `item/commandExecution/terminalInteraction` and
+native `thread/section/changed` advisories are validated, including bounded
+routing identities, then ignored before transcript queuing or mutation
+accounting. An empty command poll or terminal write carries no output or
+completion evidence. Sedes discards stdin. This live notification still closes
+the RPC replay window for unfinished item starts. Native section changes do not alter Sedes-owned groups. These
 notifications do not change transcript or completion authority. Malformed
 scoped notifications still invalidate the projection, and history changes,
 model reroutes, generation changes and genuine sequence gaps retain recovery.

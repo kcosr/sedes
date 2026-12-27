@@ -18,7 +18,7 @@
   },
   "sourceTransformation": {
     "description": "copy adopted transitive TypeScript closures and append .js to relative NodeNext specifiers",
-    "treeSha256": "024f2c731f486ed7681ff0afa83d365546832f393573e04ad0f3c60ca4fabff4",
+    "treeSha256": "fce851af4c7d52eb442ffba52361e507260d358ce1adca97df45feb6ccb38fcf",
     "artifacts": [
       {
         "path": "experimental/AbsolutePathBuf.ts",
@@ -1092,8 +1092,8 @@
       },
       {
         "path": "route-registry.ts",
-        "bytes": 61106,
-        "sha256": "574dc32ec953ef9a2709635dfeab0bbd05e3c688575830ed90c5c122ae481d58"
+        "bytes": 61609,
+        "sha256": "53ba36e76d69750fcc1490a43d5f5c6309ef9de72be512a50b55016e71ebc132"
       },
       {
         "path": "stable/AbsolutePathBuf.ts",
@@ -4348,6 +4348,22 @@
         "route_identity",
         "collection_bounds",
         "completion_semantics"
+      ]
+    },
+    {
+      "direction": "server_notification",
+      "method": "item/commandExecution/terminalInteraction",
+      "use": "ignored_informational",
+      "stability": "stable",
+      "artifactProfile": "stable",
+      "domain": "live_turns",
+      "paramsDefinition": "TerminalInteractionNotification",
+      "paramsSchema": {
+        "bundle": "codex_app_server_protocol.v2.schemas.json",
+        "pointer": "#/definitions/TerminalInteractionNotification"
+      },
+      "sedesRefinements": [
+        "route_identity"
       ]
     },
     {
