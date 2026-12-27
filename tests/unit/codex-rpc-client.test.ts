@@ -1093,6 +1093,48 @@ describe("Codex RPC client", () => {
     expect(notifications[0]).not.toHaveProperty("resumeResponseSequence");
   });
 
+  it.each(["count", "elapsed time", "transport close"] as const)(
+    "yields while draining buffered notifications and respects stream order (%s)", async scenario => {
+      const { client, transport } = createClient();
+      const seen: number[] = [];
+      client.subscribeNotifications(notification => seen.push(notification.sequence));
+      const clock = vi.spyOn(performance, "now").mockImplementation(() =>
+        scenario !== "count" && seen.length > 0 ? 10 : 0);
+      const count = scenario === "count" ? 64 : 2;
+      const emit = () => transport.emit({ method: "warning", params: { message: "progress" } });
+      try {
+        for (let index = 0; index < count; index++) emit();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen.length).toBeLessThan(count);
+        if (scenario === "transport close") {
+          await transport.close("connection_replaced");
+          await expect(client.closed).resolves.toMatchObject({ reason: "connection_replaced" });
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(seen).toEqual([1]);
+        } else {
+          emit();
+          await vi.waitFor(() => expect(seen).toEqual(Array.from({ length: count + 1 }, (_, i) => i + 1)));
+        }
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
+  it("drains a buffered reply behind a notification burst before yielding to cancellation", async () => {
+    const { client, transport } = createClient();
+    const controller = new AbortController();
+    const receipt = client.requestWithReceipt(echoMethod, { value: "pending" }, {
+      timeoutMilliseconds: 1_000, signal: controller.signal,
+    });
+    await waitForWrites(transport, 1);
+    for (let i = 0; i < 64; i++) transport.emit({ method: "warning", params: { message: "progress" } });
+    transport.emit({ id: parsedWrite(transport, 0).id, result: { value: "received" } });
+    setImmediate(() => controller.abort());
+    await expect(receipt).resolves.toMatchObject({ result: "received", inboundSequence: 65 });
+  });
+
   it("returns a response receipt in the sequence shared by all inbound envelopes", async () => {
     const { client, transport } = createClient();
     const notifications: number[] = [];

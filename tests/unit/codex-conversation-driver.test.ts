@@ -17613,6 +17613,78 @@ describe("CodexConversationHandle", () => {
     await handle.close();
   });
 
+  it.each(["count", "elapsed time", "overflow", "reordered event", "replacement"] as const)(
+    "yields during paginated catch-up and preserves the resume boundary (%s)", async scenario => {
+      const harness = new RpcHarness();
+      const handle = await attachIdle(harness);
+      const thread = paginatedThread();
+      const turn = { ...notLoadedTurn(1), status: "inProgress", completedAt: null, durationMs: null };
+      const commands: string[] = [];
+      const gaps: string[] = [];
+      const clock = vi.spyOn(performance, "now").mockImplementation(() =>
+        scenario !== "count" && commands.length > 0 ? 10 : 0);
+      handle.subscribe(event => {
+        if (event.type === "item_completed" && event.item.semanticKind === "command") commands.push(event.item.command.text);
+        if (event.type === "resnapshot_required") gaps.push(event.reason);
+      });
+      const complete = (index: number, sequence?: number) => harness.notify("item/completed", {
+        threadId: thread.id, turnId: turn.id, completedAtMs: 1_700_000_002_000 + index,
+        item: { ...nativeCommandTurn(index).items[1]!, command: `echo ${index}` },
+      }, sequence);
+      const count = scenario === "count" ? 40 : 2;
+      let checkpoint!: Promise<void>;
+      harness.enqueue("thread/read", { thread });
+      harness.enqueue("thread/resume", paginatedResumeResult({ shells: [notLoadedTurn(0)] }));
+      harness.enqueue("thread/items/list", () => {
+        harness.notify("turn/started", { threadId: thread.id, turn });
+        for (let i = 0; i < count; i++) {
+          complete(i, scenario === "reordered event" && i === 1 ? harness.sequence : undefined);
+        }
+        checkpoint = new Promise(resolve => setImmediate(resolve));
+        return paginatedItems(0);
+      });
+      try {
+        await handle.establishProjection({ signal: new AbortController().signal });
+        await checkpoint;
+        expect(commands.length).toBeGreaterThan(0);
+        expect(commands.length).toBeLessThan(count);
+        expect(gaps).toEqual([]);
+
+        if (scenario === "replacement") {
+          harness.lifecycle("unavailable", 1);
+          harness.lifecycle("ready", 2);
+          harness.enqueue("thread/read", { thread });
+          harness.enqueue("thread/resume", paginatedResumeResult({ shells: [notLoadedTurn(0)] }));
+          harness.enqueue("thread/items/list", () => {
+            harness.notify("turn/started", { threadId: thread.id, turn });
+            complete(100);
+            return paginatedItems(0);
+          });
+          await handle.establishProjection({ signal: new AbortController().signal });
+          await vi.waitFor(() => expect(commands).toEqual(["echo 0", "echo 100"]));
+          expect(gaps).toEqual(["sequence_gap"]);
+        } else if (scenario === "overflow" || scenario === "reordered event") {
+          if (scenario === "overflow") {
+            for (let i = 0; i < 1_000; i++) harness.notify("thread/status/changed", {
+              threadId: thread.id, status: { type: "active", activeFlags: [] },
+            });
+          }
+          await vi.waitFor(() => expect(gaps).toEqual(["contradictory_state"]));
+          expect(commands).toEqual(["echo 0"]);
+        } else {
+          complete(count);
+          await vi.waitFor(() => expect(commands).toEqual(Array.from({ length: count + 1 }, (_, i) => `echo ${i}`)));
+          expect(gaps).toEqual([]);
+          expect(harness.calls.filter(call => call.method === "thread/resume")).toHaveLength(1);
+        }
+      } finally {
+        clock.mockRestore();
+        harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+        await handle.close();
+      }
+    },
+  );
+
   it("fails paginated establishment retryably when an undecodable notification races boundary hydration", async () => {
     const harness = new RpcHarness();
     const handle = await attachIdle(harness);

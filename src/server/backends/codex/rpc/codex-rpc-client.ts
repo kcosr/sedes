@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { scheduler } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
   FrameWriteError,
@@ -706,9 +707,17 @@ export class CodexRpcClient {
   }
 
   async #readFrames(): Promise<void> {
+    let batchStarted = 0;
+    let batchSize = 0;
+    const resetBatch = () => { batchSize = 0; };
     try {
       for await (const frame of this.#transport.frames) {
         if (this.#terminated) return;
+        if (batchSize++ === 0) {
+          // A natural break in delivery already lets other clients run.
+          batchStarted = performance.now();
+          setImmediate(resetBatch).unref();
+        }
         if (
           !Number.isSafeInteger(frame.byteLength) ||
           frame.byteLength < 0 ||
@@ -731,6 +740,14 @@ export class CodexRpcClient {
           );
         }
         this.#receiveEnvelope(envelope);
+        // Only yield between complete notifications. While a request is
+        // outstanding its reply could already be waiting behind this frame.
+        if (this.#pending.size === 0 && this.#activeServerRequests.size === 0 &&
+            isRecord(envelope) && !hasOwn(envelope, "id") &&
+            (batchSize >= 32 || performance.now() - batchStarted >= 8)) {
+          await scheduler.yield();
+          if (this.#terminated) return;
+        }
       }
       if (!this.#terminated) {
         throw new CodexRpcProtocolError(

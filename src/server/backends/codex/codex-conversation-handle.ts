@@ -8,6 +8,7 @@ import type { UsageSink } from "../../usage/contracts.js";
 import { CodexUsageCapture } from "./codex-usage-capture.js";
 import type { ThreadEnvironmentResolver } from "../../environment-variables/runtime-environment.js";
 import { randomUUID } from "node:crypto";
+import { scheduler } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { rememberBoundedReceipt } from "../bounded-receipts.js";
 import type {
@@ -7045,16 +7046,33 @@ export class CodexConversationHandle implements ConversationHandle {
     readonly afterSequence: number;
   }): Promise<void> {
     let lastSequence = catchUp.afterSequence;
+    let batchStarted = performance.now();
+    let batchSize = 0;
     for (;;) {
       if (this.#paginatedEstablishmentCatchUp !== catchUp) return;
+      if (this.#projectionInvalidated) {
+        this.#resetPaginatedEstablishmentNotifications();
+        return;
+      }
       if (this.#paginatedEstablishmentNotificationOverflow) {
         throw new Error("codex_paginated_establishment_buffer_overflow");
+      }
+      // A resolved notification promise only advances the microtask queue.
+      // Leave the bounded journal armed during the yield, then recheck its
+      // owner and overflow before removing another entry.
+      if (batchSize > 0 && this.#paginatedEstablishmentNotifications.length > 0 &&
+          (batchSize >= 32 || performance.now() - batchStarted >= 8)) {
+        await scheduler.yield();
+        batchStarted = performance.now();
+        batchSize = 0;
+        continue;
       }
       const entry = this.#paginatedEstablishmentNotifications.shift();
       if (!entry) {
         this.#resetPaginatedEstablishmentNotifications();
         return;
       }
+      batchSize++;
       this.#paginatedEstablishmentNotificationBytes = Math.max(
         0,
         this.#paginatedEstablishmentNotificationBytes - entry.bytes,
@@ -7075,11 +7093,6 @@ export class CodexConversationHandle implements ConversationHandle {
         await this.#consumeNotificationNow(notification);
       } finally {
         this.#replayingPaginatedEstablishmentNotification = false;
-      }
-      if (this.#paginatedEstablishmentCatchUp !== catchUp) return;
-      if (this.#projectionInvalidated) {
-        this.#resetPaginatedEstablishmentNotifications();
-        return;
       }
     }
   }
