@@ -1,7 +1,12 @@
 package dev.sedes.local;
 
+import android.app.Activity;
+import android.content.Context;
 import android.text.Editable;
+import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
@@ -10,9 +15,9 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
-import androidx.appcompat.app.AppCompatActivity;
 import dev.sedes.local.NativeVoiceWidgetDestinations.Results;
 import dev.sedes.local.NativeVoiceWidgetDestinations.Row;
 import dev.sedes.local.NativeVoiceWidgetDestinations.Status;
@@ -22,11 +27,12 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
-/** One picker bound to the target and recording it opened on, in a dialog or in the voice panel. */
+/** One picker bound to the target and recording it opened on, in any native voice window. */
 final class NativeVoicePicker {
-    private final AppCompatActivity activity;
+    private final Context ui;
     private final FrameLayout host;
     private final NativeVoiceRuntime runtime;
     private final String token;
@@ -39,35 +45,78 @@ final class NativeVoicePicker {
     private final TextView status;
     private final ListView list;
     private final Button more;
+    private final LinearLayout content, body;
+    private final LinearLayout.LayoutParams stackedQuery, stackedBody;
+    private final int stackedPadding, statusHorizontal, statusVertical;
+    private BooleanSupplier moving = () -> false;
     private NativeVoiceWidgetDestinations.Context context;
     private NativeVoiceWidgetState.Scope opening;
     private String selectedId;
     private NativeVoiceWidgetDestinations destinations;
     private boolean recording, loading, selecting, disposed;
 
-    NativeVoicePicker(AppCompatActivity activity, FrameLayout host, NativeVoiceRuntime runtime, String token,
+    NativeVoicePicker(Context ui, FrameLayout host, NativeVoiceRuntime runtime, String token,
             Consumer<String> close) {
-        this(activity, host, runtime, token, close, pending -> {});
+        this(ui, host, runtime, token, close, pending -> {});
     }
 
-    NativeVoicePicker(AppCompatActivity activity, FrameLayout host, NativeVoiceRuntime runtime, String token,
+    NativeVoicePicker(Context ui, FrameLayout host, NativeVoiceRuntime runtime, String token,
             Consumer<String> close, Consumer<Boolean> saving) {
-        this.activity = activity;
+        this.ui = ui;
         this.host = host;
         this.runtime = runtime;
         this.token = token;
         this.close = close;
         this.saving = saving;
-        activity.getLayoutInflater().inflate(R.layout.voice_picker, host);
+        LayoutInflater.from(ui).inflate(R.layout.voice_picker, host);
         query = host.findViewById(R.id.voice_picker_search);
         status = host.findViewById(R.id.voice_picker_status);
         list = host.findViewById(R.id.voice_picker_results);
-        more = (Button) activity.getLayoutInflater().inflate(R.layout.voice_picker_more, list, false);
+        content = (LinearLayout) query.getParent();
+        body = host.findViewById(R.id.voice_picker_body);
+        stackedQuery = (LinearLayout.LayoutParams) query.getLayoutParams();
+        stackedBody = (LinearLayout.LayoutParams) body.getLayoutParams();
+        stackedPadding = content.getPaddingTop();
+        statusHorizontal = status.getPaddingStart();
+        statusVertical = status.getPaddingTop();
+        more = (Button) LayoutInflater.from(ui).inflate(R.layout.voice_picker_more, list, false);
+    }
+
+    void guardSelection(BooleanSupplier moving) { this.moving = moving; }
+
+    /** Fit search and results on one line above a landscape keyboard. Keep the IME attached. */
+    void inlineSearch(int width) {
+        boolean inline = width > 0;
+        if (query.getLayoutParams().width == (inline ? width : stackedQuery.width)) return;
+        content.setOrientation(inline ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        int pad = inline ? 0 : stackedPadding;
+        content.setPadding(0, pad, 0, pad);
+        if (inline) {
+            LinearLayout.LayoutParams field = new LinearLayout.LayoutParams(width, stackedQuery.height);
+            field.gravity = Gravity.CENTER_VERTICAL;
+            field.setMarginEnd(stackedQuery.bottomMargin);
+            query.setLayoutParams(field);
+            body.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            status.setPadding(0, 0, 0, 0);
+            status.setEllipsize(TextUtils.TruncateAt.END);
+        } else {
+            query.setLayoutParams(stackedQuery);
+            body.setLayoutParams(stackedBody);
+            status.setPaddingRelative(statusHorizontal, statusVertical, statusHorizontal, statusVertical);
+            status.setEllipsize(null);
+        }
+        fitStatus();
+    }
+
+    private void fitStatus() {
+        // Keep a full-width row for the results or the Retry / Load more footer.
+        boolean compact = content.getOrientation() == LinearLayout.HORIZONTAL && list.getCount() > 0;
+        status.setMaxLines(compact ? 1 : Integer.MAX_VALUE);
     }
 
     void start() {
         context = runtime.widgetPicker(token);
-        if (context == null || !NativeVoiceControls.unlocked(activity)) { stale(); return; }
+        if (context == null || !NativeVoiceControls.unlocked(ui)) { stale(); return; }
         NativeVoiceWidgetState.Frame frame = runtime.widgetFrame();
         if (!frame.ownsPicker(token)) { stale(); return; }
         opening = frame.scope();
@@ -76,7 +125,7 @@ final class NativeVoicePicker {
             (path, body, reply) -> runtime.widgetRequest(token, path, body, reply), this::render);
         list.setAdapter(choices);
         list.setOnItemClickListener((parent, view, position, id) -> {
-            if (!refresh() || !list.isEnabled() || position < 0 || position >= choices.getCount()) return;
+            if (moving.getAsBoolean() || !refresh() || !list.isEnabled() || position < 0 || position >= choices.getCount()) return;
             Row row = choices.getItem(position);
             if (view != null && row.id().equals(view.getTag())) select(row);
         });
@@ -123,7 +172,7 @@ final class NativeVoicePicker {
 
     private void hideKeyboard() {
         if (query.hasFocus()) {
-            activity.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(query.getWindowToken(), 0);
+            ui.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(query.getWindowToken(), 0);
             query.clearFocus();
         }
     }
@@ -135,12 +184,14 @@ final class NativeVoicePicker {
         }
     }
 
-    private boolean active() { return !disposed && !activity.isFinishing() && !activity.isDestroyed(); }
+    private boolean active() {
+        return !disposed && (!(ui instanceof Activity activity) || !activity.isFinishing() && !activity.isDestroyed());
+    }
 
     private boolean refresh() {
         if (!active()) return false;
         NativeVoiceWidgetState.Frame frame = runtime.widgetFrame();
-        if (!NativeVoiceControls.unlocked(activity)) { stale(); return false; }
+        if (!NativeVoiceControls.unlocked(ui)) { stale(); return false; }
         if (!frame.ownsPicker(token)) {
             // The owner publishes our successful retarget just before acknowledging it.
             // A finished recording or a new session must close even while a lookup is pending.
@@ -158,7 +209,7 @@ final class NativeVoicePicker {
     }
 
     private void stale() {
-        close.accept(activity.getString(recording ? R.string.voice_picker_finished : R.string.voice_picker_stale));
+        close.accept(ui.getString(recording ? R.string.voice_picker_finished : R.string.voice_picker_stale));
     }
 
     private void select(Row row) {
@@ -168,7 +219,7 @@ final class NativeVoicePicker {
         hideKeyboard();
         query.setVisibility(View.GONE);
         list.setVisibility(View.INVISIBLE);
-        message(activity.getString(R.string.voice_picker_saving));
+        message(ui.getString(R.string.voice_picker_saving));
         runtime.widgetSelect(token, row.id(), error -> {
             if (!active()) return;
             if (error == null) { close.accept(null); return; }
@@ -182,6 +233,7 @@ final class NativeVoicePicker {
     }
 
     private void message(String text) {
+        fitStatus();
         status.setText(text);
         status.setVisibility(text == null ? View.GONE : View.VISIBLE);
     }
@@ -197,10 +249,10 @@ final class NativeVoicePicker {
         if (!showMore && list.getFooterViewsCount() != 0) list.removeFooterView(more);
         more.setText(results.status() == Status.FAILED ? R.string.voice_picker_retry : R.string.voice_picker_more);
         message(switch (results.status()) {
-            case LOADING -> activity.getString(R.string.voice_picker_loading);
-            case FAILED -> activity.getString(R.string.voice_picker_error);
-            case ENTER_QUERY -> activity.getString(R.string.voice_picker_prompt);
-            default -> choices.rows.isEmpty() ? activity.getString(results.more() ? R.string.voice_picker_more_results : R.string.voice_picker_empty) : null;
+            case LOADING -> ui.getString(R.string.voice_picker_loading);
+            case FAILED -> ui.getString(R.string.voice_picker_error);
+            case ENTER_QUERY -> ui.getString(R.string.voice_picker_prompt);
+            default -> choices.rows.isEmpty() ? ui.getString(results.more() ? R.string.voice_picker_more_results : R.string.voice_picker_empty) : null;
         });
     }
 
@@ -221,7 +273,7 @@ final class NativeVoicePicker {
         @Override public long getItemId(int position) { return position; }
 
         @Override public View getView(int position, View recycled, ViewGroup parent) {
-            View view = recycled != null ? recycled : activity.getLayoutInflater().inflate(R.layout.voice_picker_row, parent, false);
+            View view = recycled != null ? recycled : LayoutInflater.from(ui).inflate(R.layout.voice_picker_row, parent, false);
             Row row = getItem(position);
             view.setTag(row.id());
             boolean home = row.id().equals(context.defaultId());
@@ -232,9 +284,9 @@ final class NativeVoicePicker {
             view.findViewById(R.id.voice_picker_check).setVisibility(current ? View.VISIBLE : View.GONE);
             TextView title = view.findViewById(R.id.voice_picker_name);
             TextView detail = view.findViewById(R.id.voice_picker_detail);
-            title.setText(row.title() == null ? activity.getString(R.string.voice_picker_untitled) : row.title());
+            title.setText(row.title() == null ? ui.getString(R.string.voice_picker_untitled) : row.title());
             List<String> labels = new ArrayList<>();
-            if (home) labels.add(activity.getString(R.string.voice_picker_default));
+            if (home) labels.add(ui.getString(R.string.voice_picker_default));
             if (duplicates.contains(row.title())) labels.add(row.id().substring(0, 8));
             if (row.detail() != null) labels.add(row.detail());
             detail.setText(String.join(" · ", labels));

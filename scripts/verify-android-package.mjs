@@ -266,7 +266,7 @@ function assertRequestedPermissions(manifest, merged) {
   );
   const approved = ["INTERNET", "ACCESS_NETWORK_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
     "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_CAMERA", "POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS",
-    "MODIFY_AUDIO_SETTINGS", "RECORD_AUDIO", "CAMERA", "WAKE_LOCK"].map(name => `android.permission.${name}`);
+    "MODIFY_AUDIO_SETTINGS", "RECORD_AUDIO", "CAMERA", "WAKE_LOCK", "SYSTEM_ALERT_WINDOW"].map(name => `android.permission.${name}`);
   assert(
     platformPermissions.length === approved.length && approved.every(permission => platformPermissions.includes(permission)),
     `android_platform_permissions_changed:${platformPermissions.join(",")}`,
@@ -298,6 +298,10 @@ function assertVoiceNativeContract(manifest) {
     /android:launchMode=["']standard["']/u.test(panel) && /android:documentLaunchMode=["']always["']/u.test(panel) &&
     /android:excludeFromRecents=["']true["']/u.test(panel) && /android:windowSoftInputMode=["']adjustResize["']/u.test(panel),
     "voice_panel_task_invalid");
+  const overlay = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceOverlayActivity["']/u.test(activity));
+  assert(overlay && /android:exported=["']false["']/u.test(overlay) && /android:launchMode=["']singleTask["']/u.test(overlay) &&
+    /android:taskAffinity=["'](?:\$\{applicationId\}|dev\.sedes\.local)\.voiceoverlay["']/u.test(overlay) &&
+    /android:excludeFromRecents=["']true["']/u.test(overlay), "voice_overlay_setup_task_invalid");
   const picker = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetPickerActivity["']/u.test(activity));
   assert(picker && /android:exported=["']false["']/u.test(picker) && /android:taskAffinity=["']["']/u.test(picker) &&
     /android:launchMode=["']singleInstance["']/u.test(picker) && /android:excludeFromRecents=["']true["']/u.test(picker),

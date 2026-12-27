@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<merge xmlns:android="http://schemas.android.com/apk/res/android">
-    <ImageView android:id="@+id/voice_panel_brand"
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <androidx.appcompat.widget.AppCompatImageView android:id="@+id/voice_panel_brand"
         android:layout_width="24dp" android:layout_height="24dp"
         android:importantForAccessibility="no"
-        android:src="@drawable/voice_widget_speaking" android:tint="#acd0ff" />
+        android:src="@drawable/voice_widget_speaking" app:tint="#acd0ff" />
     <ImageButton android:id="@+id/voice_panel_back" style="@style/VoicePanelButton"
         android:contentDescription="@string/voice_panel_back"
         android:src="@drawable/voice_panel_back" />
@@ -12,7 +13,8 @@
     <View android:id="@+id/voice_panel_rule"
         android:layout_width="match_parent" android:layout_height="1dp"
         android:background="#13ffffff" />
-    <ImageButton android:id="@+id/voice_panel_home" style="@style/VoicePanelButton" />
+    <ImageButton android:id="@+id/voice_panel_home" style="@style/VoicePanelButton"
+        android:contentDescription="@string/voice_widget_home" />
     <TextView android:id="@+id/voice_panel_title" style="@style/VoicePanelLabel"
         android:gravity="start|bottom" android:textSize="24sp" android:textFontWeight="600"
         android:minWidth="48dp" android:drawablePadding="6dp" android:letterSpacing="-0.019"
@@ -28,7 +30,8 @@
         android:layout_width="match_parent" android:layout_height="match_parent"
         android:saveEnabled="false" />
 
-    <ImageButton android:id="@+id/voice_panel_cancel" style="@style/VoicePanelButton" />
+    <ImageButton android:id="@+id/voice_panel_cancel" style="@style/VoicePanelButton"
+        android:contentDescription="@string/voice_widget_cancel" />
     <!-- The icon and caption form one pointer, keyboard and accessibility target. -->
     <LinearLayout android:id="@+id/voice_panel_primary"
         android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -40,7 +43,8 @@
         <TextView android:id="@+id/voice_panel_caption" style="@style/VoicePanelLabel"
             android:importantForAccessibility="no" android:gravity="center" android:paddingTop="4dp" />
     </LinearLayout>
-    <ImageButton android:id="@+id/voice_panel_secondary" style="@style/VoicePanelButton" />
+    <ImageButton android:id="@+id/voice_panel_secondary" style="@style/VoicePanelButton"
+        android:contentDescription="@string/voice_widget_hold" />
     <TextView android:id="@+id/voice_panel_message" style="@style/VoicePanelLabel"
         android:accessibilityLiveRegion="assertive" android:gravity="center"
         android:textColor="#ffb9ba" android:textSize="16sp" android:maxLines="2" />

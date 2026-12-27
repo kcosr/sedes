@@ -5,7 +5,11 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.system.Os;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ListView;
@@ -26,7 +30,9 @@ import java.security.MessageDigest;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -3262,6 +3268,111 @@ public class NativeVoiceRuntimeTest {
                 assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
                 assertEquals("Speech only", f.lastRequest.get().getString("text"));
             }
+        }
+    }
+
+    private static <T> T onOverlayMain(Callable<T> check) throws Exception {
+        FutureTask<T> task = new FutureTask<>(check);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(task);
+        return task.get(10, TimeUnit.SECONDS);
+    }
+
+    @Test public void overlayCollapsesOnConfirmedSendAndRemovalLeavesHandsFreeRecording() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        org.junit.Assume.assumeTrue(app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED);
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoiceWithPermission("input");
+            f.runtime.nativeVisibility(false); f.flushEvents();
+            String session = f.runtime.overlaySession(); assertNotNull(session);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(session)));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(bar.isAttachedToWindow());
+                    WindowManager.LayoutParams window = (WindowManager.LayoutParams) bar.getRootView().getLayoutParams();
+                    assertEquals(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, window.type);
+                    assertTrue((window.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
+                    assertTrue((window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+                    View mic = bar.findViewById(R.id.voice_overlay_primary);
+                    assertTrue(mic.isShown());
+                    assertTrue(bar.findViewById(R.id.voice_overlay_target).performClick());
+                    assertTrue(bar.pickerHost().isShown());
+                    assertTrue(mic.performClick());
+                    assertTrue("Ignore late taps as the picker moves up", bar.pickerHost().isShown());
+                    overlay.back();
+                    assertFalse(bar.pickerHost().isShown());
+                    return mic.performClick();
+                }));
+                f.flushEvents();
+                assertNull("A second tap after the picker closes must not record", field(f.runtime, "active"));
+                Thread.sleep(550);
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_target).performClick()));
+                Thread.sleep(550);
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(bar.pickerHost().isShown());
+                    View mic = bar.findViewById(R.id.voice_overlay_primary);
+                    assertTrue(mic.performLongClick());
+                    // Drop our picker synchronously, before the new recording invalidates its token.
+                    return bar.pickerHost().getChildCount() == 0;
+                }));
+                String capture = f.acceptPanelRecording();
+                assertTrue(f.runtime.widgetFrame().view().handsFree());
+                f.result(capture, true, "Overlay speech"); f.flushEvents();
+                NativeVoiceHttp.Result post = f.inputs.poll(10, TimeUnit.SECONDS); assertNotNull(post);
+                assertTrue("Still expanded before admission", onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_target).isShown()));
+                JSONObject receipt = f.receipt("queued");
+                NativeVoiceJson.put(receipt, "mutationId", f.lastRequest.get().getString("mutationId"));
+                post.done(200, receipt, null); f.flushEvents();
+                String next = f.acceptPanelRecording();
+                assertNotEquals(capture, next);
+                Thread.sleep(550); // Clear the shared tap guard after the handle moves.
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(bar.handle().isShown());
+                    assertFalse(bar.findViewById(R.id.voice_overlay_primary).isShown());
+                    return bar.handle().performClick();
+                }));
+                Thread.sleep(550);
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_target).performClick()));
+                f.flushEvents();
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(bar.pickerHost().isShown());
+                    WindowManager.LayoutParams window = (WindowManager.LayoutParams) bar.getRootView().getLayoutParams();
+                    assertEquals(0, window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+                    assertTrue((window.flags & WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) != 0);
+                    long now = SystemClock.uptimeMillis();
+                    MotionEvent outside = MotionEvent.obtain(now, now, MotionEvent.ACTION_OUTSIDE, 0, 0, 0);
+                    try { assertTrue(bar.dispatchTouchEvent(outside)); }
+                    finally { outside.recycle(); }
+                    assertEquals(0, bar.pickerHost().getChildCount());
+                    assertFalse(bar.findViewById(R.id.voice_overlay_primary).isShown());
+                    assertTrue((window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+                    return bar.handle().performLongClick();
+                }));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertNull(onOverlayMain(overlay::view)); assertFalse(onOverlayMain(bar::isAttachedToWindow));
+                assertTrue(onOverlayMain(() -> bar.pickerHost().getChildCount() == 0));
+                f.flushEvents();
+                assertEquals(session, f.runtime.overlaySession());
+                assertEquals(next, field(field(f.runtime, "active"), "captureId"));
+
+                assertTrue(onOverlayMain(() -> overlay.show(session)));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceOverlayView reopened = onOverlayMain(overlay::view);
+                assertTrue(onOverlayMain(reopened::isAttachedToWindow));
+                String replacement = UUID.randomUUID().toString();
+                f.onOwner(() -> { set(f.runtime, "attachedSessionId", replacement); f.invoke("publish", new Class<?>[0]); });
+                f.flushEvents(); InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertNull(onOverlayMain(overlay::view)); assertFalse(onOverlayMain(reopened::isAttachedToWindow));
+                assertFalse(onOverlayMain(() -> overlay.show(session)));
+                assertEquals(replacement, f.runtime.overlaySession());
+                assertEquals(next, field(field(f.runtime, "active"), "captureId"));
+                assertTrue(f.runtime.widgetFrame().view().handsFree());
+                assertEquals(1, f.inputAttempts.get());
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
         }
     }
 
@@ -10332,6 +10443,9 @@ public class NativeVoiceRuntimeTest {
         }
         String startPanelRecording(Feedback panel, NativeVoiceWidgetState.Action action) throws Exception {
             runtime.widgetAction(runtime.widgetFrame().token(), action, panel);
+            return acceptPanelRecording();
+        }
+        String acceptPanelRecording() throws Exception {
             takeClientTarget(target).done(200, inputContext(target), null);
             takeClientTarget(target).done(200, inputContext(target), null);
             synthetic = nextRecognition();
@@ -10346,6 +10460,9 @@ public class NativeVoiceRuntimeTest {
         }
         void readyClientVoice(String mode) throws Exception {
             NativeVoiceAudioTest.grant(context, "android.permission.RECORD_AUDIO");
+            readyClientVoiceWithPermission(mode);
+        }
+        void readyClientVoiceWithPermission(String mode) throws Exception {
             onOwner(() -> {
                 store.removeEntry(binding, mutation); set(runtime, "active", null); set(runtime, "sessionStarted", true);
                 set(runtime, "attachedSessionId", UUID.randomUUID().toString());

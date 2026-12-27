@@ -4,7 +4,13 @@ import android.app.KeyguardManager;
 import android.content.Context;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
+import android.widget.Button;
 import dev.sedes.local.NativeVoiceWidgetState.Action;
+import java.util.IdentityHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /** Shared safeguards for launcher broadcasts and taps in the native panel. */
@@ -31,6 +37,78 @@ final class NativeVoiceControls {
             if (last >= 0 && now - last < 500) return false;
             last = now;
             return true;
+        }
+    }
+
+    /** Tap and hold share one physical slot. Rebinding either cancels the entire gesture. */
+    static final class Bindings {
+        private final IdentityHashMap<View, Tap> taps = new IdentityHashMap<>();
+        private final View primary, title;
+        private final BiConsumer<View, Action> listener;
+        private Action longPress;
+
+        Bindings(View primary, View title, BiConsumer<View, Action> listener) {
+            this.primary = primary;
+            this.title = title;
+            this.listener = listener;
+            primary.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(view, info);
+                    info.setClassName(Button.class.getName());
+                    if (longPress == null) return;
+                    int label = switch (longPress) {
+                        case START_HANDS_FREE -> R.string.voice_panel_start_hands_free;
+                        case ENABLE_HANDS_FREE -> R.string.voice_panel_enable_hands_free;
+                        case DISABLE_HANDS_FREE -> R.string.voice_panel_disable_hands_free;
+                        default -> throw new IllegalStateException("Unexpected long press " + longPress);
+                    };
+                    info.addAction(new AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, view.getContext().getString(label)));
+                }
+            });
+        }
+
+        boolean accept(View source, Action action) {
+            Tap tap = taps.get(source);
+            return tap != null && action != null && source.getVisibility() == View.VISIBLE &&
+                (source.getTag() == action || source == primary && action == longPress) && tap.accept();
+        }
+
+        void bind(View view, Action action, String description) {
+            bind(view, action, null, description);
+        }
+
+        void bind(View view, Action action, Action hold, String description) {
+            if (view.getTag() != action || view.isClickable() != (action != null) || view == primary && longPress != hold) {
+                view.cancelPendingInputEvents();
+                view.setPressed(false);
+                taps.computeIfAbsent(view, key -> new Tap()).bind(action, SystemClock.elapsedRealtime());
+                view.setTag(action);
+                view.setOnClickListener(action == null ? null : button -> listener.accept(button, action));
+                if (view == primary) {
+                    longPress = hold;
+                    view.setOnLongClickListener(hold == null ? null : button -> {
+                        // A release must never become Send, including when the owner rejects the hold.
+                        button.setPressed(false);
+                        listener.accept(button, hold);
+                        return true;
+                    });
+                    view.setLongClickable(hold != null);
+                }
+                view.setClickable(action != null);
+                view.setFocusable(action != null);
+            }
+            view.setEnabled(view == title || action != null);
+            view.setContentDescription(description);
+        }
+
+        void cancelPresses(View root) {
+            root.cancelPendingInputEvents();
+            for (View button : taps.keySet()) button.setPressed(false);
+        }
+
+        void clear() {
+            for (View button : taps.keySet()) bind(button, null, null);
+            taps.clear();
         }
     }
 

@@ -423,6 +423,22 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         composerSubmissionScheduler = Objects.requireNonNull(scheduler);
     }
     boolean mainActivityVisible() { return nativeVisible; }
+
+    // Only a live dictation session may host a floating window. The shortcut never starts a service.
+    String overlaySession() {
+        Frame current = widget;
+        JSONObject snapshot = state;
+        if (current == null || snapshot == null ||
+                current.scope().connection() != snapshot.optLong("connectionGeneration")) return null;
+        String mode = snapshot.optJSONObject("settings").optString("audioMode");
+        return mode.equals("input") || mode.equals("speak") ? current.scope().session() : null;
+    }
+    boolean showOverlay(String expectedSession) {
+        NativeVoiceRuntimeService owner = service;
+        return android.os.Build.VERSION.SDK_INT >= 30 && owner != null && expectedSession != null &&
+            expectedSession.equals(overlaySession()) && owner.showOverlay(expectedSession);
+    }
+
     void nativeVisibility(boolean visible) {
         boolean becameVisible = visible && !nativeVisible;
         if (visible != nativeVisible) {
@@ -5108,7 +5124,11 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             "recordingRecovery", recordingRecoveryState(), "recovery", recoveryState(), "errors", NativeVoiceJson.array(errors));
         // Unchanged state is not republished: no bridge event, notification update or media session churn per PCM chunk.
         String fingerprint = next.toString();
-        if (fingerprint.equals(published)) return;
+        if (fingerprint.equals(published)) {
+            // The private service session is deliberately absent from the WebView snapshot.
+            if (!Objects.equals(widget.scope().session(), sessionStarted ? attachedSessionId : null)) publishWidget(next);
+            return;
+        }
         published = fingerprint;
         // Elapsed time travels with a snapshot, but must never cause a publication by itself.
         NativeVoiceJson.put(next.optJSONObject("realtime"), "timing", realtime.timing());

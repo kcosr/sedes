@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_overlay_bar_expand">Expand Sedes Voice</string>
+    <string name="voice_overlay_bar_collapse">Collapse Sedes Voice</string>
+    <string name="voice_overlay_bar_remove">Remove Floating voice</string>
+    <string name="voice_overlay_bar_close">Close thread picker</string>
+    <string name="voice_overlay_bar_detail">%1$s. %2$s</string>
+
+    <style name="VoiceOverlayBarDetail" parent="VoicePanelLabel">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:gravity">start|top</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">10sp</item>
+        <item name="android:autoSizeMaxTextSize">13sp</item>
+        <item name="android:autoSizeStepGranularity">1sp</item>
+    </style>
+</resources>

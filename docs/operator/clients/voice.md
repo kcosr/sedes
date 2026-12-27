@@ -1067,8 +1067,9 @@ widget is optional.
   reply when available. The panel shows no transcript or reply text.
   Android controls the size, position and collapsed icon.
 - Recordings started here, including **Record reply** and **Listen now**,
-  send speech alone. Starting Hands-free here keeps follow-up messages
-  speech-only after collapse, even over Chat. Tapping **Send** here or
+  send speech alone. Starting Hands-free here by holding the mic or
+  **Send** keeps this message and follow-ups speech-only after collapse,
+  even over Chat. Tapping **Send** here or
   finishing a recording while Voice is the top activity over Chat also
   sends speech alone, even with the notification shade open. Your draft
   and attachments stay in Chat. With the bubble collapsed, an ordinary
@@ -1079,6 +1080,37 @@ widget is optional.
   panel. Otherwise Android may open Sedes in a separate bubble. Tap the
   regular app icon for full screen. Return to Voice and tap the microphone
   when ready.
+
+### Android floating voice bar
+
+On Android 11 or later, open Sedes and enable **Input** or **Speak**.
+Touch and hold the Sedes app icon and tap **Floating voice**. You can
+also drag this shortcut onto the home screen and tap it there. The first
+time, choose **Open Settings**, select **Sedes**, allow **Display over
+other apps** and return. Granting access is optional. The Android 17
+**Sedes Voice** bubble and home screen widget work without it.
+
+The floating bar opens over your current app. It shares the session,
+controls and speech-only rules of the [voice bubble](#android-voice-bubble).
+Opening the bar leaves the microphone alone.
+
+- Tap the microphone to record or hold it for Hands-free. Hold **Send** to
+  change Hands-free without sending. Purple indicates Hands-free, including
+  on the floating icon. The blue ∞ holds this message open until you send.
+- Tap the house to target the default thread. Tap the thread name to
+  expand the picker below the bar. When a landscape keyboard leaves
+  little room, search and results move beside the controls if they fit.
+  Press Search on the keyboard to hide it for more room. Choose a thread
+  or tap the name again to close the picker.
+- Drag the leading icon to move the bar. Tap it to collapse or reopen the
+  controls. Tapping outside the bar or picker returns control to the app
+  underneath and collapses the bar. It also collapses after a successful
+  send. Touch and hold the icon to remove it. Removing it leaves voice
+  running. Use **Cancel** or **Stop** to end an interaction.
+- The bar hides when the screen locks and returns as an icon on unlock.
+  Some apps and system screens can hide overlays. If the voice session
+  ends, tap **Floating voice** again after resuming voice in Sedes. You
+  can revoke access in Android’s **Display over other apps** settings.
 
 ### Hands-free
 

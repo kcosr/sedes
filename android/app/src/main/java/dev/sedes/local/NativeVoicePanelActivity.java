@@ -165,8 +165,7 @@ public final class NativeVoicePanelActivity extends AppCompatActivity implements
             refresh();
             return;
         }
-        if (action != Action.HOLD && action != Action.RELEASE && action != Action.ENABLE_HANDS_FREE &&
-                action != Action.DISABLE_HANDS_FREE) disposePicker();
+        if (!action.keepsPickerOpen()) disposePicker();
         runtime.widgetAction(displayed.token(), action, feedback);
         refresh();
     }

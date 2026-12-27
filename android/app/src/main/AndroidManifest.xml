@@ -66,6 +66,17 @@
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/VoicePanelTheme" />
 
+        <activity
+            android:name=".NativeVoiceOverlayActivity"
+            android:label="@string/voice_overlay_setup_name"
+            android:icon="@drawable/voice_overlay_shortcut"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.voiceoverlay"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
+            android:theme="@style/VoiceOverlaySetupTheme" />
+
         <service
             android:name=".NativeVoiceRuntimeService"
             android:exported="false"
@@ -97,6 +108,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Voice remains available on devices without a camera, rear lens or autofocus. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />

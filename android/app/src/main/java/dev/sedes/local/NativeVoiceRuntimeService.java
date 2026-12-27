@@ -11,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.content.pm.ServiceInfo;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -38,6 +39,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
     private static final String CHANNEL = "sedes.voice";
     private static final int NOTIFICATION = 3107;
     private NativeVoiceRuntime runtime;
+    private NativeVoiceOverlay overlay;
     private final BroadcastReceiver screenOn = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) { runtime.deviceAwake(); }
     };
@@ -171,6 +173,22 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
         try { startForeground(NOTIFICATION, build(runtime.snapshot()), foregroundTypes(Build.VERSION.SDK_INT, false)); }
         catch (RuntimeException denied) {
             // A background type change can be denied. Keep audio alive until normal service teardown.
+        }
+    }
+    @androidx.annotation.RequiresApi(30)
+    boolean showOverlay(String session) {
+        if (!foreground || !session.equals(sessionStartId)) return false;
+        if (overlay == null) overlay = new NativeVoiceOverlay(this, runtime);
+        return overlay.show(session);
+    }
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (Build.VERSION.SDK_INT >= 30 && overlay != null) overlay.configurationChanged();
+    }
+    private void closeOverlay() {
+        if (Build.VERSION.SDK_INT >= 30 && overlay != null) {
+            overlay.close();
+            overlay = null;
         }
     }
     void render(JSONObject state) {
@@ -423,6 +441,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
     }
     /** Stops only if no newer start was issued; a pending foreground start must still reach onStartCommand. */
     void finish() {
+        closeOverlay();
         cameraPromoted = false;
         if (foreground) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; }
         releaseWakeLock(); stopSelf(lastStartId);
@@ -435,6 +454,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
         if (generation == connectionGeneration && startId != null && startId.equals(sessionStartId)) finish();
     }
     @Override public void onDestroy() {
+        closeOverlay();
         // A render already queued on the main thread must not re-post the notification or reacquire the wake lock.
         foreground = false; cameraPromoted = false; unregisterReceiver(screenOn);
         if (mediaSession != null) {

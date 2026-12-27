@@ -23,23 +23,30 @@
         android:saveEnabled="false"
         android:singleLine="true" />
 
-    <TextView
-        android:id="@+id/voice_picker_status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:accessibilityLiveRegion="polite"
-        android:paddingHorizontal="20dp"
-        android:paddingVertical="8dp"
-        android:saveEnabled="false"
-        android:textAppearance="@style/TextAppearance.AppCompat.Body1"
-        android:visibility="gone" />
-
-    <ListView
-        android:id="@+id/voice_picker_results"
+    <LinearLayout
+        android:id="@+id/voice_picker_body"
         android:layout_width="match_parent"
         android:layout_height="336dp"
-        android:divider="@null"
         android:layout_weight="1"
-        android:saveEnabled="false" />
+        android:orientation="vertical">
+        <TextView
+            android:id="@+id/voice_picker_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:paddingHorizontal="20dp"
+            android:paddingVertical="8dp"
+            android:saveEnabled="false"
+            android:textAppearance="@style/TextAppearance.AppCompat.Body1"
+            android:visibility="gone" />
+
+        <ListView
+            android:id="@+id/voice_picker_results"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:divider="@null"
+            android:layout_weight="1"
+            android:saveEnabled="false" />
+    </LinearLayout>
 
 </LinearLayout>

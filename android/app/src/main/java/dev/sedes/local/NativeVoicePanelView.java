@@ -12,19 +12,15 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.os.SystemClock;
-import android.util.SparseArray;
 import android.view.Gravity;
 import android.view.View;
-import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.animation.LinearInterpolator;
-import android.widget.Button;
 import android.widget.Chronometer;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.TextView;
+import androidx.appcompat.content.res.AppCompatResources;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -38,8 +34,7 @@ final class NativeVoicePanelView extends FrameLayout {
         void back();
     }
 
-    private final Listener listener;
-    private final SparseArray<NativeVoiceControls.Tap> taps = new SparseArray<>();
+    private final NativeVoiceControls.Bindings bindings;
     private final Waveform waveform;
     private final View back, brand, rule, primary;
     private final ImageButton home, cancel, secondary;
@@ -49,12 +44,10 @@ final class NativeVoicePanelView extends FrameLayout {
     private final FrameLayout picker;
     private final Drawable chevron;
     private NativeVoiceWidgetState state;
-    private Action longPress;
     private boolean picking, keyboard;
 
     NativeVoicePanelView(Context context, Listener listener) {
         super(context);
-        this.listener = listener;
         setBackgroundColor(0xff1a1c20);
         setSaveFromParentEnabled(false);
         setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
@@ -76,25 +69,11 @@ final class NativeVoicePanelView extends FrameLayout {
         cancel = findViewById(R.id.voice_panel_cancel);
         secondary = findViewById(R.id.voice_panel_secondary);
         message = findViewById(R.id.voice_panel_message);
-        chevron = context.getDrawable(R.drawable.voice_widget_chevron).mutate();
+        chevron = AppCompatResources.getDrawable(context, R.drawable.voice_widget_chevron).mutate();
         chevron.setTint(0xffbcc3ce);
         chevron.setBounds(0, 0, dp(18), dp(18));
         back.setOnClickListener(view -> listener.back());
-        primary.setAccessibilityDelegate(new AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(view, info);
-                info.setClassName(Button.class.getName());
-                if (longPress != null) {
-                    int label = switch (longPress) {
-                        case START_HANDS_FREE -> R.string.voice_panel_start_hands_free;
-                        case ENABLE_HANDS_FREE -> R.string.voice_panel_enable_hands_free;
-                        case DISABLE_HANDS_FREE -> R.string.voice_panel_disable_hands_free;
-                        default -> throw new IllegalStateException("Unexpected long press " + longPress);
-                    };
-                    info.addAction(new AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, context.getString(label)));
-                }
-            }
-        });
+        bindings = new NativeVoiceControls.Bindings(primary, title, listener::action);
         ViewCompat.setOnApplyWindowInsetsListener(this, (view, insets) -> {
             Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
                 | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
@@ -120,8 +99,7 @@ final class NativeVoicePanelView extends FrameLayout {
     void stop() {
         setVisibility(INVISIBLE);
         cancelPresses();
-        for (View button : new View[]{title, home, primary, cancel, secondary}) bind(button, null, null);
-        taps.clear();
+        bindings.clear();
         state = null;
         elapsed.stop();
         waveform.stop();
@@ -132,8 +110,8 @@ final class NativeVoicePanelView extends FrameLayout {
     }
 
     void cancelPresses() {
-        cancelPendingInputEvents();
-        for (View button : new View[]{back, title, home, primary, cancel, secondary}) button.setPressed(false);
+        bindings.cancelPresses(this);
+        back.setPressed(false);
     }
 
     void render(NativeVoiceWidgetState next, long captureStartedElapsedMs, boolean picking) {
@@ -156,7 +134,7 @@ final class NativeVoicePanelView extends FrameLayout {
         boolean setup = next.primary() == Action.OPEN;
         title.setText(setup ? getContext().getString(R.string.voice_panel_session) : next.title());
         title.setCompoundDrawablesRelative(null, null, next.picking() ? chevron : null, null);
-        bind(title, next.picking() ? Action.PICK : null,
+        bindings.bind(title, next.picking() ? Action.PICK : null,
             next.picking() ? getContext().getString(R.string.voice_widget_pick, next.title()) : null);
         String detail = next.status();
         if (setup && detail.equals(getContext().getString(R.string.voice_widget_open)))
@@ -187,48 +165,17 @@ final class NativeVoicePanelView extends FrameLayout {
         requestLayout();
     }
 
-    boolean accept(View source, Action action) {
-        NativeVoiceControls.Tap tap = taps.get(source.getId());
-        return tap != null && action != null && source.getVisibility() == VISIBLE &&
-            (source.getTag() == action || source == primary && action == longPress) && tap.accept();
-    }
-
-    private void bind(View view, Action action, String description) {
-        Action hold = view == primary && action != null ? state.longPress() : null;
-        if (view.getTag() != action || view.isClickable() != (action != null) || view == primary && longPress != hold) {
-            view.cancelPendingInputEvents();
-            view.setPressed(false);
-            NativeVoiceControls.Tap tap = taps.get(view.getId());
-            if (tap == null) { tap = new NativeVoiceControls.Tap(); taps.put(view.getId(), tap); }
-            tap.bind(action, SystemClock.elapsedRealtime());
-            view.setTag(action);
-            view.setOnClickListener(action == null ? null : button -> listener.action(button, action));
-            if (view == primary) {
-                longPress = hold;
-                view.setOnLongClickListener(hold == null ? null : button -> {
-                    // A release must never become Send, including when the owner rejects the hold.
-                    button.setPressed(false);
-                    listener.action(button, hold);
-                    return true;
-                });
-                view.setLongClickable(hold != null);
-            }
-            view.setClickable(action != null);
-            view.setFocusable(action != null);
-        }
-        view.setEnabled(view == title || action != null);
-        view.setContentDescription(description);
-    }
+    boolean accept(View source, Action action) { return bindings.accept(source, action); }
 
     private void side(ImageButton button, Action action) {
         button.setVisibility(action == null ? GONE : VISIBLE);
         button.setImportantForAccessibility(action == null ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_YES);
         if (action == null) {
-            bind(button, null, null);
+            bindings.bind(button, null, null);
             return;
         }
         NativeVoiceWidgetViews.Icon icon = NativeVoiceWidgetViews.icon(action, state);
-        bind(button, action, getContext().getString(icon.label()));
+        bindings.bind(button, action, getContext().getString(icon.label()));
         boolean selected = action == Action.RELEASE;
         button.setImageResource(icon.drawable());
         // Keep listening remains a separate blue toggle, including during Hands-free.
@@ -247,7 +194,7 @@ final class NativeVoicePanelView extends FrameLayout {
             : action == Action.SEND ? R.string.voice_panel_send
             : action == Action.END ? R.string.voice_panel_end_hands_free
             : icon != null ? icon.label() : missing ? R.string.voice_widget_prompt : 0;
-        bind(primary, action, icon == null ? null : getContext().getString(icon.label()));
+        bindings.bind(primary, action, state.longPress(), icon == null ? null : getContext().getString(icon.label()));
         primary.setAlpha(action == null ? .48f : 1f);
         caption.setText(label == 0 ? null : getContext().getString(label));
         caption.setTextColor(purple ? 0xffe6ceff : red ? 0xffffb9ba : 0xffd5e6fb);

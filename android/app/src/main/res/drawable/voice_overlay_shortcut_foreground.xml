@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="@color/voice_shortcut_background"
+        android:pathData="M44,39a10,10 0,0 1,20 0v13a10,10 0,0 1,-20 0z" />
+    <path android:strokeColor="@color/voice_shortcut_background"
+        android:strokeWidth="5" android:strokeLineCap="round"
+        android:pathData="M36,51a18,18 0,0 0,36 0 M54,69v9 M46,78h16" />
+</vector>

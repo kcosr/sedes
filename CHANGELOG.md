@@ -154,9 +154,10 @@ User-facing changes are collected here before release. See the
   the existing `client.*` tools at schema version 4.
   ([#276](https://github.com/kcosr/sedes/pull/276))
 
-- On supported Android 17 launchers, pin [Sedes Voice](docs/operator/clients/voice.md#android-voice-bubble)
-  and choose **Bubble** to record, switch threads and control playback over other apps.
-  Hold the mic for Hands-free. The panel collapses after a successful send.
+- For voice over other apps, choose **Bubble** on the pinned [Sedes Voice](docs/operator/clients/voice.md#android-voice-bubble)
+  shortcut on supported Android 17 launchers, or tap [Floating voice](docs/operator/clients/voice.md#android-floating-voice-bar)
+  on Android 11 or later for a compact bar. Only the bar needs **Display over other apps**.
+  Hold the mic for Hands-free. Both controls collapse after a successful send.
   ([#277](https://github.com/kcosr/sedes/pull/277))
 
 - Add the [Sedes Voice home screen widget](docs/operator/clients/voice.md#android-home-screen-widget)

@@ -9,7 +9,12 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
     boolean picking, Leading leading, Action secondary, Action stop, Action primary, Action body, boolean handsFree) {
     enum Leading { NONE, HOME, AUDIO, WORKING, SPEAKING, MIC, MIC_AND_SPEECH }
     enum Action { OPEN, OPEN_THREAD, PICK, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN,
-        START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE }
+        START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE;
+
+        boolean keepsPickerOpen() {
+            return this == HOLD || this == RELEASE || this == ENABLE_HANDS_FREE || this == DISABLE_HANDS_FREE;
+        }
+    }
 
     /** Actions stay valid through cosmetic updates, never through a change of owner or destination. */
     record Scope(long connection, String session, long targetRevision, String target, String interaction,
