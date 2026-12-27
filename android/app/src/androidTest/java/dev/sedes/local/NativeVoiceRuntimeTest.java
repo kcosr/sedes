@@ -3006,6 +3006,192 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void widgetHomeAndPickerSetTheSameOneShotTargetAsTheApp() throws Exception {
+        for (boolean home : new boolean[] { true, false }) try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.holdDeliveryPreference = true;
+            String other = UUID.randomUUID().toString();
+            if (home) {
+                f.settings(NativeVoiceJson.object("pinDefaultVoiceThread", false));
+                f.idleReplay(other, "retained-turn");
+            } else f.settings(NativeVoiceJson.object("voiceThreadId", other));
+            assertEquals(other, NativeVoiceRuntimeService.notificationTarget(f.runtime.snapshot()).getString("threadId"));
+            String old = f.runtime.widgetFrame().token();
+            AtomicReference<String> result = new AtomicReference<>("pending");
+            if (home) f.runtime.widgetAction(old, NativeVoiceWidgetState.Action.HOME);
+            else f.runtime.widgetSelect(old, f.target, result::set);
+            f.replyToWidgetSummary(true);
+            if (!home) assertNull(result.get());
+            JSONObject idle = f.runtime.snapshot();
+            assertEquals(f.target, idle.getJSONObject("nextRecordingTarget").getString("threadId"));
+            assertEquals("Verified title", NativeVoiceRuntimeService.notificationTarget(idle).getString("threadTitle"));
+            assertEquals(home ? f.target : other, idle.getJSONObject("settings").getString("voiceThreadId"));
+            assertTrue(f.openThreads.isEmpty());
+            f.runtime.widgetAction(old, NativeVoiceWidgetState.Action.START); f.flush();
+            assertTrue("Stale Start must not use a new destination", f.runtime.snapshot().isNull("active"));
+            if (home) { f.runtime.notificationAction("start"); f.flush(); }
+            else assertNull(f.command("startManualListen", new JSONObject()));
+            assertEquals(f.target, f.runtime.snapshot().getJSONObject("active").getString("recognitionThreadId"));
+            assertTrue(f.runtime.snapshot().isNull("nextRecordingTarget"));
+            assertNotNull(f.takeClientTarget(f.target));
+        }
+    }
+
+    @Test public void widgetStartRequiresTheCurrentSessionAndAWritableDestination() throws Exception {
+        String thread = UUID.randomUUID().toString(), stale;
+        JSONObject previous;
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("voiceThreadId", thread));
+            stale = f.runtime.widgetFrame().token(); previous = f.runtime.snapshot();
+        }
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("voiceThreadId", thread));
+            JSONObject fresh = f.runtime.snapshot();
+            assertEquals(previous.getLong("connectionGeneration"), fresh.getLong("connectionGeneration"));
+            assertEquals(previous.getLong("idleTargetRevision"), fresh.getLong("idleTargetRevision"));
+            f.runtime.widgetAction(stale, NativeVoiceWidgetState.Action.START); f.flush();
+            assertTrue(f.runtime.snapshot().isNull("active")); assertTrue(f.contexts.isEmpty());
+            f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START);
+            JSONObject unavailable = Fixture.inputContext(thread);
+            NativeVoiceJson.put(unavailable, "manualListenStatus", "unavailable");
+            f.takeClientTarget(thread).done(200, unavailable, null); f.flush();
+            assertTrue(f.runtime.snapshot().isNull("active")); assertTrue(f.speech.transcriptions.isEmpty());
+            assertEquals("target_unavailable", f.lastError().getString("code"));
+        }
+    }
+
+    @Test public void widgetChecksTheDestinationAgainBeforeTakingTheMicrophone() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.holdReadyValidation = true;
+            f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START);
+            f.takeClientTarget(f.target).done(200, Fixture.inputContext(f.target), null);
+            // A turn can finish during the cue without new user input.
+            JSONObject settled = Fixture.inputContext(f.target);
+            NativeVoiceJson.put(settled, "activityToken", UUID.randomUUID().toString());
+            f.takeClientTarget(f.target).done(200, settled, null);
+            RecognitionJob job = f.nextRecognition();
+            job.ready();
+            JSONObject changed = Fixture.inputContext(f.target);
+            NativeVoiceJson.put(changed, "manualListenStatus", "unavailable");
+            f.takeClientTarget(f.target).done(200, changed, null); f.flush();
+            assertNull(field(f.runtime, "captureOwner"));
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertEquals(0, job.bytes);
+            assertEquals("target_unavailable", f.lastError().getString("code"));
+        }
+    }
+
+    @Test public void widgetListenPreservesSpeechOnlyWhenANewChatReplacesThePendingCapture() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.onOwner(() -> set(f.runtime, "attachedSessionId", UUID.randomUUID().toString()));
+            f.settleContinuous(f.prepareContinuousWait(), "submit");
+            f.settings(NativeVoiceJson.object("recognitionEndSilenceMs", 100));
+            f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.LISTEN);
+            NativeVoiceHttp.Result original = f.takeClientTarget(f.target);
+            String next = UUID.randomUUID().toString();
+            f.foregroundComposer(next, true, "queue");
+            original.done(200, Fixture.inputContext(f.target), null);
+            f.validateClientTarget(next); f.validateClientTarget(next);
+            f.completeBriefSpeech(f.nextRecognition(), "Only these words");
+            f.takeClientTarget(next).done(200, Fixture.inputContext(next), null);
+            f.flushEvents();
+            assertTrue(f.handoffs.isEmpty());
+            assertEquals("/api/threads/" + next + "/inputs", f.lastInputPath.get());
+            assertEquals("Only these words", f.lastRequest.get().getString("text"));
+        }
+    }
+
+    @Test public void widgetRecoverySendPreservesTheDestinationComposer() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            NativeDictationStore.Recording saved = f.savedRecording(true, true, true, true);
+            f.foregroundComposer(f.target, true, "queue");
+            assertNull(f.command("sendRecoveredRecording", recoveryArgs(saved)));
+            f.flushEvents();
+            assertTrue(f.handoffs.isEmpty());
+            assertEquals(1, f.inputAttempts.get());
+            assertEquals("Saved dictated text", f.lastRequest.get().getString("text"));
+        }
+    }
+
+    @Test public void widgetHomeRejectsUnavailableAndSupersededChoicesBeforeClearingClientActions() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.holdDeliveryPreference = true; f.foreground(f.target);
+            String other = UUID.randomUUID().toString();
+            assertNull(f.command("setNextRecordingTarget", NativeVoiceJson.object("threadId", other)));
+            f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.HOME);
+            f.replyToWidgetSummary(false);
+            assertEquals(other, f.runtime.snapshot().getJSONObject("nextRecordingTarget").getString("threadId"));
+            f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.HOME); f.flush();
+            String newer = UUID.randomUUID().toString();
+            assertNull(f.command("setNextRecordingTarget", NativeVoiceJson.object("threadId", newer)));
+            JSONObject action = f.clientSwitch(other, false);
+            assertEquals("accepted", f.clientCommand(action).getString("status"));
+            f.replyToWidgetSummary(true);
+            assertEquals(newer, f.runtime.snapshot().getJSONObject("nextRecordingTarget").getString("threadId"));
+            assertTrue(f.stagedClientActions().contains(action.getString("id")));
+            assertTrue(f.openThreads.isEmpty());
+        }
+    }
+
+    @Test public void widgetPickerRetargetsAnAppRecordingAndExpiresWithIt() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.holdDeliveryPreference = true;
+            String other = UUID.randomUUID().toString();
+            assertNull(f.command("startManualListen", NativeVoiceJson.object("threadId", other)));
+            RecognitionJob job = f.completeClientTarget(other);
+            f.runtime.captureStarted(job.captureId); f.flush();
+            String recording = f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id");
+            AtomicReference<String> result = new AtomicReference<>("pending");
+            f.runtime.widgetSelect(f.runtime.widgetFrame().token(), f.target, result::set);
+            f.replyToWidgetSummary(true); assertNull(result.get());
+            JSONObject active = f.runtime.snapshot().getJSONObject("active");
+            assertEquals(recording, active.getJSONObject("recording").getString("id"));
+            assertEquals(f.target, active.getString("recognitionThreadId"));
+            assertEquals("Verified title", active.getString("recognitionThreadTitle"));
+            f.runtime.widgetSelect(f.runtime.widgetFrame().token(), f.target, result::set); f.flush();
+            assertNull(f.command("stopCurrentInteraction", new JSONObject()));
+            f.replyToWidgetSummary(true); assertNotNull(result.get());
+            assertTrue(f.runtime.snapshot().isNull("nextRecordingTarget"));
+            assertTrue(f.openThreads.isEmpty()); assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
+    @Test public void widgetRecordingBypassesResumedComposerWhileNotificationStartStillHandsOff() throws Exception {
+        for (String source : new String[] { "widget", "record", "listen", "notification" }) try (Fixture f = new Fixture(false, false)) {
+            JSONObject current = Fixture.inputContext(f.target);
+            if (source.equals("listen")) {
+                f.onOwner(() -> set(f.runtime, "attachedSessionId", UUID.randomUUID().toString()));
+                f.settleContinuous(f.prepareContinuousWait(), "submit");
+                assertEquals("waiting_for_update", f.runtime.snapshot().getString("phase"));
+                NativeVoiceJson.put(current, "userInputRevision", 1);
+                f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.LISTEN);
+            } else {
+                f.readyClientVoice("speak");
+                if (source.equals("record")) {
+                    f.replay(false, f.target, "historical-turn", "Answer"); f.nextSpoken("Answer"); f.flush();
+                    f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.RECORD);
+                } else if (source.equals("widget")) f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START);
+                else f.runtime.notificationAction("start");
+            }
+            f.takeClientTarget(f.target).done(200, current, null);
+            if (!source.equals("notification")) f.takeClientTarget(f.target).done(200, current, null);
+            f.synthetic = f.nextRecognition();
+            f.runtime.captureStarted(f.synthetic.captureId); f.flush();
+            f.foregroundComposer(f.target, true, "queue");
+            f.result(f.synthetic.captureId, true, "Speech only");
+            if (source.equals("listen")) f.takeClientTarget(f.target).done(200, current, null);
+            f.flushEvents();
+            if (source.equals("notification")) {
+                assertEquals("Speech only", f.handoffs.remove().getString("text"));
+                assertEquals(0, f.inputAttempts.get());
+            } else {
+                assertTrue("The composer must never receive a widget recording", f.handoffs.isEmpty());
+                assertEquals(1, f.inputAttempts.get());
+                assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
+                assertEquals("Speech only", f.lastRequest.get().getString("text"));
+            }
+        }
+    }
+
     @Test public void retainedVoiceTargetTracksPlaybackAndSurvivesCompletionWithAnotherThreadVisible() throws Exception {
         for (boolean background : new boolean[] { false, true }) for (String ending : new String[] { "drain", "stop", "skip" }) try (Fixture f = new Fixture(false, false)) {
             f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("pinDefaultVoiceThread", false));
@@ -9732,6 +9918,9 @@ public class NativeVoiceRuntimeTest {
         }
         NativeDictationStore.Recording savedRecording(boolean complete, boolean incomplete) throws Exception { return savedRecording(complete, incomplete, true); }
         NativeDictationStore.Recording savedRecording(boolean complete, boolean incomplete, boolean withIntent) throws Exception {
+            return savedRecording(complete, incomplete, withIntent, false);
+        }
+        NativeDictationStore.Recording savedRecording(boolean complete, boolean incomplete, boolean withIntent, boolean widget) throws Exception {
             AtomicReference<NativeDictationStore.Recording> saved = new AtomicReference<>();
             NativeVoiceSettings configured = NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("audioMode", "input", "speechProvider", "server",
                 "speechEndpoint", "http://127.0.0.1:9/v1", "recognitionCues", false));
@@ -9742,7 +9931,7 @@ public class NativeVoiceRuntimeTest {
                 set(runtime, "settings", configured); set(runtime, "speechCredential", "fixture-speech-token"); set(runtime, "speech", speech);
             });
             onStore(() -> {
-                String id = UUID.randomUUID().toString(); NativeDictationStore.Journal journal = dictations.create(binding, id, target, "Saved target", config);
+                String id = UUID.randomUUID().toString(); NativeDictationStore.Journal journal = dictations.create(binding, id, target, "Saved target", config, widget);
                 journal.adopt(true); journal.append(0, captureFrame(1000)); journal.checkpoint(); journal.seal(0, 0, 2400, 0);
                 if (complete) journal.complete(0, "Saved dictated text");
                 if (incomplete) journal.interrupt("recording_interrupted"); else journal.finish("timeout", 2400);
@@ -9752,10 +9941,17 @@ public class NativeVoiceRuntimeTest {
             return saved.get();
         }
         JSONObject externalRequest() { JSONObject body = NativeVoiceJson.copy(request); body.remove("origin"); return body; }
+        void replyToWidgetSummary(boolean available) throws Exception {
+            NativeVoiceHttp.Result lookup = deliveryPreferences.poll(10, TimeUnit.SECONDS); assertNotNull(lookup);
+            lookup.done(200, NativeVoiceJson.object("id", target, "title", NativeVoiceJson.object("text", "Verified title"),
+                "inventoryState", "parked", "available", available), null);
+            flushEvents();
+        }
         void readyClientVoice(String mode) throws Exception {
             NativeVoiceAudioTest.grant(context, "android.permission.RECORD_AUDIO");
             onOwner(() -> {
                 store.removeEntry(binding, mutation); set(runtime, "active", null); set(runtime, "sessionStarted", true);
+                set(runtime, "attachedSessionId", UUID.randomUUID().toString());
                 set(runtime, "settings", NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("audioMode", mode,
                     "speechProvider", "server", "speechEndpoint", "http://127.0.0.1:9/v1", "recognitionCues", false,
                     "autoListen", false, "pinDefaultVoiceThread", true, "voiceThreadId", target, "voiceThreadTitle", "Other default")));

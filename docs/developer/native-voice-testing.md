@@ -380,6 +380,25 @@ the drawer covers it or another chat is visible. Check a narrow bar and
 Android's large controls. During playback, test **Listen now** and **Stop**
 separately. Confirm the next queued reply survives both actions.
 
+## Android home screen widget checks
+
+Run `NativeVoiceWidgetViewsTest` and the `widget*` cases in
+`NativeVoiceRuntimeTest` on Android. Use a disposable profile for launcher
+checks with **Sedes Voice** on the home screen.
+
+1. In Input or Speak, compare the widget with the voice card and notification.
+   Pick another thread, then tap the house. Confirm that the next target
+   changes everywhere and that the viewed Chat, default and pin stay unchanged.
+   Dismiss the picker and check that the launcher remains in front.
+2. Start from the widget, enable Keep listening, change threads and send.
+   Repeat with a draft open on the destination before Send. Verify speech
+   alone arrives once. Repeat with a notification start to check composer handoff.
+3. Let a recording finish during selection. Check the late selection cannot
+   affect a subsequent recording. Check unavailable targets and double taps.
+4. Stop the process with a control visible. Test cached controls after death
+   and after a new session. Verify no microphone or send starts from an old
+   control. Check Off, profile removal and disconnect clear the displayed title.
+
 ## Android voice interruption checks
 
 For an offline WebRTC check on a disposable Android device, grant

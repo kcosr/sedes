@@ -714,7 +714,7 @@ public class NativeVoiceRecordingTest {
         public NativeDictationStore.Recording load() {
             return new NativeDictationStore.Recording("binding", "recording", "thread", "Thread", interrupted ? "interrupted" : "capturing", reason,
                 revision, accepted, durable, completedOrdinal, completedSamples, end, adopted, keep, interrupted, text, new JSONObject(),
-                segments, null, null, null, false);
+                segments, null, null, null, false, false);
         }
         public void append(long start, byte[] value) {
             assertEquals(accepted, start);

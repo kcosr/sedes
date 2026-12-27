@@ -287,6 +287,13 @@ function assertRequestedPermissions(manifest, merged) {
 
 function assertVoiceNativeContract(manifest) {
   const activities = [...manifest.matchAll(/<activity\b[^>]*>/giu)].map(match => match[0]);
+  const picker = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetPickerActivity["']/u.test(activity));
+  assert(picker && /android:exported=["']false["']/u.test(picker) && /android:taskAffinity=["']["']/u.test(picker) &&
+    /android:launchMode=["']singleInstance["']/u.test(picker) && /android:excludeFromRecents=["']true["']/u.test(picker),
+    "voice_widget_picker_task_invalid");
+  const receivers = [...manifest.matchAll(/<receiver\b[^>]*>/giu)].map(match => match[0]);
+  const widget = receivers.find(receiver => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetProvider["']/u.test(receiver));
+  assert(widget && /android:exported=["']false["']/u.test(widget), "voice_widget_receiver_invalid");
   const pip = activities.filter(activity => /android:supportsPictureInPicture=["']true["']/u.test(activity));
   assert(pip.length === 1 && /android:name=["'](?:dev\.sedes\.local)?\.NativeRealtimeCameraActivity["']/u.test(pip[0]) &&
     /android:exported=["']false["']/u.test(pip[0]), "camera_pip_activity_invalid");

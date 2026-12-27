@@ -766,7 +766,7 @@ Start, releases B and returns the card to A. Deliberately navigating to another
 thread while idle selects that thread; backgrounding and resuming on the same
 thread keep the voice destination. An explicit choice in the voice target picker
 takes priority.
-In-app, headset, and notification starts use the same destination. With no retained
+In-app, widget, headset, and notification starts use the same destination. With no retained
 destination, starts use the visible thread, then the saved **Default thread**
 or a picker when no thread is visible. The ordinary idle viewed destination remains
 selected when you leave the app, including after releasing the retained target
@@ -974,6 +974,35 @@ confirmed or Listening ends. As with the chevron picker, switching makes an
 automatic recording explicit and clears deferred server-issued voice actions.
 Queued replies keep their original destinations; a later reply's Auto-listen
 can start recording on its own thread again.
+
+### Android home screen widget
+
+In Sedes, configure **Input** or **Speak** and allow microphone access.
+Add **Sedes Voice** from your launcher's widget picker. The bar shows the
+current voice thread title on your home screen. Widen it to see longer titles.
+The widget, voice card, and notification all control the same session.
+
+- Tap the thread name to choose from recent threads or search. Tap the
+  house to target your saved **Default thread** when you have one. Neither
+  action opens Chat or edits the default or pin. While idle the choice applies
+  to your next manual recording. While listening it moves the current recording
+  once Sedes confirms the new destination.
+- Recording continues while the picker is open. Silence can finish it
+  on the original thread before you choose. Turn on **Keep listening** (∞)
+  if you need time. A late choice cannot change the next recording.
+- Tap the microphone (∞ when **Keep listening** is on by default) to start.
+  While listening, use ∞ to change Keep listening, × to cancel or the arrow to
+  send. During playback the bar offers applicable controls such as **Stop**,
+  **Skip**, **Record reply** or **Listen now** in Hands-free.
+
+Recordings started from the widget, including **Record reply** and **Listen
+now**, send speech alone. Even if you open the destination Chat and use the
+voice card's Send button, its draft and attachments stay in the composer.
+
+**Open Sedes** opens the app for setup, recovery, Realtime or resuming a
+stopped session. If Android kills the process, the launcher may keep an old
+title and buttons until the next tap, refresh or app launch. A stale control
+refreshes the bar without starting the microphone or sending anything.
 
 ### Hands-free
 

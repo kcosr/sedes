@@ -1,0 +1,73 @@
+package dev.sedes.local;
+
+import android.app.PendingIntent;
+import android.content.Context;
+import android.os.Build;
+import android.view.View;
+import android.widget.RemoteViews;
+import dev.sedes.local.NativeVoiceWidgetState.Action;
+import java.util.function.Function;
+
+/** A launcher can reapply a new layout to the existing views, including after a session ends. */
+final class NativeVoiceWidgetViews {
+    private NativeVoiceWidgetViews() {}
+
+    static RemoteViews render(Context context, NativeVoiceWidgetState state, Function<Action, PendingIntent> intent) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.voice_widget);
+        views.setInt(android.R.id.background, "setBackgroundResource",
+            state.listening() ? R.drawable.voice_widget_listening : R.drawable.voice_widget_panel);
+        views.setTextViewText(R.id.voice_widget_title, state.title());
+        views.setTextViewText(R.id.voice_widget_status, state.status());
+        int status = state.listening() ? R.color.voice_widget_recording : R.color.voice_widget_status;
+        if (Build.VERSION.SDK_INT >= 31) views.setColor(R.id.voice_widget_status, "setTextColor", status);
+        else views.setTextColor(R.id.voice_widget_status, context.getColor(status));
+
+        Action title = state.titleAction();
+        views.setTextViewCompoundDrawablesRelative(R.id.voice_widget_title, 0, 0,
+            state.picking() ? R.drawable.voice_widget_chevron : title == Action.OPEN ? R.drawable.voice_widget_open : 0, 0);
+        views.setContentDescription(R.id.voice_widget_picker, title == null ? null : context.getString(
+            state.picking() ? R.string.voice_widget_pick : R.string.voice_widget_open_status, state.title(), state.status()));
+        views.setOnClickPendingIntent(R.id.voice_widget_picker, title == null ? null : intent.apply(title));
+        views.setBoolean(R.id.voice_widget_picker, "setEnabled", title != null);
+        views.setInt(R.id.voice_widget_secondary, "setBackgroundResource",
+            state.held() ? R.drawable.voice_widget_held : R.drawable.voice_widget_button);
+
+        button(context, views, R.id.voice_widget_home, state.home() ? Action.HOME : null, state, intent);
+        button(context, views, R.id.voice_widget_secondary, state.secondary(), state, intent);
+        button(context, views, R.id.voice_widget_stop, state.stop(), state, intent);
+        button(context, views, R.id.voice_widget_primary, state.primary(), state, intent);
+        return views;
+    }
+
+    private static void button(Context context, RemoteViews views, int id, Action action,
+            NativeVoiceWidgetState state, Function<Action, PendingIntent> intent) {
+        views.setOnClickPendingIntent(id, action == null ? null : intent.apply(action));
+        if (action == null) {
+            // Cancel must never move into the Start/Send slot during microphone setup or recognition.
+            boolean reserve = id == R.id.voice_widget_primary && (state.stop() != null || state.titleAction() == Action.OPEN);
+            views.setViewVisibility(id, reserve ? View.INVISIBLE : View.GONE);
+            return;
+        }
+        views.setViewVisibility(id, View.VISIBLE);
+        Icon icon = switch (action) {
+            case HOME -> new Icon(R.drawable.voice_widget_home, R.string.voice_widget_home);
+            case OPEN -> new Icon(R.drawable.voice_widget_open, R.string.voice_widget_open);
+            case START -> state.holdDefault()
+                ? new Icon(R.drawable.voice_widget_infinity, R.string.voice_widget_start_held)
+                : new Icon(R.drawable.camera_mic, R.string.voice_widget_start);
+            case HOLD -> new Icon(R.drawable.voice_widget_infinity, R.string.voice_widget_hold);
+            case RELEASE -> new Icon(R.drawable.voice_widget_infinity, R.string.voice_widget_release);
+            case CANCEL -> new Icon(R.drawable.camera_exit_close, R.string.voice_widget_cancel);
+            case SEND -> new Icon(R.drawable.voice_widget_send, R.string.voice_widget_send);
+            case RECORD -> new Icon(R.drawable.camera_mic, R.string.voice_widget_record);
+            case SKIP -> new Icon(R.drawable.voice_widget_skip, R.string.voice_widget_skip);
+            case STOP -> new Icon(R.drawable.voice_widget_stop, R.string.voice_widget_stop);
+            case END -> new Icon(R.drawable.voice_widget_stop, R.string.voice_widget_end);
+            case LISTEN -> new Icon(R.drawable.camera_mic, R.string.voice_widget_listen);
+            case PICK -> throw new IllegalArgumentException("picker_requires_title");
+        };
+        views.setImageViewResource(id, icon.drawable());
+        views.setContentDescription(id, context.getString(icon.label()));
+    }
+    private record Icon(int drawable, int label) {}
+}

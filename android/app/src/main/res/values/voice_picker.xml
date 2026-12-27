@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="VoicePickerTheme" parent="Theme.AppCompat.DayNight.Dialog">
+        <item name="windowNoTitle">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowCloseOnTouchOutside">true</item>
+        <item name="colorAccent">@color/voice_widget_hold_outline</item>
+    </style>
+
+    <string name="voice_picker_title">Choose target thread</string>
+    <string name="voice_picker_search">Search threads</string>
+    <string name="voice_picker_current">Current</string>
+    <string name="voice_picker_default">Default</string>
+    <string name="voice_picker_untitled">Untitled thread</string>
+    <string name="voice_picker_close">Close</string>
+    <string name="voice_picker_more">Load more</string>
+    <string name="voice_picker_retry">Retry</string>
+    <string name="voice_picker_loading">Loading threads…</string>
+    <string name="voice_picker_saving">Checking thread…</string>
+    <string name="voice_picker_prompt">Search for a thread to get started.</string>
+    <string name="voice_picker_empty">No matching threads.</string>
+    <string name="voice_picker_more_results">No available matches on this page. Try loading more.</string>
+    <string name="voice_picker_error">Could not load threads. Check your connection and retry.</string>
+    <string name="voice_picker_stale">Voice changed. Choose a thread from the updated widget.</string>
+    <string name="voice_picker_finished">The recording can no longer be moved. Check its destination in Sedes.</string>
+    <string name="voice_picker_cold">Open Sedes to restore voice.</string>
+</resources>

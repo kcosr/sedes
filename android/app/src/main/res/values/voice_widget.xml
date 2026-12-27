@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_widget_name">Sedes Voice</string>
+    <string name="voice_widget_description">Choose a thread, dictate a message and control spoken replies.</string>
+    <string name="voice_widget_prompt">Choose a thread</string>
+    <string name="voice_widget_pick">Choose target thread. %1$s. %2$s</string>
+    <string name="voice_widget_home">Target default thread</string>
+    <string name="voice_widget_open">Open Sedes</string>
+    <string name="voice_widget_open_status">Open Sedes. %1$s. %2$s</string>
+    <string name="voice_widget_start">Start voice recording</string>
+    <string name="voice_widget_start_held">Start recording with Keep listening</string>
+    <string name="voice_widget_hold">Turn on Keep listening</string>
+    <string name="voice_widget_release">Turn off Keep listening</string>
+    <string name="voice_widget_cancel">Cancel voice recording</string>
+    <string name="voice_widget_send">Send voice recording</string>
+    <string name="voice_widget_record">Record reply</string>
+    <string name="voice_widget_skip">Skip reply</string>
+    <string name="voice_widget_stop">Stop playback</string>
+    <string name="voice_widget_end">Stop voice interaction</string>
+    <string name="voice_widget_listen">Listen now</string>
+
+    <color name="voice_widget_panel">#FCFDFE</color>
+    <color name="voice_widget_outline">#D8DBDF</color>
+    <color name="voice_widget_content">#1B1E23</color>
+    <color name="voice_widget_status">#50565F</color>
+    <color name="voice_widget_recording">#B5192A</color>
+    <color name="voice_widget_button">#EDEFF2</color>
+    <color name="voice_widget_hold_fill">#DCECFF</color>
+    <color name="voice_widget_hold_outline">#2364A3</color>
+    <color name="voice_widget_ripple">#26000000</color>
+
+    <!-- The circle is inset 4dp inside a full 48dp button. -->
+    <style name="VoiceWidgetButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:padding">0dp</item>
+        <item name="android:scaleType">center</item>
+        <item name="android:tint">@color/voice_widget_content</item>
+        <item name="android:background">@drawable/voice_widget_button</item>
+    </style>
+</resources>

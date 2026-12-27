@@ -234,14 +234,15 @@ final class NativeDictationStore implements AutoCloseable {
         final String binding, id, threadId, threadTitle, stage, reason, text, mutationId;
         final long revision, acceptedSamples, durableSamples, completedOrdinal, completedSamples, endSample;
         final int textBytes;
-        final boolean adopted, keepListening, captureIncomplete, handedOff;
+        final boolean adopted, keepListening, captureIncomplete, handedOff, widgetOrigin;
         final JSONObject config, preference, request;
         final List<Segment> segments;
         Recording(String binding, String id, String threadId, String threadTitle, String stage, String reason,
                 long revision, long acceptedSamples, long durableSamples, long completedOrdinal, long completedSamples,
                 long endSample, boolean adopted, boolean keepListening, boolean captureIncomplete,
                 String text, JSONObject config, List<Segment> segments, String mutationId,
-                JSONObject preference, JSONObject request, boolean handedOff) {
+                JSONObject preference, JSONObject request, boolean handedOff, boolean widgetOrigin) {
+            this.widgetOrigin = widgetOrigin;
             this.binding = binding; this.id = id; this.threadId = threadId; this.threadTitle = threadTitle;
             this.stage = stage; this.reason = reason; this.revision = revision; this.acceptedSamples = acceptedSamples;
             this.durableSamples = durableSamples; this.completedOrdinal = completedOrdinal;
@@ -282,6 +283,9 @@ final class NativeDictationStore implements AutoCloseable {
     Executor executor() { return worker; }
 
     Journal create(String binding, String id, String threadId, String threadTitle, JSONObject config) throws Exception {
+        return create(binding, id, threadId, threadTitle, config, false);
+    }
+    Journal create(String binding, String id, String threadId, String threadTitle, JSONObject config, boolean widgetOrigin) throws Exception {
         synchronized (LOCK) {
             checkOwner(binding); validId(id); validTarget(threadId, threadTitle); validateConfig(config);
             File directory = directory(binding, id);
@@ -292,6 +296,9 @@ final class NativeDictationStore implements AutoCloseable {
                 "prefixRevision", 0, "textBytes", 0, "completedOrdinal", -1, "completedSamples", 0,
                 "segments", new JSONArray(), "endSample", -1, "mutationId", null, "preference", null,
                 "request", null, "requestFingerprint", null, "handedOff", false);
+            // Only a widget launch carries this restriction. Keep it with the authenticated
+            // recording through retarget, interruption and explicit recovery Send.
+            if (widgetOrigin) NativeVoiceJson.put(manifest, "widgetOrigin", true);
             Live item = new Live(binding, id, generation(profile(binding)), manifest, ""); reserveCapture(item);
             try {
                 // Only initialization writes this marker, and create cannot return a Journal until its removal is durable.
@@ -908,10 +915,16 @@ final class NativeDictationStore implements AutoCloseable {
         return new DecodedBlock(start, Arrays.copyOfRange(bytes, BLOCK_HEADER_BYTES, bytes.length));
     }
 
+    private static final String[] MANIFEST_FIELDS = {
+        "version", "id", "binding", "revision", "threadId", "threadTitle", "config", "stage", "reason",
+        "adopted", "keepListening", "captureIncomplete", "incompleteAccepted", "prefixRevision", "textBytes", "completedOrdinal",
+        "completedSamples", "segments", "endSample", "mutationId", "preference", "request", "requestFingerprint", "handedOff"
+    };
     private void validateManifest(String binding, String id, JSONObject value) throws Exception {
-        exactKeys(value, "version", "id", "binding", "revision", "threadId", "threadTitle", "config", "stage", "reason",
-            "adopted", "keepListening", "captureIncomplete", "incompleteAccepted", "prefixRevision", "textBytes", "completedOrdinal",
-            "completedSamples", "segments", "endSample", "mutationId", "preference", "request", "requestFingerprint", "handedOff");
+        for (String field : MANIFEST_FIELDS) if (!value.has(field)) throw new IllegalArgumentException("dictation_record_invalid");
+        boolean widget = value.has("widgetOrigin");
+        if (value.length() != MANIFEST_FIELDS.length + (widget ? 1 : 0) || widget && !NativeVoiceJson.bool(value, "widgetOrigin"))
+            throw new IllegalArgumentException("dictation_record_invalid");
         NativeVoiceJson.integer(value, "version", MANIFEST_VERSION, MANIFEST_VERSION);
         if (!id.equals(value.optString("id")) || !binding.equals(value.optString("binding"))) throw new IllegalArgumentException("dictation_identity_invalid");
         validTarget(NativeVoiceJson.string(value, "threadId", 160), NativeVoiceJson.nullableString(value, "threadTitle", 512));
@@ -960,7 +973,8 @@ final class NativeDictationStore implements AutoCloseable {
             nullable(value, "reason"), value.getLong("revision"), item.acceptedSamples, item.durableSamples,
             value.getLong("completedOrdinal"), value.getLong("completedSamples"), value.getLong("endSample"), value.getBoolean("adopted"),
             value.getBoolean("keepListening"), value.getBoolean("captureIncomplete"), item.text, value.getJSONObject("config"), segments,
-            nullable(value, "mutationId"), value.optJSONObject("preference"), value.optJSONObject("request"), value.getBoolean("handedOff"));
+            nullable(value, "mutationId"), value.optJSONObject("preference"), value.optJSONObject("request"), value.getBoolean("handedOff"),
+            value.has("widgetOrigin"));
     }
 
     private Recording unavailable(String binding, String id, String reason) {
@@ -985,7 +999,7 @@ final class NativeDictationStore implements AutoCloseable {
             }
         } catch (Exception ignored) { /* Preserve every file for explicit recovery/discard. */ }
         return new Recording(binding, id, target, title, "unavailable", reason, revision, 0, 0, -1, 0, -1,
-            adopted, false, true, text, config, Collections.emptyList(), mutation, preference, request, handedOff);
+            adopted, false, true, text, config, Collections.emptyList(), mutation, preference, request, handedOff, false);
     }
 
     private static boolean isComplete(Live item, JSONObject value) {

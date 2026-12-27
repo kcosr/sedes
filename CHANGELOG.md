@@ -148,6 +148,9 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- Add the [Sedes Voice home screen widget](docs/operator/clients/voice.md#android-home-screen-widget)
+  on Android to record, switch voice threads, return to the default target,
+  and control playback from the launcher. Rebuild the Android client.
 - Adjust [Realtime call volume](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
   during calls on Android and Electron. Android can also play replies through
   a Bluetooth speaker or headphones while using the phone microphone.
