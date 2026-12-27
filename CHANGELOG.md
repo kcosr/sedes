@@ -156,6 +156,7 @@ User-facing changes are collected here before release. See the
 
 - On supported Android 17 launchers, pin [Sedes Voice](docs/operator/clients/voice.md#android-voice-bubble)
   and choose **Bubble** to record, switch threads and control playback over other apps.
+  ([#277](https://github.com/kcosr/sedes/pull/277))
 
 - Add the [Sedes Voice home screen widget](docs/operator/clients/voice.md#android-home-screen-widget)
   on Android to record, switch voice threads, open the selected Chat,
