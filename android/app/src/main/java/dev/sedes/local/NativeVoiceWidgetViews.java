@@ -44,7 +44,17 @@ final class NativeVoiceWidgetViews {
         views.setInt(R.id.voice_widget_secondary, "setBackgroundResource",
             state.held() ? R.drawable.voice_widget_held : R.drawable.voice_widget_button);
 
-        button(context, views, R.id.voice_widget_home, state.home() ? Action.HOME : null, state, intent);
+        button(context, views, R.id.voice_widget_home, state.allows(Action.HOME) ? Action.HOME : null, state, intent);
+        int indicator = switch (state.leading()) {
+            case HOME, NONE -> 0;
+            case AUDIO -> R.drawable.voice_widget_audio;
+            case WORKING -> R.drawable.voice_widget_working;
+            case SPEAKING -> R.drawable.voice_widget_speaking;
+            case MIC -> R.drawable.camera_mic;
+            case MIC_AND_SPEECH -> R.drawable.voice_widget_mic_and_speech;
+        };
+        views.setViewVisibility(R.id.voice_widget_indicator, indicator == 0 ? View.GONE : View.VISIBLE);
+        if (indicator != 0) views.setImageViewResource(R.id.voice_widget_indicator, indicator);
         button(context, views, R.id.voice_widget_secondary, state.secondary(), state, intent);
         button(context, views, R.id.voice_widget_stop, state.stop(), state, intent);
         button(context, views, R.id.voice_widget_primary, state.primary(), state, intent);

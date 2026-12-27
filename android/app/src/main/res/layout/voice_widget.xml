@@ -10,6 +10,13 @@
         <ImageButton
             android:id="@+id/voice_widget_home" style="@style/VoiceWidgetButton"
             android:src="@drawable/voice_widget_home" android:contentDescription="@string/voice_widget_home" />
+        <!-- A passive indicator takes Home's place without inheriting its tap action. -->
+        <ImageView
+            android:id="@+id/voice_widget_indicator"
+            android:layout_width="@dimen/voice_widget_touch_target"
+            android:layout_height="@dimen/voice_widget_touch_target"
+            android:scaleType="center" android:tint="@color/voice_widget_content"
+            android:importantForAccessibility="no" android:visibility="gone" />
 
         <!-- Only the measured title and chevron pick a target. The rest opens the displayed thread. -->
         <LinearLayout

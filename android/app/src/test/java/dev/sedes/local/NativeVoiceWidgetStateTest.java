@@ -4,6 +4,7 @@ import static dev.sedes.local.NativeVoiceJson.object;
 import static dev.sedes.local.NativeVoiceWidgetState.Action.*;
 import static org.junit.Assert.*;
 import dev.sedes.local.NativeVoiceWidgetState.Frame;
+import dev.sedes.local.NativeVoiceWidgetState.Leading;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -26,6 +27,8 @@ public class NativeVoiceWidgetStateTest {
         assertEquals(OPEN_THREAD, f.view().body());
         assertTrue(f.accepts(f.token(), OPEN_THREAD));
         assertTrue(f.accepts(f.token(), HOME));
+        assertEquals(Leading.HOME, f.view().leading());
+        assertEquals(Leading.WORKING, f.view().checking().leading());
         assertTrue(f.accepts(f.token(), PICK));
         assertTrue(f.accepts(f.token(), START));
         assertTrue(f.view().holdDefault());
@@ -40,6 +43,7 @@ public class NativeVoiceWidgetStateTest {
         assertFalse(frame().view().allows(OPEN_THREAD));
         assertTrue(frame().view().allows(PICK));
         assertFalse(frame().view().allows(HOME));
+        assertEquals(Leading.AUDIO, frame().view().leading());
         assertFalse(frame().view().allows(START));
     }
 
@@ -54,6 +58,7 @@ public class NativeVoiceWidgetStateTest {
         settings.put("audioMode", "input");
         Frame cold = Frame.from(prior, state, null, null);
         assertEquals("Sedes Voice", cold.view().title());
+        assertEquals(Leading.NONE, cold.view().leading());
         assertEquals(OPEN, cold.view().primary());
         assertFalse(cold.accepts(prior.token(), START));
         assertFalse(cold.accepts(prior.token(), OPEN_THREAD));
@@ -82,6 +87,22 @@ public class NativeVoiceWidgetStateTest {
         assertFalse(Frame.from(original, state, "session", null).accepts(original.token(), START));
     }
 
+    @Test public void waveformTracksActualSpeechEvenWhenPlaybackControlsStayTheSame() throws Exception {
+        state.put("active", active);
+        actions.put("canSkip", true).put("canStop", true);
+        for (String phase : new String[] { "waiting_for_reply_text", "synthesizing", "speaking", "synthesizing" }) {
+            state.put("phase", phase);
+            Frame f = frame();
+            assertEquals(phase.equals("speaking") ? Leading.SPEAKING : Leading.WORKING, f.view().leading());
+            assertFalse(f.accepts(f.token(), HOME));
+            assertTrue(f.accepts(f.token(), STOP));
+        }
+        state.put("phase", "listening");
+        actions.put("canSkip", false);
+        active.put("recording", recording);
+        assertEquals(Leading.MIC, frame().view().leading());
+    }
+
     @Test public void playbackUsesItsOwnActionsEvenWhenTheInterruptionMonitorIsArmed() throws Exception {
         state.put("phase", "speaking").put("active", active);
         active.put("interruption", object("armed", true, "threadId", "reply", "threadTitle", "Reply"));
@@ -94,11 +115,15 @@ public class NativeVoiceWidgetStateTest {
         assertEquals(STOP, speech.stop());
         assertEquals(RECORD, speech.primary());
         assertFalse(speech.picking());
-        assertFalse(speech.home());
+        assertFalse(speech.allows(HOME));
+        assertEquals(Leading.MIC_AND_SPEECH, speech.leading());
         active.put("continuous", true);
         assertEquals(LISTEN, frame().view().primary());
         assertEquals(END, frame().view().stop());
         assertNull(frame().view().secondary());
+        state.put("phase", "synthesizing");
+        assertEquals(Leading.MIC, frame().view().leading());
+        assertEquals("Listening", frame().view().status());
     }
 
     @Test public void recordingCommandsExpireOnRetargetFinishAndRecordingReplacement() throws Exception {
@@ -110,7 +135,7 @@ public class NativeVoiceWidgetStateTest {
         assertEquals(HOLD, first.view().secondary());
         assertEquals(CANCEL, first.view().stop());
         assertEquals(SEND, first.view().primary());
-        assertTrue(first.view().home());
+        assertTrue(first.view().allows(HOME));
         assertTrue(first.view().picking());
         assertFalse(first.view().checking().allows(SEND));
         assertEquals(OPEN_THREAD, first.view().checking().body());
@@ -129,7 +154,7 @@ public class NativeVoiceWidgetStateTest {
         state.put("phase", "recognizing");
         NativeVoiceWidgetState finishing = Frame.from(next, state, "session", null).view();
         assertFalse(finishing.picking());
-        assertFalse(finishing.home());
+        assertFalse(finishing.allows(HOME));
         assertEquals(CANCEL, finishing.stop());
         assertNull(finishing.primary());
     }

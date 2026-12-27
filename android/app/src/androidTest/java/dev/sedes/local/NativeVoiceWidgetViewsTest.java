@@ -6,9 +6,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.ImageView;
 import android.widget.TextView;
 import androidx.test.platform.app.InstrumentationRegistry;
 import dev.sedes.local.NativeVoiceWidgetState.Action;
+import dev.sedes.local.NativeVoiceWidgetState.Leading;
 import java.util.EnumSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -69,8 +71,10 @@ public class NativeVoiceWidgetViewsTest {
             EnumSet<Action> controls = EnumSet.noneOf(Action.class);
             Function<Action, PendingIntent> intent = action -> { controls.add(action); return tap; };
             NativeVoiceWidgetState idle = new NativeVoiceWidgetState(title, "Ready · Input", false, false, false,
-                true, true, null, null, Action.START, Action.OPEN_THREAD);
+                true, Leading.HOME, null, null, Action.START, Action.OPEN_THREAD);
             View bar = NativeVoiceWidgetViews.render(context, idle, intent).apply(context, null);
+            View home = bar.findViewById(R.id.voice_widget_home);
+            ImageView indicator = bar.findViewById(R.id.voice_widget_indicator);
             View body = bar.findViewById(R.id.voice_widget_thread);
             View status = bar.findViewById(R.id.voice_widget_status);
             View primary = bar.findViewById(R.id.voice_widget_primary);
@@ -79,6 +83,7 @@ public class NativeVoiceWidgetViewsTest {
             TextView name = bar.findViewById(R.id.voice_widget_title);
             layout(bar);
             int startLeft = primary.getLeft();
+            int textStart = startEdge(body);
             assertEquals(EnumSet.of(Action.HOME, Action.PICK, Action.START, Action.OPEN_THREAD), controls);
             assertTrue(primary.hasOnClickListeners());
             assertTrue(body.hasOnClickListeners());
@@ -94,11 +99,26 @@ public class NativeVoiceWidgetViewsTest {
             assertPress(body, body.getWidth() / 2, status.getTop() + status.getHeight() / 2, body);
 
             controls.clear();
+            NativeVoiceWidgetState speaking = new NativeVoiceWidgetState(title, "Speaking", false, false,
+                false, false, Leading.SPEAKING, Action.SKIP, Action.STOP, Action.RECORD, Action.OPEN_THREAD);
+            NativeVoiceWidgetViews.render(context, speaking, intent).reapply(context, bar);
+            layout(bar);
+            assertEquals(EnumSet.of(Action.OPEN_THREAD, Action.SKIP, Action.STOP, Action.RECORD), controls);
+            assertEquals(View.GONE, home.getVisibility());
+            assertFalse(home.hasOnClickListeners());
+            assertEquals(View.VISIBLE, indicator.getVisibility());
+            assertNotNull(indicator.getDrawable());
+            assertFalse(indicator.isClickable());
+            assertEquals(textStart, startEdge(body));
+            assertEquals(startLeft, primary.getLeft());
+
+            controls.clear();
             NativeVoiceWidgetState arming = new NativeVoiceWidgetState(title, "Preparing microphone", false, false,
-                false, false, false, null, Action.CANCEL, null, Action.OPEN_THREAD);
+                false, false, Leading.WORKING, null, Action.CANCEL, null, Action.OPEN_THREAD);
             NativeVoiceWidgetViews.render(context, arming, intent).reapply(context, bar);
             layout(bar);
             assertEquals(EnumSet.of(Action.CANCEL, Action.OPEN_THREAD), controls);
+            assertEquals(textStart, startEdge(body));
             assertEquals(View.INVISIBLE, primary.getVisibility());
             assertFalse(primary.hasOnClickListeners());
             assertTrue(body.hasOnClickListeners());
@@ -109,10 +129,13 @@ public class NativeVoiceWidgetViewsTest {
 
             controls.clear();
             NativeVoiceWidgetState listening = new NativeVoiceWidgetState("A long private title to fit on one line", "Listening",
-                true, true, false, true, true, Action.RELEASE, Action.CANCEL, Action.SEND, Action.OPEN_THREAD);
+                true, true, false, true, Leading.HOME, Action.RELEASE, Action.CANCEL, Action.SEND, Action.OPEN_THREAD);
             NativeVoiceWidgetViews.render(context, listening, intent).reapply(context, bar);
             layout(bar);
             assertEquals(EnumSet.of(Action.HOME, Action.PICK, Action.OPEN_THREAD, Action.RELEASE, Action.CANCEL, Action.SEND), controls);
+            assertEquals(textStart, startEdge(body));
+            assertEquals(View.GONE, indicator.getVisibility());
+            assertTrue(home.hasOnClickListeners());
             assertTrue(name.getWidth() >= primary.getWidth());
             assertTrue(name.getContentDescription().toString().contains(listening.title()));
             assertEquals(1, name.getLineCount());
@@ -135,6 +158,7 @@ public class NativeVoiceWidgetViewsTest {
             NativeVoiceWidgetViews.render(context, off, intent).reapply(context, bar);
             layout(bar);
             assertEquals(EnumSet.of(Action.OPEN), controls);
+            assertEquals(View.GONE, indicator.getVisibility());
             assertEquals(off.title(), name.getText().toString());
             assertNull(name.getContentDescription());
             assertEquals(context.getString(R.string.voice_widget_open_status, off.title(), off.status()), body.getContentDescription());
@@ -159,6 +183,10 @@ public class NativeVoiceWidgetViewsTest {
         } finally {
             tap.cancel();
         }
+    }
+
+    private static int startEdge(View view) {
+        return view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? view.getRight() : view.getLeft();
     }
 
     private static void assertPress(View body, int x, int y, View expected) {

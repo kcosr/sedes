@@ -5,7 +5,8 @@ import org.json.JSONObject;
 
 /** Only the presentation and an opaque, process-local action key go to the launcher. */
 record NativeVoiceWidgetState(String title, String status, boolean listening, boolean held, boolean holdDefault,
-    boolean picking, boolean home, Action secondary, Action stop, Action primary, Action body) {
+    boolean picking, Leading leading, Action secondary, Action stop, Action primary, Action body) {
+    enum Leading { NONE, HOME, AUDIO, WORKING, SPEAKING, MIC, MIC_AND_SPEECH }
     enum Action { OPEN, OPEN_THREAD, PICK, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN }
 
     /** Actions stay valid through cosmetic updates, never through a change of owner or destination. */
@@ -37,17 +38,17 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
         return switch (action) {
             case OPEN_THREAD -> body == Action.OPEN_THREAD;
             case PICK -> picking;
-            case HOME -> home;
+            case HOME -> leading == Leading.HOME;
             default -> action == primary || action == stop || action == secondary;
         };
     }
 
     static NativeVoiceWidgetState open(String reason) {
-        return new NativeVoiceWidgetState("Sedes Voice", reason, false, false, false, false, false, null, null, Action.OPEN, Action.OPEN);
+        return new NativeVoiceWidgetState("Sedes Voice", reason, false, false, false, false, Leading.NONE, null, null, Action.OPEN, Action.OPEN);
     }
 
     NativeVoiceWidgetState checking() {
-        return new NativeVoiceWidgetState(title, "Checking thread…", listening, held, holdDefault, false, false, null, stop, null, body);
+        return new NativeVoiceWidgetState(title, "Checking thread…", listening, held, holdDefault, false, Leading.WORKING, null, stop, null, body);
     }
 
     boolean busy() {
@@ -77,6 +78,16 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
         boolean listening = phase.equals("listening") && recording != null;
         boolean held = recording != null && recording.optBoolean("keepListening");
         boolean pick = idle || listening && actions.optBoolean("canRetarget");
+        Leading leading;
+        if (pick && hasDefault) leading = Leading.HOME;
+        else if (NativeVoiceRuntimeService.interruptionArmed(active)) {
+            leading = phase.equals("speaking") ? Leading.MIC_AND_SPEECH : Leading.MIC;
+        } else leading = switch (phase) {
+            case "idle" -> Leading.AUDIO;
+            case "speaking" -> Leading.SPEAKING;
+            case "listening" -> Leading.MIC;
+            default -> Leading.WORKING;
+        };
         boolean handsFree = active != null && active.optBoolean("continuous");
         String label = NativeVoiceRuntimeService.voiceLabel(phase, active);
         String name = id == null ? (pick ? "Choose thread" : "Sedes Voice") : title == null ? "Untitled thread" : title;
@@ -108,6 +119,6 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
             if (listening && recording.optBoolean("reconnecting")) label = "Listening · Reconnecting";
         }
         return new NativeVoiceWidgetState(name, label, listening, held, settings.optBoolean("keepListeningByDefault"),
-            pick, pick && hasDefault, secondary, stop, primary, id == null ? Action.OPEN : Action.OPEN_THREAD);
+            pick, leading, secondary, stop, primary, id == null ? Action.OPEN : Action.OPEN_THREAD);
     }
 }
