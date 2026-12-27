@@ -15081,11 +15081,14 @@ describe("CodexConversationHandle", () => {
   });
 
   it.each([
-    ["a later turn start", (harness: RpcHarness) => harness.notify("turn/started", { threadId: "thread-1",
+    ["a later turn start", false, (harness: RpcHarness) => harness.notify("turn/started", { threadId: "thread-1",
       turn: { ...nativeTurn(1), items: [], status: "inProgress" as const, completedAt: null, durationMs: null } })],
-    ["an idle status change", (harness: RpcHarness) => harness.notify("thread/status/changed", {
+    ["an idle status change", false, (harness: RpcHarness) => harness.notify("thread/status/changed", {
       threadId: "thread-1", status: { type: "idle" } })],
-  ])("delivers a viewed image retained by another reader as an event when %s reprojects the live window", async (_, trigger) => {
+    ["an incremental item", true, (harness: RpcHarness) => harness.notify("item/completed", {
+      threadId: "thread-1", turnId: "turn-0", completedAtMs: 1_700_000_002_500,
+      item: { type: "plan", id: "new-plan", text: "After the image" } })],
+  ])("delivers a viewed image retained by another reader as an event when %s updates the live window", async (_, active, trigger) => {
     const harness = new RpcHarness();
     const artifacts = createInMemoryOutputArtifactPublisher();
     const keys: string[] = [];
@@ -15094,7 +15097,11 @@ describe("CodexConversationHandle", () => {
       return undefined;
     });
     const handle = await attachIdle(harness, driverWithOutputArtifacts(harness, artifacts, { capture }));
-    const established = await establish(harness, handle, nativeThread({ turns: [{ ...nativeTurn(0), items: [{ type: "imageView", id: "view", path: "/workspace/preview.png" }] }] }));
+    const established = await establish(harness, handle, nativeThread({
+      ...(active ? { status: { type: "active", activeFlags: [] } } : {}),
+      turns: [{ ...nativeTurn(0), ...(active ? { status: "inProgress", completedAt: null, durationMs: null } : {}),
+        items: [{ type: "imageView", id: "view", path: "/workspace/preview.png" }] }],
+    }));
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     const events: SequencedBackendEvent[] = [];
     established.subscribeFromNext(event => events.push(event));

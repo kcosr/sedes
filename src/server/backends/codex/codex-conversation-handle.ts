@@ -412,6 +412,7 @@ export class CodexConversationHandle implements ConversationHandle {
   readonly #viewedImageCapture: CodexViewedImageCaptureCoordinator;
   #reservedViewedImageBytes = 0;
   #reservedViewedImagesByTurn = new Map<string, number>();
+  readonly #unpublishedViewedImageKeys = new Set<string>();
   #inflightNotificationProjection = 0;
   #viewedImageCompletionPending = false;
   readonly #verifiedGeneratedImagePublicationKeys = new Set<string>();
@@ -4113,13 +4114,13 @@ export class CodexConversationHandle implements ConversationHandle {
       }
       this.#projectionSerializedBytes = projectionBytes;
       this.#nativeThread = retainedSettled;
-      const projectedNativeTurnIds = new Set(
-        [...projection.projectedItemByNativeCoordinate.values()].map(
-          ({ nativeTurnId }) => nativeTurnId,
-        ),
-      );
-      for (const nativeTurnId of projection.backendTurnIdByNativeId.keys()) {
-        projectedNativeTurnIds.add(nativeTurnId);
+      const projectedNativeTurnIds = new Set(projection.backendTurnIdByNativeId.keys());
+      this.#unpublishedViewedImageKeys.clear();
+      for (const [key, coordinate] of projection.projectedItemByNativeCoordinate) {
+        projectedNativeTurnIds.add(coordinate.nativeTurnId);
+        if (coordinate.itemType === "imageView" && coordinate.orderedBackendItemIds.length === 1) {
+          this.#unpublishedViewedImageKeys.add(key);
+        }
       }
       this.#nativeTurnById = new Map(
         retainedSettled.turns
@@ -4884,14 +4885,15 @@ export class CodexConversationHandle implements ConversationHandle {
         lifecycle.generation !== this.#establishedGeneration) return;
     this.#viewedImageCompletionPending = false;
     // Mutate only the reviewed image children. Native deltas and live overlay remain authoritative.
-    const itemsById = { ...previous.itemsById };
+    let itemsById = previous.itemsById;
     const turnsById = { ...previous.turnsById };
     const additions: BackendItem[] = [];
-    const coordinates = new Map(this.#projectedItemByNativeCoordinate);
+    const coordinates = new Map<string, CodexProjectedItemCoordinate>();
     const changedTurns = new Set<string>();
     const additionsByTurn = new Map<string, number>();
-    for (const [key, coordinate] of coordinates) {
-      if (coordinate.itemType !== "imageView" || coordinate.orderedBackendItemIds.length !== 1 ||
+    for (const key of this.#unpublishedViewedImageKeys) {
+      const coordinate = this.#projectedItemByNativeCoordinate.get(key);
+      if (!coordinate || coordinate.itemType !== "imageView" || coordinate.orderedBackendItemIds.length !== 1 ||
           this.#streamingNativeItems.get(coordinate.nativeTurnId)?.has(coordinate.nativeItemId)) continue;
       const turn = this.#nativeTurnById.get(coordinate.nativeTurnId);
       const nativeItem = turn?.items[coordinate.nativeOrdinal];
@@ -4910,6 +4912,7 @@ export class CodexConversationHandle implements ConversationHandle {
           (this.#reservedViewedImagesByTurn.get(image.backendTurnId) ?? 0) <= turnAdditions ||
           this.#reservedViewedImageBytes < (additions.length + 1) * VIEWED_IMAGE_CHILD_RESERVATION_BYTES) continue;
       additionsByTurn.set(image.backendTurnId, turnAdditions + 1);
+      if (additions.length === 0) itemsById = { ...itemsById };
       itemsById[image.backendItemId] = image;
       additions.push(image);
       turnsById[image.backendTurnId] = { ...existingTurn,
@@ -4933,7 +4936,10 @@ export class CodexConversationHandle implements ConversationHandle {
       if (reserved > 0) this.#reservedViewedImagesByTurn.set(backendTurnId, reserved);
       else this.#reservedViewedImagesByTurn.delete(backendTurnId);
     }
-    this.#projectedItemByNativeCoordinate = coordinates;
+    for (const [key, coordinate] of coordinates) {
+      this.#projectedItemByNativeCoordinate.set(key, coordinate);
+      this.#unpublishedViewedImageKeys.delete(key);
+    }
     for (const item of additions) this.#emit({ type: "item_completed", item });
     for (const backendTurnId of changedTurns) this.#emit({ type: "turn_updated", turn: turnsById[backendTurnId]! });
   }
@@ -6246,6 +6252,8 @@ export class CodexConversationHandle implements ConversationHandle {
         const head = updated.turns.at(-1)!;
         if (snapshot?.activeBackendTurnId && fixedNativeBytes !== undefined &&
             head.id === parsed.turnId && thread.status.type === "active" &&
+            // If a preview lost its reservation, let full projection reconsider capacity.
+            this.#unpublishedViewedImageKeys.size * VIEWED_IMAGE_CHILD_RESERVATION_BYTES === this.#reservedViewedImageBytes &&
             (!currentItem || (replacedStream && this.#streamingNativeItems.get(head.id)?.has(currentItem.id)))) {
           const plan = planCodexLiveItem({
             snapshot,
@@ -6283,6 +6291,9 @@ export class CodexConversationHandle implements ConversationHandle {
               this.#nativeTurnById.set(head.id, head);
               this.#fixedNativeBytes.set(updated, plan.fixedNativeBytes);
               this.#streamingNativeItems = streamingNativeItems;
+              // Another reader may have published a preview since our own
+              // capture attempt. Check just those notices after the item events.
+              if (this.#unpublishedViewedImageKeys.size) this.#viewedImageCompletionPending = true;
             });
             if (this.#liveProjectionOverlay.invalidated) return false;
             this.#emitLiveItems(method, parsed.item, currentTurn, plan.changes,
