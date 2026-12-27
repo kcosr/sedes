@@ -79,7 +79,7 @@ test("idle direct input becomes one complete transcript message while active que
     await (await page.request.get("/api/application/session")).json(),
   );
   const registration = await page.request.post("/api/client-registration", { headers: { "X-CSRF-Token": session.csrfToken },
-    data: { platform: "android", capabilities: { navigate: true, voice: true, voiceSettings: true },
+    data: { platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true },
       state: { runtime: { foreground: true, voiceReady: false, interactionActive: false }, settings: null } } });
   expect(registration.ok(), await registration.text()).toBe(true);
   const { connectionToken } = await registration.json();
@@ -290,7 +290,7 @@ test("another device's idle input stays in the transcript while its full content
   const registration = await page.request.post("/api/client-registration", {
     headers: { "X-CSRF-Token": session.csrfToken },
     data: {
-      platform: "android", capabilities: { navigate: true, voice: true, voiceSettings: true },
+      platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true },
       state: { runtime: { foreground: true, voiceReady: false, interactionActive: false }, settings: null },
     },
   });

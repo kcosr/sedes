@@ -37,18 +37,22 @@ const reader: AgentToolEnvironmentAuthorityReader = {
   listEnvironments: () => [{ id: "environment", environmentId: "environment" }, { id: "other-environment", environmentId: "other-environment" }],
 };
 const storedReply: SelectedAssistantResult = { final: { text: "Done." }, unclassified: null };
-const allClientTools = ["client.list", "client.settings.get", "client.settings.update", "client.switch_thread", "client.end_interaction", "client.replay_turn"];
+const allClientTools = ["client.list", "client.settings.get", "client.settings.update", "client.switch_thread", "client.end_interaction", "client.replay_turn", "client.open_url"];
 function fixture(backendKind: BackendKind = "pi", adapter: AgentToolAdapter = "cli", boundary = "unrestricted",
-  options: { replies?: Partial<Pick<TurnReplySpeechService, "select" | "latestReplyTurnId">>; enabledToolIds?: string[] } = {}) {
+  options: { replies?: Partial<Pick<TurnReplySpeechService, "select" | "latestReplyTurnId">>; enabledToolIds?: string[];
+    platform?: "android" | "browser" | "electron"; openUrl?: boolean } = {}) {
   const clients = new ClientControlService(); services.push(clients);
-  const register = () => clients.register(scope, undefined, { platform: "browser", capabilities: { navigate: true, voice: false, voiceSettings: false }, state });
+  const platform = options.platform ?? "browser";
+  const register = () => clients.register(scope, undefined, { platform,
+    capabilities: { navigate: true, openUrl: options.openUrl ?? platform === "android", voice: false, voiceSettings: false }, state });
   const starting = register(), other = register();
+  const originForTurn = vi.fn<() => { clientId: string } | undefined>(() => ({ clientId: starting.clientId }));
   let turn = "turn", owner = "owner", current = true;
   const source = { scope, sourceThreadId, sourceWorkspaceId: "workspace", sourceEnvironmentId: "environment", backendKind };
   const controls = new ClientControlToolService(clients, {
     observeInputRuntime: () => ({ authoritative: current, ownerGeneration: owner, runState: "running", sourceTurnId: turn,
       activeTurnId: turn, sourceTurnStatus: "in_progress", settled: false, firstInput: { operationId: "initial-input" } } as ConversationInputRuntimeObservation),
-  }, { originForTurn: () => ({ clientId: starting.clientId }) }, reader,
+  }, { originForTurn }, reader,
   { select: () => storedReply, latestReplyTurnId: () => "previous-turn", ...options.replies });
   const select = vi.spyOn(controls.replies, "select"), latestReplyTurnId = vi.spyOn(controls.replies, "latestReplyTurnId");
   const request = vi.spyOn(clients, "request").mockImplementation(async target => ({ status: "applied", state, client: clients.describe(target) }));
@@ -65,9 +69,9 @@ new AgentToolEnvironmentAuthorityResolver(reader),
 { resolveInScope: () => source },
 testAgentToolExecutionAuthority, controls);
   const invoke = (toolId = "client.settings.get", input = {}) => gate.invoke({ source, adapter,
-    request: { toolId, schemaVersion: 3, requestId: randomUUID(), input }, signal: new AbortController().signal,
+    request: { toolId, schemaVersion: toolId === "client.open_url" ? 1 : 4, requestId: randomUUID(), input }, signal: new AbortController().signal,
     ...(backendKind === "opencode" ? { accessDecisionAuthority: { acquire } } : {}) });
-  return { invoke, clients, starting, other, request, select, latestReplyTurnId, approve, acquire, release, canonical,
+  return { invoke, clients, starting, other, originForTurn, request, select, latestReplyTurnId, approve, acquire, release, canonical,
     changeTurn: () => { turn = "another-turn"; }, changeOwner: () => { owner = "another-owner"; }, loseAuthority: () => { current = false; } };
 }
 
@@ -75,7 +79,7 @@ describe("canonical client controls", () => {
   it("redacts out-of-scope voice-thread IDs from device lists and returned settings",async()=>{
     const current=fixture("pi","cli","environment");
     const hiddenState={...state,settings:{revision:2,voice:{audioMode:"off" as const,voiceThreadId:destination,pinDefaultVoiceThread:false,autoListen:false,onlyVoiceThread:false,ignoreOtherDevices:false,followComposerMode:false}}};
-    const hidden=current.clients.register(scope,undefined,{platform:"browser",capabilities:{navigate:true,voice:true,voiceSettings:true},state:hiddenState});
+    const hidden=current.clients.register(scope,undefined,{platform:"browser",capabilities:{navigate:true,openUrl: false, voice:true,voiceSettings:true},state:hiddenState});
     const listed=await current.invoke("client.list");
     expect(listed).toMatchObject({state:"completed",output:{clients:expect.arrayContaining([expect.objectContaining({clientId:hidden.clientId,settings:expect.objectContaining({voice:expect.objectContaining({voiceThreadId:null})})})])}});
     current.request.mockImplementation(async target=>({status:"applied",state:hiddenState,client:{...current.clients.describe(target),settings:hiddenState.settings}}));
@@ -163,6 +167,70 @@ describe("canonical client controls", () => {
     expect(current.canonical.catalog("mcp", "principal_client").some(tool => tool.id.startsWith("client."))).toBe(false);
     await expect(current.invoke("client.settings.update", { expectedRevision: 0, patch: { voice: { speechCredential: "secret" } } })).rejects.toBeDefined();
     expect(current.request).not.toHaveBeenCalled();
+  });
+});
+
+describe("client.open_url", () => {
+  const tool = "client.open_url";
+  const url = "https://example.com/p/one?size=M|L&contact=sales@example.com#green";
+  it.each([
+    ["pi", "pi_sdk"], ["pi_native", "pi_rpc"], ["codex_app_server", "mcp"], ["claude_agent_sdk", "mcp"],
+    ["opencode", "mcp"], ["antigravity", "mcp"], ["grok_build", "cli"], ["pi", "cli"], ["pi_native", "cli"],
+    ["codex_app_server", "cli"], ["claude_agent_sdk", "cli"], ["opencode", "cli"], ["antigravity", "cli"],
+  ] as const)("sends a canonical link only to the initiating device via %s/%s", async (backend, adapter) => {
+    const f = fixture(backend, adapter, "environment", { platform: "android" });
+    const result = await f.invoke(tool, { url: url.replace("https://example.com", "HTTPS://EXAMPLE.com:443") });
+    expect(result).toMatchObject({ state: "completed", output: { status: "applied", client: { capabilities: { openUrl: true } } } });
+    expect(f.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientId: f.starting.clientId }),
+      { action: "open_url", sourceThreadId, sourceTurnId: "turn", url }, expect.any(AbortSignal));
+  });
+
+  it("keeps the admitted origin through a Steer and rejects a changed turn", async () => {
+    const f = fixture("opencode", "mcp", "environment", { platform: "android" });
+    f.acquire.mockImplementation(async () => {
+      f.originForTurn.mockReturnValue({ clientId: f.other.clientId });
+      return { signal: new AbortController().signal, isCurrent: () => true, release: f.release };
+    });
+    await f.invoke(tool, { url });
+    expect(f.request.mock.calls[0]![0].clientId).toBe(f.starting.clientId);
+    f.acquire.mockImplementation(async () => {
+      f.changeTurn();
+      return { signal: new AbortController().signal, isCurrent: () => true, release: f.release };
+    });
+    await expect(f.invoke(tool, { url })).rejects.toBeDefined();
+    expect(f.request).toHaveBeenCalledOnce();
+  });
+
+  it("requires a separate grant and a live origin in scope, with no device override", async () => {
+    const disabled = fixture("pi", "cli", "environment", { platform: "android", enabledToolIds: allClientTools.filter(id => id !== tool) });
+    await expect(disabled.invoke(tool, { url })).rejects.toMatchObject({ toolError: { code: "permission_denied" } });
+    const f = fixture("pi", "cli", "environment", { platform: "android" });
+    await expect(f.invoke(tool, { url, clientId: f.other.clientId })).rejects.toMatchObject({ toolError: { code: "invalid_input" } });
+    f.originForTurn.mockReturnValue(undefined);
+    await expect(f.invoke(tool, { url })).rejects.toMatchObject({ toolError: { code: "unavailable" } });
+    const foreign = f.clients.register({ ...scope, principalId: "foreign" }, undefined,
+      { platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true }, state });
+    f.originForTurn.mockReturnValue({ clientId: foreign.clientId });
+    await expect(f.invoke(tool, { url })).rejects.toMatchObject({ toolError: { code: "unavailable" } });
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid URLs before dispatch and bounds both raw and encoded length", async () => {
+    const f = fixture("pi", "cli", "environment", { platform: "android" });
+    for (const invalid of ["https:example.com", "https:///x", "https://", "http://example.com", "intent://x", "file:///x",
+      "https://@example.com/", "https://user:pass@example.com", "https://ex\tample.com/", "https://example.com\\@other.com/",
+      "https://example.com/a b", "https://example.com:65536/", url + "ø".repeat(400), url + "x".repeat(2048)]) {
+      await expect(f.invoke(tool, { url: invalid })).rejects.toMatchObject({ toolError: { code: "invalid_input" } });
+    }
+    expect(f.request).not.toHaveBeenCalled();
+    await f.invoke(tool, { url: url.padEnd(2048, "x") });
+    expect(f.request).toHaveBeenCalledOnce();
+  });
+
+  it.each(["browser", "electron", "android"] as const)("does not send the URL to an unsupported %s client", async platform => {
+    const f = fixture("pi", "cli", "environment", { platform, openUrl: false });
+    await expect(f.invoke(tool, { url })).resolves.toMatchObject({ output: { status: "noop", reason: "open_url_unsupported" } });
+    expect(f.request).not.toHaveBeenCalled();
   });
 });
 
@@ -265,7 +333,7 @@ describe("client.replay_turn", () => {
     await replay(current, { clientId: current.other.clientId, turnId: "ended-turn" });
     expect(current.request.mock.calls[0]?.[0].clientId).toBe(current.other.clientId);
     const foreign = current.clients.register({ ...scope, principalId: "foreign" }, undefined,
-      { platform: "android", capabilities: { navigate: true, voice: true, voiceSettings: true }, state });
+      { platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true }, state });
     for (const clientId of [foreign.clientId, randomUUID()]) {
       await expect(replay(current, { clientId, turnId: "ended-turn" })).rejects.toMatchObject({ toolError: { code: "unavailable" } });
     }

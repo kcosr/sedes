@@ -1,5 +1,5 @@
 import { Type, type TProperties } from "typebox";
-import { clientAudioModeSchema, clientVoicePatchSchema, type ClientActionResult } from "../../../shared/protocol/client-controls.js";
+import { canonicalClientUrl, clientAudioModeSchema, clientVoicePatchSchema, MAX_CLIENT_URL_LENGTH, type ClientActionResult } from "../../../shared/protocol/client-controls.js";
 import type { ClientControlService } from "../../domain/client-control-service.js";
 import type { TurnReplySpeechService } from "../../domain/turn-reply-speech-service.js";
 import type { ThreadActivityService } from "../../conversations/thread-activity-service.js";
@@ -12,7 +12,7 @@ import { CanonicalAgentToolRequestError } from "../invocation/canonical-agent-to
 import { CANONICAL_AGENT_TOOL_MANIFEST } from "../registry/canonical-agent-tool-manifest.js";
 import { AGENT_TOOL_JSON_SCHEMA_DIALECT, normalizeCanonicalAgentToolSchema } from "../schema/canonical-json-schema.js";
 
-const ids = ["client.list", "client.end_interaction", "client.switch_thread", "client.settings.get", "client.settings.update", "client.replay_turn"] as const;
+const ids = ["client.list", "client.end_interaction", "client.switch_thread", "client.settings.get", "client.settings.update", "client.replay_turn", "client.open_url"] as const;
 type Id = typeof ids[number];
 const str = (maxLength = 128) => Type.String({ minLength: 1, maxLength });
 const object = (properties: TProperties) => Type.Object(properties, { additionalProperties: false, maxProperties: Object.keys(properties).length });
@@ -25,7 +25,7 @@ const runtime = object({ foreground: Type.Boolean(), voiceReady: Type.Boolean(),
 const settings = Type.Union([object({ revision: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }), voice: object(voice) }), Type.Null()]);
 const state = object({ runtime, settings });
 const client = object({ clientId: str(), name: str(256), platform: Type.String({ enum: ["browser", "electron", "android"], maxLength: 8 }),
-  paired: Type.Boolean(), online: Type.Boolean(), capabilities: object({ navigate: Type.Boolean(), voice: Type.Boolean(), voiceSettings: Type.Boolean() }), runtime, settings });
+  paired: Type.Boolean(), online: Type.Boolean(), capabilities: object({ navigate: Type.Boolean(), openUrl: Type.Boolean(), voice: Type.Boolean(), voiceSettings: Type.Boolean() }), runtime, settings });
 const result = object({ client, state, status: Type.String({ enum: ["applied", "accepted", "noop", "failed"], maxLength: 8 }), reason: Type.Optional(str(160)) });
 const patch = object({ voice: Type.Object(Object.fromEntries(Object.entries(voice).map(([key, value]) => [key, Type.Optional(value)])),
   { additionalProperties: false, minProperties: 1, maxProperties: 7 }) });
@@ -69,8 +69,17 @@ export class ClientControlToolService {
     }
     const input = raw as { clientId?: string; threadId?: string; turnId?: string; listen?: boolean; expectedRevision?: number; patch?: { voice: unknown } };
     if (id === "client.list") return { defaultClientId: turn.clientId ?? null, clients: this.clients.list(scope).map(client => this.#visibleSettings(scope, client, context)) };
-    const target = this.clients.target(scope, input.clientId ?? turn.clientId);
     const source = { sourceThreadId: turn.threadId, sourceTurnId: turn.turnId };
+    if (id === "client.open_url") {
+      const url = canonicalClientUrl((raw as { url: string }).url);
+      if (!url) throw new CanonicalAgentToolRequestError("invalid_input", "Use an absolute HTTPS URL without credentials, up to 2048 characters.");
+      const target = this.clients.target(scope, turn.clientId);
+      if (target.platform !== "android" || !target.capabilities.openUrl) {
+        return this.#visibleResult(scope, { client: this.clients.describe(target), state: target.state, status: "noop", reason: "open_url_unsupported" }, context);
+      }
+      return this.#visibleResult(scope, settled(await this.clients.request(target, { action: "open_url", ...source, url }, context.abortSignal)), context);
+    }
+    const target = this.clients.target(scope, input.clientId ?? turn.clientId);
     if (id === "client.replay_turn") {
       const threadId = input.threadId ?? turn.threadId;
       const thread = this.#admittedThread(scope, threadId, context);
@@ -131,7 +140,7 @@ function settled<T extends ClientActionResult>(result: T): T {
 export function createClientControlToolDefinitions(service?: ClientControlToolService): AgentToolDefinition[] {
   return ids.map(id => {
     const manifest = CANONICAL_AGENT_TOOL_MANIFEST[id];
-    const fields: TProperties = id === "client.list" ? {} : { clientId: Type.Optional(str()) };
+    const fields: TProperties = id === "client.list" ? {} : id === "client.open_url" ? { url: str(MAX_CLIENT_URL_LENGTH) } : { clientId: Type.Optional(str()) };
     if (id === "client.switch_thread") Object.assign(fields, { threadId: str(), listen: Type.Optional(Type.Boolean()) });
     if (id === "client.settings.update") Object.assign(fields, { expectedRevision: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }), patch });
     if (id === "client.replay_turn") Object.assign(fields, { threadId: Type.Optional(str()), turnId: Type.Optional(str(160)) });

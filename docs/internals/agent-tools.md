@@ -420,7 +420,7 @@ The canonical catalog groups operations under:
   archive/restore, and thread/template tool settings;
 - **Execution** — environment/backend configuration, runtime lifecycle,
   default connections and tool-policy administration;
-- **Client controls** — current-client navigation, interaction completion,
+- **Client controls** — current-client navigation, Android link opening, interaction completion,
   revision-checked basic voice settings, and spoken replay of an ended turn's
   reply, plus tools to list and answer pending Realtime voice requests;
 - **Agents** — saved Agent discovery and revision-checked management;
@@ -612,9 +612,9 @@ presentations. See [Show image files in chat](../user/images.md) and
 ### Client controls
 
 `client.list`, `client.end_interaction`, `client.switch_thread`,
-`client.settings.get`, `client.settings.update`, and `client.replay_turn` are
-thread-agent tools on
-all compiled backends through their supported native and CLI
+`client.settings.get`, `client.settings.update`, `client.replay_turn` and
+`client.open_url` are thread-agent tools on all compiled backends through
+their supported native and CLI
 surfaces. Standalone Tool clients cannot invoke them. Their group and individual
 controls use the existing agent-tool policy UI.
 
@@ -652,8 +652,9 @@ stay queued, in order, for the next poll; the first pending command is always
 delivered.
 
 Settings reads identify the client and return capabilities, readiness, and a
-revision. `audioMode` accepts `off`, `input`, or `speak`; client-control tool
-contracts use schema version 2. Updates require `expectedRevision` and `patch.voice`, limited to
+revision. `audioMode` accepts `off`, `input`, `speak` or `realtime`. The original six
+`client.*` tool contracts use schema version 4 with the `openUrl` capability.
+Updates require `expectedRevision` and `patch.voice`, limited to
 `audioMode`, `voiceThreadId`, `pinDefaultVoiceThread`, `autoListen`,
 `onlyVoiceThread`, `ignoreOtherDevices`, and `followComposerMode`. Credentials,
 providers, models, speech-content selection, hardware selection, timing, and notification policy are outside
@@ -745,6 +746,32 @@ A failed client result from any client control is an `unavailable` error, or
 "The client rejected the request: <reason>." Thread policies store exact tool
 IDs, so a thread that enabled the earlier client controls does not gain
 `client.replay_turn` until the user enables it under Agent tools.
+
+#### Open link
+
+`client.open_url@1` accepts only `{url}`. Its separate thread grant allows
+an external write. The source thread and turn determine the principal-scoped
+registered recipient. No client override, alternative device, delayed playback
+action or automatic retry is available. A missing origin or offline recipient
+is unavailable. Browser and Electron have `openUrl: false` and return
+`noop/open_url_unsupported` without receiving the URL.
+
+The server requires an absolute HTTPS URL without user information, backslashes,
+control characters or whitespace, bounded to 2,048 characters before and after
+URL normalization. The server sends the canonical URL without fetching it.
+Native code validates the destination again. Android issues a browsable
+`ACTION_VIEW` from the focused, unlocked activity. Audio readiness is irrelevant.
+The command uses the immediate expiry and acknowledgement limits used for
+replay. The UI has three seconds to claim the launch. Losing the connection or
+the foreground window invalidates a pending launch. Only the first link in a
+poll can launch. Later links in that poll return `noop/link_batch_limit`.
+A successful launch blocks another until Sedes regains focus.
+
+An `applied/handed_to_android` result confirms dispatch only. Background,
+expiry, an outstanding launch or an unclaimed UI timeout return `noop`. Missing
+or blocked handlers fail. Treat a lost acknowledgement as uncertain and
+supply the link in chat. See [Open links on Android](../operator/clients/voice.md#open-links-on-android)
+for grant risks and provider approvals.
 
 ### Realtime voice replies
 

@@ -5213,6 +5213,15 @@ backend presentations, explicit foreign targets, stale turn authority across
 approval, wrong principal scope, connection replacement, and the independent
 turn-completion/playback-drain ordering.
 
+Client protocol 225 adds the device-owned `openUrl` capability. Pi SDK, Pi,
+Codex, Claude, Grok, OpenCode and Antigravity expose the same thread-only
+`client.open_url` through their supported agent tool presentations. This
+external write always targets the source turn's starting client and accepts
+no device override. Only Android supports it. Keep launch authority on the
+focused, unlocked activity, independent of speech. Validate HTTPS at both
+boundaries and acknowledge only after native dispatch. Never replay or
+reroute an unconfirmed launch. Browser and Electron declare it unsupported.
+
 Realtime voice replies use the thread-only `voice.list_pending` and
 `voice.submit_result` tools. The live exact-ID policy and runtime generation
 authorize the tool call. Its target comes from the authenticated principal and

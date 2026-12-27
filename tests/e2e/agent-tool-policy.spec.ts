@@ -73,6 +73,9 @@ test.describe.serial("agent tool policy", () => {
     await expect(settings.getByText("Client controls", { exact: true })).toBeVisible();
     await settings.getByRole("button", { name: "Client controls", exact: true }).click();
     await expect(settings.getByRole("checkbox", { name: "Read client settings", exact: true })).toBeEnabled();
+    const openLink = settings.getByRole("checkbox", { name: "Open link", exact: true });
+    await expect(openLink).not.toBeChecked();
+    await openLink.scrollIntoViewIfNeeded();
     await capture(page, testInfo, "agent-tools-client-controls.png");
     await settings.getByRole("button", { name: "Context", exact: true }).click();
     await capture(page, testInfo, "agent-tools-idle.png");
@@ -101,6 +104,8 @@ test.describe.serial("agent tool policy", () => {
       .getByRole("switch", { name: "Enable agent tools" })
       .click();
     await settings.getByRole("checkbox", { name: "Agent context" }).click();
+    await settings.getByRole("button", { name: "Client controls", exact: true }).click();
+    await openLink.click();
     const environmentAccess = settings.getByRole("switch", { name: "Allow other environments" });
     await environmentAccess.click();
     await expect(environmentAccess).toBeChecked();
@@ -135,7 +140,7 @@ test.describe.serial("agent tool policy", () => {
     expect(savedResponse.request().postDataJSON()).toMatchObject({
       kind: "set_agent_tool_policy",
       enabled: true,
-      enabledToolIds: ["agent.context"],
+      enabledToolIds: ["agent.context", "client.open_url"],
       presentation: { surface: "native", mode: "progressive" },
       resourceScope: { allowOtherEnvironments: true, allowOtherProjects: false },
     });
@@ -147,6 +152,9 @@ test.describe.serial("agent tool policy", () => {
     await expect(
       secondSettings.getByRole("checkbox", { name: "Agent context" }),
     ).toBeChecked();
+    await secondSettings.getByRole("button", { name: "Client controls", exact: true }).click();
+    await expect(secondSettings.getByRole("checkbox", { name: "Open link", exact: true })).toBeChecked();
+    await expect(secondSettings.getByRole("checkbox", { name: "List clients", exact: true })).not.toBeChecked();
     await secondSettings.getByRole("button", { name: "Threads" }).click();
     await expect(
       secondSettings.getByRole("checkbox", { name: "Thread status" }),
@@ -164,7 +172,7 @@ test.describe.serial("agent tool policy", () => {
     await page.reload();
     await page.getByRole("button", { name: "Thread actions" }).click();
     const persistedSummary = page.getByRole("menuitem", {
-      name: /^Agent tools…\s*1 enabled$/,
+      name: /^Agent tools…\s*2 enabled$/,
     });
     await expect(persistedSummary).toBeVisible();
     await persistedSummary.click();

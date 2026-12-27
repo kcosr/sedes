@@ -1715,6 +1715,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     }
     try {
       switch (command.action) {
+        case "open_url": return result("noop", "open_url_unsupported");
         case "settings.get": return result("applied");
         case "settings.update": {
           if (!command.patch || command.expectedRevision === undefined) return result("failed", "invalid_settings_update");

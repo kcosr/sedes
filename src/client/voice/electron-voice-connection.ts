@@ -76,7 +76,7 @@ export class ElectronVoiceConnection implements ElectronVoiceConnectionLike {
       this.#csrf = session.csrfToken;
       const registration = registeredClientSchema.parse(await this.#json("/api/client-registration", {
         ...(this.#resumeToken ? { resumeToken: this.#resumeToken } : {}),
-        platform: "electron", capabilities: { navigate: true, voice: true, voiceSettings: true }, state: this.callbacks.state(),
+        platform: "electron", capabilities: { navigate: true, openUrl: false, voice: true, voiceSettings: true }, state: this.callbacks.state(),
       }));
       this.#check();
       this.registration = registration;

@@ -27,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -183,6 +184,81 @@ public class NativeVoiceStartupTest {
                     assertFalse(f.runtime.snapshot().getJSONObject("actions").getBoolean("canResume"));
                 }
             }
+        }
+    }
+
+    private static JSONObject openLink() {
+        return NativeVoiceJson.object("id", UUID.randomUUID().toString(), "action", "open_url", "url", "https://store.example/item",
+            "sourceThreadId", "source", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 120000);
+    }
+
+    @Test public void linkHandoffAcknowledgesAfterPauseWithAudioOffAndSkipsSecondLink() throws Exception {
+        try (Fixture f = new Fixture("off", false, false)) {
+            f.runtime.nativeVisibility(true); f.connect();
+            NativeVoiceHttp.Result poll = f.take(f.polls);
+            assertTrue(f.registrations.get(0).getJSONObject("capabilities").getBoolean("openUrl"));
+            BlockingQueue<String> launches = new LinkedBlockingQueue<>();
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> f.runtime.links.visibility(url -> {
+                assertSame(Looper.getMainLooper(), Looper.myLooper());
+                launches.add(url);
+                f.runtime.nativeVisibility(false);
+                return NativeClientLinks.Result.OPENED;
+            }, true));
+            JSONObject first = openLink(), second = openLink();
+            poll.done(200, NativeVoiceJson.object("commands", new JSONArray().put(first).put(second)), null);
+            f.take(f.polls);
+            JSONArray acks = f.pollBody.getJSONArray("acknowledgements");
+            assertEquals(2, acks.length());
+            assertEquals(first.getString("id"), acks.getJSONObject(0).getString("id"));
+            JSONObject result = acks.getJSONObject(0).getJSONObject("result");
+            assertEquals("applied", result.getString("status"));
+            assertEquals("handed_to_android", result.getString("reason"));
+            assertFalse(result.getJSONObject("state").getJSONObject("runtime").getBoolean("foreground"));
+            assertEquals(second.getString("id"), acks.getJSONObject(1).getString("id"));
+            assertEquals("noop", acks.getJSONObject(1).getJSONObject("result").getString("status"));
+            assertEquals(first.getString("url"), launches.remove());
+            f.runtime.nativeVisibility(true); f.flush();
+            assertTrue(launches.isEmpty()); assertTrue(f.starts.isEmpty());
+        }
+    }
+
+    @Test public void returningToForegroundDoesNotReviveEitherLinkInOnePoll() throws Exception {
+        try (Fixture f = new Fixture("off", false, false)) {
+            f.runtime.nativeVisibility(true); f.connect();
+            AtomicBoolean launched = new AtomicBoolean();
+            NativeClientLinks.Host host = url -> { launched.set(true); return NativeClientLinks.Result.OPENED; };
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> f.runtime.links.visibility(host, true));
+            try (MainBlock block = new MainBlock()) {
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    f.runtime.links.visibility(host, false);
+                    f.runtime.links.visibility(host, true);
+                });
+                f.take(f.polls).done(200, NativeVoiceJson.object("commands", new JSONArray().put(openLink()).put(openLink())), null);
+                f.ownerBarrier();
+            }
+            f.take(f.polls);
+            JSONArray acks = f.pollBody.getJSONArray("acknowledgements");
+            assertEquals("client_in_background", acks.getJSONObject(0).getJSONObject("result").getString("reason"));
+            assertEquals("link_batch_limit", acks.getJSONObject(1).getJSONObject("result").getString("reason"));
+            assertFalse(launched.get());
+        }
+    }
+
+    @Test public void disconnectRevokesLinkBeforeUiDispatchWithoutBlockingVoiceOwner() throws Exception {
+        try (Fixture f = new Fixture("off", false, false)) {
+            f.runtime.nativeVisibility(true); f.connect();
+            AtomicBoolean launched = new AtomicBoolean();
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> f.runtime.links.visibility(url -> {
+                launched.set(true); return NativeClientLinks.Result.OPENED;
+            }, true));
+            try (MainBlock block = new MainBlock()) {
+                f.take(f.polls).done(200, NativeVoiceJson.object("commands", new JSONArray().put(openLink())), null);
+                f.ownerBarrier();
+                assertTrue(f.polls.isEmpty());
+                Reply reply = new Reply();
+                f.runtime.command("disconnect", new JSONObject(), false, reply); reply.await();
+            }
+            f.flush(); assertFalse(launched.get()); assertTrue(f.polls.isEmpty());
         }
     }
 
@@ -485,6 +561,7 @@ public class NativeVoiceStartupTest {
         final Handler owner;
         final BlockingQueue<NativeVoiceHttp.Result> auth = new LinkedBlockingQueue<>(), sessions = new LinkedBlockingQueue<>();
         final BlockingQueue<NativeVoiceHttp.Result> polls = new LinkedBlockingQueue<>();
+        volatile JSONObject pollBody;
         final java.util.List<JSONObject> registrations = new java.util.concurrent.CopyOnWriteArrayList<>();
         final String clientId = UUID.randomUUID().toString();
         final BlockingQueue<Intent> starts = new LinkedBlockingQueue<>();
@@ -510,7 +587,7 @@ public class NativeVoiceStartupTest {
                         registrations.add(body);
                         result.done(200, NativeVoiceJson.object("clientId", clientId, "connectionToken", "startup-registered-connection-token", "resumeToken", "startup-registered-resume-token-value"), null);
                     }
-                    else if (path.equals("/api/client-controls/poll")) polls.add(result);
+                    else if (path.equals("/api/client-controls/poll")) { pollBody = body; polls.add(result); }
                     else throw new AssertionError("Unexpected startup request: " + method + " " + path);
                     return true;
                 }

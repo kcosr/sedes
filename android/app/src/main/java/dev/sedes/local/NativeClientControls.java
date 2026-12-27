@@ -1,6 +1,8 @@
 package dev.sedes.local;
 
-import android.os.Handler;
+import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import okhttp3.Call;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -10,6 +12,7 @@ final class NativeClientControls {
     interface Owner {
         JSONObject clientState();
         JSONObject clientCommand(JSONObject command);
+        void openLink(JSONObject command, Consumer<JSONObject> reply);
         void clientRegistered(String clientId, String token);
         void clientDisconnected();
         String clientCsrf();
@@ -18,14 +21,15 @@ final class NativeClientControls {
         void clientReplaced();
     }
     private final NativeVoiceHttp http;
-    private final Handler handler;
+    private final Executor handler;
+    private final BiConsumer<Runnable, Long> timer;
     private final Owner owner;
     private long generation;
     private Call call;
     private String origin, credential, resumeToken;
     private boolean replaced;
-    NativeClientControls(NativeVoiceHttp http, Handler handler, Owner owner) {
-        this.http = http; this.handler = handler; this.owner = owner;
+    NativeClientControls(NativeVoiceHttp http, Executor handler, BiConsumer<Runnable, Long> timer, Owner owner) {
+        this.http = http; this.handler = handler; this.timer = timer; this.owner = owner;
     }
     void connect(String origin, String credential) {
         disconnect(); this.origin = origin; this.credential = credential;
@@ -52,17 +56,17 @@ final class NativeClientControls {
         if (status == 401) { owner.clientAuthenticationLost(); return; }
         if (status == 409) { replaced = true; owner.clientReplaced(); return; }
         if (status == 404) resumeToken = null;
-        handler.postDelayed(() -> {
+        timer.accept(() -> {
             if (expected != generation) return;
             owner.refreshClientSession(() -> register(expected), () -> retry(expected, 0));
-        }, 5000);
+        }, 5000L);
     }
     private void register(long expected) {
         if (expected != generation) return;
         JSONObject body = NativeVoiceJson.object("platform", "android", "capabilities",
-            NativeVoiceJson.object("navigate", true, "voice", true, "voiceSettings", true), "state", owner.clientState());
+            NativeVoiceJson.object("navigate", true, "openUrl", true, "voice", true, "voiceSettings", true), "state", owner.clientState());
         if (resumeToken != null) NativeVoiceJson.put(body, "resumeToken", resumeToken);
-        call = http.request(origin, credential, owner.clientCsrf(), "POST", "/api/client-registration", body, (status, value, error) -> handler.post(() -> {
+        call = http.request(origin, credential, owner.clientCsrf(), "POST", "/api/client-registration", body, (status, value, error) -> handler.execute(() -> {
             if (expected != generation) return;
             call = null;
             try {
@@ -80,26 +84,45 @@ final class NativeClientControls {
     private void poll(long expected, JSONArray acknowledgements) {
         if (expected != generation) return;
         call = http.request(origin, credential, owner.clientCsrf(), "POST", "/api/client-controls/poll",
-            NativeVoiceJson.object("state", owner.clientState(), "acknowledgements", acknowledgements), (status, value, error) -> handler.post(() -> {
+            NativeVoiceJson.object("state", owner.clientState(), "acknowledgements", acknowledgements), (status, value, error) -> handler.execute(() -> {
                 if (expected != generation) return;
                 call = null;
                 if (status != 200 || value == null) {
                     retry(expected, status); return;
                 }
-                JSONArray next = new JSONArray();
                 try {
                     NativeVoiceJson.keys(value, "commands");
                     JSONArray commands = value.getJSONArray("commands");
                     if (commands.length() > 64) throw new IllegalArgumentException("invalid_client_commands");
-                    for (int i = 0; i < commands.length(); i++) {
-                        JSONObject command = commands.getJSONObject(i);
-                        String id = NativeVoiceJson.string(command, "id", 128);
-                        next.put(NativeVoiceJson.object("id", id, "result", owner.clientCommand(command)));
-                    }
+                    execute(expected, commands, new JSONArray(), false);
                 } catch (Exception failure) {
                     retry(expected, 0); return;
                 }
-                poll(expected, next);
             }));
+    }
+
+    /** Keep ordinary batches synchronous. Only the first link can suspend the loop for the UI. */
+    private void execute(long expected, JSONArray commands, JSONArray next, boolean linkAttempted) {
+        if (expected != generation) return;
+        try {
+            while (next.length() < commands.length()) {
+                JSONObject command = commands.getJSONObject(next.length());
+                String id = NativeVoiceJson.string(command, "id", 128);
+                boolean link = "open_url".equals(command.opt("action"));
+                if (link && !linkAttempted) {
+                    owner.openLink(command, result -> {
+                        next.put(NativeVoiceJson.object("id", id, "result", result));
+                        execute(expected, commands, next, true);
+                    });
+                    return;
+                }
+                // A second link in this poll must never inherit a newly focused Activity.
+                JSONObject result = link
+                    ? NativeVoiceJson.object("status", "noop", "reason", "link_batch_limit", "state", owner.clientState())
+                    : owner.clientCommand(command);
+                next.put(NativeVoiceJson.object("id", id, "result", result));
+            }
+            poll(expected, next);
+        } catch (Exception failure) { retry(expected, 0); }
     }
 }

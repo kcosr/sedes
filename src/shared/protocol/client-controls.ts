@@ -13,7 +13,7 @@ export const clientVoiceSettingsSchema = z.strictObject({
 });
 export const clientVoicePatchSchema = clientVoiceSettingsSchema.partial().refine(value => Object.keys(value).length > 0);
 export const clientCapabilitiesSchema = z.strictObject({
-  navigate: z.boolean(), voice: z.boolean(), voiceSettings: z.boolean(),
+  navigate: z.boolean(), openUrl: z.boolean(), voice: z.boolean(), voiceSettings: z.boolean(),
 });
 export const clientRuntimeSchema = z.strictObject({
   foreground: z.boolean(), voiceReady: z.boolean(), interactionActive: z.boolean(),
@@ -42,12 +42,26 @@ export const clientActionResultSchema = z.strictObject({
   state: clientStateSchema,
 });
 export const MAX_REPLY_STREAM_IDS = 128;
+export const MAX_CLIENT_URL_LENGTH = 2048;
+
+/** Reject ambiguous input before URL can repair separators, strip whitespace or discard empty userinfo. */
+export function canonicalClientUrl(value: string): string | undefined {
+  if (value.length > MAX_CLIENT_URL_LENGTH || /[\s\\\u0000-\u001f\u007f]/u.test(value) ||
+      !/^https:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value)) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.href.length > MAX_CLIENT_URL_LENGTH) return undefined;
+    return url.href;
+  } catch { return undefined; }
+}
+
 export const clientCommandSchema = z.strictObject({
   id: z.string().uuid(),
-  action: z.enum(["settings.get", "settings.update", "end_interaction", "switch_thread", "turn_settled", "turn_cancelled", "replay_turn"]),
+  action: z.enum(["settings.get", "settings.update", "end_interaction", "switch_thread", "turn_settled", "turn_cancelled", "replay_turn", "open_url"]),
   expiresAt: z.number().int().nonnegative(),
   sourceThreadId: z.string().min(1).max(128),
   sourceTurnId: z.string().min(1).max(128),
+  url: z.string().refine(value => canonicalClientUrl(value) === value).optional(),
   threadId: z.string().uuid().optional(),
   threadTitle: z.string().max(512).nullable().optional(),
   listen: z.boolean().optional(),
@@ -59,6 +73,13 @@ export const clientCommandSchema = z.strictObject({
   turnId: z.string().min(1).max(160).optional(),
   assistantResult: selectedAssistantResultSchema.optional(),
 }).superRefine((command, context) => {
+  if (command.action === "open_url") {
+    if (!command.url || Object.keys(command).some(key => !["id", "action", "expiresAt", "sourceThreadId", "sourceTurnId", "url"].includes(key))) {
+      context.addIssue({ code: "custom", path: ["url"], message: "Open link requires just the destination URL." });
+    }
+  } else if (command.url !== undefined) {
+    context.addIssue({ code: "custom", path: ["url"], message: "Only open link carries a URL." });
+  }
   if (command.action === "turn_settled") {
     if (command.replyEventId === undefined || command.replyStreamIds === undefined ||
         (command.replyEventId === null) !== (command.replyStreamIds.length === 0) ||

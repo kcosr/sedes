@@ -407,7 +407,7 @@ describe("native voice production pipeline with loopback providers", () => {
     try {
       const threadId = await createVoiceCodexThread(app, socketPath, `steered-${interest}-codex`);
       const registration = registeredClientSchema.parse(await app.json("/api/client-registration", "POST", {
-        platform: "browser", capabilities: { navigate: true, voice: false, voiceSettings: false },
+        platform: "browser", capabilities: { navigate: true, openUrl: false, voice: false, voiceSettings: false },
         state: { runtime: { foreground: true, voiceReady: false, interactionActive: false }, settings: null },
       }));
       const headers = { "X-Sedes-Client": registration.connectionToken };
@@ -479,7 +479,7 @@ describe("native voice production pipeline with loopback providers", () => {
     try {
       await waitForSpeech(() => feed.frames.find(frame => frame.event === "notification_policy"));
       const registration = registeredClientSchema.parse(await app.json("/api/client-registration", "POST", {
-        platform: "browser", capabilities: { navigate: true, voice: false, voiceSettings: false },
+        platform: "browser", capabilities: { navigate: true, openUrl: false, voice: false, voiceSettings: false },
         state: { runtime: { foreground: true, voiceReady: false, interactionActive: false }, settings: null },
       }));
       const clientHeaders = { "X-Sedes-Client": registration.connectionToken };
@@ -535,7 +535,7 @@ describe("native voice production pipeline with loopback providers", () => {
     const threadId = await app.createThread(`Follow-up freshness ${source}`);
     const state = { runtime: { foreground: true, voiceReady: false, interactionActive: false }, settings: null };
     const register = async (credential = app.credential) => registeredClientSchema.parse(await app.json("/api/client-registration", "POST", {
-      platform: "browser", capabilities: { navigate: true, voice: false, voiceSettings: false }, state,
+      platform: "browser", capabilities: { navigate: true, openUrl: false, voice: false, voiceSettings: false }, state,
     }, {}, credential));
     const initialClient = await register();
     const pairing = app.authentication.createPairing({ kind: "management" });
@@ -629,7 +629,7 @@ describe("native voice production pipeline with loopback providers", () => {
         autoListen: false, onlyVoiceThread: false, ignoreOtherDevices: false, followComposerMode: true },
     } : null };
     let registration = registeredClientSchema.parse(await app.json("/api/client-registration", "POST", {
-      platform: native ? "android" : "browser", capabilities: { navigate: true, voice: native, voiceSettings: native }, state,
+      platform: native ? "android" : "browser", capabilities: { navigate: true, openUrl: native, voice: native, voiceSettings: native }, state,
     }));
     const feed = await voiceFeed(app);
     const voiceStreamId = native ? randomUUID() : undefined;
@@ -651,14 +651,14 @@ describe("native voice production pipeline with loopback providers", () => {
         const initialRegistration = registration;
         registration = registeredClientSchema.parse(await app.json("/api/client-registration", "POST", {
           resumeToken: initialRegistration.resumeToken, platform: "android",
-          capabilities: { navigate: true, voice: true, voiceSettings: true }, state,
+          capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true }, state,
         }));
         expect(registration.clientId).toBe(initialRegistration.clientId);
         expect(registration.connectionToken).not.toBe(initialRegistration.connectionToken);
       }
       const clientHeaders = { "X-Sedes-Client": registration.connectionToken };
       const marker = `Switch this client after the reply with ${recipient}`;
-      app.model.callToolNextStream(marker, nativeTool!, { toolId: "client.switch_thread", schemaVersion: 3,
+      app.model.callToolNextStream(marker, nativeTool!, { toolId: "client.switch_thread", schemaVersion: 4,
         input: { threadId: destination, listen: native } });
       const receipt = directInputReceiptSchema.parse(await app.json(`/api/threads/${threadId}/inputs`, "POST", {
         mutationId: randomUUID(), text: marker, runningPolicy: { mode: "queue" },
@@ -902,7 +902,7 @@ describe("native voice production pipeline with loopback providers", () => {
           .flatMap(request => request.toolNames).find(name => name.endsWith("_sedes_act"));
         expect(nativeTool).toBeDefined();
         // The device submits this prompt only after its real activity is in the background.
-        app.model.callToolNextStream(initialText, nativeTool!, { toolId: "client.switch_thread", schemaVersion: 3,
+        app.model.callToolNextStream(initialText, nativeTool!, { toolId: "client.switch_thread", schemaVersion: 4,
           input: { threadId: secondThreadId, listen: true } });
       }
       const pairingCode = app.authentication.createPairing({ kind: "management" }).token;

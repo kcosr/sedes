@@ -9629,6 +9629,47 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void openLinkLeavesRecordingAndRealtimeCallOwnershipAlone() throws Exception {
+        for (boolean call : new boolean[] { false, true }) try (Fixture f = new Fixture(false, false)) {
+            NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
+            if (call) {
+                NativeVoiceSettings enabled = NativeVoiceSettings.defaults().patch(0,
+                    NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", f.target));
+                f.onOwner(() -> {
+                    f.store.removeEntry(f.binding, f.mutation);
+                    set(f.runtime, "active", null); set(f.runtime, "settings", enabled);
+                    realtime.prepare(f.runtime.snapshot().getLong("connectionGeneration"), f.request.getJSONObject("origin").getString("clientId"),
+                        NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), enabled.value), NativeRealtimeAudio.from(enabled),
+                        NativeRealtimeVoice.CameraMode.OFF);
+                    Object session = field(realtime, "session");
+                    set(session, "phase", "active");
+                    set(session, "timing", new NativeRealtimeVoice.CallTime(0, 0, 0, android.os.SystemClock.elapsedRealtime()));
+                });
+            } else {
+                f.recognizing(false);
+                f.onOwner(() -> set(f.runtime, "phase", "listening"));
+            }
+            Object before = call ? field(realtime, "session") : field(f.runtime, "active");
+            assertNotNull(before);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                f.runtime.nativeVisibility(true);
+                f.runtime.links.visibility(url -> NativeClientLinks.Result.OPENED, true);
+            });
+            JSONObject command = NativeVoiceJson.object("id", UUID.randomUUID().toString(), "action", "open_url",
+                "url", "https://store.example/product", "sourceThreadId", f.target, "sourceTurnId", "turn",
+                "expiresAt", System.currentTimeMillis() + 120000);
+            BlockingQueue<JSONObject> results = new LinkedBlockingQueue<>();
+            f.onOwner(() -> f.runtime.openLink(command, results::add));
+            assertClientResult(results.poll(10, TimeUnit.SECONDS), "applied", "handed_to_android");
+            f.onOwner(() -> {
+                assertSame(before, call ? field(realtime, "session") : field(f.runtime, "active"));
+                if (call) assertTrue(realtime.active());
+                else assertEquals("listening", field(f.runtime, "phase"));
+            });
+            assertTrue(f.stagedClientActions().isEmpty());
+        }
+    }
+
     @Test public void replayTurnCommandIsANoopWhileVoiceIsOffOrNotReady() throws Exception {
         for (String gate : new String[] { "off", "service", "credential", "binding" }) {
             try (Fixture f = new Fixture(false, false)) {

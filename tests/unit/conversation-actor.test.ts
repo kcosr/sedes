@@ -6392,7 +6392,7 @@ describe("ConversationActorManager", () => {
     const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });
     const threadId = binding.applicationThreadId;
     const state = { runtime: { foreground: true, voiceReady: true, interactionActive: false }, settings: null };
-    const client = controls.register(scope, undefined, { platform: "android", capabilities: { navigate: true, voice: true, voiceSettings: true }, state });
+    const client = controls.register(scope, undefined, { platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true }, state });
     const receipt = { sourceEventId: "actual-terminal", voiceStreamIds: [randomUUID()] };
     try {
       const requested = controls.request(controls.target(scope, client.clientId), { action: "switch_thread",

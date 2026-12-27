@@ -16,7 +16,7 @@ const secondThreadId = "10000000-0000-4000-8000-000000000002";
 
 describe("bulk inventory protocol", () => {
   it("advances the browser protocol fence", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(224);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(225);
   });
 
   it.each(["park", "unpark", "settle", "unsettle"])(
