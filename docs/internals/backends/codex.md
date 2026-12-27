@@ -502,6 +502,24 @@ Native thread, turn, and item IDs and rollout paths stay server-side. One
 established history baseline plus live subscription feeds the actor's shared
 projection.
 
+An independent command, MCP tool call, plan, reasoning item or assistant
+message on the active turn can update that baseline incrementally. Sedes
+reprojects the item and other open streams in source order and accounts for
+both native and normalized bytes, including reserved image capacity. Changes
+that affect other turns, item identity or visibility, and updates that might
+require a smaller history window, go through full history projection. The
+next full install checks the normalized byte count against the live window.
+
+When processing buffered notifications, Codex yields to other server work
+between complete events after 32 entries or 8 ms. The RPC reader prioritizes
+pending requests and replies. During paginated catch-up the bounded queue
+remains active across yields and still rejects overflow and stale sequences.
+This budget does not interrupt an individual event.
+
+These notification and history rules are private to Codex. Shared UTF-8
+accounting and completion replay preserve the existing event, payload and
+ownership contracts for Pi, Claude, Grok, OpenCode and Antigravity.
+
 The native `contextCompaction` item proves a compaction boundary but carries no
 summary content. Codex therefore projects a normalized compaction item without
 the optional summary; the browser shows a static marker rather than expandable
