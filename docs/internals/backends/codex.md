@@ -206,10 +206,11 @@ recovery. Adopted notification directions have explicit dispositions. The exact
 native `thread/section/changed` advisories are validated, including bounded
 routing identities, then ignored before transcript queuing or mutation
 accounting. An empty command poll or terminal write carries no output or
-completion evidence. Sedes discards stdin. This live notification still closes
-the RPC replay window for unfinished item starts. Native section changes do not alter Sedes-owned groups. These
-notifications do not change transcript or completion authority. Malformed
-scoped notifications still invalidate the projection, and history changes,
+completion evidence. Sedes discards its stdin. This live notification still
+closes the RPC replay window for unfinished item starts. Native section
+changes do not alter Sedes-owned groups. These notifications do not change
+transcript or completion authority. Malformed scoped notifications still
+invalidate the projection, and history changes,
 model reroutes, generation changes and genuine sequence gaps retain recovery.
 Other notifications retain their reviewed consumers or conservative recovery
 when an active conversation has no semantic disposition. Official notifications
@@ -505,10 +506,11 @@ projection.
 An independent command, MCP tool call, plan, reasoning item or assistant
 message on the active turn can update that baseline incrementally. Sedes
 reprojects the item and other open streams in source order and accounts for
-both native and normalized bytes, including reserved image capacity. Changes
-that affect other turns, item identity or visibility, and updates that might
-require a smaller history window, go through full history projection. The
-next full install checks the normalized byte count against the live window.
+both native and normalized bytes, including reserved image capacity. After
+the update it checks outstanding previews for images saved by other readers.
+Sedes processes the full history window when a change affects other turns,
+item identity or visibility, or might require a smaller window. The next
+full install checks the normalized byte count against the live window.
 
 When processing buffered notifications, Codex yields to other server work
 between complete events after 32 entries or 8 ms. The RPC reader prioritizes
