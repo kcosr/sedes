@@ -8,6 +8,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   MAXIMUM_CONTEXT_EXCERPT_BYTES,
   MAXIMUM_CONTEXT_QUOTE_AFFIX_BYTES,
@@ -337,10 +338,12 @@ export function ConversationMessageSelectionSurface({
       <span className="sr-only" role="status" aria-live="polite">
         {copyConfirmation ?? ""}
       </span>
-      {copyConfirmation && (
+      {/* Keep visible feedback pinned to the chat while the messages scroll. */}
+      {copyConfirmation && root && createPortal(
         <div className="context-selection-confirmation">
           <span aria-hidden="true">{copyConfirmation}</span>
-        </div>
+        </div>,
+        root.closest(".message-viewport-frame") ?? root,
       )}
       {pending && (
         <PierreSelectionAction
