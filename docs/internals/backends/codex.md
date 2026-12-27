@@ -201,13 +201,16 @@ RPC admission recognizes the official stable server notifications, including
 `thread/readState/changed`, decoded with its selected experimental artifact. The generated
 inventory records each reviewed thread-routing path for bounded resnapshot
 recovery. Adopted notification directions have explicit dispositions. The exact
-`turn/moderationMetadata`, `model/verification`, `model/safetyBuffering/updated`
-and `thread/prediction/updated` advisories, plus native `thread/section/changed`
-metadata, are validated, including bounded routing identities, then ignored
-before transcript queuing or mutation
-accounting. Native section changes do not alter Sedes-owned groups. These
-notifications do not change transcript or completion authority. Malformed
-scoped notifications still invalidate the projection, and history changes,
+`turn/moderationMetadata`, `model/verification`, `model/safetyBuffering/updated`,
+`thread/prediction/updated`, `item/commandExecution/terminalInteraction` and
+native `thread/section/changed` advisories are validated, including bounded
+routing identities, then ignored before transcript queuing or mutation
+accounting. An empty command poll or terminal write carries no output or
+completion evidence. Sedes discards its stdin. This live notification still
+closes the RPC replay window for unfinished item starts. Native section
+changes do not alter Sedes-owned groups. These notifications do not change
+transcript or completion authority. Malformed scoped notifications still
+invalidate the projection, and history changes,
 model reroutes, generation changes and genuine sequence gaps retain recovery.
 Other notifications retain their reviewed consumers or conservative recovery
 when an active conversation has no semantic disposition. Official notifications
@@ -499,6 +502,26 @@ normalized user, assistant, reasoning, tool, compaction, and status items.
 Native thread, turn, and item IDs and rollout paths stay server-side. One
 established history baseline plus live subscription feeds the actor's shared
 projection.
+
+An independent command, MCP tool call, plan, reasoning item or assistant
+message on the active turn can update that baseline incrementally. Sedes
+reprojects the item and other open streams in source order and accounts for
+both native and normalized bytes, including reserved image capacity. After
+the update it checks outstanding previews for images saved by other readers.
+Sedes processes the full history window when a change affects other turns,
+item identity or visibility, or might require a smaller window. The next
+full install checks the normalized byte count against the live window.
+
+When processing buffered notifications, Codex yields to other server work
+between complete events after 32 entries or 8 ms. The RPC reader prioritizes
+replies to outgoing requests and keeps yielding during pending user approvals.
+During paginated catch-up the bounded queue
+remains active across yields and still rejects overflow and stale sequences.
+This budget does not interrupt an individual event.
+
+These notification and history rules are private to Codex. Shared UTF-8
+accounting and completion replay preserve the existing event, payload and
+ownership contracts for Pi, Claude, Grok, OpenCode and Antigravity.
 
 The native `contextCompaction` item proves a compaction boundary but carries no
 summary content. Codex therefore projects a normalized compaction item without

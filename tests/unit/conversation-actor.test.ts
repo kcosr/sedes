@@ -589,9 +589,9 @@ describe("page publication turn authority", () => {
         semanticKind: "notice", sourceOrder: 1, status: "completed", tone: "info", text: { text: "Native" } } }, 0);
       await vi.waitFor(() => expect(events.some(event => event.type === "projection_events" &&
         event.events.some(item => item.type === "turn_upsert"))).toBe(true));
-      // Snapshot state and the manager's idle-retention check each read once;
-      // adding the fork capability must not introduce a third full copy.
-      expect(copies).toHaveBeenCalledTimes(2);
+      // Only snapshot state needs a copy. Fork capability and idle retention
+      // use the projector's current turn and activity directly.
+      expect(copies).toHaveBeenCalledTimes(1);
     } finally { copies?.mockRestore(); unsubscribe(); acquired.release(); await current.manager.close(); }
   });
 });
@@ -7011,6 +7011,48 @@ describe("ConversationActorManager", () => {
       expect(observed.mock.calls[1]![2]).not.toHaveProperty("nativeRecovery");
       expect(handle.isNativeRecoveryTurn).not.toHaveBeenCalled();
     } finally { acquired.release(); await manager.close(); }
+  });
+
+  it("copies one timeline per completion replay with matching turns", async () => {
+    const { driver, handle, manager } = fixture();
+    const terminal = snapshot("idle", "First reply");
+    terminal.turnsById["turn-1"]!.completionCorrelations = ["first", "steer"];
+    terminal.orderedBackendTurnIds.push("turn-2");
+    terminal.turnsById["turn-2"] = {
+      backendTurnId: "turn-2", status: "failed", endedBy: "failed",
+      orderedBackendItemIds: ["item-2"], completionCorrelations: ["second"],
+    };
+    terminal.itemsById["item-2"] = {
+      backendItemId: "item-2", backendTurnId: "turn-2", semanticKind: "assistant_message",
+      status: "completed", sourceOrder: 0, markdown: { text: "Partial reply" }, responsePhase: "partial",
+    };
+    terminal.runState = "failed";
+    handle.establishmentSnapshots[0] = terminal;
+    const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });
+    const copies = vi.spyOn(ConversationProjector.prototype, "timeline");
+    try {
+      const completions: Extract<ConversationActorEvent, { type: "authoritative_completion" }>[] = [];
+      acquired.actor.subscribe(event => {
+        if (event.type === "authoritative_completion") completions.push(event);
+      });
+      expect(completions.map(event => event.backendCorrelation)).toEqual(["first", "steer", "second"]);
+      expect(copies).toHaveBeenCalledTimes(1);
+
+      completions.length = 0;
+      copies.mockClear();
+      await acquired.actor.replayAuthoritativeCompletions(new Set(["unrelated"]));
+      expect(copies).not.toHaveBeenCalled();
+      expect(completions).toHaveLength(0);
+
+      await acquired.actor.replayAuthoritativeCompletions(new Set(["steer", "second"]));
+      expect(copies).toHaveBeenCalledTimes(1);
+      expect(completions).toMatchObject([
+        { backendCorrelation: "steer", backendCorrelations: ["first", "steer"], applicationTurnId: projectedTurnId,
+          outcome: "completed", provenance: "recovered", result: { text: "First reply" } },
+        { backendCorrelation: "second", backendTurnId: "turn-2", outcome: "failed", provenance: "recovered",
+          result: { text: "Partial reply" }, classifiedResult: { partial: { text: "Partial reply" } } },
+      ]);
+    } finally { copies.mockRestore(); acquired.release(); await manager.close(); }
   });
 
   it("classifies initial, subscriber, and explicit snapshot completion replays as recovered", async () => {

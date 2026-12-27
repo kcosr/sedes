@@ -73,6 +73,7 @@ import type { ServerRequestResolvedNotification as StableServerRequestResolvedNo
 import type { SkillsChangedNotification as StableSkillsChangedNotification } from "./stable/v2/SkillsChangedNotification.js";
 import type { SkillsListParams as StableSkillsListParams } from "./stable/v2/SkillsListParams.js";
 import type { SkillsListResponse as StableSkillsListResponse } from "./stable/v2/SkillsListResponse.js";
+import type { TerminalInteractionNotification as StableTerminalInteractionNotification } from "./stable/v2/TerminalInteractionNotification.js";
 import type { ThreadArchiveParams as StableThreadArchiveParams } from "./stable/v2/ThreadArchiveParams.js";
 import type { ThreadArchiveResponse as StableThreadArchiveResponse } from "./stable/v2/ThreadArchiveResponse.js";
 import type { ThreadArchivedNotification as StableThreadArchivedNotification } from "./stable/v2/ThreadArchivedNotification.js";
@@ -362,6 +363,7 @@ export interface CodexServerNotificationMap {
   readonly "item/agentMessage/delta": { readonly params: StableAgentMessageDeltaNotification; readonly domain: "live_turns"; readonly use: "decoded" };
   readonly "item/plan/delta": { readonly params: StablePlanDeltaNotification; readonly domain: "live_turns"; readonly use: "decoded" };
   readonly "item/commandExecution/outputDelta": { readonly params: StableCommandExecutionOutputDeltaNotification; readonly domain: "live_turns"; readonly use: "decoded" };
+  readonly "item/commandExecution/terminalInteraction": { readonly params: StableTerminalInteractionNotification; readonly domain: "live_turns"; readonly use: "ignored_informational" };
   readonly "item/fileChange/outputDelta": { readonly params: StableFileChangeOutputDeltaNotification; readonly domain: "live_turns"; readonly use: "decoded" };
   readonly "item/fileChange/patchUpdated": { readonly params: StableFileChangePatchUpdatedNotification; readonly domain: "live_turns"; readonly use: "decoded" };
   readonly "item/mcpToolCall/progress": { readonly params: StableMcpToolCallProgressNotification; readonly domain: "live_turns"; readonly use: "decoded" };
@@ -558,6 +560,7 @@ export const codexServerNotificationRegistry = Object.freeze({
   "item/agentMessage/delta": Object.freeze({ params: validateStableAgentMessageDeltaNotification, domain: "live_turns", use: "decoded" }),
   "item/plan/delta": Object.freeze({ params: validateStablePlanDeltaNotification, domain: "live_turns", use: "decoded" }),
   "item/commandExecution/outputDelta": Object.freeze({ params: validateStableCommandExecutionOutputDeltaNotification, domain: "live_turns", use: "decoded" }),
+  "item/commandExecution/terminalInteraction": Object.freeze({ params: validateStableTerminalInteractionNotification, domain: "live_turns", use: "ignored_informational" }),
   "item/fileChange/outputDelta": Object.freeze({ params: validateStableFileChangeOutputDeltaNotification, domain: "live_turns", use: "decoded" }),
   "item/fileChange/patchUpdated": Object.freeze({ params: validateStableFileChangePatchUpdatedNotification, domain: "live_turns", use: "decoded" }),
   "item/mcpToolCall/progress": Object.freeze({ params: validateStableMcpToolCallProgressNotification, domain: "live_turns", use: "decoded" }),

@@ -203,15 +203,16 @@ export class CodexLiveProjectionOverlay {
     this.#disposalEpoch += 1;
   }
 
-  remove(nativeTurnId: string, nativeItemId: string): void {
+  remove(nativeTurnId: string, nativeItemId: string): boolean {
     const key = coordinateKey({ nativeTurnId, nativeItemId });
     const entry = this.#entries.get(key);
-    if (!entry) return;
+    if (!entry) return false;
     this.#entries.delete(key);
     this.#logicalCodeUnits -= entry.acceptedLogicalCodeUnits;
     this.#logicalBytes -= entry.acceptedLogicalUtf8Bytes;
     this.#retainedBytes -= entryRetainedBytes(entry);
     this.#reschedule();
+    return true;
   }
 
   removeTurn(nativeTurnId: string): void {

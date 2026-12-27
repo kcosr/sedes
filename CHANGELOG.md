@@ -812,6 +812,11 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Large Codex threads spend less time processing command updates, reducing
+  delays when switching threads. Terminal polls no longer trigger a full
+  history reload.
+  ([#274](https://github.com/kcosr/sedes/pull/274))
+
 - Steers recover automatically after temporary failures. New Steers wake
   earlier retries. Codex skips a model lookup for messages without images
   and can [send a second copy after a lost reply](docs/user/conversations.md#send-more-than-one-steer).

@@ -90,6 +90,7 @@ export class CodexHistoryProjectionError extends Error {
 export interface CodexHistoryProjection {
   readonly snapshot: BackendConversationSnapshot;
   readonly serializedSnapshotBytes: number;
+  readonly rawNativeHistoryBytes: number;
   readonly projectedItemCount: number;
   readonly reservedViewedImageBytes: number;
   readonly nativeThreadId: string;
@@ -752,6 +753,7 @@ export function projectCodexHistory(
     return Object.freeze({
       snapshot,
       serializedSnapshotBytes,
+      rawNativeHistoryBytes,
       projectedItemCount,
       reservedViewedImageBytes,
       nativeThreadId: thread.id,

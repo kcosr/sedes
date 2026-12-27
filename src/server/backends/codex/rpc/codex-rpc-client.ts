@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { scheduler } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
   FrameWriteError,
@@ -706,9 +707,18 @@ export class CodexRpcClient {
   }
 
   async #readFrames(): Promise<void> {
+    let batchStarted = 0;
+    let batchSize = 0;
+    let scheduledReset: NodeJS.Immediate | undefined;
+    const resetBatch = () => { batchSize = 0; };
     try {
       for await (const frame of this.#transport.frames) {
         if (this.#terminated) return;
+        if (batchSize++ === 0) {
+          // A natural break in delivery already lets other clients run.
+          batchStarted = performance.now();
+          scheduledReset = setImmediate(resetBatch).unref();
+        }
         if (
           !Number.isSafeInteger(frame.byteLength) ||
           frame.byteLength < 0 ||
@@ -731,6 +741,16 @@ export class CodexRpcClient {
           );
         }
         this.#receiveEnvelope(envelope);
+        // An outbound request's reply could already be behind this frame.
+        // Inbound approvals need the event loop to serve the user's answer.
+        if (this.#pending.size === 0 &&
+            isRecord(envelope) && !hasOwn(envelope, "id") &&
+            (batchSize >= 32 || performance.now() - batchStarted >= 8)) {
+          clearImmediate(scheduledReset);
+          resetBatch();
+          await scheduler.yield();
+          if (this.#terminated) return;
+        }
       }
       if (!this.#terminated) {
         throw new CodexRpcProtocolError(

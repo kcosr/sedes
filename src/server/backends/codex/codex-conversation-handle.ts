@@ -8,6 +8,7 @@ import type { UsageSink } from "../../usage/contracts.js";
 import { CodexUsageCapture } from "./codex-usage-capture.js";
 import type { ThreadEnvironmentResolver } from "../../environment-variables/runtime-environment.js";
 import { randomUUID } from "node:crypto";
+import { scheduler } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { rememberBoundedReceipt } from "../bounded-receipts.js";
 import type {
@@ -15,6 +16,7 @@ import type {
   BackendConversationEvent,
   BackendConversationSnapshot,
   BackendItem,
+  BackendTurn,
   SequencedBackendEvent,
 } from "../../../shared/protocol/backend.js";
 import {
@@ -79,6 +81,7 @@ import {
   refineCodexItemLifecycleTimestamps,
   resolveCodexItemLifecycleTimestamps,
   refineCodexThreadReadState,
+  type CodexItemLifecycleTimestamps,
   type CodexThread,
   type CodexThreadItem,
   type CodexThreadResumeResponse,
@@ -132,6 +135,10 @@ import {
   type CodexLiveProjectionFlushItem,
   type CodexLiveProjectionSeed,
 } from "./codex-live-projection-overlay.js";
+import {
+  planCodexLiveItem,
+  serializedRecordAdditionBytes,
+} from "./codex-live-item-projection.js";
 import { CodexProjectionWorkQueue } from "./codex-projection-work-queue.js";
 import { CodexHistoryReader } from "./codex-history-reader.js";
 import type {
@@ -405,6 +412,7 @@ export class CodexConversationHandle implements ConversationHandle {
   readonly #viewedImageCapture: CodexViewedImageCaptureCoordinator;
   #reservedViewedImageBytes = 0;
   #reservedViewedImagesByTurn = new Map<string, number>();
+  readonly #unpublishedViewedImageKeys = new Set<string>();
   #inflightNotificationProjection = 0;
   #viewedImageCompletionPending = false;
   readonly #verifiedGeneratedImagePublicationKeys = new Set<string>();
@@ -516,6 +524,9 @@ export class CodexConversationHandle implements ConversationHandle {
   >();
   #projectedItemCount = 0;
   #projectionSerializedBytes = 0;
+  // Associate byte receipts with the actual immutable native window. A read,
+  // rename or lifecycle replacement cannot inherit another window's receipt.
+  readonly #fixedNativeBytes = new WeakMap<CodexThread, number>();
   #projectionInstallEpoch = 0;
   #projectionInvalidated = false;
   #terminalErrorRecoveryGeneration: number | undefined;
@@ -523,7 +534,7 @@ export class CodexConversationHandle implements ConversationHandle {
   #failureFencedGeneration: number | undefined;
   #nativeThread: CodexThread | undefined;
   #catalogModelProvider: { readonly generation: number; readonly inboundSequence: number; readonly value: string } | undefined;
-  #itemTimestamps: CodexHistoryItemTimestamps = new Map();
+  #itemTimestamps = new Map<string, CodexItemLifecycleTimestamps>();
   #paginatedHistoryAdapter: CodexPaginatedHistoryAdapter | undefined;
   #paginatedHistoryPreviousCursor: string | undefined;
   #paginatedIdleGuardToken: number | undefined;
@@ -863,7 +874,9 @@ export class CodexConversationHandle implements ConversationHandle {
         this.#paginatedEstablishmentCatchUp !== undefined;
       return {
         handleSequence,
-        snapshot: projection.snapshot,
+        // Keep the mutable live window private. Ordinary notification installs
+        // never hand a snapshot to a caller and need no whole-window clone.
+        snapshot: structuredClone(projection.snapshot),
         history: projection.history,
         subscribeFromNext: (listener) => {
           const unsubscribe = this.#subscribeFrom(
@@ -4088,7 +4101,7 @@ export class CodexConversationHandle implements ConversationHandle {
           : undefined;
       this.#projectionInstallEpoch += 1;
       this.#snapshotWindow = snapshot;
-      this.#itemTimestamps = projection.itemTimestamps;
+      this.#itemTimestamps = new Map(projection.itemTimestamps);
       this.#projectedItemByNativeCoordinate = new Map(
         projection.projectedItemByNativeCoordinate,
       );
@@ -4101,13 +4114,13 @@ export class CodexConversationHandle implements ConversationHandle {
       }
       this.#projectionSerializedBytes = projectionBytes;
       this.#nativeThread = retainedSettled;
-      const projectedNativeTurnIds = new Set(
-        [...projection.projectedItemByNativeCoordinate.values()].map(
-          ({ nativeTurnId }) => nativeTurnId,
-        ),
-      );
-      for (const nativeTurnId of projection.backendTurnIdByNativeId.keys()) {
-        projectedNativeTurnIds.add(nativeTurnId);
+      const projectedNativeTurnIds = new Set(projection.backendTurnIdByNativeId.keys());
+      this.#unpublishedViewedImageKeys.clear();
+      for (const [key, coordinate] of projection.projectedItemByNativeCoordinate) {
+        projectedNativeTurnIds.add(coordinate.nativeTurnId);
+        if (coordinate.itemType === "imageView" && coordinate.orderedBackendItemIds.length === 1) {
+          this.#unpublishedViewedImageKeys.add(key);
+        }
       }
       this.#nativeTurnById = new Map(
         retainedSettled.turns
@@ -4127,14 +4140,20 @@ export class CodexConversationHandle implements ConversationHandle {
       this.#terminalErrorRecoveryGeneration = undefined;
       this.#terminalErrorFallbackThread = undefined;
       this.#failureFencedGeneration = undefined;
+      const seeds = liveProjectionSeeds(normalizedLive, projection, this.#streamingNativeItems);
+      // A clipped legacy window might grow again on replacement. A hidden
+      // paginated turn may have been removed from the retained native tail.
+      if (snapshot.activeBackendTurnId &&
+          (retainedSettled.historyMode === "legacy"
+            ? projection.startNativeTurnIndex === 0 || snapshot.orderedBackendTurnIds.length === SNAPSHOT_TURN_LIMIT
+            : normalizedLive.turns.length - projection.startNativeTurnIndex === retainedSettled.turns.length)) {
+        this.#fixedNativeBytes.set(retainedSettled, projection.rawNativeHistoryBytes -
+          seeds.reduce((sum, seed) => sum + serializedUtf8Bytes(seed.item), 0));
+      }
       this.#liveProjectionOverlay.reset({
         generation,
         installEpoch: this.#projectionInstallEpoch,
-        seeds: liveProjectionSeeds(
-          normalizedLive,
-          projection,
-          this.#streamingNativeItems,
-        ),
+        seeds,
       });
       if (this.#liveProjectionOverlay.invalidated) {
         throw codexError(
@@ -4178,7 +4197,7 @@ export class CodexConversationHandle implements ConversationHandle {
         this.#usageGeneration = 0;
       }
       return {
-        snapshot: structuredClone(this.#snapshotWindow),
+        snapshot: this.#snapshotWindow,
         history: {
           operational: true,
           ...((
@@ -4866,14 +4885,15 @@ export class CodexConversationHandle implements ConversationHandle {
         lifecycle.generation !== this.#establishedGeneration) return;
     this.#viewedImageCompletionPending = false;
     // Mutate only the reviewed image children. Native deltas and live overlay remain authoritative.
-    const itemsById = { ...previous.itemsById };
+    let itemsById = previous.itemsById;
     const turnsById = { ...previous.turnsById };
     const additions: BackendItem[] = [];
-    const coordinates = new Map(this.#projectedItemByNativeCoordinate);
+    const coordinates = new Map<string, CodexProjectedItemCoordinate>();
     const changedTurns = new Set<string>();
     const additionsByTurn = new Map<string, number>();
-    for (const [key, coordinate] of coordinates) {
-      if (coordinate.itemType !== "imageView" || coordinate.orderedBackendItemIds.length !== 1 ||
+    for (const key of this.#unpublishedViewedImageKeys) {
+      const coordinate = this.#projectedItemByNativeCoordinate.get(key);
+      if (!coordinate || coordinate.itemType !== "imageView" || coordinate.orderedBackendItemIds.length !== 1 ||
           this.#streamingNativeItems.get(coordinate.nativeTurnId)?.has(coordinate.nativeItemId)) continue;
       const turn = this.#nativeTurnById.get(coordinate.nativeTurnId);
       const nativeItem = turn?.items[coordinate.nativeOrdinal];
@@ -4892,6 +4912,7 @@ export class CodexConversationHandle implements ConversationHandle {
           (this.#reservedViewedImagesByTurn.get(image.backendTurnId) ?? 0) <= turnAdditions ||
           this.#reservedViewedImageBytes < (additions.length + 1) * VIEWED_IMAGE_CHILD_RESERVATION_BYTES) continue;
       additionsByTurn.set(image.backendTurnId, turnAdditions + 1);
+      if (additions.length === 0) itemsById = { ...itemsById };
       itemsById[image.backendItemId] = image;
       additions.push(image);
       turnsById[image.backendTurnId] = { ...existingTurn,
@@ -4915,7 +4936,10 @@ export class CodexConversationHandle implements ConversationHandle {
       if (reserved > 0) this.#reservedViewedImagesByTurn.set(backendTurnId, reserved);
       else this.#reservedViewedImagesByTurn.delete(backendTurnId);
     }
-    this.#projectedItemByNativeCoordinate = coordinates;
+    for (const [key, coordinate] of coordinates) {
+      this.#projectedItemByNativeCoordinate.set(key, coordinate);
+      this.#unpublishedViewedImageKeys.delete(key);
+    }
     for (const item of additions) this.#emit({ type: "item_completed", item });
     for (const backendTurnId of changedTurns) this.#emit({ type: "turn_updated", turn: turnsById[backendTurnId]! });
   }
@@ -5118,6 +5142,42 @@ export class CodexConversationHandle implements ConversationHandle {
       activeBackendTurnId: backendTurnId,
     });
     return backendTurnId;
+  }
+
+  #emitLiveItems(
+    method: "item/started" | "item/completed",
+    nativeItem: CodexThreadItem,
+    currentTurn: CodexTurn,
+    items: readonly BackendItem[],
+    changedTurn: BackendTurn | undefined,
+  ): void {
+    const observed = this.#projectedItemByNativeCoordinate.get(
+      codexNativeItemCoordinate(currentTurn.id, nativeItem.id),
+    );
+    for (const item of items) {
+      this.#emit({
+        type:
+          item.status === "streaming"
+            ? method === "item/started"
+              ? "item_started"
+              : "item_updated"
+            : "item_completed",
+        item,
+        ...(method === "item/started" && nativeItem.type === "agentMessage" &&
+          currentTurn.status === "inProgress" &&
+          item.semanticKind === "assistant_message" && item.status === "streaming" &&
+          ((nativeItem.phase === "final_answer" && item.responsePhase === "final") ||
+           (nativeItem.phase === "commentary" && item.responsePhase === "provisional")) &&
+          observed?.orderedBackendItemIds.includes(item.backendItemId)
+          ? { liveSpeechStart: item.responsePhase } : {}),
+        ...(method === "item/completed" && nativeItem.type === "agentMessage" &&
+          (nativeItem.phase === "commentary" || nativeItem.phase === "partial_answer") && currentTurn.status === "inProgress" &&
+          item.semanticKind === "assistant_message" && item.status === "completed" &&
+          (item.responsePhase === "provisional" || item.responsePhase === "partial") && item.markdown.text.trim()
+          ? { liveProgress: true as const } : {}),
+      });
+    }
+    if (changedTurn) this.#emit({ type: "turn_updated", turn: changedTurn });
   }
 
   #flushLiveProjection(
@@ -5444,11 +5504,8 @@ export class CodexConversationHandle implements ConversationHandle {
         lifecycle.generation !== notification.generation ||
         notificationThreadId(notification.params) !== this.binding.backendConversationId) return true;
     try {
-      // These exact official notifications carry moderation/verification,
-      // buffering UI, prediction, native read receipts or native section membership,
-      // not transcript or completion facts.
-      // Validate admission and bounded identities before discarding them here,
-      // outside the asynchronous transcript queue and mutation bookkeeping.
+      // Validate admission and bounded identities before discarding these
+      // advisories outside the transcript queue and mutation bookkeeping.
       let threadId: string;
       let turnId: string | undefined;
       if (notification.method === "thread/readState/changed") {
@@ -5458,10 +5515,15 @@ export class CodexConversationHandle implements ConversationHandle {
       } else if (notification.method === "thread/section/changed") {
         const params = assertCodexAttestedServerNotificationParams(notification.method, notification.params);
         threadId = params.threadId;
-        if (params.sectionId !== null &&
-            (params.sectionId.length === 0 || params.sectionId.length > 512)) {
-          throw new Error("codex_advisory_identity_invalid");
-        }
+        if (params.sectionId !== null) assertCodexAdvisoryIdentity(params.sectionId);
+      } else if (notification.method === "item/commandExecution/terminalInteraction") {
+        // write_stdin can poll a running command with empty input. Neither a
+        // poll nor a write supplies output or completion evidence. Discard stdin.
+        const params = assertCodexAttestedServerNotificationParams(notification.method, notification.params);
+        threadId = params.threadId;
+        turnId = params.turnId;
+        assertCodexAdvisoryIdentity(params.itemId);
+        assertCodexAdvisoryIdentity(params.processId);
       } else if (notification.method === "thread/prediction/updated") {
         const params = assertCodexAttestedServerNotificationParams(notification.method, notification.params);
         threadId = params.threadId;
@@ -5471,10 +5533,8 @@ export class CodexConversationHandle implements ConversationHandle {
         threadId = params.threadId;
         turnId = params.turnId;
       }
-      if (threadId.length === 0 || threadId.length > 512 ||
-          (turnId !== undefined && (turnId.length === 0 || turnId.length > 512))) {
-        throw new Error("codex_advisory_identity_invalid");
-      }
+      assertCodexAdvisoryIdentity(threadId);
+      if (turnId !== undefined) assertCodexAdvisoryIdentity(turnId);
     } catch (error) {
       this.#recordMutation(notification.generation, notification.sequence);
       this.#reportError(error);
@@ -6180,20 +6240,74 @@ export class CodexConversationHandle implements ConversationHandle {
           startedAtMs: startedAtMs ?? previousTimestamps.startedAtMs,
           completedAtMs: completedAtMs ?? previousTimestamps.completedAtMs,
         });
-        const itemTimestamps = new Map(this.#itemTimestamps);
-        if (timestamps.startedAtMs !== null || timestamps.completedAtMs !== null) {
-          itemTimestamps.set(coordinate, timestamps);
-        }
         const streamingNativeItems =
           method === "item/started"
             ? this.#withStreamingNativeItem(parsed.turnId, parsed.item.id)
             : this.#withoutStreamingNativeItem(parsed.turnId, parsed.item.id);
-        if (method === "item/completed") {
+        const replacedStream = method === "item/completed" &&
           this.#liveProjectionOverlay.remove(parsed.turnId, parsed.item.id);
+        const otherStreams = this.#liveProjectionOverlay.materializedItems();
+        const snapshot = this.#snapshotWindow;
+        const fixedNativeBytes = this.#fixedNativeBytes.get(thread);
+        const head = updated.turns.at(-1)!;
+        if (snapshot?.activeBackendTurnId && fixedNativeBytes !== undefined &&
+            head.id === parsed.turnId && thread.status.type === "active" &&
+            // If a preview lost its reservation, let full projection reconsider capacity.
+            this.#unpublishedViewedImageKeys.size * VIEWED_IMAGE_CHILD_RESERVATION_BYTES === this.#reservedViewedImageBytes &&
+            (!currentItem || (replacedStream && this.#streamingNativeItems.get(head.id)?.has(currentItem.id)))) {
+          const plan = planCodexLiveItem({
+            snapshot,
+            turn: head,
+            item: parsed.item,
+            starting: method === "item/started",
+            appending: !currentItem,
+            timestamps,
+            itemTimestamps: this.#itemTimestamps,
+            coordinates: this.#projectedItemByNativeCoordinate,
+            otherStreams,
+            correlationScope: this.#correlationScope,
+            images: this.#generatedImageProjectionContext(),
+            snapshotBytes: this.#projectionSerializedBytes,
+            itemCount: this.#projectedItemCount,
+            reservedImageBytes: this.#reservedViewedImageBytes,
+            reservedTurnImages: this.#reservedViewedImagesByTurn.get(snapshot.activeBackendTurnId) ?? 0,
+            fixedNativeBytes,
+          });
+          if (plan) {
+            this.#projectionWorkQueue.execute(() => {
+              this.#liveProjectionOverlay.reset({
+                generation, installEpoch: ++this.#projectionInstallEpoch, seeds: plan.seeds,
+              });
+              if (this.#liveProjectionOverlay.invalidated) return;
+              for (const item of plan.changes) snapshot.itemsById[item.backendItemId] = item;
+              snapshot.turnsById[plan.projectedTurn.backendTurnId] = plan.projectedTurn;
+              this.#projectedItemByNativeCoordinate.set(coordinate, plan.coordinate);
+              if (!currentItem) this.#projectedItemCount++;
+              this.#projectionSerializedBytes = plan.snapshotBytes;
+              if (timestamps.startedAtMs !== null || timestamps.completedAtMs !== null) {
+                this.#itemTimestamps.set(coordinate, timestamps);
+              }
+              this.#nativeThread = updated;
+              this.#nativeTurnById.set(head.id, head);
+              this.#fixedNativeBytes.set(updated, plan.fixedNativeBytes);
+              this.#streamingNativeItems = streamingNativeItems;
+              // Another reader may have published a preview since our own
+              // capture attempt. Check just those notices after the item events.
+              if (this.#unpublishedViewedImageKeys.size) this.#viewedImageCompletionPending = true;
+            });
+            if (this.#liveProjectionOverlay.invalidated) return false;
+            this.#emitLiveItems(method, parsed.item, currentTurn, plan.changes,
+              currentItem ? undefined : plan.projectedTurn);
+            return true;
+          }
+        }
+        const itemTimestamps = new Map(this.#itemTimestamps);
+        if (timestamps.startedAtMs !== null || timestamps.completedAtMs !== null) {
+          itemTimestamps.set(coordinate, timestamps);
         }
         const liveUpdated = materializeLiveThread(
           updated,
-          this.#liveProjectionOverlay.materializedItems(),
+          otherStreams,
         );
         const expectedInstallEpoch = this.#projectionInstallEpoch;
         let projection = this.#projectThreadHistoryWithStreamingItems(
@@ -6246,36 +6360,9 @@ export class CodexConversationHandle implements ConversationHandle {
           streamingNativeItems,
         );
         this.#streamingNativeItems = streamingNativeItems;
-        for (const item of items) {
-          this.#emit({
-            type:
-              item.status === "streaming"
-                ? method === "item/started"
-                  ? "item_started"
-                  : "item_updated"
-                : "item_completed",
-            item,
-            ...(method === "item/started" && parsed.item.type === "agentMessage" &&
-              currentTurn.status === "inProgress" &&
-              item.semanticKind === "assistant_message" && item.status === "streaming" &&
-              ((parsed.item.phase === "final_answer" && item.responsePhase === "final") ||
-               (parsed.item.phase === "commentary" && item.responsePhase === "provisional")) &&
-              projection.projectedItemByNativeCoordinate.get(coordinate)?.orderedBackendItemIds.includes(item.backendItemId)
-              ? { liveSpeechStart: item.responsePhase } : {}),
-            ...(method === "item/completed" && parsed.item.type === "agentMessage" &&
-              (parsed.item.phase === "commentary" || parsed.item.phase === "partial_answer") && currentTurn.status === "inProgress" &&
-              item.semanticKind === "assistant_message" && item.status === "completed" &&
-              (item.responsePhase === "provisional" || item.responsePhase === "partial") && item.markdown.text.trim()
-              ? { liveProgress: true as const } : {}),
-          });
-        }
-        if (
-          projectedTurn &&
-          (!previousTurn ||
-            JSON.stringify(previousTurn) !== JSON.stringify(projectedTurn))
-        ) {
-          this.#emit({ type: "turn_updated", turn: projectedTurn });
-        }
+        const turnChanged = projectedTurn &&
+          (!previousTurn || JSON.stringify(previousTurn) !== JSON.stringify(projectedTurn));
+        this.#emitLiveItems(method, parsed.item, currentTurn, items, turnChanged ? projectedTurn : undefined);
         return true;
       }
       case "item/agentMessage/delta":
@@ -6970,16 +7057,33 @@ export class CodexConversationHandle implements ConversationHandle {
     readonly afterSequence: number;
   }): Promise<void> {
     let lastSequence = catchUp.afterSequence;
+    let batchStarted = performance.now();
+    let batchSize = 0;
     for (;;) {
       if (this.#paginatedEstablishmentCatchUp !== catchUp) return;
+      if (this.#projectionInvalidated) {
+        this.#resetPaginatedEstablishmentNotifications();
+        return;
+      }
       if (this.#paginatedEstablishmentNotificationOverflow) {
         throw new Error("codex_paginated_establishment_buffer_overflow");
+      }
+      // A resolved notification promise only advances the microtask queue.
+      // Leave the bounded journal armed during the yield, then recheck its
+      // owner and overflow before removing another entry.
+      if (batchSize > 0 && this.#paginatedEstablishmentNotifications.length > 0 &&
+          (batchSize >= 32 || performance.now() - batchStarted >= 8)) {
+        await scheduler.yield();
+        batchStarted = performance.now();
+        batchSize = 0;
+        continue;
       }
       const entry = this.#paginatedEstablishmentNotifications.shift();
       if (!entry) {
         this.#resetPaginatedEstablishmentNotifications();
         return;
       }
+      batchSize++;
       this.#paginatedEstablishmentNotificationBytes = Math.max(
         0,
         this.#paginatedEstablishmentNotificationBytes - entry.bytes,
@@ -7000,11 +7104,6 @@ export class CodexConversationHandle implements ConversationHandle {
         await this.#consumeNotificationNow(notification);
       } finally {
         this.#replayingPaginatedEstablishmentNotification = false;
-      }
-      if (this.#paginatedEstablishmentCatchUp !== catchUp) return;
-      if (this.#projectionInvalidated) {
-        this.#resetPaginatedEstablishmentNotifications();
-        return;
       }
     }
   }
@@ -7800,10 +7899,21 @@ function isPaginatedTranscriptNotification(method: string): boolean {
   }
 }
 
+function assertCodexAdvisoryIdentity(value: string): void {
+  if (value.length === 0 || value.length > 512) throw new Error("codex_advisory_identity_invalid");
+}
+
 function isCodexConversationAdvisoryNotification(method: string): method is
-  "turn/moderationMetadata" | "model/verification" | "model/safetyBuffering/updated" | "thread/prediction/updated" | "thread/readState/changed" | "thread/section/changed" {
+  | "item/commandExecution/terminalInteraction"
+  | "turn/moderationMetadata"
+  | "model/verification"
+  | "model/safetyBuffering/updated"
+  | "thread/prediction/updated"
+  | "thread/readState/changed"
+  | "thread/section/changed" {
   // Exact ignored_informational dispositions in the Codex adoption inventory.
-  return method === "turn/moderationMetadata" ||
+  return method === "item/commandExecution/terminalInteraction" ||
+    method === "turn/moderationMetadata" ||
     method === "model/verification" ||
     method === "model/safetyBuffering/updated" ||
     method === "thread/prediction/updated" ||
@@ -7853,18 +7963,6 @@ export function verifiedCodexProjectionBytes(
     );
   }
   return actualBytes;
-}
-
-function serializedRecordAdditionBytes(
-  key: string,
-  value: unknown,
-  recordAlreadyHasEntries: boolean,
-): number {
-  return (
-    serializedUtf8Bytes({ [key]: value }) -
-    serializedUtf8Bytes({}) +
-    (recordAlreadyHasEntries ? 1 : 0)
-  );
 }
 
 function endsWithExactIds(

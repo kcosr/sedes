@@ -15,7 +15,7 @@ if (binding.CODEX_CLIENT_REQUEST_METHODS.length !== 28) {
 if (binding.CODEX_SERVER_REQUEST_METHODS.length !== 10) {
   throw new Error("Built Codex server-request registry is incomplete.");
 }
-if (binding.CODEX_ADOPTED_SERVER_NOTIFICATION_METHODS.length !== 40) {
+if (binding.CODEX_ADOPTED_SERVER_NOTIFICATION_METHODS.length !== 41) {
   throw new Error("Built Codex adopted notification registry is incomplete.");
 }
 if (binding.CODEX_SERVER_NOTIFICATION_METHODS.length !== 90) {
@@ -109,6 +109,7 @@ for (const [method, params] of [
   ["thread/section/changed", { threadId: "thread-1", sectionId: null }],
   ["thread/readState/changed", { threadId: "thread-1", readState: { firstUnread: { type: "turn", turnId: "turn-1" }, revision: "opaque-1" } }],
   ["turn/moderationMetadata", { threadId: "thread-1", turnId: "turn-1", metadata: null }],
+  ["item/commandExecution/terminalInteraction", { threadId: "thread-1", turnId: "turn-1", itemId: "command-1", processId: "4242", stdin: "" }],
   ["model/verification", { threadId: "thread-1", turnId: "turn-1", verifications: [] }],
   ["model/safetyBuffering/updated", { threadId: "thread-1", turnId: "turn-1", model: "gpt-5.6", useCases: [], reasons: [], showBufferingUi: false, fasterModel: null }],
 ]) {

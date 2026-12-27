@@ -974,7 +974,30 @@ describe("Codex RPC client", () => {
     expect(JSON.stringify(notifications)).not.toContain("private-invalid-turn");
   });
 
-  it("marks replayed starts across concurrent metadata updates until the thread's next live delta", async () => {
+  it("routes malformed terminal interactions without retaining input and fails closed without a bounded thread route", async () => {
+    const { client, transport } = createClient();
+    const notifications: CodexRpcNotification[] = [];
+    client.subscribeNotifications(notification => notifications.push(notification));
+    const method = "item/commandExecution/terminalInteraction";
+    const ids = { threadId: "a", turnId: "turn", itemId: "command", processId: "4242" };
+    transport.emit({ method, params: ids });
+    transport.emit({ method, params: { ...ids, stdin: 42 } });
+    transport.emit({ method, params: { ...ids, processId: 42, stdin: "private terminal input" } });
+    await vi.waitFor(() => expect(notifications).toHaveLength(3));
+    expect(notifications).toEqual([1, 2, 3].map(sequence => ({
+      kind: "undecodable_notification", generation: 7, sequence,
+      method, nativeThreadId: "a", code: CODEX_RPC_UNDECODABLE_NOTIFICATION_CODE,
+    })));
+    transport.emit({ method, params: { ...ids, threadId: "x".repeat(513) } });
+    await expect(client.closed).resolves.toMatchObject({ reason: "codex_rpc_invalid_notification" });
+  });
+
+  it.each([
+    { method: "item/plan/delta", params: { threadId: "a", turnId: "turn", itemId: "first", delta: "more" } },
+    { method: "item/commandExecution/terminalInteraction", params: {
+      threadId: "a", turnId: "turn", itemId: "command", processId: "4242", stdin: "",
+    } },
+  ])("marks replayed starts across concurrent metadata updates until the thread's next live $method", async update => {
     const { client, transport } = createClient();
     const notifications: CodexRpcNotification[] = [];
     client.subscribeNotifications(notification => notifications.push(notification));
@@ -998,7 +1021,7 @@ describe("Codex RPC client", () => {
     start("b", "other");
     transport.emit({ method: "serverRequest/resolved", params: { threadId: "a", requestId: "approval" } });
     start("a", "second");
-    transport.emit({ method: "item/plan/delta", params: { threadId: "a", turnId: "turn", itemId: "first", delta: "more" } });
+    transport.emit(update);
     start("a", "after");
     const receipt = await request;
     await vi.waitFor(() => expect(notifications).toHaveLength(8));
@@ -1068,6 +1091,75 @@ describe("Codex RPC client", () => {
     await vi.waitFor(() => expect(notifications).toHaveLength(1));
     expect(notifications[0]?.kind).toBe("decoded_notification");
     expect(notifications[0]).not.toHaveProperty("resumeResponseSequence");
+  });
+
+  it.each(["count", "elapsed time", "transport close"] as const)(
+    "yields while draining buffered notifications and respects stream order (%s)", async scenario => {
+      const { client, transport } = createClient();
+      const seen: number[] = [];
+      client.subscribeNotifications(notification => seen.push(notification.sequence));
+      const clock = vi.spyOn(performance, "now").mockImplementation(() =>
+        scenario !== "count" && seen.length > 0 ? 10 : 0);
+      const count = scenario === "count" ? 64 : 2;
+      const emit = () => transport.emit({ method: "warning", params: { message: "progress" } });
+      try {
+        for (let index = 0; index < count; index++) emit();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen.length).toBeLessThan(count);
+        if (scenario === "transport close") {
+          await transport.close("connection_replaced");
+          await expect(client.closed).resolves.toMatchObject({ reason: "connection_replaced" });
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(seen).toEqual([1]);
+        } else {
+          emit();
+          await vi.waitFor(() => expect(seen).toEqual(Array.from({ length: count + 1 }, (_, i) => i + 1)));
+        }
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
+  it("yields to an outstanding user approval during a burst on another thread", async () => {
+    let answer!: (result: { decision: string }) => void;
+    const approval = new Promise<{ decision: string }>(resolve => { answer = resolve; });
+    const handler = vi.fn(() => approval);
+    const { client, transport } = createClient({
+      handlers: { "item/commandExecution/requestApproval": handler },
+    });
+    const seen: number[] = [];
+    client.subscribeNotifications(notification => seen.push(notification.sequence));
+    transport.emit({
+      method: "item/commandExecution/requestApproval", id: "waiting",
+      params: VALID_SERVER_REQUEST_PARAMS["item/commandExecution/requestApproval"],
+    });
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
+    for (let i = 0; i < 64; i++) {
+      transport.emit({ method: "thread/status/changed", params: { threadId: "other", status: { type: "idle" } } });
+    }
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const beforeAnswer = seen.length;
+    answer({ decision: "decline" });
+    await waitForWrites(transport, 1);
+    expect(parsedWrite(transport, 0)).toEqual({ id: "waiting", result: { decision: "decline" } });
+    expect(beforeAnswer).toBeGreaterThan(0);
+    expect(beforeAnswer).toBeLessThan(64);
+    await vi.waitFor(() => expect(seen).toEqual(Array.from({ length: 64 }, (_, i) => i + 2)));
+  });
+
+  it("drains a buffered reply behind a notification burst before yielding to cancellation", async () => {
+    const { client, transport } = createClient();
+    const controller = new AbortController();
+    const receipt = client.requestWithReceipt(echoMethod, { value: "pending" }, {
+      timeoutMilliseconds: 1_000, signal: controller.signal,
+    });
+    await waitForWrites(transport, 1);
+    for (let i = 0; i < 64; i++) transport.emit({ method: "warning", params: { message: "progress" } });
+    transport.emit({ id: parsedWrite(transport, 0).id, result: { value: "received" } });
+    setImmediate(() => controller.abort());
+    await expect(receipt).resolves.toMatchObject({ result: "received", inboundSequence: 65 });
   });
 
   it("returns a response receipt in the sequence shared by all inbound envelopes", async () => {
