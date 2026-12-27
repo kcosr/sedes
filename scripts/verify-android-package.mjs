@@ -144,6 +144,7 @@ async function verifySyncedAssets() {
   );
   assert(mainActivity.includes("registerPlugin(ClientCredentialsPlugin.class)"), "client_credentials_plugin_not_registered");
   assert(mainActivity.includes("registerPlugin(NativeVoicePlugin.class)"), "native_voice_plugin_not_registered");
+  assert(mainActivity.includes("NativeVoiceShortcut.publish("), "voice_shortcut_publication_missing");
   assert(mainActivity.includes("registerPlugin(StartupDiagnosticsPlugin.class)"), "startup_diagnostics_plugin_not_registered");
   assert(mainActivity.includes("registerPlugin(PageSafetyPlugin.class)"), "page_safety_plugin_not_registered");
   assert(mainActivity.includes("new SedesWebViewClient(getBridge())"), "page_native_client_guard_missing");
@@ -287,6 +288,16 @@ function assertRequestedPermissions(manifest, merged) {
 
 function assertVoiceNativeContract(manifest) {
   const activities = [...manifest.matchAll(/<activity\b[^>]*>/giu)].map(match => match[0]);
+  const main = manifest.match(/<activity\s[^>]*android:name=["'](?:dev\.sedes\.local)?\.MainActivity["'][^>]*>[\s\S]*?<\/activity>/u)?.[0];
+  assert(main && /android:launchMode=["']singleTask["']/u.test(main) && main.includes("android.intent.action.MAIN") &&
+    main.includes("android.intent.category.LAUNCHER") && manifest.match(/android\.intent\.category\.LAUNCHER\b/gu)?.length === 1,
+    "android_launcher_entry_changed");
+  const panel = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoicePanelActivity["']/u.test(activity));
+  assert(panel && /android:exported=["']false["']/u.test(panel) && /android:resizeableActivity=["']true["']/u.test(panel) &&
+    /android:taskAffinity=["'](?:\$\{applicationId\}|dev\.sedes\.local)\.voicepanel["']/u.test(panel) &&
+    /android:launchMode=["']standard["']/u.test(panel) && /android:documentLaunchMode=["']always["']/u.test(panel) &&
+    /android:excludeFromRecents=["']true["']/u.test(panel) && /android:windowSoftInputMode=["']adjustResize["']/u.test(panel),
+    "voice_panel_task_invalid");
   const picker = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetPickerActivity["']/u.test(activity));
   assert(picker && /android:exported=["']false["']/u.test(picker) && /android:taskAffinity=["']["']/u.test(picker) &&
     /android:launchMode=["']singleInstance["']/u.test(picker) && /android:excludeFromRecents=["']true["']/u.test(picker),

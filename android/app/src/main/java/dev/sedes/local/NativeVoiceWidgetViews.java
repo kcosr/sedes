@@ -45,14 +45,7 @@ final class NativeVoiceWidgetViews {
             state.held() ? R.drawable.voice_widget_held : R.drawable.voice_widget_button);
 
         button(context, views, R.id.voice_widget_home, state.allows(Action.HOME) ? Action.HOME : null, state, intent);
-        int indicator = switch (state.leading()) {
-            case HOME, NONE -> 0;
-            case AUDIO -> R.drawable.voice_widget_audio;
-            case WORKING -> R.drawable.voice_widget_working;
-            case SPEAKING -> R.drawable.voice_widget_speaking;
-            case MIC -> R.drawable.camera_mic;
-            case MIC_AND_SPEECH -> R.drawable.voice_widget_mic_and_speech;
-        };
+        int indicator = indicator(state.leading());
         views.setViewVisibility(R.id.voice_widget_indicator, indicator == 0 ? View.GONE : View.VISIBLE);
         if (indicator != 0) views.setImageViewResource(R.id.voice_widget_indicator, indicator);
         button(context, views, R.id.voice_widget_secondary, state.secondary(), state, intent);
@@ -71,7 +64,26 @@ final class NativeVoiceWidgetViews {
             return;
         }
         views.setViewVisibility(id, View.VISIBLE);
-        Icon icon = switch (action) {
+        Icon icon = icon(action, state);
+        views.setImageViewResource(id, icon.drawable());
+        views.setContentDescription(id, context.getString(icon.label()));
+    }
+
+    static int indicator(NativeVoiceWidgetState.Leading leading) {
+        return switch (leading) {
+            case HOME, NONE -> 0;
+            case AUDIO -> R.drawable.voice_widget_audio;
+            case WORKING -> R.drawable.voice_widget_working;
+            case SPEAKING -> R.drawable.voice_widget_speaking;
+            case MIC -> R.drawable.camera_mic;
+            case MIC_AND_SPEECH -> R.drawable.voice_widget_mic_and_speech;
+        };
+    }
+
+    record Icon(int drawable, int label) {}
+
+    static Icon icon(Action action, NativeVoiceWidgetState state) {
+        return switch (action) {
             case HOME -> new Icon(R.drawable.voice_widget_home, R.string.voice_widget_home);
             case OPEN -> new Icon(R.drawable.voice_widget_open, R.string.voice_widget_open);
             case START -> state.holdDefault()
@@ -88,8 +100,5 @@ final class NativeVoiceWidgetViews {
             case LISTEN -> new Icon(R.drawable.camera_mic, R.string.voice_widget_listen);
             case OPEN_THREAD, PICK -> throw new IllegalArgumentException("thread_action_requires_text");
         };
-        views.setImageViewResource(id, icon.drawable());
-        views.setContentDescription(id, context.getString(icon.label()));
     }
-    private record Icon(int drawable, int label) {}
 }

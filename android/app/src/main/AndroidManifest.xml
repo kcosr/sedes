@@ -52,6 +52,20 @@
             android:launchMode="singleInstance"
             android:theme="@style/VoicePickerTheme" />
 
+        <activity
+            android:name=".NativeVoicePanelActivity"
+            android:label="@string/voice_panel_name"
+            android:icon="@drawable/voice_shortcut"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="standard"
+            android:documentLaunchMode="always"
+            android:taskAffinity="${applicationId}.voicepanel"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/VoicePanelTheme" />
+
         <service
             android:name=".NativeVoiceRuntimeService"
             android:exported="false"

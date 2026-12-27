@@ -104,6 +104,14 @@ Picture-in-picture adds no manifest permissions.
 enabled for the call, Android 11 and later add the camera service type at
 Share. This requires call notifications.
 
+After opening Sedes on Android 17 or later, you can pin the
+[Sedes Voice shortcut](voice.md#android-voice-bubble). Launchers that support
+app bubbles for shortcuts can float these controls over other apps.
+The shortcut is installed for the Android user and contains no server,
+profile or thread information. It opens a private native activity. The
+panel uses the current Sedes connection and voice service. It requires
+no overlay permission.
+
 ## Saved connections and pairing
 
 Each profile has a UUID, display name, and normalized server origin. The

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_panel_name">Sedes Voice</string>
+    <color name="voice_shortcut_background">#1A1C20</color>
+    <color name="voice_shortcut_accent">#ACD0FF</color>
+    <style name="VoicePanelTheme" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/voice_shortcut_background</item>
+        <item name="colorAccent">@color/voice_shortcut_accent</item>
+    </style>
+</resources>

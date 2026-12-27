@@ -6,6 +6,10 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.system.Os;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ListView;
+import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -3036,6 +3040,39 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void widgetLookupLeavesConcurrentPickerReadsValidUntilTheDestinationChanges() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.holdDeliveryPreference = true;
+            String token = f.runtime.widgetFrame().token();
+            AtomicInteger refreshes = new AtomicInteger();
+            Runnable observer = refreshes::incrementAndGet;
+            f.runtime.observeWidgetLookup(observer);
+            try {
+                f.runtime.widgetAction(token, NativeVoiceWidgetState.Action.HOME);
+                f.flushEvents();
+                NativeVoiceHttp.Result home = f.deliveryPreferences.poll(5, TimeUnit.SECONDS);
+                assertNotNull(home);
+                assertEquals(1, refreshes.get());
+                assertNotNull(f.runtime.widgetPicker(token));
+                assertFalse(f.runtime.widgetFrame().accepts(token, NativeVoiceWidgetState.Action.PICK));
+                AtomicInteger status = new AtomicInteger();
+                f.runtime.widgetRequest(token, "/api/threads/" + f.target + "/summary", null,
+                    (code, value, error) -> status.set(code));
+                f.replyToWidgetSummary(true);
+                assertEquals(200, status.get());
+                home.done(404, null, null); f.flushEvents();
+                assertEquals(2, refreshes.get());
+                assertTrue(f.runtime.widgetFrame().accepts(token, NativeVoiceWidgetState.Action.PICK));
+                f.runtime.widgetAction(token, NativeVoiceWidgetState.Action.HOME);
+                f.replyToWidgetSummary(true);
+                assertNull(f.runtime.widgetPicker(token));
+            } finally {
+                f.runtime.unobserveWidgetLookup(observer);
+            }
+        }
+    }
+
     @Test public void widgetOpensOnlyTheDisplayedTargetWithoutConsumingTheNextRecordingChoice() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             f.readyClientVoice("speak");
@@ -3123,8 +3160,8 @@ public class NativeVoiceRuntimeTest {
     }
 
     @Test public void widgetRecoverySendPreservesTheDestinationComposer() throws Exception {
-        try (Fixture f = new Fixture(false, false)) {
-            NativeDictationStore.Recording saved = f.savedRecording(true, true, true, true);
+        for (boolean withIntent : new boolean[] { false, true }) try (Fixture f = new Fixture(false, false)) {
+            NativeDictationStore.Recording saved = f.savedRecording(true, true, withIntent, true);
             f.foregroundComposer(f.target, true, "queue");
             assertNull(f.command("sendRecoveredRecording", recoveryArgs(saved)));
             f.flushEvents();
@@ -3185,7 +3222,8 @@ public class NativeVoiceRuntimeTest {
     }
 
     @Test public void widgetRecordingBypassesResumedComposerWhileNotificationStartStillHandsOff() throws Exception {
-        for (String source : new String[] { "widget", "record", "listen", "notification" }) try (Fixture f = new Fixture(false, false)) {
+        for (String source : new String[] { "widget", "panel", "record", "listen", "notification" }) try (Fixture f = new Fixture(false, false)) {
+            AtomicReference<String> panelError = new AtomicReference<>();
             JSONObject current = Fixture.inputContext(f.target);
             if (source.equals("listen")) {
                 f.onOwner(() -> set(f.runtime, "attachedSessionId", UUID.randomUUID().toString()));
@@ -3199,16 +3237,21 @@ public class NativeVoiceRuntimeTest {
                     f.replay(false, f.target, "historical-turn", "Answer"); f.nextSpoken("Answer"); f.flush();
                     f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.RECORD);
                 } else if (source.equals("widget")) f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START);
+                else if (source.equals("panel")) f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START,
+                    new NativeVoiceControls.Feedback(panelError::set));
                 else f.runtime.notificationAction("start");
             }
             f.takeClientTarget(f.target).done(200, current, null);
             if (!source.equals("notification")) f.takeClientTarget(f.target).done(200, current, null);
             f.synthetic = f.nextRecognition();
             f.runtime.captureStarted(f.synthetic.captureId); f.flush();
+            if (source.equals("panel")) assertTrue(f.runtime.widgetFrame().captureStartedElapsedMs() > 0);
             f.foregroundComposer(f.target, true, "queue");
             f.result(f.synthetic.captureId, true, "Speech only");
             if (source.equals("listen")) f.takeClientTarget(f.target).done(200, current, null);
             f.flushEvents();
+            assertNull(panelError.get());
+            if (source.equals("panel")) assertEquals(0, f.runtime.widgetFrame().captureStartedElapsedMs());
             if (source.equals("notification")) {
                 assertEquals("Speech only", f.handoffs.remove().getString("text"));
                 assertEquals(0, f.inputAttempts.get());
@@ -3217,6 +3260,126 @@ public class NativeVoiceRuntimeTest {
                 assertEquals(1, f.inputAttempts.get());
                 assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
                 assertEquals("Speech only", f.lastRequest.get().getString("text"));
+            }
+        }
+    }
+
+    @Test public void panelPickerClearsPendingSelectionAsSoonAsRecordingEnds() throws Exception {
+        try (Fixture f = new Fixture(false, false);
+                ActivityScenario<NativeVoicePanelActivity> scenario = ActivityScenario.launch(NativeVoicePanelActivity.class)) {
+            f.readyClientVoice("speak");
+            f.startPanelRecording(new NativeVoiceControls.Feedback(error -> fail(error)));
+            f.holdDeliveryPreference = true;
+            String token = f.runtime.widgetFrame().token();
+            AtomicReference<NativeVoicePicker> picker = new AtomicReference<>();
+            AtomicReference<EditText> query = new AtomicReference<>();
+            AtomicReference<ListView> rows = new AtomicReference<>();
+            AtomicReference<String> closed = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                FrameLayout host = new FrameLayout(activity);
+                picker.set(new NativeVoicePicker(activity, host, f.runtime, token, message -> {
+                    closed.set(message);
+                    picker.get().dispose();
+                }));
+                query.set(host.findViewById(R.id.voice_picker_search));
+                rows.set(host.findViewById(R.id.voice_picker_results));
+                query.get().setText("Verified");
+                picker.get().start();
+            });
+            f.flushEvents();
+            f.replyToWidgetSummary(true);
+            scenario.onActivity(activity -> {
+                ListView list = rows.get();
+                assertEquals(1, list.getCount());
+                list.performItemClick(list.getAdapter().getView(0, null, list), 0, 0);
+                assertTrue(picker.get().selecting());
+            });
+            f.flushEvents();
+            assertEquals(1, f.deliveryPreferences.size());
+            f.runtime.widgetAction(token, NativeVoiceWidgetState.Action.CANCEL);
+            f.flushEvents();
+            scenario.onActivity(activity -> {
+                assertEquals(activity.getString(R.string.voice_picker_finished), closed.get());
+                assertEquals(0, rows.get().getAdapter().getCount());
+                assertEquals("", query.get().getText().toString());
+            });
+            f.replyToWidgetSummary(true);
+            assertTrue(f.runtime.snapshot().isNull("nextRecordingTarget"));
+        }
+    }
+
+    @Test public void panelReportsRecognitionFailureOnceAfterSendOrHome() throws Exception {
+        for (boolean send : new boolean[]{true, false}) try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            List<String> errors = new java.util.ArrayList<>();
+            NativeVoiceControls.Feedback panel = new NativeVoiceControls.Feedback(errors::add);
+            String capture = f.startPanelRecording(panel);
+            if (send) {
+                f.runtime.captured(capture, captureFrame(1000));
+                f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.SEND, panel);
+                f.flushEvents();
+                assertEquals("recognizing", f.runtime.snapshot().getString("phase"));
+            } else {
+                f.holdDeliveryPreference = true;
+                f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.HOME, panel);
+                f.replyToWidgetSummary(true);
+                assertEquals("Verified title", f.runtime.widgetFrame().view().title());
+            }
+            f.speechFailure(capture, "recognition_failed"); f.flushEvents();
+            assertEquals(List.of(NativeVoiceRuntime.message("recognition_failed")), errors);
+        }
+    }
+
+    @Test public void panelSendOrFocusAtFinishExcludesTheResumedChatAndPersistsTheDecision() throws Exception {
+        for (String source : new String[] { "panel", "automatic", "headset", "notification", "collapsed", "widget" }) {
+            Object first = new Object(), second = new Object();
+            try (Fixture f = new Fixture(false, false)) {
+                f.foregroundComposer(f.target, true, "queue");
+                String capture = f.recognizing(false, source.equals("headset"));
+                Object active = field(f.runtime, "active");
+                String id = (String) field(active, "recordingId");
+                f.onOwner(() -> {
+                    set(f.runtime, "attachedSessionId", UUID.randomUUID().toString());
+                    set(f.runtime, "phase", "listening"); set(f.runtime, "captureOwner", active);
+                    if (source.equals("automatic"))
+                        set(active, "capturePolicy", new NativeVoiceCapturePolicy(100, 1000, 100, NativeVoiceEnvironment.Preset.QUIET));
+                    f.invoke("publish", new Class<?>[0]);
+                });
+                f.runtime.captured(capture, captureFrame(1000)); f.flush();
+                boolean focused = source.equals("automatic") || source.equals("headset") || source.equals("notification");
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                    NativeVoiceRuntime.panelFocused(first, true);
+                    if (focused) NativeVoiceRuntime.panelFocused(second, true);
+                    NativeVoiceRuntime.panelFocused(first, false);
+                });
+                AtomicReference<String> panelError = new AtomicReference<>();
+                switch (source) {
+                    case "panel" -> f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.SEND,
+                        new NativeVoiceControls.Feedback(panelError::set));
+                    case "widget" -> f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.SEND);
+                    case "automatic" -> f.runtime.captured(capture, captureFrame(0));
+                    case "headset" -> f.runtime.notificationAction("headset");
+                    default -> f.runtime.notificationAction("send");
+                }
+                f.flushEvents(); assertNull(panelError.get()); assertTrue(source, (boolean) field(active, "captureStopping"));
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> NativeVoiceRuntime.panelFocused(second, false));
+                f.runtime.captureEnded(capture); f.synthetic.ready(); awaitCommit(f, f.synthetic);
+                boolean speechOnly = focused || source.equals("panel");
+                f.onStore(() -> assertEquals(source, speechOnly, f.dictations.get(f.binding, id).widgetOrigin));
+                f.synthetic.complete("Spoken words"); f.flushEvents();
+                if (speechOnly) {
+                    assertTrue(source, f.handoffs.isEmpty());
+                    assertEquals(source, 1, f.inputAttempts.get());
+                    assertEquals("Spoken words", f.lastRequest.get().getString("text"));
+                } else {
+                    assertEquals(source, 0, f.inputAttempts.get());
+                    assertEquals("Spoken words", f.handoffs.remove().getString("text"));
+                }
+            } finally {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                    NativeVoiceRuntime.panelFocused(first, false);
+                    NativeVoiceRuntime.panelFocused(second, false);
+                });
             }
         }
     }
@@ -6896,6 +7059,8 @@ public class NativeVoiceRuntimeTest {
                 if (beforeOwner) {
                     f.invoke("setContinuousDictation", new Class<?>[] { JSONObject.class }, NativeVoiceJson.object("recordingId", id, "enabled", true));
                     f.invoke("sendRecording", new Class<?>[] { JSONObject.class }, NativeVoiceJson.object("recordingId", id));
+                    f.invoke("sendRecording", new Class<?>[] { JSONObject.class, boolean.class }, NativeVoiceJson.object("recordingId", id), true);
+                    assertFalse((boolean) field(active, "speechOnlyFinish"));
                 }
             });
             f.flush();
@@ -6903,6 +7068,8 @@ public class NativeVoiceRuntimeTest {
             assertEquals(beforeOwner, (boolean) field(active, "continuous"));
             assertNull(f.command("setContinuousDictation", NativeVoiceJson.object("recordingId", id, "enabled", true)));
             assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id)));
+            f.onOwner(() -> f.invoke("sendRecording", new Class<?>[] { JSONObject.class, boolean.class }, NativeVoiceJson.object("recordingId", id), true));
+            assertFalse((boolean) field(active, "speechOnlyFinish"));
             assertTrue((boolean) field(active, "continuous"));
             assertFalse(f.runtime.snapshot().getJSONObject("actions").getBoolean("canSend"));
             f.runtime.captureEnded(capture); f.synthetic.ready(); awaitCommit(f, f.synthetic); f.synthetic.complete("Automatically completed reply"); f.flush();
@@ -9903,6 +10070,8 @@ public class NativeVoiceRuntimeTest {
                     else if (method.equals("PUT") && path.endsWith("/early-reply")) {
                         interests.add(NativeVoiceJson.copy(body)); if (holdInterest) interestResults.add(result); else result.done(204, null, null);
                     }
+                    else if (path.startsWith("/api/threads/" + target + "/mention-candidates?"))
+                        result.done(200, NativeVoiceJson.object("threads", new JSONArray(), "nextCursor", null), null);
                     else if (path.equals("/api/threads/" + target + "/summary")) {
                         if (holdDeliveryPreference) deliveryPreferences.add(result);
                         else result.done(200, NativeVoiceJson.object("id", target, "deliveryPreference",
@@ -10005,12 +10174,21 @@ public class NativeVoiceRuntimeTest {
                 journal.adopt(true); journal.append(0, captureFrame(1000)); journal.checkpoint(); journal.seal(0, 0, 2400, 0);
                 if (complete) journal.complete(0, "Saved dictated text");
                 if (incomplete) journal.interrupt("recording_interrupted"); else journal.finish("timeout", 2400);
-                saved.set(withIntent ? dictations.finishIntent(binding, id, mutation, NativeVoiceJson.object("mode", "queue", "originClientId", request.getJSONObject("origin").getString("clientId"))) : journal.load());
+                saved.set(withIntent ? dictations.finishIntent(binding, id, mutation, NativeVoiceJson.object("mode", "queue",
+                    "originClientId", request.getJSONObject("origin").getString("clientId")), widget) : journal.load());
             });
             onOwner(() -> { set(runtime, "retainedDictation", saved.get()); set(runtime, "phase", "idle"); invoke("publish", new Class<?>[0]); });
             return saved.get();
         }
         JSONObject externalRequest() { JSONObject body = NativeVoiceJson.copy(request); body.remove("origin"); return body; }
+        String startPanelRecording(NativeVoiceControls.Feedback panel) throws Exception {
+            runtime.widgetAction(runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START, panel);
+            takeClientTarget(target).done(200, inputContext(target), null);
+            takeClientTarget(target).done(200, inputContext(target), null);
+            synthetic = nextRecognition();
+            runtime.captureStarted(synthetic.captureId); flushEvents();
+            return synthetic.captureId;
+        }
         void replyToWidgetSummary(boolean available) throws Exception {
             NativeVoiceHttp.Result lookup = deliveryPreferences.poll(10, TimeUnit.SECONDS); assertNotNull(lookup);
             lookup.done(200, NativeVoiceJson.object("id", target, "title", NativeVoiceJson.object("text", "Verified title"),

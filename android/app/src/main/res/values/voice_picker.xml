@@ -10,7 +10,7 @@
     <string name="voice_picker_title">Choose target thread</string>
     <string name="voice_picker_search">Search threads</string>
     <string name="voice_picker_current">Current</string>
-    <string name="voice_picker_default">Default</string>
+    <string name="voice_picker_default">Default thread</string>
     <string name="voice_picker_untitled">Untitled thread</string>
     <string name="voice_picker_close">Close</string>
     <string name="voice_picker_more">Load more</string>
@@ -21,7 +21,7 @@
     <string name="voice_picker_empty">No matching threads.</string>
     <string name="voice_picker_more_results">No available matches on this page. Try loading more.</string>
     <string name="voice_picker_error">Could not load threads. Check your connection and retry.</string>
-    <string name="voice_picker_stale">Voice changed. Choose a thread from the updated widget.</string>
+    <string name="voice_picker_stale">Voice changed. Choose a thread again.</string>
     <string name="voice_picker_finished">The recording can no longer be moved. Check its destination in Sedes.</string>
     <string name="voice_picker_cold">Open Sedes to restore voice.</string>
 </resources>

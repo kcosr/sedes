@@ -1,6 +1,5 @@
 package dev.sedes.local;
 
-import android.app.KeyguardManager;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
@@ -8,7 +7,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.SystemClock;
+import dev.sedes.local.NativeVoiceControls.Tap;
 import dev.sedes.local.NativeVoiceWidgetState.Action;
 
 /** Control broadcasts never create the voice runtime or start a service. */
@@ -16,7 +15,7 @@ public final class NativeVoiceWidgetProvider extends AppWidgetProvider {
     private static final String CONTROL = "dev.sedes.local.voice.WIDGET";
     static final String OPEN_THREAD = "dev.sedes.local.voice.WIDGET_OPEN_THREAD";
     private static final int FLAGS = PendingIntent.FLAG_IMMUTABLE;
-    private static long lastPrimaryTap = -1, lastSecondaryTap = -1, lastStopTap = -1;
+    private static final Tap primary = new Tap(), secondary = new Tap(), stop = new Tap(), home = new Tap();
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
         refresh(context);
@@ -74,7 +73,7 @@ public final class NativeVoiceWidgetProvider extends AppWidgetProvider {
         NativeVoiceRuntime runtime = NativeVoiceRuntime.current();
         NativeVoiceWidgetState.Frame frame = runtime == null ? null : runtime.widgetFrame();
         if (frame == null || !frame.token().equals(key) ||
-                context.getSystemService(KeyguardManager.class).isDeviceLocked()) {
+                !NativeVoiceControls.unlocked(context)) {
             refresh(context);
             return;
         }
@@ -83,17 +82,9 @@ public final class NativeVoiceWidgetProvider extends AppWidgetProvider {
         catch (IllegalArgumentException invalid) { return; }
         // An immediate second tap can land on a *new* button at the same position.
         NativeVoiceWidgetState view = frame.view();
-        long now = SystemClock.elapsedRealtime();
-        if (action == view.primary()) {
-            if (lastPrimaryTap >= 0 && now - lastPrimaryTap < 500) return;
-            lastPrimaryTap = now;
-        } else if (action == view.secondary()) {
-            if (lastSecondaryTap >= 0 && now - lastSecondaryTap < 500) return;
-            lastSecondaryTap = now;
-        } else if (action == view.stop()) {
-            if (lastStopTap >= 0 && now - lastStopTap < 500) return;
-            lastStopTap = now;
-        }
-        runtime.widgetAction(key, action);
+        Tap tap = action == view.primary() ? primary : action == view.secondary() ? secondary :
+            action == view.stop() ? stop : action == Action.HOME ? home : null;
+        if (tap == null || !view.allows(action)) { refresh(context); return; }
+        if (tap.accept()) runtime.widgetAction(key, action);
     }
 }

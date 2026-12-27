@@ -19,7 +19,7 @@ public class NativeVoiceWidgetStateTest {
         "recognitionThreadId", "new", "recognitionThreadTitle", "New");
     private final JSONObject recording = object("id", "recording", "keepListening", false);
 
-    private Frame frame() { return Frame.from(null, state, "session", "viewed"); }
+    private Frame frame() { return Frame.from(null, state, "session", "viewed", 0, false); }
 
     @Test public void usesActualNotificationTargetAndManualReadinessEvenWhenNotificationsAreDown() throws Exception {
         Frame f = frame();
@@ -34,7 +34,7 @@ public class NativeVoiceWidgetStateTest {
         assertTrue(f.view().holdDefault());
         assertEquals("Notifications unavailable", f.view().status());
         settings.put("keepListeningByDefault", false);
-        assertFalse(Frame.from(f, state, "session", null).accepts(f.token(), START));
+        assertFalse(Frame.from(f, state, "session", null, 0, false).accepts(f.token(), START));
         assertFalse(f.accepts(f.token(), SEND));
         state.put("nextRecordingTarget", JSONObject.NULL);
         assertEquals("Home", frame().view().title());
@@ -56,7 +56,7 @@ public class NativeVoiceWidgetStateTest {
             assertEquals(OPEN, frame().view().body());
         }
         settings.put("audioMode", "input");
-        Frame cold = Frame.from(prior, state, null, null);
+        Frame cold = Frame.from(prior, state, null, null, 0, false);
         assertEquals("Sedes Voice", cold.view().title());
         assertEquals(Leading.NONE, cold.view().leading());
         assertEquals(OPEN, cold.view().primary());
@@ -72,19 +72,19 @@ public class NativeVoiceWidgetStateTest {
         Frame original = frame();
         state.put("queue", object("count", 3));
         state.getJSONObject("nextRecordingTarget").put("threadTitle", "Renamed");
-        Frame updated = Frame.from(original, state, "session", null);
+        Frame updated = Frame.from(original, state, "session", null, 0, false);
         assertEquals("Renamed", updated.view().title());
         assertTrue(updated.accepts(original.token(), START));
-        assertFalse(Frame.from(original, state, "new-session", null).accepts(original.token(), START));
+        assertFalse(Frame.from(original, state, "new-session", null, 0, false).accepts(original.token(), START));
         assertFalse(frame().accepts(original.token(), HOME));
         for (String key : new String[] { "connectionGeneration", "idleTargetRevision" }) {
             long old = state.getLong(key);
             state.put(key, old + 1);
-            assertFalse(Frame.from(original, state, "session", null).accepts(original.token(), START));
+            assertFalse(Frame.from(original, state, "session", null, 0, false).accepts(original.token(), START));
             state.put(key, old);
         }
         state.put("nextRecordingTarget", JSONObject.NULL);
-        assertFalse(Frame.from(original, state, "session", null).accepts(original.token(), START));
+        assertFalse(Frame.from(original, state, "session", null, 0, false).accepts(original.token(), START));
     }
 
     @Test public void waveformTracksActualSpeechEvenWhenPlaybackControlsStayTheSame() throws Exception {
@@ -126,6 +126,48 @@ public class NativeVoiceWidgetStateTest {
         assertEquals("Listening", frame().view().status());
     }
 
+    @Test public void pendingHoldKeepsPickerAndTimerButRefusesNewSelectionsUntilAcknowledged() throws Exception {
+        state.put("phase", "listening").put("active", active);
+        active.put("recording", recording);
+        actions.put("canRetarget", true);
+        Frame first = Frame.from(null, state, "session", "last", 1250, false);
+        actions.put("canRetarget", false);
+        Frame busy = Frame.from(first, state, "session", "last", 1250, true);
+        assertTrue(busy.ownsPicker(first.token()));
+        assertFalse(busy.accepts(first.token(), PICK));
+        assertFalse(busy.accepts(first.token(), HOME));
+        assertEquals(1250, busy.captureStartedElapsedMs());
+        actions.put("canRetarget", true);
+        Frame done = Frame.from(busy, state, "session", "last", 1250, false);
+        assertTrue(done.accepts(first.token(), PICK));
+        state.put("phase", "recognizing");
+        Frame finished = Frame.from(done, state, "session", "last", 1250, true);
+        assertFalse(finished.ownsPicker(first.token()));
+        assertEquals(0, finished.captureStartedElapsedMs());
+    }
+
+    @Test public void successiveTapsOnOnePositionCannotTriggerTheNewAction() {
+        NativeVoiceControls.Tap slot = new NativeVoiceControls.Tap();
+        assertTrue(slot.accept(0));
+        assertFalse(slot.accept(100));
+        assertFalse(slot.accept(499));
+        assertTrue(slot.accept(500));
+        assertFalse(slot.accept(800));
+        slot.bind(START, 1000);
+        assertTrue(slot.accept(1000));
+        slot.bind(null, 1200);
+        slot.bind(SEND, 4000);
+        assertFalse(slot.accept(4499));
+        assertTrue(slot.accept(4500));
+        slot.bind(STOP, 6000);
+        slot.bind(START, 6900);
+        assertFalse(slot.accept(7100));
+        assertTrue(slot.accept(7400));
+        slot.bind(SKIP, 9000);
+        slot.bind(CANCEL, 9700);
+        assertFalse(slot.accept(9780));
+    }
+
     @Test public void recordingCommandsExpireOnRetargetFinishAndRecordingReplacement() throws Exception {
         state.put("phase", "listening").put("active", active);
         active.put("recording", recording);
@@ -141,18 +183,18 @@ public class NativeVoiceWidgetStateTest {
         assertEquals(OPEN_THREAD, first.view().checking().body());
         assertTrue(first.view().checking().allows(CANCEL));
         recording.put("keepListening", true);
-        Frame held = Frame.from(first, state, "session", null);
+        Frame held = Frame.from(first, state, "session", null, 0, false);
         assertFalse(held.accepts(first.token(), HOLD));
         assertTrue(held.view().allows(RELEASE));
         active.put("recognitionThreadId", "changed");
-        Frame moved = Frame.from(held, state, "session", null);
+        Frame moved = Frame.from(held, state, "session", null, 0, false);
         assertFalse(moved.accepts(held.token(), OPEN_THREAD));
         assertFalse(moved.accepts(held.token(), SEND));
         recording.put("id", "replacement");
-        Frame next = Frame.from(moved, state, "session", null);
+        Frame next = Frame.from(moved, state, "session", null, 0, false);
         assertFalse(next.accepts(moved.token(), CANCEL));
         state.put("phase", "recognizing");
-        NativeVoiceWidgetState finishing = Frame.from(next, state, "session", null).view();
+        NativeVoiceWidgetState finishing = Frame.from(next, state, "session", null, 0, false).view();
         assertFalse(finishing.picking());
         assertFalse(finishing.allows(HOME));
         assertEquals(CANCEL, finishing.stop());

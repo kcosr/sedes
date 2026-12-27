@@ -3,6 +3,7 @@ package dev.sedes.local;
 import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.PowerManager;
@@ -96,6 +97,11 @@ public class MainActivity extends BridgeActivity {
         resumed = true;
         updateLinkVisibility();
         startup.resumed(getWindow().getDecorView());
+        NativeVoiceShortcut.publish(getApplicationContext());
+    }
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        NativeVoiceShortcut.publish(getApplicationContext());
     }
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);

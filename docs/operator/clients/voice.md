@@ -1034,6 +1034,43 @@ stopped session. If Android kills the process, the launcher may keep an old
 title and buttons until the next tap, refresh or app launch. A stale control
 refreshes the bar without starting the microphone or sending anything.
 
+### Android voice bubble
+
+On Android 17 or later, open Sedes once and set up **Input** or **Speak**.
+On a supported launcher such as Pixel Launcher, touch and hold the Sedes
+app icon and drag the **Sedes Voice** shortcut onto your home screen.
+Touch and hold that shortcut and choose **Bubble**. Choosing **Bubble** on
+the regular Sedes icon opens the full app instead. A normal tap on the
+shortcut opens the voice panel in its own window. If the launcher has no
+**Bubble** option for shortcuts, use the home screen widget or notification.
+
+Tap the floating icon over another app, check the target and tap the
+microphone. Expanding the bubble alone never starts recording. The panel,
+widget, notification and voice card share the same session. A home screen
+widget is optional.
+
+- Tap the house to target the saved default, or tap the title to use the
+  widget's thread list and search. Changing the voice target leaves Chat
+  where it was. Recording continues while choosing a thread. Tap **Keep
+  listening** (∞) for more time.
+- Use the arrow to send or × to cancel. The waveform indicates the voice
+  state. During playback you can stop or record a reply when available.
+  The panel shows no transcript or reply text.
+- Tap outside the panel or tap the floating icon to collapse it. Existing
+  silence, send and playback rules continue. Reopen to see the current
+  recording or reply. Android controls the size and placement.
+- Recordings started here, including **Record reply** and **Listen now**,
+  send speech alone. So does tapping **Send** here or finishing a recording
+  while Voice is the top activity over Chat, including when you pull down
+  the notification shade. Your draft and attachments stay in Chat. With the
+  bubble collapsed, an ordinary app or headset recording that ends in the
+  matching live Chat still uses its composer.
+- Use **Open Sedes** for setup, a stopped session, saved dictation or
+  Realtime. If Sedes is already visible behind Voice, this collapses the
+  panel. Otherwise Android may open Sedes in a separate bubble. Tap the
+  regular app icon for full screen. Return to Voice and tap the microphone
+  when ready.
+
 ### Hands-free
 
 **Hands-free** is a temporary session for sending several messages in a row.

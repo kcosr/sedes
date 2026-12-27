@@ -1,5 +1,6 @@
 package dev.sedes.local;
 
+import java.util.Objects;
 import java.util.UUID;
 import org.json.JSONObject;
 
@@ -11,9 +12,15 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
 
     /** Actions stay valid through cosmetic updates, never through a change of owner or destination. */
     record Scope(long connection, String session, long targetRevision, String target, String interaction,
-            String recording, String defaultId, boolean selectable, boolean startHeld) {}
-    record Frame(String token, Scope scope, NativeVoiceWidgetState view, String lastViewedId) {
-        static Frame from(Frame previous, JSONObject state, String session, String lastViewedId) {
+            String recording, String defaultId, boolean selectable, boolean startHeld) {
+        boolean sameOwner(Scope other) {
+            return connection == other.connection && Objects.equals(session, other.session) &&
+                Objects.equals(interaction, other.interaction) && Objects.equals(recording, other.recording);
+        }
+    }
+    record Frame(String token, Scope scope, NativeVoiceWidgetState view, String lastViewedId, long captureStartedElapsedMs) {
+        static Frame from(Frame previous, JSONObject state, String session, String lastViewedId,
+                long captureStartedElapsedMs, boolean mutationPending) {
             JSONObject active = state.optJSONObject("active");
             JSONObject recording = active == null ? null : active.optJSONObject("recording");
             JSONObject settings = state.optJSONObject("settings");
@@ -22,11 +29,19 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
             String defaultId = settings.isNull("voiceThreadId") ? null : settings.optString("voiceThreadId");
             NativeVoiceWidgetState view = project(state, session != null, settings, active, recording, id,
                 target.isNull("threadTitle") ? null : NativeVoiceTitle.target(target.optString("threadTitle")), defaultId != null);
+            String recordingId = recording == null ? null : recording.optString("id");
+            // A Keep listening write briefly disables retargeting. Leave the picker open while
+            // the same recording owns it. The projected actions still gate every actual tap.
+            boolean pending = mutationPending && view.listening && previous != null && previous.scope.selectable &&
+                recordingId != null && recordingId.equals(previous.scope.recording);
             Scope scope = new Scope(state.optLong("connectionGeneration"), session, state.optLong("idleTargetRevision"),
-                id, active == null ? null : active.optString("id"), recording == null ? null : recording.optString("id"),
-                defaultId, view.picking, view.primary == Action.START && view.holdDefault);
+                id, active == null ? null : active.optString("id"), recordingId, defaultId,
+                view.picking || pending, view.primary == Action.START && view.holdDefault);
             String token = previous != null && previous.scope.equals(scope) ? previous.token : UUID.randomUUID().toString();
-            return new Frame(token, scope, view, lastViewedId);
+            return new Frame(token, scope, view, lastViewedId, view.listening ? captureStartedElapsedMs : 0);
+        }
+        boolean ownsPicker(String expected) {
+            return token.equals(expected) && scope.session != null && scope.selectable;
         }
         boolean accepts(String expected, Action action) {
             return token.equals(expected) && scope.session != null && view.allows(action);
