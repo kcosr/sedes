@@ -514,7 +514,8 @@ full install checks the normalized byte count against the live window.
 
 When processing buffered notifications, Codex yields to other server work
 between complete events after 32 entries or 8 ms. The RPC reader prioritizes
-pending requests and replies. During paginated catch-up the bounded queue
+replies to outgoing requests and keeps yielding during pending user approvals.
+During paginated catch-up the bounded queue
 remains active across yields and still rejects overflow and stale sequences.
 This budget does not interrupt an individual event.
 

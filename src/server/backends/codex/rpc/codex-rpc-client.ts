@@ -709,6 +709,7 @@ export class CodexRpcClient {
   async #readFrames(): Promise<void> {
     let batchStarted = 0;
     let batchSize = 0;
+    let scheduledReset: NodeJS.Immediate | undefined;
     const resetBatch = () => { batchSize = 0; };
     try {
       for await (const frame of this.#transport.frames) {
@@ -716,7 +717,7 @@ export class CodexRpcClient {
         if (batchSize++ === 0) {
           // A natural break in delivery already lets other clients run.
           batchStarted = performance.now();
-          setImmediate(resetBatch).unref();
+          scheduledReset = setImmediate(resetBatch).unref();
         }
         if (
           !Number.isSafeInteger(frame.byteLength) ||
@@ -740,11 +741,13 @@ export class CodexRpcClient {
           );
         }
         this.#receiveEnvelope(envelope);
-        // Only yield between complete notifications. While a request is
-        // outstanding its reply could already be waiting behind this frame.
-        if (this.#pending.size === 0 && this.#activeServerRequests.size === 0 &&
+        // An outbound request's reply could already be behind this frame.
+        // Inbound approvals need the event loop to serve the user's answer.
+        if (this.#pending.size === 0 &&
             isRecord(envelope) && !hasOwn(envelope, "id") &&
             (batchSize >= 32 || performance.now() - batchStarted >= 8)) {
+          clearImmediate(scheduledReset);
+          resetBatch();
           await scheduler.yield();
           if (this.#terminated) return;
         }

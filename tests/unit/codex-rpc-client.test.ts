@@ -1122,6 +1122,33 @@ describe("Codex RPC client", () => {
     },
   );
 
+  it("yields to an outstanding user approval during a burst on another thread", async () => {
+    let answer!: (result: { decision: string }) => void;
+    const approval = new Promise<{ decision: string }>(resolve => { answer = resolve; });
+    const handler = vi.fn(() => approval);
+    const { client, transport } = createClient({
+      handlers: { "item/commandExecution/requestApproval": handler },
+    });
+    const seen: number[] = [];
+    client.subscribeNotifications(notification => seen.push(notification.sequence));
+    transport.emit({
+      method: "item/commandExecution/requestApproval", id: "waiting",
+      params: VALID_SERVER_REQUEST_PARAMS["item/commandExecution/requestApproval"],
+    });
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
+    for (let i = 0; i < 64; i++) {
+      transport.emit({ method: "thread/status/changed", params: { threadId: "other", status: { type: "idle" } } });
+    }
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const beforeAnswer = seen.length;
+    answer({ decision: "decline" });
+    await waitForWrites(transport, 1);
+    expect(parsedWrite(transport, 0)).toEqual({ id: "waiting", result: { decision: "decline" } });
+    expect(beforeAnswer).toBeGreaterThan(0);
+    expect(beforeAnswer).toBeLessThan(64);
+    await vi.waitFor(() => expect(seen).toEqual(Array.from({ length: 64 }, (_, i) => i + 2)));
+  });
+
   it("drains a buffered reply behind a notification burst before yielding to cancellation", async () => {
     const { client, transport } = createClient();
     const controller = new AbortController();
