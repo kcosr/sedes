@@ -4433,6 +4433,46 @@ describe("Codex 0.180.0 C1 history projector", () => {
     );
   });
 
+  it.each(["commandExecution", "agentMessage", "mcpToolCall", "plan", "reasoning"] as const)(
+    "matches full projection for %s after a pending image and a concurrent stream", type => {
+      const scope = correlationScope();
+      const images = {
+        scope: { tenantId: scope.tenantId, principalId: scope.principalId },
+        applicationThreadId: "819dd2a6-012a-45b2-ac85-469743b7f503",
+        outputArtifacts: testOutputArtifactPublisher(), verifiedPublicationKeys: new Set<string>(),
+      };
+      const item = decodeThreadItem(stableItems.find(entry => entry.item.type === type)!.item);
+      const stream = { type: "plan", id: "open", text: "Working" } as const;
+      const view = { type: "imageView", id: "view", path: "/workspace/image.png" } as const;
+      const head = turn("active", [stream, view], {
+        status: "inProgress", completedAt: null, durationMs: null,
+      }) as CodexTurn;
+      const native = thread([head], { status: { type: "active", activeFlags: [] } }) as CodexThread;
+      const streams = new Map([[head.id, new Set([stream.id])]]);
+      const baseline = projectCodexHistoryWithScope(native, scope, streams, images);
+      const coordinate = baseline.projectedItemByNativeCoordinate.get(codexNativeItemCoordinate(head.id, stream.id))!;
+      const pending = { ...stream, text: "Working 🛠️" };
+      const updated = { ...head, items: [pending, view, item] };
+      const canonical = projectCodexHistoryWithScope({ ...native, turns: [updated] }, scope, streams, images);
+      const plan = planCodexLiveItem({
+        snapshot: baseline.snapshot, turn: updated, item, starting: false, appending: true,
+        timestamps: { startedAtMs: null, completedAtMs: null }, itemTimestamps: baseline.itemTimestamps,
+        coordinates: baseline.projectedItemByNativeCoordinate, otherStreams: [{ item: pending, coordinate }],
+        correlationScope: scope, images,
+        snapshotBytes: baseline.serializedSnapshotBytes, itemCount: baseline.projectedItemCount,
+        reservedImageBytes: baseline.reservedViewedImageBytes, reservedTurnImages: 1,
+        fixedNativeBytes: baseline.rawNativeHistoryBytes - serializedUtf8Bytes(stream),
+      })!;
+      expect(baseline.pendingViewedImages).toHaveLength(1);
+      expect(plan.coordinate.sourceOrder).toBe(3);
+      expect(plan.changes).toEqual([0, 3].map(order =>
+        Object.values(canonical.snapshot.itemsById).find(entry => entry.sourceOrder === order)));
+      expect(plan.projectedTurn).toEqual(canonical.snapshot.turnsById[coordinate.backendTurnId]);
+      expect(plan.fixedNativeBytes + serializedUtf8Bytes(pending)).toBe(canonical.rawNativeHistoryBytes);
+      expect(plan.snapshotBytes).toBe(canonical.serializedSnapshotBytes);
+    },
+  );
+
   it.each([false, true])("matches full projection and exact live item budgets (append after an item: %s)", populated => {
     const previous = { type: "plan", id: "prior", text: "before" } as const;
     const head = turn("live", populated ? [previous] : [], {

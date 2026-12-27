@@ -11916,6 +11916,7 @@ describe("CodexConversationHandle", () => {
         if (event.type === "authoritative_completion") completions.push(event.backendCorrelation);
       },
     });
+    const history = vi.spyOn(codexHistory, "projectCodexHistory");
     try {
       await actor.start({ signal: new AbortController().signal });
       const currentCommand = async () => Object.values((await handle.readCurrent()).snapshot.itemsById)
@@ -11925,6 +11926,7 @@ describe("CodexConversationHandle", () => {
       }));
       expect(completions).toEqual(["previous"]);
       const before = await handle.readCurrent();
+      history.mockClear();
       const calls = harness.calls.length;
       poll("");
       poll("private terminal input\n");
@@ -11936,6 +11938,8 @@ describe("CodexConversationHandle", () => {
         status: "streaming", output: { text: "all tests passed" },
       }));
       harness.notify("item/completed", { threadId: thread.id, turnId: active.id, item: command, completedAtMs: 1_700_000_001_350 });
+      await vi.waitFor(async () => expect(await currentCommand()).toMatchObject({ status: "completed" }));
+      expect(history).not.toHaveBeenCalled();
       harness.notify("turn/completed", { threadId: thread.id, turn: notLoadedTurn(1) });
       await vi.waitFor(() => expect(actor.timeline.runState).toBe("idle"));
       expect(completions).toEqual(["previous", codexBackendTurnId(thread.id, active.id)]);
@@ -11945,6 +11949,7 @@ describe("CodexConversationHandle", () => {
       expect(harness.calls.filter(call => call.method === "thread/resume")).toHaveLength(1);
       expect(harness.calls.filter(call => call.method === "thread/items/list")).toHaveLength(2);
     } finally {
+      history.mockRestore();
       harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
       await actor.close();
     }
@@ -15303,6 +15308,17 @@ describe("CodexConversationHandle", () => {
     await vi.waitFor(async () => expect(Object.values((await handle.readCurrent()).snapshot.itemsById)
       .some(item => item.semanticKind === "assistant_message" && item.markdown.text.endsWith("z".repeat(300)))).toBe(true));
     expect(Object.values((await handle.readCurrent()).snapshot.itemsById).some(item => item.semanticKind === "image")).toBe(false);
+    // The terminal payload frees room after the stream displaced the preview.
+    // Reconsider the reservation and publish the retained child exactly once.
+    harness.notify("item/completed", { threadId: "thread-1", turnId: "turn-2", completedAtMs: 1_700_000_002_500,
+      item: { type: "agentMessage", moderation: null, id: "agent-1", text: "Done", phase: "commentary",
+        memoryCitation: null, delivery: null, questions: null } });
+    await vi.waitFor(async () => expect(Object.values((await handle.readCurrent()).snapshot.itemsById)
+      .filter(item => item.semanticKind === "image")).toHaveLength(1));
+    expect(events.filter(({ event }) => event.type === "item_completed" && event.item.semanticKind === "image")).toHaveLength(1);
+    expect(events.filter(({ event }) => event.type === "item_completed" && event.liveProgress)).toHaveLength(1);
+    expect(events.filter(({ event }) => event.type === "item_started" && event.liveSpeechStart === "provisional")).toHaveLength(1);
+    expect(capture).toHaveBeenCalledTimes(1);
     expect(events.some(({ event }) => event.type === "resnapshot_required")).toBe(false);
     harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
     await handle.close();
