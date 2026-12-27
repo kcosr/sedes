@@ -7,10 +7,15 @@ import org.json.JSONObject;
 /** Only the presentation and an opaque, process-local action key go to the launcher. */
 record NativeVoiceWidgetState(String title, String status, boolean listening, boolean held, boolean holdDefault,
     boolean picking, Leading leading, Action secondary, Action stop, Action primary, Action body, boolean handsFree) {
-    enum Leading { NONE, HOME, AUDIO, WORKING, SPEAKING, MIC, MIC_AND_SPEECH }
+    enum Leading { NONE, OFF, HOME, AUDIO, WORKING, SPEAKING, MIC, MIC_AND_SPEECH }
     enum Action { OPEN, OPEN_THREAD, PICK, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN,
         START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE,
-        TARGET, RELEASE_TARGET, CALL_GPT, CALL_THREAD, MUTE, UNMUTE, HANG_UP, CAMERA, STOP_CAMERA, OPEN_SETTINGS;
+        TARGET, RELEASE_TARGET, CALL_GPT, CALL_THREAD, MUTE, UNMUTE, HANG_UP, CAMERA, STOP_CAMERA, OPEN_SETTINGS,
+        MODE_INPUT, MODE_SPEAK;
+
+        String speechMode() {
+            return this == MODE_INPUT ? "input" : this == MODE_SPEAK ? "speak" : null;
+        }
 
         boolean keepsPickerOpen() {
             return this == HOLD || this == RELEASE || this == ENABLE_HANDS_FREE || this == DISABLE_HANDS_FREE;

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useKeepSharingWithScreenOff, useLargeVoiceControls, useRealtimeVideo, useShowCallCost, useVoiceBarVisibility } from "./voice-bar-preference.js";
+import { useKeepSharingWithScreenOff, useLargeVoiceControls, useRealtimeVideo, useShowCallCost, useTapFloatingIconToRecord, useVoiceBarVisibility } from "./voice-bar-preference.js";
 
 const key = "sedes-device-voice-bar-when-off";
 afterEach(() => {
@@ -58,19 +58,20 @@ it("shows cost by default and restores a saved opt-out across readers and reload
 });
 
 it.each([
+  ["sedes-device-tap-floating-icon-to-record", useTapFloatingIconToRecord],
   ["sedes-device-realtime-video", useRealtimeVideo],
   ["sedes-device-keep-sharing-with-screen-off", useKeepSharingWithScreenOff],
-] as const)("requires an explicit device opt-in for %s", (videoKey, usePreference) => {
-  localStorage.setItem(videoKey, "yes");
+] as const)("requires an explicit device opt-in for %s", (key, usePreference) => {
+  localStorage.setItem(key, "yes");
   const settings = renderHook(() => usePreference());
   expect(settings.result.current[0]).toBe(false);
   act(() => settings.result.current[1](true));
   settings.unmount();
-  act(() => window.dispatchEvent(new StorageEvent("storage", { key: videoKey })));
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key })));
   const bar = renderHook(() => usePreference());
   expect(bar.result.current[0]).toBe(true);
   act(() => bar.result.current[1](false));
-  expect(localStorage.getItem(videoKey)).toBeNull();
+  expect(localStorage.getItem(key)).toBeNull();
 });
 
 it("stores the large controls separately and refreshes only the changed preference", () => {

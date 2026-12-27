@@ -30,7 +30,7 @@ import { hasRecordingWork, VoiceMicrophone } from "./VoiceMicrophone.js";
 import { pendingPickerProps } from "./VoiceSheetRows.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
-import { useShowCallCost, useVoiceBarVisibility, type VoiceBarVisibility } from "./voice-bar-preference.js";
+import { useShowCallCost, useTapFloatingIconToRecord, useVoiceBarVisibility, type VoiceBarVisibility } from "./voice-bar-preference.js";
 import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
@@ -82,6 +82,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   const heading = useRef<HTMLHeadingElement>(null);
   const [picker, setPicker] = useState(false);
   const [barVisibility, setBarVisibility] = useVoiceBarVisibility();
+  const [tapToRecord, setTapToRecord] = useTapFloatingIconToRecord();
   const [showCallCost, setShowCallCost] = useShowCallCost();
   const video = useRealtimeVideoSettings();
   const native = state.native;
@@ -159,6 +160,9 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
         </NativeSelect>
       </SettingsField> : <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
         checked={barVisibility === "always"} onCheckedChange={show => setBarVisibility(show ? "always" : "enabled")} />}
+      {isAndroidClient() && <SwitchField label="Tap floating icon to record"
+        description="When Input or Speak is idle, tapping the floating icon expands the bar and starts recording."
+        checked={tapToRecord} onCheckedChange={setTapToRecord} />}
       {isSpeechMode(settings.audioMode) && native.actions.canResume ? <Button disabled={state.pending} onClick={() => { void resumeVoice(store).catch(() => undefined); }}>Resume voice</Button> : null}
       <p role="status">{realtime ? <>{realtime.status}{native.realtime.phase !== "idle" && realtime.title ? ` · ${realtime.title}` : ""}</>
         : native.ready ? voiceThreadFilterWarning(settings) ?? voiceReadiness(native.readiness) : voiceReadiness(native.readiness)}</p>

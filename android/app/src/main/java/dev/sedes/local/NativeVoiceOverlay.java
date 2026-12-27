@@ -32,7 +32,7 @@ import dev.sedes.local.NativeVoiceWidgetState.Action;
 import dev.sedes.local.NativeVoiceWidgetState.Frame;
 import org.json.JSONObject;
 
-/** A single, user-requested window owned by the voice runtime. All window work is on main. */
+/** The user-requested floating controls and their transient mode menu. All window work is on main. */
 @RequiresApi(30)
 final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, ComponentCallbacks {
     private final Context app;
@@ -50,8 +50,9 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
     };
     private String session;
     private long generation;
-    private boolean screenOff, expanded, watching, registered, realtime;
+    private boolean screenOff, expanded, watching, registered, passive, quickStart;
     private NativeVoiceOverlayView bar;
+    private NativeVoiceModeMenu menu;
     private NativeVoicePicker picker;
     private NativeVoiceControls.Feedback feedback;
     private Frame displayed;
@@ -70,19 +71,30 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
     }
 
     NativeVoiceOverlayView view() { return bar; }
+    NativeVoiceModeMenu menu() { return menu; }
+
+    private static boolean off(JSONObject state) {
+        return "off".equals(state.optJSONObject("settings").optString("audioMode"));
+    }
+
+    private void openShortcut() {
+        boolean modes = off(runtime.overlaySnapshot());
+        if (!expanded && !modes) expand();
+        refresh();
+        if (modes && menu == null && displayed != null && off(shown)) showMenu();
+    }
 
     boolean show(String expectedSession) {
         if (expectedSession == null || !expectedSession.equals(runtime.overlaySession()) ||
                 !Settings.canDrawOverlays(app) || !NativeVoiceControls.unlocked(app)) return false;
         if (expectedSession.equals(session) && bar != null) {
-            if (!expanded) expand();
-            refresh();
+            openShortcut();
             return bar != null;
         }
         close();
         session = expectedSession;
         generation = runtime.widgetFrame().scope().connection();
-        realtime = runtime.widgetFrame().scope().session() == null;
+        passive = runtime.widgetFrame().scope().session() == null;
         screenOff = false;
         movedAt = -1;
         try {
@@ -97,8 +109,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
             watching = true;
             runtime.observeFloating(observer);
             runtime.observeWidgetLookup(observer);
-            expand();
-            refresh();
+            openShortcut();
             return bar != null;
         } catch (SecurityException | IllegalStateException unavailable) {
             close();
@@ -150,6 +161,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
 
     private void detachControls() {
         expanded = false;
+        disposeMenu();
         disposePicker();
         if (feedback != null) {
             NativeVoiceRuntime.panelFocused(feedback, false);
@@ -159,7 +171,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
     }
 
     private void collapse() {
-        if (!expanded) return;
+        if (!expanded && menu == null) return;
         detachControls();
         movedAt = SystemClock.elapsedRealtime();
         refresh();
@@ -167,8 +179,8 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
 
     private boolean unlocked() { return !screenOff && NativeVoiceControls.unlocked(app); }
 
-    private boolean current(Frame frame) {
-        return session != null && session.equals(runtime.overlaySession())
+    private boolean current(Frame frame, JSONObject state) {
+        return session != null && session.equals(NativeVoiceRuntime.overlaySession(frame, state))
             && generation == frame.scope().connection() && Settings.canDrawOverlays(app);
     }
 
@@ -177,16 +189,17 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         awaitingSpeech = false;
     }
 
-    // Follow an explicit change of audio mode on this connection. A replacement speech
-    // session, losing the service, turning Voice off or changing profile still closes the bar.
+    // Off and Realtime keep the icon independently of the speech service. A replacement
+    // speech session, losing the service or changing profile still closes the bar.
     private boolean followMode(Frame frame, JSONObject state) {
         if (generation != frame.scope().connection() || generation != state.optLong("connectionGeneration") ||
                 !Settings.canDrawOverlays(app)) return false;
         String mode = state.optJSONObject("settings").optString("audioMode");
-        if (realtime == mode.equals("realtime")) return false;
-        String next = runtime.overlaySession();
+        boolean nextPassive = mode.equals("realtime") || mode.equals("off");
+        if (!passive && !nextPassive) return false;
+        String next = NativeVoiceRuntime.overlaySession(frame, state);
         if (next == null) {
-            if (!realtime || !(mode.equals("input") || mode.equals("speak")) ||
+            if (!passive || state.isNull("identity") || !(mode.equals("input") || mode.equals("speak")) ||
                     state.optString("phase").equals("error")) return false;
             // Closing call media and refreshing the catalog can each publish the new
             // speech mode before the service starts. Bound the entire gap, not each frame.
@@ -198,7 +211,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         detachControls();
         movedAt = SystemClock.elapsedRealtime();
         session = next;
-        realtime = mode.equals("realtime");
+        passive = nextPassive;
         clearSpeechTimeout();
         return true;
     }
@@ -207,31 +220,41 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         if (session == null) return;
         Frame next = runtime.widgetFrame();
         JSONObject state = runtime.overlaySnapshot();
-        if (current(next)) clearSpeechTimeout();
+        if (current(next, state)) clearSpeechTimeout();
         else if (!followMode(next, state)) { close(); return; }
         try {
             if (!unlocked() || awaitingSpeech) {
                 // Between calls there is no service. A cached process may have its unlock
                 // broadcasts deferred. Keep only an inert icon behind the keyguard, with
                 // no title, call state, listener for Send, or background status polling.
-                if (!realtime || bar == null) { hide(); return; }
+                if (!passive || bar == null) { hide(); return; }
                 handle.cancel();
                 detachControls();
-                runtime.floatingVisibility(false);
+                // Keep a visible, unlocked permission handoff authorized through speech startup.
+                runtime.floatingVisibility(awaitingSpeech && unlocked());
                 displayed = null;
                 shown = null;
-                bar.render(NativeVoiceWidgetState.open("Open Sedes"), 0, false, false, null, null, false);
+                bar.render(NativeVoiceWidgetState.open("Open Sedes"), false, false, null, null, false);
                 layout();
                 return;
             }
             if (bar == null) createWindow();
             NativeVoiceOverlayState controls = NativeVoiceOverlayState.from(next, state);
+            boolean start = !expanded && !passive && runtime.floatingTapToRecord() && next.accepts(next.token(), Action.START);
             if (displayed != null && (!displayed.token().equals(next.token()) ||
-                    !NativeVoiceOverlayState.sameControls(shown, state))) bar.cancelPresses();
+                    !NativeVoiceOverlayState.sameControls(shown, state) || quickStart != start)) {
+                bar.cancelPresses();
+                if (menu != null && (!displayed.token().equals(next.token()) ||
+                        shown.optLong("settingsRevision") != state.optLong("settingsRevision") ||
+                        shown.optJSONObject("realtime").optLong("generation") != state.optJSONObject("realtime").optLong("generation")))
+                    disposeMenu();
+            }
+            quickStart = start;
             displayed = next;
             shown = state;
-            bar.render(controls.view(), next.captureStartedElapsedMs(), expanded, picker != null,
+            bar.render(controls.view(), expanded, picker != null,
                 controls.targetAction(), controls.realtime(), runtime.showFloatingCost());
+            if (!expanded) bar.collapsedAction(quickStart);
             layout();
             runtime.floatingVisibility(true);
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException |
@@ -270,19 +293,27 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         });
         handle = new NativeVoiceOverlayHandle(root.handle(), new NativeVoiceOverlayHandle.Listener() {
             @Override public void tap() {
-                if (bar != root || !unlocked() || moving()) return;
+                if (bar != root || displayed == null || !unlocked() || moving()) return;
                 if (picker != null) back();
-                else if (expanded) collapse();
+                else if (menu != null) back();
+                else if (expanded || off(shown)) showMenu();
                 else {
+                    Frame tapped = displayed;
+                    JSONObject previous = shown;
+                    boolean record = quickStart;
                     movedAt = SystemClock.elapsedRealtime();
                     expand();
                     refresh();
+                    if (record && expanded && displayed != null && runtime.floatingTapToRecord() &&
+                            displayed.accepts(tapped.token(), Action.START) &&
+                            previous.optLong("settingsRevision") == shown.optLong("settingsRevision"))
+                        runtime.tapFloatingIcon(tapped, previous, feedback);
                 }
             }
             @Override public void remove() {
                 if (bar == root && unlocked()) close();
             }
-            @Override public boolean canDrag() { return bar == root && picker == null && unlocked(); }
+            @Override public boolean canDrag() { return bar == root && picker == null && menu == null && unlocked(); }
             @Override public void dragBy(float dx, float dy) {
                 // A few pixels of drift on a nearly full-width bar must not send the icon across the screen.
                 if (spanX >= dp(56)) horizontal = Math.max(0, Math.min(1, horizontal + dx / spanX));
@@ -293,7 +324,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         });
     }
 
-    // Only the picker takes keyboard focus. The rest of the display belongs to the app underneath.
+    // Only the picker takes keyboard input. The rest of the display belongs to the app underneath.
     private void layout() {
         WindowMetrics metrics = windows.getCurrentWindowMetrics();
         Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
@@ -320,9 +351,66 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         params.flags = LayoutParams.FLAG_SECURE | LayoutParams.FLAG_NOT_TOUCH_MODAL;
         if (displayed == null) params.flags |= LayoutParams.FLAG_NOT_TOUCHABLE;
         if (picker == null) params.flags |= LayoutParams.FLAG_NOT_FOCUSABLE;
-        if (expanded) params.flags |= LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        if (expanded || menu != null) params.flags |= LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        LayoutParams popup = menu == null ? null : menuBounds(width, height, gutter);
         if (bar.getParent() == null) windows.addView(bar, params);
         else windows.updateViewLayout(bar, params);
+        if (menu != null) {
+            if (menu.getParent() == null) {
+                windows.addView(menu, popup);
+                if (Build.VERSION.SDK_INT >= 33) removeBack = registerBack(menu, this::back);
+            } else windows.updateViewLayout(menu, popup);
+        }
+    }
+
+    // Keep the touchable area tight around the two surfaces so the rest of the screen
+    // still belongs to the app below. Move the bar only if the menu would run off screen.
+    private LayoutParams menuBounds(int width, int height, int gutter) {
+        LayoutParams popup = new LayoutParams(LayoutParams.TYPE_APPLICATION_OVERLAY,
+            LayoutParams.FLAG_SECURE | LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+            PixelFormat.TRANSLUCENT);
+        popup.gravity = params.gravity;
+        popup.setFitInsetsTypes(params.getFitInsetsTypes());
+        popup.setTitle("Sedes Voice modes");
+        int gap = dp(6);
+        popup.width = Math.min(dp(208), width - gutter * 2);
+        popup.height = Math.max(1, Math.min(dp(260), height - gutter * 2 - params.height - gap));
+        int x = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? params.x + params.width - popup.width : params.x;
+        popup.x = Math.max(gutter, Math.min(x, width - gutter - popup.width));
+        if (params.y * 2 + params.height <= height) {
+            params.y = Math.min(params.y, height - gutter - popup.height - gap - params.height);
+            popup.y = params.y + params.height + gap;
+        } else {
+            params.y = Math.max(params.y, gutter + popup.height + gap);
+            popup.y = params.y - gap - popup.height;
+        }
+        return popup;
+    }
+
+    private void showMenu() {
+        Frame opened = displayed;
+        JSONObject state = shown;
+        String active = state.optJSONObject("settings").optString("audioMode");
+        menu = new NativeVoiceModeMenu(bar.getContext(), active, mode -> {
+            if (menu == null || !unlocked() || moving()) return;
+            disposeMenu();
+            if (!mode.equals(active) && current(opened, state)) runtime.overlayMode(opened, state, mode, feedback);
+            refresh();
+        }, this::collapse, this::back);
+        bar.cancelPresses();
+        refresh();
+    }
+
+    private void disposeMenu() {
+        if (menu == null) return;
+        if (removeBack != null) { removeBack.run(); removeBack = null; }
+        movedAt = SystemClock.elapsedRealtime();
+        menu.cancelPendingInputEvents();
+        if (menu.getParent() != null) {
+            try { windows.removeView(menu); }
+            catch (IllegalArgumentException removed) { /* Removed along with the overlay. */ }
+        }
+        menu = null;
     }
 
     @Override public void onLowMemory() {}
@@ -339,8 +427,9 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
 
     @Override public void action(View source, Action action) {
         if (bar == null || !expanded || moving() || !unlocked()) return;
+        if (menu != null) { back(); return; }
         Frame frame = runtime.widgetFrame();
-        if (displayed == null || !current(frame) || !frame.token().equals(displayed.token())) { refresh(); return; }
+        if (displayed == null || !current(frame, runtime.overlaySnapshot()) || !frame.token().equals(displayed.token())) { refresh(); return; }
         if (!bar.accept(source, action)) return;
         if (action == Action.PICK && picker != null) { back(); return; }
         if (!NativeVoiceOverlayState.from(displayed, shown).allows(action)) {
@@ -382,7 +471,8 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
     }
 
     @Override public void back() {
-        if (picker != null && !picker.selecting()) closePicker(null);
+        if (menu != null) { disposeMenu(); refresh(); }
+        else if (picker != null && !picker.selecting()) closePicker(null);
     }
 
     private void disposePicker() {

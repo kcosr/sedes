@@ -48,6 +48,7 @@ export function voiceFixtureState(): NativeVoiceState {
 type VoiceFixture = {
   state: NativeVoiceState;
   floatingVisible: boolean;
+  floatingTapToRecord: boolean | null;
   setFloatingVisible(visible: boolean): void;
   openVoiceControls(): void;
   calls: { method: string; args: Record<string, unknown> }[];
@@ -140,6 +141,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
     const fixture: VoiceFixture = window.__voiceFixture = {
       state: retained ? JSON.parse(retained) as NativeVoiceState : initial,
       floatingVisible: false,
+      floatingTapToRecord: null,
       setFloatingVisible(visible) {
         fixture.floatingVisible = visible;
         emit("visibilityChanged", { visible }, "FloatingVoice");
@@ -294,7 +296,11 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             return;
           }
           if (plugin === "ClientCredentials") return method === "getCredential" ? { credential: null } : undefined;
-          if (plugin === "FloatingVoice" && method === "configure") return { visible: fixture.floatingVisible };
+          if (plugin === "FloatingVoice" && method === "configure") {
+            if (typeof args.tapToRecord !== "boolean") throw new Error("Floating voice requires a tap-to-record preference.");
+            fixture.floatingTapToRecord = args.tapToRecord;
+            return { visible: fixture.floatingVisible };
+          }
           if (plugin !== "NativeVoice") return;
           if (method === "setDiagnosticsEnabled") { diagnosticsEnabled = args.enabled === true; return; }
           // Native diagnostic event production is covered by the Android tests.

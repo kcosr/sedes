@@ -5,6 +5,7 @@
         <item name="android:windowAnimationStyle">@null</item>
     </style>
 
+    <string name="voice_speech_starting">Starting voice…</string>
     <string name="voice_call_starting">Starting Realtime call…</string>
     <string name="voice_call_camera">Opening camera preview…</string>
     <string name="voice_call_timeout">Voice took too long to start. Tap the control again.</string>

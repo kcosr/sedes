@@ -3277,6 +3277,26 @@ public class NativeVoiceRuntimeTest {
         return task.get(10, TimeUnit.SECONDS);
     }
 
+    private static void tapOverlayHandle(NativeVoiceOverlay overlay) throws Exception {
+        SystemClock.sleep(550); // Clear the 500 ms guard after a move or resize.
+        assertTrue(onOverlayMain(() -> {
+            View handle = overlay.view().handle();
+            assertTrue(handle.isShown());
+            return handle.performClick();
+        }));
+    }
+
+    private static void chooseOverlayOption(NativeVoiceOverlay overlay, String option) throws Exception {
+        SystemClock.sleep(550);
+        assertTrue(onOverlayMain(() -> {
+            NativeVoiceModeMenu menu = overlay.menu();
+            assertNotNull("Expected the mode menu for " + option, menu);
+            View row = menu.option(option);
+            assertTrue(row.isShown());
+            return row.performClick();
+        }));
+    }
+
     @Test public void overlayTargetsOnlyTheStillVisibleThread() throws Exception {
         for (boolean listening : new boolean[] { false, true }) try (Fixture f = new Fixture(false, false)) {
             String pinned = UUID.randomUUID().toString();
@@ -3420,13 +3440,120 @@ public class NativeVoiceRuntimeTest {
                 });
                 assertSame(bar, onOverlayMain(overlay::view));
                 assertTrue(f.runtime.floatingVisible());
-                f.settings(NativeVoiceJson.object("audioMode", "off"));
-                assertNull(onOverlayMain(overlay::view));
+                f.settings(NativeVoiceJson.object("audioMode", "off")); f.flushEvents();
+                assertSame(bar, onOverlayMain(overlay::view));
+                assertTrue(onOverlayMain(() -> bar.isAttachedToWindow() && bar.handle().isShown()));
+                assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                assertNull(onOverlayMain(overlay::menu));
+                assertFalse((boolean) field(f.runtime, "sessionStarted"));
+                if (midCall) assertTrue(onOverlayMain(() -> bar.handle().performLongClick()));
+                else assertNull(f.command("disconnect", new JSONObject()));
+                f.flushEvents();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertNull(onOverlayMain(overlay::view)); assertFalse(onOverlayMain(bar::isAttachedToWindow));
                 assertFalse(f.runtime.floatingVisible());
             } finally {
                 release.countDown();
                 InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close);
             }
+        }
+    }
+
+    @Test public void overlayCollapsedTapOnlyStartsOptedInSpeech() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.runtime.nativeVisibility(false); f.flushEvents();
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "collapse");
+                assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                tapOverlayHandle(overlay);
+                f.flushEvents();
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                assertNull(onOverlayMain(overlay::menu));
+                assertTrue(f.runtime.snapshot().isNull("active")); assertTrue(f.contexts.isEmpty());
+
+                f.runtime.configureFloating(new FloatingVoicePlugin.Options(false, false, true, true));
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "speak"); f.flushEvents();
+                assertEquals("speak", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                assertTrue("Selecting a mode must not start recording", f.runtime.snapshot().isNull("active"));
+                assertTrue(f.contexts.isEmpty());
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "collapse");
+                tapOverlayHandle(overlay);
+                String capture = f.acceptPanelRecording();
+                assertEquals("listening", f.runtime.snapshot().getString("phase"));
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "off"); f.flushEvents();
+                assertNull(onOverlayMain(overlay::menu));
+                assertEquals("speak", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                assertEquals(capture, field(field(f.runtime, "active"), "captureId"));
+
+                // A matching foreground composer must stay untouched even after the overlay loses focus.
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "collapse");
+                f.foregroundComposer(f.target, true, "queue");
+                f.result(capture, true, "Floating speech"); f.flushEvents();
+                assertTrue(f.handoffs.isEmpty()); assertEquals(1, f.inputAttempts.get());
+                assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
+                assertEquals("Floating speech", f.lastRequest.get().getString("text"));
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
+    @Test public void overlayModeMenuStartsInputFromOffWithoutResumingChat() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        if (android.os.Build.VERSION.SDK_INT >= 33) NativeVoiceAudioTest.grant(app, android.Manifest.permission.POST_NOTIFICATIONS);
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            f.runtime.configureFloating(new FloatingVoicePlugin.Options(false, false, true, true));
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                assertNull(onOverlayMain(overlay::menu));
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "off"); f.flushEvents();
+                assertEquals("off", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                assertSame(bar, onOverlayMain(overlay::view)); assertNull(onOverlayMain(overlay::menu));
+                assertTrue(onOverlayMain(() -> bar.handle().isShown()));
+                assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                tapOverlayHandle(overlay);
+                assertNotNull("One tap on the Off icon must open the menu", onOverlayMain(overlay::menu));
+                assertTrue(starts.isEmpty()); assertTrue(f.contexts.isEmpty());
+                chooseOverlayOption(overlay, "collapse");
+                assertNull(onOverlayMain(overlay::menu));
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                assertNotNull("Launching the shortcut while Off must open the menu", onOverlayMain(overlay::menu));
+
+                // Let Android focus the handoff Activity, then stop before the service opens any audio.
+                chooseOverlayOption(overlay, "input");
+                android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                assertNotNull("No service handoff for Input", start);
+                long generation = start.getLongExtra("voiceGeneration", -1);
+                String id = start.getStringExtra("voiceStartId");
+                assertTrue(onOverlayMain(() -> f.runtime.acceptsSessionStart(generation, id)));
+                assertFalse(f.runtime.mainActivityVisible());
+                JSONObject starting = f.runtime.snapshot();
+                assertEquals("input", starting.getJSONObject("settings").getString("audioMode"));
+                assertEquals("starting", starting.getString("phase"));
+                assertTrue(starting.isNull("active")); assertTrue(f.contexts.isEmpty());
+                f.runtime.startFailed(generation, id); f.flushEvents();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertFalse(f.runtime.acceptsSessionStart(generation, id));
+                assertFalse(f.runtime.mainActivityVisible()); assertTrue(starts.isEmpty());
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
         }
     }
 
@@ -3501,6 +3628,11 @@ public class NativeVoiceRuntimeTest {
                 f.flushEvents();
                 assertEquals(session, f.runtime.overlaySession());
                 assertSame(bar, onOverlayMain(overlay::view));
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "off"); f.flushEvents();
+                assertNull(onOverlayMain(overlay::menu));
+                assertEquals("realtime", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
                 Feedback panel = new Feedback(error -> {});
                 NativeVoiceWidgetState.Frame frame = f.runtime.widgetFrame();
                 long generation = f.runtime.snapshot().getJSONObject("realtime").getLong("generation");

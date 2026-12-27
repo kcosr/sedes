@@ -18,6 +18,7 @@ import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import dev.sedes.local.NativeVoiceWidgetState.Action;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.UUID;
@@ -30,13 +31,13 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
     private static Request current;
 
     /** Only a single-use identifier crosses the task boundary. A restored intent cannot request the mic or camera. */
-    static boolean launch(Context from, NativeVoiceRuntime owner, String token, boolean camera) {
-        if (token == null || !NativeVoiceControls.unlocked(from) || !owner.pendingFloatingCall(token, camera)) return false;
+    static boolean launch(Context from, NativeVoiceRuntime owner, String token, Action action) {
+        if (token == null || !NativeVoiceControls.unlocked(from) || !owner.pendingFloatingRequest(token, action)) return false;
         if (current != null) {
-            if (current.owner == owner && current.token.equals(token) && current.camera == camera && !current.expired()) return true;
+            if (current.owner == owner && current.token.equals(token) && current.action == action && !current.expired()) return true;
             current.close(null);
         }
-        Request next = new Request(owner, token, camera);
+        Request next = new Request(owner, token, action);
         current = next;
         next.timeout(5_000);
         try {
@@ -53,13 +54,13 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
     private static final class Request implements BooleanSupplier, NativeVoiceRuntime.Reply, Runnable {
         final NativeVoiceRuntime owner;
         final String token, id = UUID.randomUUID().toString();
-        final boolean camera;
+        final Action action;
         WeakReference<NativeVoiceCallActivity> window;
         long deadline;
         volatile boolean authorized;
 
-        Request(NativeVoiceRuntime owner, String token, boolean camera) {
-            this.owner = owner; this.token = token; this.camera = camera;
+        Request(NativeVoiceRuntime owner, String token, Action action) {
+            this.owner = owner; this.token = token; this.action = action;
         }
         void timeout(long ms) {
             main.removeCallbacks(this);
@@ -72,13 +73,13 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
             close(activity == null ? null : activity.getString(R.string.voice_call_timeout));
         }
         @Override public boolean getAsBoolean() {
-            if (!authorized || expired() || !owner.floatingCallVisible()) return false;
+            if (!authorized || expired() || !owner.floatingControlVisible()) return false;
             if (Looper.myLooper() != Looper.getMainLooper()) return authorized;
             NativeVoiceCallActivity activity = window.get();
             return activity != null && activity.visible();
         }
         void showCamera(NativeRealtimeCameraSession session, NativeRealtimeCameraSession.ScreenOff screenOff) {
-            if (!camera || Looper.myLooper() != Looper.getMainLooper() || !getAsBoolean() || !session.valid())
+            if (action != Action.CAMERA || Looper.myLooper() != Looper.getMainLooper() || !getAsBoolean() || !session.valid())
                 throw new IllegalStateException("realtime_camera_unavailable");
             NativeRealtimeCameraActivity.open(window.get(), new Object(), session, screenOff);
             if (session.valid()) main.post(() -> close(null));
@@ -120,7 +121,8 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
         request.window = new WeakReference<>(this);
         setContentView(R.layout.voice_call);
         ((TextView) findViewById(R.id.voice_call_progress)).setText(
-            request.camera ? R.string.voice_call_camera : R.string.voice_call_starting);
+            request.action.speechMode() != null ? R.string.voice_speech_starting :
+            request.action == Action.CAMERA ? R.string.voice_call_camera : R.string.voice_call_starting);
         findViewById(R.id.voice_call_cancel).setOnClickListener(view -> finish());
         resize();
     }
@@ -146,12 +148,12 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
         }
         if (request.authorized) return;
         if (request.expired()) { request.run(); return; }
-        if (!request.owner.pendingFloatingCall(request.token, request.camera)) {
+        if (!request.owner.pendingFloatingRequest(request.token, request.action)) {
             request.close(getString(R.string.voice_overlay_setup_changed));
             return;
         }
         // The dedicated preview Activity owns camera permission and explicit sharing.
-        if (!request.camera) {
+        if (request.action != Action.CAMERA) {
             boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
             if (!asked) {
                 ArrayList<String> missing = new ArrayList<>();
@@ -167,11 +169,15 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
                     return;
                 }
             }
-            if (!mic) { request.close(NativeVoiceRuntime.message("realtime_microphone_permission_required")); return; }
+            if (!mic) {
+                request.close(NativeVoiceRuntime.message(request.action.speechMode() != null
+                    ? "microphone_permission_required" : "realtime_microphone_permission_required"));
+                return;
+            }
         }
         request.timeout(16_000); // Allow the runtime's 15-second foreground start watchdog to reply first.
         request.authorized = true;
-        request.owner.floatingRealtime(request.token, request.camera, request, request::showCamera, request);
+        request.owner.authorizeFloatingRequest(request.token, request.action, request, request::showCamera, request);
     }
 
     @Override protected void onResume() { super.onResume(); resumed = true; advance(); }

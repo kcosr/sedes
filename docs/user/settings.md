@@ -819,6 +819,10 @@ app does not wait for voice.
   Recovery, required actions and Realtime controls without a floating
   replacement stay accessible. Desktop has **Show voice bar when off**.
   These choices leave voice mode and recording unchanged.
+- **Tap floating icon to record** is off by default on Android. Turn it
+  on to expand the bar and start recording with one tap when Input or
+  Speak is idle and a thread is ready. This choice applies to this device.
+  In Realtime a tap opens call controls. In Off it opens the mode menu.
 - **Default thread** is shared with quick navigation. Choose it in
   **Settings → General**, **Settings → Voice**, the voice sheet, or the thread’s
   sidebar menu. All edit the same choice, saved on

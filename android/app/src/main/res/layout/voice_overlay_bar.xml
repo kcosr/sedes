@@ -33,11 +33,9 @@
                 android:layout_marginTop="2dp" android:orientation="horizontal">
                 <TextView android:id="@+id/voice_overlay_status" style="@style/VoiceOverlayBarDetail"
                     android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
-                    android:importantForAccessibility="no" android:paddingStart="0dp" android:paddingEnd="4dp" />
-                <Chronometer android:id="@+id/voice_overlay_elapsed" style="@style/VoiceOverlayBarDetail"
-                    android:layout_height="match_parent" />
+                    android:importantForAccessibility="no" />
                 <TextView android:id="@+id/voice_overlay_cost" style="@style/VoiceOverlayBarDetail"
-                    android:layout_height="match_parent" android:textColor="#acd0ff" android:visibility="gone" />
+                    android:layout_height="match_parent" android:layout_marginStart="4dp" android:visibility="gone" />
             </LinearLayout>
         </LinearLayout>
 

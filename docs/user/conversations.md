@@ -161,8 +161,10 @@ that can reopen the Voice sheet, choose **Settings → Voice → In-app voice ba
 → Always** on Android or **Show voice bar when off** on desktop. On Android,
 **Hide when floating** makes room below the composer while the
 [floating bar or icon](../operator/clients/voice.md#android-floating-voice-bar)
-is on screen. Sending from the floating bar leaves the Chat draft and
-attachments in place. Turning off **Quick settings → Notifications → Enabled** pauses
+is on screen. Tap the Sedes icon on the expanded bar to change voice modes.
+A gold ring around the collapsed icon means a Realtime call is live.
+Sending from the floating bar leaves the Chat draft and attachments in place.
+Turning off **Quick settings → Notifications → Enabled** pauses
 automatic voice, scripts and recipient-thread delivery, while explicit recording remains
 available. The card shows the latest voice error until your next voice action
 or the next interaction.

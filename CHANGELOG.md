@@ -158,8 +158,9 @@ User-facing changes are collected here before release. See the
   shortcut on supported Android 17 launchers, or tap [Floating voice](docs/operator/clients/voice.md#android-floating-voice-bar)
   on Android 11 or later for a compact bar. Only the bar needs **Display over other apps**.
   Hold the mic for Hands-free. Both controls collapse after a successful send.
-  The floating bar can target the visible Chat and control Realtime calls.
-  Choose **Hide when floating** in Voice settings to hide the in-app bar.
+  The bar can switch voice modes, target the visible Chat and control
+  Realtime calls. A gold ring marks live calls. Voice settings include
+  **Tap floating icon to record** and **Hide when floating**.
   To remove the icon, hold still for two seconds and release.
   ([#277](https://github.com/kcosr/sedes/pull/277))
 

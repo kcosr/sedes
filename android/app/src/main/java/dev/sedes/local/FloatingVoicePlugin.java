@@ -25,15 +25,16 @@ public final class FloatingVoicePlugin extends Plugin {
         if (runtime.floatingPlugin == this) runtime.floatingPlugin = null;
     }
 
-    record Options(boolean video, boolean screenOff, boolean showCost) {}
+    record Options(boolean video, boolean screenOff, boolean showCost, boolean tapToRecord) {}
 
     @PluginMethod public void configure(PluginCall call) {
         try {
             JSObject args = call.getData();
-            NativeVoiceJson.keys(args, "video", "keepSharingWithScreenOff", "showCallCost");
+            NativeVoiceJson.keys(args, "video", "keepSharingWithScreenOff", "showCallCost", "tapToRecord");
             boolean video = NativeVoiceJson.bool(args, "video");
             boolean screenOff = NativeVoiceJson.bool(args, "keepSharingWithScreenOff");
-            Options options = new Options(video, video && screenOff, NativeVoiceJson.bool(args, "showCallCost"));
+            Options options = new Options(video, video && screenOff, NativeVoiceJson.bool(args, "showCallCost"),
+                NativeVoiceJson.bool(args, "tapToRecord"));
             getBridge().executeOnMainThread(() -> {
                 if (runtime.floatingPlugin != this) { call.reject("Voice window changed."); return; }
                 runtime.configureFloating(options);

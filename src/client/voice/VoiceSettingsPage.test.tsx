@@ -707,6 +707,11 @@ describe("voice settings page", () => {
   it("chooses the Android in-app bar on this device without changing the native voice session", async () => {
     const { fake, store } = await renderPage(voiceSnapshot());
     const select = screen.getByRole("combobox", { name: "In-app voice bar" });
+    const record = screen.getByRole("switch", { name: "Tap floating icon to record" });
+    expect(record).not.toBeChecked();
+    expect(record).toHaveAccessibleDescription(/Input or Speak is idle.*expands the bar and starts recording/);
+    fireEvent.click(record);
+    expect(localStorage.getItem("sedes-device-tap-floating-icon-to-record")).toBe("true");
     expect(screen.queryByRole("switch", { name: "Show voice bar when off" })).toBeNull();
     expect(within(select).getAllByRole("option").map(option => option.textContent))
       .toEqual(["Always", "When enabled", "Hide when floating", "Hidden"]);
@@ -715,6 +720,8 @@ describe("voice settings page", () => {
       fireEvent.change(select, { target: { value } });
       expect(select).toHaveValue(value);
       expect(localStorage.getItem("sedes-device-voice-bar-when-off")).toBe(stored);
+      expect(record).toBeVisible();
+      expect(record).toBeChecked();
     }
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     store.dispose();
@@ -723,6 +730,7 @@ describe("voice settings page", () => {
     platform.electron = true;
     const { fake, store } = await renderPage(voiceSnapshot());
     expect(screen.queryByRole("combobox", { name: "In-app voice bar" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Tap floating icon to record" })).toBeNull();
     const toggle = screen.getByRole("switch", { name: "Show voice bar when off" });
     expect(toggle).toHaveAccessibleDescription("Keep a dimmed bar under the composer.");
     expect(toggle).toHaveAttribute("aria-checked", "false");

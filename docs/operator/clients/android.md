@@ -117,12 +117,13 @@ can display a compact bar for Input, Speak or Realtime. The
 manifest declares `SYSTEM_ALERT_WINDOW` for this opt-in feature. Only
 **Floating voice** asks you to open system settings to grant it. This
 Android special access is per installation and remains until revoked.
-The bar uses the active speech session or the current Realtime connection.
-Idle Realtime needs no microphone service. Tapping a call button brings
-up a private activity for microphone permission and foreground service
-startup. Camera sharing still requires the dedicated preview. Switching
-profiles, turning voice off or removing the bar clears the window and
-picker. The shortcut stores no connection, thread or recording data.
+The icon can stay on screen while voice is Off or Realtime is idle.
+Neither state needs a microphone service. Off also stops Realtime polling.
+Starting a call or switching from Off or Realtime to Input or Speak opens
+a private activity for microphone permission and foreground service startup.
+Camera sharing still requires the dedicated preview. Switching profiles,
+disconnecting or removing the bar clears the windows. The shortcut stores
+no connection, thread or recording data.
 
 ## Saved connections and pairing
 

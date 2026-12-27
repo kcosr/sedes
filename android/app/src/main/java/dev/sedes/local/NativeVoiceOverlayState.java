@@ -25,6 +25,9 @@ record NativeVoiceOverlayState(NativeVoiceWidgetState view, Action targetAction,
         if (frame.scope().connection() != state.optLong("connectionGeneration"))
             return new NativeVoiceOverlayState(NativeVoiceWidgetState.open("Open Sedes"), null, null);
         JSONObject settings = state.optJSONObject("settings");
+        if ("off".equals(settings.optString("audioMode")))
+            return new NativeVoiceOverlayState(new NativeVoiceWidgetState("Sedes Voice", "Voice off",
+                false, false, false, false, Leading.OFF, null, null, null, null, false), null, null);
         if ("realtime".equals(settings.optString("audioMode")))
             return call(state, settings, state.optJSONObject("realtime"));
         NativeVoiceWidgetState view = frame.view();

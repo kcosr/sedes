@@ -3,6 +3,9 @@ package dev.sedes.local;
 import static dev.sedes.local.NativeVoiceWidgetState.Action.*;
 import static org.junit.Assert.*;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
 import android.view.ContextThemeWrapper;
@@ -13,8 +16,8 @@ import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
-import android.widget.Chronometer;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.TextView;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -50,7 +53,8 @@ public class NativeVoiceOverlayViewTest {
         final View stop = bar.findViewById(R.id.voice_overlay_stop);
         final View secondary = bar.findViewById(R.id.voice_overlay_secondary);
         final View home = bar.findViewById(R.id.voice_overlay_home);
-        final Chronometer elapsed = bar.findViewById(R.id.voice_overlay_elapsed);
+        final ImageView badge = bar.findViewById(R.id.voice_overlay_badge);
+        final TextView status = bar.findViewById(R.id.voice_overlay_status);
         final List<Action> taps = new ArrayList<>();
         int backs;
 
@@ -59,8 +63,8 @@ public class NativeVoiceOverlayViewTest {
 
         int dp(int value) { return Math.round(value * context.getResources().getDisplayMetrics().density); }
 
-        void speech(NativeVoiceWidgetState state, long started, boolean expanded, boolean picking) {
-            bar.render(state, started, expanded, picking, null, null, false);
+        void speech(NativeVoiceWidgetState state, boolean expanded, boolean picking) {
+            bar.render(state, expanded, picking, null, null, false);
         }
 
         void layout(int width, int height) {
@@ -74,8 +78,8 @@ public class NativeVoiceOverlayViewTest {
     @Test public void compactBarReservesTouchTargetsAndGrowsDownForThePicker() throws Exception {
         onMain(() -> {
             Screen s = new Screen();
-            long started = SystemClock.elapsedRealtime();
-            s.speech(recording(true), started, true, false);
+            s.speech(recording(true), true, false);
+            assertTrue(s.bar.handle().getContentDescription().toString().startsWith(s.context.getString(R.string.voice_overlay_bar_modes)));
             for (int width : new int[]{304, 414}) {
                 s.layout(width, 64);
                 int right = 0;
@@ -88,14 +92,15 @@ public class NativeVoiceOverlayViewTest {
                     right = view.getRight();
                 }
                 assertTrue(right <= s.bar.getWidth());
-                assertEquals(started, s.elapsed.getBase());
-                assertTrue(s.elapsed.getWidth() > 0);
-                assertEquals(s.context.getColor(R.color.voice_panel_hands_free), s.elapsed.getCurrentTextColor());
+                assertEquals("Listening", s.status.getText().toString());
+                assertEquals(s.detail.getWidth(), s.status.getWidth());
+                assertEquals(s.context.getColor(R.color.voice_panel_hands_free), s.status.getCurrentTextColor());
             }
             s.home.performClick();
             s.secondary.performClick();
             s.target.performClick();
-            s.speech(recording(true), started, true, true);
+            s.speech(recording(true), true, true);
+            assertTrue(s.bar.handle().getContentDescription().toString().startsWith(s.context.getString(R.string.voice_overlay_bar_close)));
             s.layout(304, 330);
             assertTrue(s.bar.pickerHost().getTop() >= s.dp(64));
             assertEquals(s.bar.getHeight(), s.bar.pickerHost().getBottom());
@@ -107,10 +112,11 @@ public class NativeVoiceOverlayViewTest {
             assertTrue(s.bar.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK)));
             assertEquals(1, s.backs);
 
-            s.speech(recording(true), started, false, false);
+            s.speech(recording(true), false, false);
             s.layout(56, 56);
             assertEquals(s.dp(56), s.bar.handle().getWidth());
             String icon = s.bar.handle().getContentDescription().toString();
+            assertTrue(icon.startsWith(s.context.getString(R.string.voice_overlay_bar_expand)));
             assertTrue(icon.contains("Hands-free"));
             assertFalse(icon.contains(TITLE));
             assertEquals("", ((TextView) s.bar.findViewById(R.id.voice_overlay_title)).getText().toString());
@@ -124,7 +130,7 @@ public class NativeVoiceOverlayViewTest {
     @Test public void landscapeKeyboardKeepsTheQueryAndResultsBesideTheRecording() throws Exception {
         onMain(() -> {
             Screen s = new Screen();
-            s.speech(recording(true), SystemClock.elapsedRealtime(), true, true);
+            s.speech(recording(true), true, true);
             // Inflate the real picker without starting its network reads.
             NativeVoicePicker picker = new NativeVoicePicker(s.context, s.bar.pickerHost(), null, null, error -> fail(error));
             EditText search = s.bar.findViewById(R.id.voice_picker_search);
@@ -170,22 +176,21 @@ public class NativeVoiceOverlayViewTest {
     @Test public void holdsAndReboundControlsNeverSendOnRelease() throws Exception {
         onMain(() -> {
             Screen s = new Screen();
-            long started = SystemClock.elapsedRealtime();
-            s.speech(READY, 0, true, false);
+            s.speech(READY, true, false);
             s.layout(304, 64);
             int mic = s.primary.getLeft();
             assertTrue(s.bar.accept(s.primary, START_HANDS_FREE));
             assertFalse(s.bar.accept(s.primary, START));
             touch(s.primary, MotionEvent.ACTION_DOWN);
             assertTrue(s.primary.performLongClick());
-            s.speech(recording(true), started, true, false);
+            s.speech(recording(true), true, false);
             assertFalse(s.bar.accept(s.primary, SEND));
             touch(s.primary, MotionEvent.ACTION_UP);
             s.layout(304, 64);
             assertEquals(mic, s.primary.getLeft());
             assertTrue(s.primary.performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null));
             touch(s.primary, MotionEvent.ACTION_DOWN);
-            s.speech(recording(false), started, true, false);
+            s.speech(recording(false), true, false);
             touch(s.primary, MotionEvent.ACTION_UP);
             assertFalse(s.bar.accept(s.primary, DISABLE_HANDS_FREE));
             assertTrue(s.primary.performLongClick());
@@ -194,14 +199,14 @@ public class NativeVoiceOverlayViewTest {
             touch(s.primary, MotionEvent.ACTION_UP);
             assertEquals(List.of(START_HANDS_FREE, DISABLE_HANDS_FREE, ENABLE_HANDS_FREE), s.taps);
 
-            s.speech(recording(false).checking(), started, true, false);
+            s.speech(recording(false).checking(), true, false);
             s.layout(304, 64);
             assertTrue(s.stop.getRight() <= mic);
             assertFalse(s.primary.isLongClickable());
             assertFalse(s.primary.performClick());
             s.stop.performClick();
             s.speech(new NativeVoiceWidgetState(TITLE, "Speaking", false, false, false, false,
-                Leading.SPEAKING, SKIP, STOP, RECORD, OPEN_THREAD, false), 0, true, false);
+                Leading.SPEAKING, SKIP, STOP, RECORD, OPEN_THREAD, false), true, false);
             assertFalse(s.home.performClick());
             assertFalse(s.primary.isLongClickable());
             s.secondary.performClick();
@@ -215,7 +220,7 @@ public class NativeVoiceOverlayViewTest {
     @Test public void threadSettingsAndRetargetShareTheBarAtBothWidths() throws Exception {
         onMain(() -> {
             Screen s = new Screen();
-            s.bar.render(READY, 0, true, false, RELEASE_TARGET, null, false);
+            s.bar.render(READY, true, false, RELEASE_TARGET, null, false);
             s.layout(304, 64);
             s.target.performClick();
             s.detail.performClick();
@@ -228,7 +233,7 @@ public class NativeVoiceOverlayViewTest {
             assertTrue(s.bar.accept(s.target, OPEN_SETTINGS));
             assertFalse(s.bar.accept(s.target, PICK));
 
-            s.bar.render(recording(false), SystemClock.elapsedRealtime(), true, false, TARGET, null, false);
+            s.bar.render(recording(false), true, false, TARGET, null, false);
             s.layout(304, 64);
             assertEquals(View.GONE, s.home.getVisibility());
             assertEquals(TARGET, s.locate.getTag());
@@ -237,17 +242,17 @@ public class NativeVoiceOverlayViewTest {
             assertTrue(s.target.getRight() <= s.locate.getLeft());
             assertTrue(s.locate.getRight() <= s.secondary.getLeft());
             int right = s.primary.getRight();
-            s.speech(recording(false), SystemClock.elapsedRealtime(), true, false);
+            s.speech(recording(false), true, false);
             s.layout(304, 64);
             assertEquals(right, s.primary.getRight());
             assertEquals(View.VISIBLE, s.home.getVisibility());
-            s.bar.render(recording(false), SystemClock.elapsedRealtime(), true, false, TARGET, null, false);
+            s.bar.render(recording(false), true, false, TARGET, null, false);
             s.layout(414, 64);
             assertEquals(View.VISIBLE, s.home.getVisibility());
             assertEquals(View.VISIBLE, s.locate.getVisibility());
 
             s.bar.render(new NativeVoiceWidgetState(TITLE, "Speaking", false, false, false, false,
-                Leading.MIC_AND_SPEECH, SKIP, STOP, RECORD, OPEN_THREAD, false), 0, true, false, TARGET, null, false);
+                Leading.MIC_AND_SPEECH, SKIP, STOP, RECORD, OPEN_THREAD, false), true, false, TARGET, null, false);
             assertEquals(TARGET, s.home.getTag());
             assertEquals(SKIP, s.secondary.getTag());
             assertEquals(OPEN_THREAD, s.target.getTag());
@@ -258,43 +263,92 @@ public class NativeVoiceOverlayViewTest {
     @Test public void playbackColorFollowsSpeechEvenWhenCollapsedOrReadyToInterrupt() throws Exception {
         onMain(() -> {
             Screen s = new Screen();
-            TextView status = s.bar.findViewById(R.id.voice_overlay_status);
-            View badge = s.bar.findViewById(R.id.voice_overlay_badge);
             int mint = s.context.getColor(R.color.voice_overlay_playback);
-            s.speech(READY, 0, false, false);
-            int idle = ((GradientDrawable) badge.getBackground()).getColor().getDefaultColor();
+            s.speech(READY, false, false);
+            int idle = ((GradientDrawable) s.badge.getBackground()).getColor().getDefaultColor();
             assertNotEquals(mint, idle);
             for (Leading leading : new Leading[]{Leading.SPEAKING, Leading.MIC_AND_SPEECH}) {
                 for (boolean loop : new boolean[]{false, true}) {
                     NativeVoiceWidgetState speaking = new NativeVoiceWidgetState(TITLE, "Speaking", false, false, false,
                         false, leading, null, loop ? END : STOP, loop ? LISTEN : RECORD, OPEN_THREAD, loop);
-                    s.speech(speaking, 0, true, false);
-                    assertEquals(mint, status.getCurrentTextColor());
+                    s.speech(speaking, true, false);
+                    assertEquals(mint, s.status.getCurrentTextColor());
                     assertEquals(mint, ((android.widget.ImageButton) s.home).getImageTintList().getDefaultColor());
-                    s.speech(speaking, 0, false, false);
-                    assertEquals(mint, ((GradientDrawable) badge.getBackground()).getColor().getDefaultColor());
-                    s.speech(speaking.checking(), 0, false, false);
-                    assertEquals(mint, ((GradientDrawable) badge.getBackground()).getColor().getDefaultColor());
+                    s.speech(speaking, false, false);
+                    assertEquals(mint, ((GradientDrawable) s.badge.getBackground()).getColor().getDefaultColor());
+                    s.speech(speaking.checking(), false, false);
+                    assertEquals(mint, ((GradientDrawable) s.badge.getBackground()).getColor().getDefaultColor());
                 }
             }
-            s.speech(recording(false), SystemClock.elapsedRealtime(), true, false);
-            assertEquals(0xffff999d, status.getCurrentTextColor());
-            s.speech(READY, 0, false, false);
-            assertEquals(idle, ((GradientDrawable) badge.getBackground()).getColor().getDefaultColor());
+            s.speech(recording(false), true, false);
+            assertEquals(0xffff999d, s.status.getCurrentTextColor());
+            s.speech(READY, false, false);
+            assertEquals(idle, ((GradientDrawable) s.badge.getBackground()).getColor().getDefaultColor());
             s.bar.stop();
         });
+    }
+
+    @Test public void collapsedIndicatorDistinguishesLiveMutedStandbyIdleAndOff() throws Exception {
+        onMain(() -> {
+            Screen s = new Screen();
+            JSONObject idle = NativeVoiceJson.object("phase", "idle");
+            s.bar.render(call(CALL_GPT, null, CALL_THREAD), false, false, null, idle, true);
+            assertBadge(s, R.color.voice_overlay_idle, R.drawable.voice_overlay_bar_call);
+
+            JSONObject active = timing(false, false);
+            s.bar.render(call(CAMERA, HANG_UP, MUTE), false, false, null, active, true);
+            assertBadge(s, R.color.voice_overlay_call, R.drawable.voice_overlay_bar_call);
+            Bitmap handle = draw(s.bar.handle().getBackground(), s.dp(56));
+            assertEquals(0xffffca69, handle.getPixel(handle.getWidth() / 2, s.dp(1)));
+
+            NativeVoiceWidgetState muted = call(CAMERA, HANG_UP, UNMUTE);
+            NativeVoiceJson.put(active, "muted", true);
+            s.bar.render(muted, false, false, null, active, true);
+            assertBadge(s, R.color.voice_overlay_call, R.drawable.camera_mic_off);
+            NativeVoiceJson.put(active, "standby", true);
+            s.bar.render(muted, false, false, null, active, true);
+            assertBadge(s, R.color.voice_overlay_standby, R.drawable.camera_mic_off);
+            s.bar.render(muted, true, false, null, active, true);
+            assertEquals(s.context.getColor(R.color.voice_overlay_standby), s.status.getCurrentTextColor());
+            assertEquals(s.status.getCurrentTextColor(), s.cost.getCurrentTextColor());
+            assertEquals(HANG_UP, s.stop.getTag());
+
+            NativeVoiceWidgetState off = new NativeVoiceWidgetState("Sedes Voice", "Voice off", false, false, false,
+                false, Leading.OFF, null, null, null, null, false);
+            s.speech(off, false, false);
+            assertBadge(s, R.color.voice_overlay_off, R.drawable.voice_overlay_bar_power);
+            s.speech(off, true, false);
+            assertEquals("Voice off", s.status.getText().toString());
+            assertEquals(OPEN_SETTINGS, s.target.getTag());
+            assertEquals(View.GONE, s.cost.getVisibility());
+            s.bar.stop();
+        });
+    }
+
+    private static void assertBadge(Screen s, int color, int icon) {
+        assertEquals(s.context.getColor(color), ((GradientDrawable) s.badge.getBackground()).getColor().getDefaultColor());
+        Drawable expected = s.context.getDrawable(icon).mutate();
+        expected.setTintList(s.badge.getImageTintList());
+        assertTrue(draw(expected, 48).sameAs(draw(s.badge.getDrawable(), 48)));
+    }
+
+    private static Bitmap draw(Drawable drawable, int size) {
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        drawable.setBounds(0, 0, size, size);
+        drawable.draw(new Canvas(bitmap));
+        return bitmap;
     }
 
     @Test public void realtimeButtonsCostPreferenceAndReusedSlots() throws Exception {
         onMain(() -> {
             Screen s = new Screen();
             JSONObject idle = NativeVoiceJson.object("phase", "idle");
-            s.bar.render(call(CALL_GPT, null, null), 0, true, false, null, idle, true);
+            s.bar.render(call(CALL_GPT, null, null), true, false, null, idle, true);
             s.layout(304, 64);
             assertFalse(s.primary.performClick());
             assertFalse(s.detail.performClick());
             s.target.performClick();
-            s.bar.render(call(CALL_GPT, null, CALL_THREAD), 0, true, false, null, idle, true);
+            s.bar.render(call(CALL_GPT, null, CALL_THREAD), true, false, null, idle, true);
             s.stop.performClick();
             s.primary.performClick();
             assertEquals(List.of(OPEN_SETTINGS, CALL_GPT, CALL_THREAD), s.taps);
@@ -302,19 +356,23 @@ public class NativeVoiceOverlayViewTest {
 
             JSONObject active = timing(false, false);
             NativeVoiceWidgetState connected = call(CAMERA, HANG_UP, MUTE);
-            s.bar.render(connected, 0, true, false, null, active, true);
+            s.bar.render(connected, true, false, null, active, true);
             assertFalse(s.bar.accept(s.stop, HANG_UP));
             s.layout(304, 64);
             assertEquals(View.VISIBLE, s.cost.getVisibility());
+            assertEquals(0xffffca69, s.status.getCurrentTextColor());
+            assertEquals(s.status.getCurrentTextColor(), s.cost.getCurrentTextColor());
+            Bitmap hangUp = draw(s.stop.getBackground(), s.stop.getWidth());
+            assertEquals(0xffff999d, hangUp.getPixel(hangUp.getWidth() / 2, hangUp.getHeight() / 2));
             assertEquals("$0.08", s.cost.getText().toString());
             assertTrue(s.cost.getWidth() > 0);
             assertTrue(s.target.getWidth() >= s.dp(48));
             assertFalse(s.primary.isLongClickable());
             s.secondary.performClick();
             s.primary.performClick();
-            s.bar.render(connected, 0, true, false, null, active, false);
+            s.bar.render(connected, true, false, null, active, false);
             assertEquals(View.GONE, s.cost.getVisibility());
-            s.bar.render(call(STOP_CAMERA, HANG_UP, UNMUTE), 0, true, false, null, timing(false, true), true);
+            s.bar.render(call(STOP_CAMERA, HANG_UP, UNMUTE), true, false, null, timing(false, true), true);
             s.secondary.performClick();
             s.primary.performClick();
             s.stop.performClick();

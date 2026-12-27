@@ -1083,22 +1083,32 @@ widget is optional.
 
 ### Android floating voice bar
 
-On Android 11 or later, open Sedes and choose **Input**, **Speak** or **Realtime**.
+On Android 11 or later, open Sedes and connect to your server.
 Touch and hold the Sedes app icon and tap **Floating voice**. You can
 also drag this shortcut onto the home screen and tap it there. The first
 time, choose **Open Settings**, select **Sedes**, allow **Display over
 other apps** and return. Granting access is optional. The Android 17
 **Sedes Voice** bubble and home screen widget work without it.
 
-The floating bar opens over your current app. Opening it leaves the
-microphone alone. In Input and Speak it shares the session and speech-only
+The shortcut opens controls over your current app without starting a
+recording or call. In Input and Speak the bar shares the session and speech-only
 rules of the [voice bubble](#android-voice-bubble). Hold the title to open
 the Voice sheet in Sedes. To clear space below the composer, choose
 **Settings → Voice → In-app voice bar → Hide when floating**. The in-app
 bar steps aside even when the floating controls are collapsed to an icon.
 
+- Tap the Sedes icon on the expanded bar to switch between **Off**,
+  **Input**, **Speak** and **Realtime**, or choose **Collapse bar**.
+  Finish a recording or end a call before switching modes. **Off** stops
+  voice and keeps a gray power icon. Tap it to open the menu again.
+  Switching from Off or Realtime to Input or Speak opens a short-lived
+  window for microphone permission and voice startup.
+- By default, tapping the collapsed icon expands the controls. Turn on
+  **Settings → Voice → Tap floating icon to record** to also start recording
+  when Input or Speak is idle with a ready destination. During recording,
+  playback and Realtime calls, a tap still just opens the controls.
 - Tap the microphone to record or hold it for Hands-free. Hold **Send** to
-  change Hands-free without sending. Blue means idle, red means recording
+  change Hands-free without sending. Blue means idle or working, red means recording
   and mint green means speech is playing. In Hands-free the outline stays
   purple and the badge turns mint during playback, even on the collapsed
   icon. The blue ∞ holds this message open until you send.
@@ -1120,20 +1130,22 @@ bar steps aside even when the floating controls are collapsed to an icon.
   stays visible while Android checks microphone access and the call starts.
   The destination is fixed for the call. Use the bar to mute, unmute, open
   the camera preview for video-enabled calls, stop sharing, or hang up.
-  The cost estimate follows **Show call cost**. Tap the title to open
-  the Voice sheet. The icon remains available between calls and when
-  switching between speech and Realtime on this connection.
-- Drag the leading icon to move the bar. Tap it to collapse or reopen the
-  controls. Tapping outside the bar or picker returns control to the app
+  A gold ring and handset mark a live call even when collapsed. The badge
+  becomes a crossed-out microphone on mute and the ring dims on standby.
+  The handset is blue between calls. **Show call cost** controls the
+  estimate on both the expanded bar and the in-app bar. Tap the title
+  to open the Voice sheet.
+- Drag the leading icon to move the bar. Tapping outside the bar, menu
+  or picker returns control to the app
   underneath and collapses the bar. It also collapses after a successful
   send. To remove it, hold the icon still for two seconds and release.
   Dragging before you lift your finger cancels removal, even after the
   vibration. Removing the bar leaves voice running. Use **Cancel**, **Stop**
   or **End call** to end the interaction.
 - The bar hides when the screen locks and returns as an icon on unlock.
-  Some apps and system screens can hide overlays. If the voice session
-  ends, tap **Floating voice** again after resuming voice in Sedes. You
-  can revoke access in Android’s **Display over other apps** settings.
+  Some apps and system screens can hide overlays. If Sedes disconnects
+  or Android stops the process, reopen Sedes and tap **Floating voice**
+  again. You can revoke access in Android’s **Display over other apps** settings.
 
 ### Hands-free
 

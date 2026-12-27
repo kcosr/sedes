@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="voice_overlay_playback">#77e0bd</color>
+    <color name="voice_overlay_call">#ffca69</color>
+    <color name="voice_overlay_standby">#c5a469</color>
+    <color name="voice_overlay_idle">#acd0ff</color>
+    <color name="voice_overlay_off">#a5acb7</color>
     <string name="voice_overlay_bar_expand">Expand Sedes Voice</string>
-    <string name="voice_overlay_bar_collapse">Collapse Sedes Voice</string>
+    <string name="voice_overlay_bar_modes">Voice modes</string>
     <string name="voice_overlay_bar_remove">Remove Floating voice</string>
     <string name="voice_overlay_bar_close">Close thread picker</string>
     <string name="voice_overlay_bar_detail">%1$s. %2$s</string>

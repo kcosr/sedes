@@ -591,8 +591,12 @@ test("Android can open Voice from the floating bar while the in-app bar is hidde
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto("/settings/voice");
   const mode = page.getByRole("combobox", { name: "In-app voice bar", exact: true });
+  const tapToRecord = page.getByRole("switch", { name: "Tap floating icon to record", exact: true });
+  const nativeTapToRecord = () => page.evaluate(() => window.__voiceFixture.floatingTapToRecord);
   const card = page.getByRole("group", { name: "Voice controls", exact: true });
   await expect(mode).toHaveValue("enabled");
+  await expect(tapToRecord).not.toBeChecked();
+  await expect.poll(nativeTapToRecord).toBe(false);
   await mode.selectOption("floating");
   await expect(card).toBeVisible();
   await page.evaluate(() => window.__voiceFixture.setFloatingVisible(true));
@@ -609,10 +613,16 @@ test("Android can open Voice from the floating bar while the in-app bar is hidde
   await expect(card).toBeVisible();
   await mode.selectOption("hidden");
   await expect(card).toBeHidden();
+  await tapToRecord.tap();
+  await expect.poll(nativeTapToRecord).toBe(true);
   await page.reload();
   await expect(mode).toHaveValue("hidden");
+  await expect(tapToRecord).toBeChecked();
+  await expect.poll(nativeTapToRecord).toBe(true);
   await expect(card).toBeHidden();
   await mode.selectOption("enabled");
+  await tapToRecord.tap();
+  await expect.poll(nativeTapToRecord).toBe(false);
   await expect(card).toBeVisible();
 });
 

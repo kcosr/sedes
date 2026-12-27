@@ -50,6 +50,7 @@ export type VoiceBarVisibility = "always" | "enabled" | "floating" | "hidden";
 export const useVoiceBarVisibility = devicePreference<VoiceBarVisibility>("sedes-device-voice-bar-when-off", "enabled",
   stored => stored === "true" ? "always" : stored === "floating" || stored === "hidden" ? stored : "enabled",
   value => value === "always" ? "true" : value);
+export const useTapFloatingIconToRecord = deviceToggle("sedes-device-tap-floating-icon-to-record");
 export const useLargeVoiceControls = deviceToggle("sedes-device-large-voice-controls");
 export const useShowCallCost = deviceToggle("sedes-device-show-call-cost", true);
 export const useRealtimeVideo = deviceToggle("sedes-device-realtime-video");
