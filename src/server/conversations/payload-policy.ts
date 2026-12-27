@@ -11,6 +11,7 @@ import {
   MAXIMUM_BROWSER_ENTITY_BYTES,
   MAXIMUM_MESSAGE_TEXT_BYTES,
   PAYLOAD_LIMITS,
+  serializedUtf8Bytes,
 } from "../../shared/protocol/payload.js";
 
 export interface PayloadLimits {
@@ -73,7 +74,13 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 function utf8Bytes(value: string): number {
-  return encoder.encode(value).byteLength;
+  return Buffer.byteLength(value, "utf8");
+}
+
+// UTF-8 needs at least one byte per UTF-16 code unit. Skip the full count
+// when the string is already known to exceed the limit.
+function utf8BytesWithin(value: string, limit: number): number {
+  return value.length > limit ? Infinity : utf8Bytes(value);
 }
 
 const ELLIPSIS = "…";
@@ -100,7 +107,7 @@ function truncateUtf8CodePointWalk(
   let retainedBytes = 0;
   let truncated = false;
   for (const codePoint of value) {
-    const codePointBytes = encoder.encode(codePoint).byteLength;
+    const codePointBytes = utf8Bytes(codePoint);
     if (retainedBytes + codePointBytes > maximumBytes) {
       truncated = true;
       break;
@@ -115,7 +122,7 @@ function truncateUtf8CodePointWalk(
     codePoints.length > 0 &&
     retainedBytes + ELLIPSIS_BYTES > maximumBytes
   ) {
-    retainedBytes -= encoder.encode(codePoints.pop()!).byteLength;
+    retainedBytes -= utf8Bytes(codePoints.pop()!);
   }
   const text =
     codePoints.join("") + (maximumBytes >= ELLIPSIS_BYTES ? ELLIPSIS : "");
@@ -144,7 +151,7 @@ function textTailCodePointWalk(
       if (previous >= 0xd800 && previous <= 0xdbff) start -= 1;
     }
     const codePoint = value.slice(start, cursor);
-    const bytes = encoder.encode(codePoint).byteLength;
+    const bytes = utf8Bytes(codePoint);
     if (retainedBytes + bytes > maximumBytes) break;
     reversed.push(codePoint);
     retainedBytes += bytes;
@@ -161,11 +168,19 @@ function textTailCodePointWalk(
   };
 }
 
-function truncateUtf8(
+interface ByteBudget {
+  remainingBytes: number;
+}
+
+function boundString(
   value: string,
   maximumBytes: number,
-): { readonly text: string; readonly truncation?: TruncationInfo } {
-  if (maximumBytes <= 0) {
+  budget?: ByteBudget,
+): BoundedText {
+  const limit = budget
+    ? Math.min(maximumBytes, budget.remainingBytes)
+    : maximumBytes;
+  if (limit <= 0) {
     return {
       text: "",
       truncation: {
@@ -175,24 +190,23 @@ function truncateUtf8(
       },
     };
   }
-  // One whole-string encode instead of one encode per code point: the
-  // previous walk cost ~5.7s per full Codex history projection on large
-  // threads (every projected string ran it). The cut below reproduces that
-  // walk exactly — the maximal code-point prefix whose byte length leaves
-  // room for the ellipsis.
+  // Most keys and values fit. Charge their exact size without allocating
+  // encoded copies, and use the retained size when a preview was clipped.
+  const bytes = utf8BytesWithin(value, limit);
+  const result: BoundedText =
+    bytes <= limit ? { text: value } : truncateUtf8(value, limit);
+  if (budget) budget.remainingBytes -= result.truncation?.retainedBytes ?? bytes;
+  return result;
+}
+
+function truncateUtf8(value: string, maximumBytes: number): BoundedText {
   if (LONE_SURROGATE_PATTERN.test(value)) {
     return truncateUtf8CodePointWalk(value, maximumBytes);
   }
-  const bytes = encoder.encode(value);
-  if (bytes.byteLength <= maximumBytes) {
-    return { text: value };
-  }
-  const budget = Math.max(0, maximumBytes - ELLIPSIS_BYTES);
-  let end = Math.min(budget, bytes.byteLength);
-  while (end > 0 && isUtf8ContinuationByte(bytes[end]!)) {
-    end -= 1;
-  }
-  const prefix = decoder.decode(bytes.subarray(0, end));
+  // encodeInto stops at a complete code point within the prefix budget.
+  const bytes = new Uint8Array(Math.max(0, maximumBytes - ELLIPSIS_BYTES));
+  const { written } = encoder.encodeInto(value, bytes);
+  const prefix = decoder.decode(bytes.subarray(0, written));
   const text = prefix + (maximumBytes >= ELLIPSIS_BYTES ? ELLIPSIS : "");
   return {
     text,
@@ -208,7 +222,7 @@ export function boundDisplayText(
   value: unknown,
   limits: PayloadLimits = DEFAULT_PAYLOAD_LIMITS,
 ): BoundedDisplayText {
-  return truncateUtf8(
+  return boundString(
     typeof value === "string" ? value : "",
     limits.maximumDisplayTextBytes,
   );
@@ -218,7 +232,7 @@ export function boundText(
   value: unknown,
   maximumBytes = DEFAULT_PAYLOAD_LIMITS.maximumStringBytes,
 ): BoundedText {
-  return truncateUtf8(typeof value === "string" ? value : "", maximumBytes);
+  return boundString(typeof value === "string" ? value : "", maximumBytes);
 }
 
 export function boundTextTail(
@@ -236,14 +250,13 @@ export function boundTextTail(
       },
     };
   }
-  // One whole-string encode instead of one encode per retained code
-  // point; the cut reproduces the previous backward walk exactly — the
-  // maximal code-point suffix whose byte length fits the budget.
+  if (utf8BytesWithin(value, maximumBytes) <= maximumBytes) return { text: value };
   if (LONE_SURROGATE_PATTERN.test(value)) {
     return textTailCodePointWalk(value, maximumBytes);
   }
-  const bytes = encoder.encode(value);
-  if (bytes.byteLength <= maximumBytes) return { text: value };
+  // If the window starts mid-pair, the low surrogate costs three bytes
+  // before the remaining units, so the cut always discards it.
+  const bytes = encoder.encode(value.slice(-maximumBytes));
   let start = bytes.byteLength - maximumBytes;
   while (start < bytes.byteLength && isUtf8ContinuationByte(bytes[start]!)) {
     start += 1;
@@ -284,29 +297,12 @@ function isBinary(value: unknown): boolean {
   );
 }
 
-interface BoundContext {
+interface BoundContext extends ByteBudget {
   readonly limits: PayloadLimits;
   readonly seen: WeakSet<object>;
   readonly initialBytes: number;
-  remainingBytes: number;
   remainingNodes: number;
   remainingStructuralBytes: number;
-}
-
-function consumeText(
-  value: string,
-  context: BoundContext,
-  maximumBytes: number,
-): BoundedText {
-  const bounded = truncateUtf8(
-    value,
-    Math.max(0, Math.min(maximumBytes, context.remainingBytes)),
-  );
-  context.remainingBytes = Math.max(
-    0,
-    context.remainingBytes - utf8Bytes(bounded.text),
-  );
-  return bounded;
 }
 
 function boundValueAt(
@@ -363,7 +359,7 @@ function boundValueAt(
     return value;
   }
   if (typeof value === "string") {
-    return consumeText(value, context, context.limits.maximumStringBytes);
+    return boundString(value, context.limits.maximumStringBytes, context);
   }
   if (
     typeof value === "undefined" ||
@@ -463,10 +459,10 @@ function boundValueAt(
         continue;
       }
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      const boundedKey = consumeText(
+      const boundedKey = boundString(
         key,
-        context,
         context.limits.maximumDisplayTextBytes,
+        context,
       );
       entries.push({
         key: boundedKey,
@@ -567,7 +563,7 @@ export function boundToolResult(
     : typeof result === "string"
       ? [{ type: "text", text: result }]
       : [];
-  let remainingBytes = limits.maximumResultBytes;
+  const budget = { remainingBytes: limits.maximumResultBytes };
   const content: BoundedToolResult["content"][number][] = [];
   const maximumParts = Math.min(
     source.length,
@@ -582,7 +578,7 @@ export function boundToolResult(
       continue;
     }
     const part = descriptor.value;
-    if (remainingBytes <= 0) {
+    if (budget.remainingBytes <= 0) {
       break;
     }
     if (typeof part !== "object" || part === null) continue;
@@ -592,11 +588,7 @@ export function boundToolResult(
       if (typeof text !== "string") {
         continue;
       }
-      const value = boundText(
-        text,
-        Math.min(remainingBytes, limits.maximumStringBytes),
-      );
-      remainingBytes -= utf8Bytes(value.text);
+      const value = boundString(text, limits.maximumStringBytes, budget);
       content.push({ kind: "text", value });
       continue;
     }
@@ -607,10 +599,9 @@ export function boundToolResult(
       const data = ownData(part, "data");
       const maximumEncodedCharacters =
         Math.ceil(limits.maximumImageBytes / 3) * 4;
-      if (
-        typeof data === "string" &&
-        data.length > maximumEncodedCharacters
-      ) {
+      // Valid base64 is ASCII, so its character count is also its UTF-8 size.
+      const encodedBytes = typeof data === "string" ? data.length : 0;
+      if (encodedBytes > maximumEncodedCharacters) {
         content.push({
           kind: "image_omitted",
           ...(mime ? { mimeType: mime } : {}),
@@ -632,7 +623,7 @@ export function boundToolResult(
         });
       } else if (
         decoded > limits.maximumImageBytes ||
-        utf8Bytes(data as string) > remainingBytes
+        encodedBytes > budget.remainingBytes
       ) {
         content.push({
           kind: "image_omitted",
@@ -640,7 +631,7 @@ export function boundToolResult(
           reason: "byte_limit",
         });
       } else {
-        remainingBytes -= utf8Bytes(data as string);
+        budget.remainingBytes -= encodedBytes;
         content.push({
           kind: "image_inline",
           dataBase64: data as string,
@@ -661,7 +652,7 @@ export function boundToolResult(
       : {
           details: boundValue(details, {
             limits,
-            maximumBytes: Math.max(0, remainingBytes),
+            maximumBytes: Math.max(0, budget.remainingBytes),
           }),
         }),
     isError,
@@ -669,9 +660,9 @@ export function boundToolResult(
       ? {
           truncation: {
             truncated: true,
-            retainedBytes: limits.maximumResultBytes - remainingBytes,
+            retainedBytes: limits.maximumResultBytes - budget.remainingBytes,
             reason:
-              remainingBytes <= 0 ? "byte_limit" : "entry_limit",
+              budget.remainingBytes <= 0 ? "byte_limit" : "entry_limit",
           },
         }
       : {}),
@@ -698,8 +689,7 @@ export function assertBoundedSerializedPayload(
   value: unknown,
   maximumBytes = MAXIMUM_BROWSER_ITEM_BYTES,
 ): void {
-  const serialized = JSON.stringify(value);
-  if (utf8Bytes(serialized) > maximumBytes) {
+  if (serializedUtf8Bytes(value) > maximumBytes) {
     throw new Error("normalized_payload_exceeds_serialized_byte_limit");
   }
 }

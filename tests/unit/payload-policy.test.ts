@@ -86,6 +86,64 @@ describe("normalized payload policy", () => {
     expect(serialized).not.toContain("hidden");
   });
 
+  it("charges nested values for the retained UTF-8 bytes of keys and strings", () => {
+    const bounded = boundValue(
+      { "é界🙂": ["\ud800", "🙂🙂", "é", "extra"], next: "extra" },
+      { limits: { ...smallLimits, maximumArrayEntries: 4 }, maximumBytes: 17 },
+    );
+    const exhausted = { truncated: true, retainedBytes: 17, reason: "byte_limit" };
+    expect(bounded).toEqual({
+      kind: "object",
+      entries: [{
+        key: { text: "é…", truncation: { ...exhausted, retainedBytes: 5 } },
+        value: {
+          kind: "array",
+          values: [
+            { text: "\ud800" },
+            { text: "🙂…", truncation: { ...exhausted, retainedBytes: 7 } },
+            { text: "é" },
+          ],
+          truncation: exhausted,
+        },
+      }],
+      truncation: exhausted,
+    });
+  });
+
+  it("shares the result budget across clipped text, base64 and details", () => {
+    const result = boundToolResult(
+      {
+        content: [
+          { type: "text", text: "é界🙂" },
+          { type: "image", mimeType: "image/png", data: "QQ==" },
+          { type: "text", text: "🙂" },
+        ],
+        details: ["\udc00", "extra"],
+      },
+      false,
+      { ...smallLimits, maximumResultBytes: 16 },
+    );
+    expect(result).toEqual({
+      content: [
+        {
+          kind: "text",
+          value: {
+            text: "é…",
+            truncation: { truncated: true, retainedBytes: 5, reason: "byte_limit" },
+          },
+        },
+        { kind: "image_inline", mimeType: "image/png", dataBase64: "QQ==", decodedBytes: 1 },
+        { kind: "text", value: { text: "🙂" } },
+      ],
+      details: {
+        kind: "array",
+        values: [{ text: "\udc00" }],
+        truncation: { truncated: true, retainedBytes: 3, reason: "byte_limit" },
+      },
+      isError: false,
+    });
+  });
+
   it("does not repeatedly expand shared object graphs", () => {
     const leaf = { value: "leaf" };
     const shared = Array.from({ length: 100 }, () => leaf);
@@ -207,11 +265,7 @@ describe("normalized payload policy", () => {
   });
 });
 
-/**
- * Reference copies of the original per-code-point truncation walks. The
- * production implementations were rewritten to single whole-string encodes
- * with byte-boundary cuts; these pin byte-identical semantics.
- */
+/** The original per-code-point walks pin the retained text and byte counts. */
 function referenceTruncateUtf8(
   value: string,
   maximumBytes: number,
