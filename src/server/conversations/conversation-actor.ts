@@ -663,14 +663,14 @@ export class ConversationActor {
     if (archive && this.hasArchiveOwnerProbe && this.#handle.automaticEviction === "client_detach" &&
         this.archiveStateUncertain && !this.#handle.retirementBlocked) return true;
     if (!this.#snapshotState || this.#projectionRecoveryRequired) return false;
-    const timeline = this.#projector.timeline();
+    const runState = this.#projector.runState;
     return (
       !this.#awaitingAuthoritativeIdle &&
       !this.#handle.retirementBlocked &&
       this.#pendingInteractions.size === 0 &&
-      (clientDetach || !hasOutstandingBackgroundActivity(timeline.backgroundActivity)) &&
-      (timeline.runState === "idle" || timeline.runState === "failed" ||
-        archive && timeline.runState === "disconnected" && this.#handle.archiveRetirementSafe === true)
+      (clientDetach || !hasOutstandingBackgroundActivity(this.#projector.backgroundActivity)) &&
+      (runState === "idle" || runState === "failed" ||
+        archive && runState === "disconnected" && this.#handle.archiveRetirementSafe === true)
     );
   }
 
@@ -2326,6 +2326,7 @@ export class ConversationActor {
   }
 
   #publishSnapshotCompletions(listener?: ConversationActorListener, acceptedCorrelations?: ReadonlySet<string>): void {
+    let timeline: ProjectedConversationTimeline | undefined;
     for (const backendTurn of this.#projector.backendTurns()) {
       if (
         (backendTurn.status !== "completed" &&
@@ -2344,7 +2345,8 @@ export class ConversationActor {
           (provenance !== "live" || !this.#claimUnsubmittedCompletion(completionIdentity))) continue;
       const correlations = Object.freeze(backendTurn.completionCorrelations?.length
         ? [...backendTurn.completionCorrelations] : [backendTurn.backendTurnId]);
-      const completion = projectedCompletion(this.#projector, backendTurn.backendTurnId);
+      timeline ??= this.#projector.timeline();
+      const completion = projectedCompletion(this.#projector, backendTurn.backendTurnId, timeline);
       for (const backendCorrelation of correlations) {
         if (acceptedCorrelations && !acceptedCorrelations.has(backendCorrelation)) continue;
         const event: ConversationActorEvent = {
