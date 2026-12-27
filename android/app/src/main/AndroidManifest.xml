@@ -77,6 +77,16 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
             android:theme="@style/VoiceOverlaySetupTheme" />
 
+        <activity
+            android:name=".NativeVoiceCallActivity"
+            android:label="@string/voice_overlay_setup_name"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
+            android:theme="@style/VoiceCallTheme" />
+
         <service
             android:name=".NativeVoiceRuntimeService"
             android:exported="false"

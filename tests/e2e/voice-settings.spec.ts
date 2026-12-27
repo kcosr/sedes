@@ -586,6 +586,36 @@ test("Android upload quality follows optional model capabilities and preserves a
   await capture(page, testInfo, "voice-upload-quality-recording-360.png");
 });
 
+test("Android can open Voice from the floating bar while the in-app bar is hidden", async ({ page }, testInfo) => {
+  await installVoiceFixture(page);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/settings/voice");
+  const mode = page.getByRole("combobox", { name: "In-app voice bar", exact: true });
+  const card = page.getByRole("group", { name: "Voice controls", exact: true });
+  await expect(mode).toHaveValue("enabled");
+  await mode.selectOption("floating");
+  await expect(card).toBeVisible();
+  await page.evaluate(() => window.__voiceFixture.setFloatingVisible(true));
+  await expect(card).toBeHidden();
+  await mode.scrollIntoViewIfNeeded();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-in-app-visibility-360.png");
+  await page.evaluate(() => window.__voiceFixture.openVoiceControls());
+  const sheet = page.getByRole("dialog", { name: "Voice", exact: true });
+  await overlaySettled(sheet);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await page.evaluate(() => window.__voiceFixture.setFloatingVisible(false));
+  await expect(card).toBeVisible();
+  await mode.selectOption("hidden");
+  await expect(card).toBeHidden();
+  await page.reload();
+  await expect(mode).toHaveValue("hidden");
+  await expect(card).toBeHidden();
+  await mode.selectOption("enabled");
+  await expect(card).toBeVisible();
+});
+
 test("Early reply playback keeps one device preference when its voice settings are hidden", async ({ page }, testInfo) => {
   await installVoiceFixture(page);
   await page.setViewportSize({ width: 360, height: 800 });

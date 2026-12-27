@@ -101,6 +101,7 @@ async function verifySyncedAssets() {
     "OutputImageActions",
     "ClientCredentials",
     "NativeVoice",
+    "FloatingVoice",
     "StartupDiagnostics",
     "PageSafety",
   ]) {
@@ -144,6 +145,7 @@ async function verifySyncedAssets() {
   );
   assert(mainActivity.includes("registerPlugin(ClientCredentialsPlugin.class)"), "client_credentials_plugin_not_registered");
   assert(mainActivity.includes("registerPlugin(NativeVoicePlugin.class)"), "native_voice_plugin_not_registered");
+  assert(mainActivity.includes("registerPlugin(FloatingVoicePlugin.class)"), "floating_voice_plugin_not_registered");
   assert(mainActivity.includes("NativeVoiceShortcut.publish("), "voice_shortcut_publication_missing");
   assert(mainActivity.includes("registerPlugin(StartupDiagnosticsPlugin.class)"), "startup_diagnostics_plugin_not_registered");
   assert(mainActivity.includes("registerPlugin(PageSafetyPlugin.class)"), "page_safety_plugin_not_registered");
@@ -302,6 +304,10 @@ function assertVoiceNativeContract(manifest) {
   assert(overlay && /android:exported=["']false["']/u.test(overlay) && /android:launchMode=["']singleTask["']/u.test(overlay) &&
     /android:taskAffinity=["'](?:\$\{applicationId\}|dev\.sedes\.local)\.voiceoverlay["']/u.test(overlay) &&
     /android:excludeFromRecents=["']true["']/u.test(overlay), "voice_overlay_setup_task_invalid");
+  const call = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceCallActivity["']/u.test(activity));
+  assert(call && /android:exported=["']false["']/u.test(call) && /android:taskAffinity=["']["']/u.test(call) &&
+    /android:launchMode=["']singleTask["']/u.test(call) && /android:excludeFromRecents=["']true["']/u.test(call),
+    "voice_call_task_invalid");
   const picker = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetPickerActivity["']/u.test(activity));
   assert(picker && /android:exported=["']false["']/u.test(picker) && /android:taskAffinity=["']["']/u.test(picker) &&
     /android:launchMode=["']singleInstance["']/u.test(picker) && /android:excludeFromRecents=["']true["']/u.test(picker),

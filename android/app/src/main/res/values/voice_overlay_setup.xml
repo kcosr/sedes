@@ -9,9 +9,9 @@
     </style>
 
     <string name="voice_overlay_setup_name">Floating voice</string>
-    <string name="voice_overlay_setup_session">Open Sedes and choose Input or Speak in Voice settings. Then tap Floating voice again.</string>
+    <string name="voice_overlay_setup_session">Open Sedes and choose Input, Speak or Realtime in Voice settings. Then tap Floating voice again.</string>
     <string name="voice_overlay_setup_permission">To keep voice controls over other apps, select Sedes in Settings, allow “Display over other apps” and come back here.</string>
-    <string name="voice_overlay_setup_tips">Tap the icon to expand or collapse. Drag to move it. Press and hold to remove it.</string>
+    <string name="voice_overlay_setup_tips">Tap the icon to expand or collapse. Drag to move it. To remove it, hold still for two seconds and release.</string>
     <string name="voice_overlay_setup_settings">Open Settings</string>
     <string name="voice_overlay_setup_changed">Voice changed. Tap Floating voice again.</string>
     <string name="voice_overlay_setup_unavailable">Floating voice is unavailable on this device.</string>

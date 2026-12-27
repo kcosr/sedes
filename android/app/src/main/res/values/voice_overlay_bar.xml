@@ -1,10 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="voice_overlay_playback">#77e0bd</color>
     <string name="voice_overlay_bar_expand">Expand Sedes Voice</string>
     <string name="voice_overlay_bar_collapse">Collapse Sedes Voice</string>
     <string name="voice_overlay_bar_remove">Remove Floating voice</string>
     <string name="voice_overlay_bar_close">Close thread picker</string>
     <string name="voice_overlay_bar_detail">%1$s. %2$s</string>
+    <string name="voice_overlay_bar_settings">Open voice settings</string>
+    <string name="voice_overlay_bar_target">Target the thread open in Sedes</string>
+    <string name="voice_overlay_bar_release">Release voice target</string>
+    <string name="voice_overlay_bar_call_gpt">Start GPT call</string>
+    <string name="voice_overlay_bar_call_thread">Call default thread</string>
+    <string name="voice_overlay_bar_mute">Mute microphone</string>
+    <string name="voice_overlay_bar_unmute">Unmute microphone</string>
+    <string name="voice_overlay_bar_hang_up">End call</string>
+    <string name="voice_overlay_bar_camera">Open camera</string>
+    <string name="voice_overlay_bar_stop_camera">Stop sharing camera</string>
+    <string name="voice_overlay_bar_cost">Estimated voice cost %1$s</string>
 
     <style name="VoiceOverlayBarDetail" parent="VoicePanelLabel">
         <item name="android:fontFamily">sans-serif</item>

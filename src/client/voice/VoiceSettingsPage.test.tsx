@@ -704,8 +704,25 @@ describe("voice settings page", () => {
     });
     store.dispose();
   });
-  it("keeps Show voice bar when off on this device, without a native write", async () => {
+  it("chooses the Android in-app bar on this device without changing the native voice session", async () => {
     const { fake, store } = await renderPage(voiceSnapshot());
+    const select = screen.getByRole("combobox", { name: "In-app voice bar" });
+    expect(screen.queryByRole("switch", { name: "Show voice bar when off" })).toBeNull();
+    expect(within(select).getAllByRole("option").map(option => option.textContent))
+      .toEqual(["Always", "When enabled", "Hide when floating", "Hidden"]);
+    expect(select).toHaveValue("enabled");
+    for (const [value, stored] of [["always", "true"], ["floating", "floating"], ["hidden", "hidden"], ["enabled", null]] as const) {
+      fireEvent.change(select, { target: { value } });
+      expect(select).toHaveValue(value);
+      expect(localStorage.getItem("sedes-device-voice-bar-when-off")).toBe(stored);
+    }
+    expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
+    store.dispose();
+  });
+  it("keeps Electron's Show voice bar when off on this device, without a native write", async () => {
+    platform.electron = true;
+    const { fake, store } = await renderPage(voiceSnapshot());
+    expect(screen.queryByRole("combobox", { name: "In-app voice bar" })).toBeNull();
     const toggle = screen.getByRole("switch", { name: "Show voice bar when off" });
     expect(toggle).toHaveAccessibleDescription("Keep a dimmed bar under the composer.");
     expect(toggle).toHaveAttribute("aria-checked", "false");

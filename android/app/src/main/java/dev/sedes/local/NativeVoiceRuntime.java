@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import okhttp3.Call;
@@ -146,6 +147,17 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private volatile String sessionStartId;
     private String attachedSessionId;
     private volatile Frame widget;
+    // The icon is device UI. An idle Realtime session has no foreground microphone service.
+    private NativeVoiceOverlay overlay;
+    FloatingVoicePlugin floatingPlugin;
+    private volatile FloatingVoicePlugin.Options floatingOptions = new FloatingVoicePlugin.Options(false, false, true);
+    private volatile boolean floatingVisible;
+    private final CopyOnWriteArrayList<Runnable> floatingObservers = new CopyOnWriteArrayList<>();
+    private volatile FloatingRequest floatingRequest;
+    private volatile FloatingStart floatingStart;
+    private record FloatingStart(BooleanSupplier visible, Reply reply) {}
+    private record FloatingRequest(String token, Action action, long connection, long revision, long call,
+            FloatingVoicePlugin.Options options, long expires) {}
     private final CopyOnWriteArrayList<Runnable> widgetObservers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Runnable> lookupObservers = new CopyOnWriteArrayList<>();
     private volatile String widgetLookup;
@@ -161,6 +173,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private String pendingOpenThread, pendingOpenProfile, pendingOpenOrigin, pendingOpenIdentity;
     private String published;
     private volatile JSONObject state;
+    private volatile long sampledAt;
     private static final int CONTINUOUS_RETRIES = 6;
     private static final long CONTINUOUS_RETRY_MS = 250;
     private static final long NAVIGATION_TIMEOUT_MS = 10_000;
@@ -403,6 +416,20 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         trace(event, item.notification == null ? null : item.id, item.event, item.chunk, reason);
     }
     JSONObject snapshot() { return NativeVoiceJson.copy(state); }
+    // The overlay can appear minutes into a call. Advance the sample without reading
+    // the owner-thread media session or driving bridge events with a timer.
+    JSONObject overlaySnapshot() {
+        JSONObject published = state;
+        JSONObject call = published.optJSONObject("realtime");
+        JSONObject timing = call.optJSONObject("timing");
+        if (timing == null) return published;
+        NativeRealtimeVoice.CallTime clock = new NativeRealtimeVoice.CallTime(timing.optLong("activeMilliseconds"),
+            timing.optLong("standbyMilliseconds"), timing.optLong("videoMilliseconds"), sampledAt);
+        JSONObject result = NativeVoiceJson.copy(published);
+        NativeVoiceJson.put(result.optJSONObject("realtime"), "timing", clock.at(SystemClock.elapsedRealtime(),
+            call.optBoolean("standby"), call.optBoolean("videoSharing")).snapshot());
+        return result;
+    }
     // A foreground refresh or a new WebView can arrive long after the last published call change.
     private JSONObject currentSnapshot() {
         JSONObject result = snapshot();
@@ -424,19 +451,40 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     boolean mainActivityVisible() { return nativeVisible; }
 
-    // Only a live dictation session may host a floating window. The shortcut never starts a service.
+    // The shortcut never starts a service. Realtime remains available between calls on this connection.
     String overlaySession() {
         Frame current = widget;
         JSONObject snapshot = state;
         if (current == null || snapshot == null ||
                 current.scope().connection() != snapshot.optLong("connectionGeneration")) return null;
         String mode = snapshot.optJSONObject("settings").optString("audioMode");
+        if (mode.equals("realtime") && !snapshot.isNull("identity")) return "call-" + current.scope().connection();
         return mode.equals("input") || mode.equals("speak") ? current.scope().session() : null;
     }
     boolean showOverlay(String expectedSession) {
-        NativeVoiceRuntimeService owner = service;
-        return android.os.Build.VERSION.SDK_INT >= 30 && owner != null && expectedSession != null &&
-            expectedSession.equals(overlaySession()) && owner.showOverlay(expectedSession);
+        if (android.os.Build.VERSION.SDK_INT < 30 || expectedSession == null || !expectedSession.equals(overlaySession())) return false;
+        if (overlay == null) overlay = new NativeVoiceOverlay(context, this);
+        return overlay.show(expectedSession);
+    }
+    void observeFloating(Runnable observer) { floatingObservers.add(observer); }
+    void unobserveFloating(Runnable observer) { floatingObservers.remove(observer); }
+    private void updateFloating() {
+        if (!floatingObservers.isEmpty()) main.post(() -> { for (Runnable observer : floatingObservers) observer.run(); });
+    }
+    boolean floatingVisible() { return floatingVisible; }
+    boolean floatingCallVisible() { return floatingVisible && NativeVoiceControls.unlocked(context); }
+    boolean showFloatingCost() { return floatingOptions.showCost(); }
+    void configureFloating(FloatingVoicePlugin.Options options) {
+        if (floatingOptions.equals(options)) return;
+        floatingOptions = options;
+        updateFloating();
+    }
+    void floatingVisibility(boolean visible) {
+        if (floatingVisible == visible) return;
+        floatingVisible = visible;
+        if (!visible) floatingRequest = null;
+        if (floatingPlugin != null) floatingPlugin.visibilityChanged();
+        handler.post(() -> { observeRealtimeStatus(); publish(); });
     }
 
     void nativeVisibility(boolean visible) {
@@ -1014,27 +1062,36 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             active != null && (!playingSpeech() || active.recordingId != null || active.admission != null);
     }
     private void observeRealtimeStatus() {
-        realtime.observe(settings.realtime() && nativeVisible, connectionGeneration);
+        realtime.observe(settings.realtime() && (nativeVisible || floatingVisible), connectionGeneration);
     }
     private static long realtimeGeneration(JSONObject args) {
         return NativeVoiceJson.integer(args, "expectedRealtimeGeneration", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
     }
     private void startRealtimeCall(JSONObject args, boolean userInitiated) {
+        startRealtimeCall(args, userInitiated, null);
+    }
+    private void startRealtimeCall(JSONObject args, boolean userInitiated, FloatingStart from) {
         NativeVoiceJson.keys(args, "expectedSettingsRevision", "target", "video", "keepSharingWithScreenOff");
         NativeRealtimeVoice.CameraMode cameraMode = NativeRealtimeVoice.CameraMode.fromStart(args);
         long revision = NativeVoiceJson.integer(args, "expectedSettingsRevision", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
         if (!settings.realtime()) throw new IllegalStateException("realtime_mode_required");
         if (revision != settings.revision) throw new IllegalStateException("settings_revision_conflict");
-        if (!userInitiated || !nativeVisible) throw new IllegalStateException("realtime_visible_app_required");
+        if (!userInitiated || !(from == null ? nativeVisible : from.visible().getAsBoolean()))
+            throw new IllegalStateException("realtime_visible_app_required");
         if (!audio.hasPermission()) throw new IllegalStateException("realtime_microphone_permission_required");
         NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(args, settings.value);
         realtime.prepare(connectionGeneration, originId, target, NativeRealtimeAudio.from(settings), cameraMode);
+        floatingStart = from;
         scheduleSessionStart();
     }
     boolean canPromoteCamera(NativeVoiceRuntimeService candidate) {
         return service == candidate && NativeRealtimeCameraActivity.canPromoteCamera(candidate);
     }
     void openRealtimeCamera(JSONObject args,
+            BiConsumer<NativeRealtimeCameraSession, NativeRealtimeCameraSession.ScreenOff> show, Reply reply) {
+        openRealtimeCamera(args, () -> nativeVisible, show, reply);
+    }
+    private void openRealtimeCamera(JSONObject args, BooleanSupplier visible,
             BiConsumer<NativeRealtimeCameraSession, NativeRealtimeCameraSession.ScreenOff> show, Reply reply) {
         handler.post(() -> {
             final NativeRealtimeCameraSession camera;
@@ -1043,7 +1100,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 NativeVoiceJson.keys(args, "expectedConnectionGeneration", "expectedRealtimeGeneration");
                 if (NativeVoiceJson.integer(args, "expectedConnectionGeneration", 0, NativeVoiceJson.MAX_SAFE_INTEGER) != connectionGeneration)
                     throw new IllegalStateException("connection_changed");
-                if (!nativeVisible || !settings.realtime()) throw new IllegalStateException("realtime_camera_unavailable");
+                if (!visible.getAsBoolean() || !settings.realtime()) throw new IllegalStateException("realtime_camera_unavailable");
                 long generation = realtimeGeneration(args);
                 boolean keepSharing = realtime.keepSharingWithScreenOff(generation);
                 screenOff = keepSharing ? service : null;
@@ -1056,7 +1113,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             }
             main.post(() -> {
                 try {
-                    if (!nativeVisible || !camera.valid()) throw new IllegalStateException();
+                    if (!visible.getAsBoolean() || !camera.valid()) throw new IllegalStateException();
                     show.accept(camera, screenOff);
                     if (!camera.valid()) throw new IllegalStateException();
                 } catch (RuntimeException failure) {
@@ -1116,7 +1173,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         publish();
         main.post(() -> {
             if (!currentSessionStart(generation, startId)) return;
-            if (!nativeVisible) { deferSessionStart(generation, startId); return; }
+            if (!startVisible()) { deferSessionStart(generation, startId); return; }
             Intent intent = new Intent(context, NativeVoiceRuntimeService.class).setAction(NativeVoiceRuntimeService.ACTION_START)
                 .putExtra("voiceGeneration", generation).putExtra("voiceStartId", startId);
             try {
@@ -1130,7 +1187,11 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         return startId != null && startId.equals(sessionStartId) && snapshot().optLong("connectionGeneration") == generation;
     }
     boolean acceptsSessionStart(long generation, String startId) {
-        return nativeVisible && currentSessionStart(generation, startId);
+        return currentSessionStart(generation, startId) && startVisible();
+    }
+    private boolean startVisible() {
+        FloatingStart request = floatingStart;
+        return request == null ? nativeVisible : request.visible().getAsBoolean();
     }
     void deferSessionStart(long generation, String startId) {
         handler.post(() -> {
@@ -1148,10 +1209,14 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             this.service = service;
             attachedSessionId = startId;
             if (settings.realtime() && realtime.starting()) {
+                if (floatingStart != null && !startVisible()) { realtime.stop("realtime_visible_app_required"); return; }
                 if (!audio.hasPermission()) { realtime.stop("realtime_microphone_permission_required"); return; }
                 phase = "off";
                 realtime.startMedia();
                 publish();
+                FloatingStart request = floatingStart;
+                floatingStart = null;
+                if (request != null) request.reply().done(snapshot());
             } else {
                 if (binding == null || !settings.active() || !audio.hasPermission()) { stopSession(); publish(); return; }
                 sessionStarted = true; phase = "idle"; connectEvents(); drain(); publish();
@@ -1179,6 +1244,9 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         });
     }
     private void stopSession() {
+        FloatingStart request = floatingStart;
+        floatingStart = null;
+        if (request != null) request.reply().failed("realtime_visible_app_required", message("realtime_visible_app_required"));
         clearRetainedVoiceTarget();
         sessionStartId = null; sessionStarted = false; clientActions.discardListens(); closeSpeech(); audio.stop(); closeEvents();
         streamFailures = 0; streamFailureReported = false;
@@ -4695,8 +4763,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     void unobserveWidgetLookup(Runnable observer) { lookupObservers.remove(observer); }
     Frame widgetFrame() {
         Frame frame = widget;
-        return frame.token().equals(widgetLookup)
-            ? new Frame(frame.token(), frame.scope(), frame.view().checking(), frame.lastViewedId(), frame.captureStartedElapsedMs()) : frame;
+        return frame.token().equals(widgetLookup) ? frame.checking() : frame;
     }
     NativeVoiceWidgetDestinations.Context widgetPicker(String token) {
         // Presentation can be busy while this picker still owns its rows and in-flight reads.
@@ -4735,10 +4802,18 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         handler.post(() -> checkWidgetTarget(token, id, Action.PICK, error -> main.post(() -> result.accept(error))));
     }
     private static final String WIDGET_CHANGED = "Voice changed. Check the destination and try again.";
+    private boolean targetCurrent(String token, String id, Action action) {
+        if (action != Action.TARGET) return widgetCurrent(token, action);
+        Frame current = widgetFrame();
+        return current.token().equals(token) && widgetOwnerCurrent() && id.equals(visibleThread()) &&
+            NativeVoiceOverlayState.from(current, state).targetAction() == Action.TARGET;
+    }
     private void checkWidgetTarget(String token, String id, Action action, Consumer<String> result) {
-        if (!widgetCurrent(token, action) || id == null || clientConnectionToken == null || !NativeVoiceControls.unlocked(context)) {
+        if (token.equals(widgetLookup) || id == null || !targetCurrent(token, id, action) ||
+                clientConnectionToken == null || !NativeVoiceControls.unlocked(context)) {
             result.accept(WIDGET_CHANGED); return;
         }
+        Object navigation = inputSubmissionContext;
         long generation = connectionGeneration, revision = settings.revision;
         widgetLookup = token;
         refreshWidget();
@@ -4746,7 +4821,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             (status, value, failure) -> handler.post(() -> {
                 if (token.equals(widgetLookup)) widgetLookup = null;
                 refreshWidget();
-                if (authenticationLost(status, generation) || !widgetCurrent(token, action) || revision != settings.revision ||
+                if (authenticationLost(status, generation) || !targetCurrent(token, id, action) || revision != settings.revision ||
+                    action == Action.TARGET && navigation != inputSubmissionContext ||
                     !NativeVoiceControls.unlocked(context) ||
                     clientConnectionToken == null || action == Action.HOME && !id.equals(settings.text("voiceThreadId"))) {
                     result.accept(WIDGET_CHANGED); return;
@@ -4757,6 +4833,9 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                     JSONObject args = NativeVoiceJson.object("threadId", id, "threadTitle", row.title());
                     if (active == null && phase.equals("idle")) {
                         setNextRecordingTarget(args); publish(); result.accept(null);
+                    } else if (action == Action.TARGET && playingSpeech()) {
+                        retargetInterruption(NativeVoiceJson.object("interactionId", active.id, "threadId", id));
+                        publish(); result.accept(null);
                     } else if (active != null && active.recording != null) {
                         // A silence endpoint can arrive from the capture thread. Reserve the edit before
                         // it can invalidate the recording and before retarget clears staged client actions.
@@ -4808,6 +4887,129 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                     android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show();
             });
         }
+    }
+    /** Actions unique to the floating window require the displayed Chat or call as well as the speech token. */
+    void overlayAction(Frame frame, JSONObject shown, Action action, Feedback panel) {
+        if (!NativeVoiceOverlayState.from(frame, shown).allows(action)) { updateFloating(); return; }
+        if (frame.accepts(frame.token(), action)) {
+            widgetAction(frame.token(), action, panel);
+            return;
+        }
+        handler.post(() -> {
+            Frame current = widgetFrame();
+            if (!NativeVoiceControls.unlocked(context) || !frame.token().equals(current.token()) ||
+                    shown.optLong("connectionGeneration") != connectionGeneration ||
+                    !NativeVoiceOverlayState.from(current, state).allows(action)) {
+                updateFloating(); return;
+            }
+            WidgetCommand command = new WidgetCommand(panel);
+            try {
+                if (settings.realtime()) {
+                    long call = shown.optJSONObject("realtime").optLong("generation");
+                    if (!floatingVisible || state.optJSONObject("realtime").optLong("generation") != call) return;
+                    switch (action) {
+                        case CALL_GPT, CALL_THREAD, CAMERA -> {
+                            if (settings.revision != shown.optLong("settingsRevision")) return;
+                            requestFloatingCall(action, call, command);
+                            return;
+                        }
+                        case MUTE, UNMUTE -> realtime.mute(call, action == Action.MUTE);
+                        case STOP_CAMERA -> realtime.stopCamera(call);
+                        case HANG_UP -> realtime.end(call);
+                        default -> { return; }
+                    }
+                } else {
+                    if (!widgetOwnerCurrent()) return;
+                    String thread = shown.optJSONObject("foreground").optString("threadId", null);
+                    switch (action) {
+                        case TARGET -> {
+                            checkWidgetTarget(frame.token(), thread, action, command::feedback);
+                            return;
+                        }
+                        case RELEASE_TARGET -> {
+                            if (thread == null || !thread.equals(visibleThread()) ||
+                                    !releaseRetainedVoiceTarget(NativeVoiceOverlayState.retainedRevision(shown))) return;
+                        }
+                        case END -> stopInteraction();
+                        default -> { return; }
+                    }
+                }
+                publish();
+            } catch (IllegalArgumentException | IllegalStateException error) { command.feedback(message(code(error))); }
+        });
+    }
+
+    private void requestFloatingCall(Action action, long call, WidgetCommand command) {
+        boolean camera = action == Action.CAMERA;
+        FloatingRequest request = new FloatingRequest(UUID.randomUUID().toString(), action, connectionGeneration,
+            settings.revision, call, floatingOptions, SystemClock.elapsedRealtime() + 75_000);
+        floatingRequest = request;
+        main.post(() -> {
+            if (floatingRequest != request) return;
+            if (!NativeVoiceCallActivity.launch(context, this, request.token(), camera)) {
+                handler.post(() -> {
+                    if (floatingRequest == request) {
+                        floatingRequest = null;
+                        command.feedback(message(camera ? "realtime_camera_unavailable" : "realtime_visible_app_required"));
+                    }
+                });
+            }
+        });
+    }
+    boolean pendingFloatingCall(String token, boolean camera) {
+        FloatingRequest request = floatingRequest;
+        JSONObject snapshot = state;
+        return request != null && request.token().equals(token) && camera == (request.action() == Action.CAMERA) &&
+            floatingVisible && SystemClock.elapsedRealtime() < request.expires() &&
+            request.connection() == snapshot.optLong("connectionGeneration") &&
+            request.revision() == snapshot.optLong("settingsRevision") &&
+            request.call() == snapshot.optJSONObject("realtime").optLong("generation") &&
+            "realtime".equals(snapshot.optJSONObject("settings").optString("audioMode"));
+    }
+    // A real, visible Activity must own startup throughout the permission and service handoff.
+    // It never reports Chat visibility or changes the composer's foreground thread.
+    void floatingRealtime(String token, boolean camera, BooleanSupplier visible,
+            BiConsumer<NativeRealtimeCameraSession, NativeRealtimeCameraSession.ScreenOff> show, Reply reply) {
+        handler.post(() -> {
+            FloatingRequest request = floatingRequest;
+            if (request == null || !pendingFloatingCall(token, camera) || !visible.getAsBoolean() ||
+                    !NativeVoiceOverlayState.from(widgetFrame(), state).allows(request.action())) {
+                reply.failed("voice_interaction_changed", WIDGET_CHANGED); return;
+            }
+            if (camera) {
+                floatingRequest = null;
+                openRealtimeCamera(NativeVoiceJson.object("expectedConnectionGeneration", request.connection(),
+                    "expectedRealtimeGeneration", request.call()), visible, show, reply);
+            } else if (request.action() == Action.CALL_THREAD) {
+                String thread = settings.text("voiceThreadId");
+                Call lookup = http.request(origin, credential, null, "GET", "/api/threads/" + Uri.encode(thread) + "/summary", null,
+                    (status, value, failure) -> handler.post(() -> {
+                        if (authenticationLost(status, request.connection()) || status != 200 ||
+                                NativeVoiceWidgetDestinations.summary(value, thread) == null ||
+                                !"bound".equals(value.optString("backingState"))) {
+                            if (floatingRequest == request) floatingRequest = null;
+                            reply.failed("realtime_default_thread_unavailable", message("realtime_default_thread_unavailable"));
+                            return;
+                        }
+                        beginFloatingCall(request, visible, reply);
+                    }));
+                handler.postDelayed(lookup::cancel, 5000);
+            } else beginFloatingCall(request, visible, reply);
+        });
+    }
+    private void beginFloatingCall(FloatingRequest request, BooleanSupplier visible, Reply reply) {
+        if (!pendingFloatingCall(request.token(), false) || !visible.getAsBoolean() ||
+                !NativeVoiceOverlayState.from(widgetFrame(), state).allows(request.action())) {
+            reply.failed("voice_interaction_changed", WIDGET_CHANGED); return;
+        }
+        floatingRequest = null;
+        JSONObject args = NativeVoiceJson.object("expectedSettingsRevision", request.revision(),
+            "target", request.action() == Action.CALL_THREAD ? "thread" : "responses");
+        if (request.options().video()) NativeVoiceJson.put(args, "video", true);
+        if (request.options().screenOff()) NativeVoiceJson.put(args, "keepSharingWithScreenOff", true);
+        try {
+            startRealtimeCall(args, true, new FloatingStart(visible, reply));
+        } catch (IllegalArgumentException | IllegalStateException error) { reply.failed(code(error), message(code(error))); }
     }
     void widgetAction(String token, Action action) { widgetAction(token, action, null); }
     void widgetAction(String token, Action action, Feedback panel) {
@@ -5126,15 +5328,20 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         String fingerprint = next.toString();
         if (fingerprint.equals(published)) {
             // The private service session is deliberately absent from the WebView snapshot.
-            if (!Objects.equals(widget.scope().session(), sessionStarted ? attachedSessionId : null)) publishWidget(next);
+            if (!Objects.equals(widget.scope().session(), sessionStarted ? attachedSessionId : null)) {
+                publishWidget(next);
+                updateFloating();
+            }
             return;
         }
         published = fingerprint;
         // Elapsed time travels with a snapshot, but must never cause a publication by itself.
         NativeVoiceJson.put(next.optJSONObject("realtime"), "timing", realtime.timing());
+        sampledAt = SystemClock.elapsedRealtime();
         NativeVoiceJson.put(next, "stateRevision", ++stateRevision);
         state = next;
         publishWidget(next);
+        updateFloating();
         emit("stateChanged", snapshot());
         NativeVoiceRuntimeService currentService = service;
         if (currentService != null) { JSONObject snapshot = snapshot(); main.post(() -> currentService.render(snapshot)); }
@@ -5185,7 +5392,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             case "realtime_reply_runtime_unavailable": return "The default thread’s backend can’t run voice reply tools. Check its status in Settings or choose Automatic replies.";
             case "realtime_registration_required": return "Connect this device to Sedes before starting a call.";
             case "realtime_call_unavailable": return "Realtime calls are unavailable on this Sedes server.";
-            case "realtime_visible_app_required": return "Start the Realtime call from the visible app.";
+            case "realtime_visible_app_required": return "Keep Sedes or the call window visible until the call starts.";
             case "realtime_microphone_permission_required": return "Allow microphone access before starting a call.";
             case "realtime_call_in_progress": return "A Realtime call is already in progress.";
             case "realtime_call_not_active": return "The Realtime call is not active yet.";

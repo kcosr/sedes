@@ -34,6 +34,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OutputImageActionsPlugin.class);
         registerPlugin(WorkspaceFileDownloadPlugin.class);
         registerPlugin(NativeVoicePlugin.class);
+        registerPlugin(FloatingVoicePlugin.class);
         if (BuildConfig.DEBUG) registerPlugin(VoiceInputCapturePlugin.class);
         registerPlugin(PageSafetyPlugin.class);
         super.onCreate(savedInstanceState);
@@ -138,6 +139,8 @@ public class MainActivity extends BridgeActivity {
     }
     private void openVoiceThread(Intent intent) {
         if (intent == null) return;
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
+            FloatingVoicePlugin.handle(intent);
         if (NativeVoiceWidgetProvider.OPEN_THREAD.equals(intent.getAction())) {
             String token = intent.getIdentifier();
             intent.setIdentifier(null);

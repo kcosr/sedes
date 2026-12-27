@@ -811,9 +811,14 @@ app does not wait for voice.
   **Refresh** checks for server changes; **Custom…** accepts another ID.
   Credentials are entered in a native dialog and stored encrypted on this device
   for that provider and endpoint; they are separate from the Sedes pairing credential.
-- **Show voice bar when off** keeps a dimmed voice card under the composer
-  while Audio mode is Off, so its Voice sheet can turn voice back on. By
-  default Off hides the card. The switch changes only what the app shows.
+- **In-app voice bar** on Android controls the bar below the composer
+  on this device. **When enabled** is the default. **Always** keeps a dimmed
+  card when voice is off. **Hide when floating** automatically hides the
+  in-app bar while the [floating bar or icon](../operator/clients/voice.md#android-floating-voice-bar)
+  is on screen. **Hidden** hides the regular bar even without the icon.
+  Recovery, required actions and Realtime controls without a floating
+  replacement stay accessible. Desktop has **Show voice bar when off**.
+  These choices leave voice mode and recording unchanged.
 - **Default thread** is shared with quick navigation. Choose it in
   **Settings → General**, **Settings → Voice**, the voice sheet, or the thread’s
   sidebar menu. All edit the same choice, saved on

@@ -1083,30 +1083,53 @@ widget is optional.
 
 ### Android floating voice bar
 
-On Android 11 or later, open Sedes and enable **Input** or **Speak**.
+On Android 11 or later, open Sedes and choose **Input**, **Speak** or **Realtime**.
 Touch and hold the Sedes app icon and tap **Floating voice**. You can
 also drag this shortcut onto the home screen and tap it there. The first
 time, choose **Open Settings**, select **Sedes**, allow **Display over
 other apps** and return. Granting access is optional. The Android 17
 **Sedes Voice** bubble and home screen widget work without it.
 
-The floating bar opens over your current app. It shares the session,
-controls and speech-only rules of the [voice bubble](#android-voice-bubble).
-Opening the bar leaves the microphone alone.
+The floating bar opens over your current app. Opening it leaves the
+microphone alone. In Input and Speak it shares the session and speech-only
+rules of the [voice bubble](#android-voice-bubble). Hold the title to open
+the Voice sheet in Sedes. To clear space below the composer, choose
+**Settings → Voice → In-app voice bar → Hide when floating**. The in-app
+bar steps aside even when the floating controls are collapsed to an icon.
 
 - Tap the microphone to record or hold it for Hands-free. Hold **Send** to
-  change Hands-free without sending. Purple indicates Hands-free, including
-  on the floating icon. The blue ∞ holds this message open until you send.
+  change Hands-free without sending. Blue means idle, red means recording
+  and mint green means speech is playing. In Hands-free the outline stays
+  purple and the badge turns mint during playback, even on the collapsed
+  icon. The blue ∞ holds this message open until you send.
 - Tap the house to target the default thread. Tap the thread name to
   expand the picker below the bar. When a landscape keyboard leaves
   little room, search and results move beside the controls if they fit.
   Press Search on the keyboard to hide it for more room. Choose a thread
-  or tap the name again to close the picker.
+  or tap the name again to close the picker. Tap the status below a
+  thread name to open that conversation.
+- When a different thread is visible in Sedes, tap the crosshair to
+  target it for the next recording, move a recording in progress, or
+  redirect a voice interruption during playback. For a retained target,
+  this releases the old target and follows the visible thread. The shortcut
+  disappears outside Sedes. Home and the picker work over other apps.
+  On narrow screens, use the picker for the default if the house is hidden.
+- During playback, **Next** skips ahead when more speech is queued or
+  Auto-listen is enabled. In Hands-free, **Listen now** resumes listening.
+- In **Realtime**, call GPT or the default thread. A small Sedes window
+  stays visible while Android checks microphone access and the call starts.
+  The destination is fixed for the call. Use the bar to mute, unmute, open
+  the camera preview for video-enabled calls, stop sharing, or hang up.
+  The cost estimate follows **Show call cost**. Tap the title to open
+  the Voice sheet. The icon remains available between calls and when
+  switching between speech and Realtime on this connection.
 - Drag the leading icon to move the bar. Tap it to collapse or reopen the
   controls. Tapping outside the bar or picker returns control to the app
   underneath and collapses the bar. It also collapses after a successful
-  send. Touch and hold the icon to remove it. Removing it leaves voice
-  running. Use **Cancel** or **Stop** to end an interaction.
+  send. To remove it, hold the icon still for two seconds and release.
+  Dragging before you lift your finger cancels removal, even after the
+  vibration. Removing the bar leaves voice running. Use **Cancel**, **Stop**
+  or **End call** to end the interaction.
 - The bar hides when the screen locks and returns as an icon on unlock.
   Some apps and system screens can hide overlays. If the voice session
   ends, tap **Floating voice** again after resuming voice in Sedes. You
@@ -1289,10 +1312,10 @@ It offers **Resume voice** when a session needs it.
   recording unsent and preserves its voice destination and queued playback.
 - **Off** clears queued audio, stops voice, and hides the service notification.
   An adopted recording is saved when interrupted by Off. The voice card stays
-  visible for saved dictation; otherwise it hides unless **Show voice bar when off** is on in
-  **Settings → Voice**; then the card stays dimmed with its Start button disabled,
-  and its status icon still opens the Voice sheet. That choice is saved only on this
-  device.
+  visible for saved dictation. To keep a dimmed card while voice is off,
+  choose **In-app voice bar → Always** on Android or enable **Show voice bar
+  when off** on desktop in **Settings → Voice**. Start stays disabled and
+  the status icon opens the Voice sheet. This choice is local to the device.
   Select Input or Speak in the Voice sheet or **Settings → Voice** to
   enable voice again. Configure the speech provider and credential first.
 - Turning off **Quick settings → Notifications → Enabled** cancels automatic voice work

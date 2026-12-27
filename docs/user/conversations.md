@@ -156,10 +156,13 @@ always discards unsent recording and preserves the voice destination.
 Play/Pause cancels microphone preparation and ignores repeated presses once any
 Send is finishing or sending. After cancellation
 or an empty transcript, queued speech continues, or voice returns to idle if the
-queue is empty. **Off** clears
-the voice queue and hides the card unless **Show voice bar when off** is on in
-**Settings → Voice**; then a dimmed card stays, and its status icon opens the Voice
-sheet to turn voice back on. Turning off **Quick settings → Notifications → Enabled** pauses
+queue is empty. **Off** clears the voice queue. To keep a dimmed card
+that can reopen the Voice sheet, choose **Settings → Voice → In-app voice bar
+→ Always** on Android or **Show voice bar when off** on desktop. On Android,
+**Hide when floating** makes room below the composer while the
+[floating bar or icon](../operator/clients/voice.md#android-floating-voice-bar)
+is on screen. Sending from the floating bar leaves the Chat draft and
+attachments in place. Turning off **Quick settings → Notifications → Enabled** pauses
 automatic voice, scripts and recipient-thread delivery, while explicit recording remains
 available. The card shows the latest voice error until your next voice action
 or the next interaction.

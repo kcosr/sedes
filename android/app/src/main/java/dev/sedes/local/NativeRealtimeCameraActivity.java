@@ -42,7 +42,7 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
     private static WeakReference<NativeRealtimeCameraActivity> current = new WeakReference<>(null);
     private static final Handler main = new Handler(Looper.getMainLooper());
 
-    static void open(MainActivity from, Object owner, NativeRealtimeCameraSession session,
+    static void open(android.app.Activity from, Object owner, NativeRealtimeCameraSession session,
             NativeRealtimeCameraSession.ScreenOff screenOff) {
         if (pending != null || current.get() != null) { session.close(); return; }
         Launch launch = new Launch(owner, session, screenOff, UUID.randomUUID().toString());

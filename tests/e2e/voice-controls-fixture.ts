@@ -47,6 +47,9 @@ export function voiceFixtureState(): NativeVoiceState {
 
 type VoiceFixture = {
   state: NativeVoiceState;
+  floatingVisible: boolean;
+  setFloatingVisible(visible: boolean): void;
+  openVoiceControls(): void;
   calls: { method: string; args: Record<string, unknown> }[];
   recoveredText: string;
   publish(patch: Partial<NativeVoiceState>): void;
@@ -130,12 +133,18 @@ export async function installVoiceFixture(page: Page): Promise<void> {
     let retargetGate: { promise: Promise<void>; resolve(): void; reject(error: Error): void } | undefined;
     let composerClaimGate: { promise: Promise<void>; resolve(): void } | undefined;
     let foregroundContextGate: { threadId: string; promise: Promise<void>; resolve(): void } | undefined;
-    const emit = (event: string, value: unknown) => {
-      for (const listener of listeners.values()) if (listener.plugin === "NativeVoice" && listener.event === event) listener.callback(structuredClone(value));
+    const emit = (event: string, value: unknown, plugin = "NativeVoice") => {
+      for (const listener of listeners.values()) if (listener.plugin === plugin && listener.event === event) listener.callback(structuredClone(value));
     };
     const retained = sessionStorage.getItem(retainedKey);
     const fixture: VoiceFixture = window.__voiceFixture = {
       state: retained ? JSON.parse(retained) as NativeVoiceState : initial,
+      floatingVisible: false,
+      setFloatingVisible(visible) {
+        fixture.floatingVisible = visible;
+        emit("visibilityChanged", { visible }, "FloatingVoice");
+      },
+      openVoiceControls() { emit("openControls", {}, "FloatingVoice"); },
       calls: [],
       recoveredText: "Recovered dictation text.",
       holdComposerClaim() {
@@ -264,6 +273,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
         PluginHeaders: [
           header("Preferences", ["get", "set", "remove"]), header("ClientCredentials", ["getCredential", "setCredential", "removeCredential", "removeProfileCredentials"]),
           header("App", ["exitApp"], true),
+          header("FloatingVoice", ["configure"], true),
           header("NativeVoice", ["setDiagnosticsEnabled", "readDiagnostics", "clearDiagnostics", "setConnection", "getState", "disconnect", "setForegroundContext", "updateSettings", "startManualListen", "setNextRecordingTarget", "releaseRetainedVoiceTarget",
             "startRealtimeCall", "openRealtimeCamera", "setRealtimeMuted", "endRealtimeCall",
             "retargetActiveRecognition", "retargetInterruption", "setKeepListening", "setContinuousDictation", "sendRecording", "stopCurrentInteraction", "stopPlayback", "skipCurrentPlayback", "recordDuringPlayback", "retryRecordingRecognition",
@@ -284,6 +294,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             return;
           }
           if (plugin === "ClientCredentials") return method === "getCredential" ? { credential: null } : undefined;
+          if (plugin === "FloatingVoice" && method === "configure") return { visible: fixture.floatingVisible };
           if (plugin !== "NativeVoice") return;
           if (method === "setDiagnosticsEnabled") { diagnosticsEnabled = args.enabled === true; return; }
           // Native diagnostic event production is covered by the Android tests.

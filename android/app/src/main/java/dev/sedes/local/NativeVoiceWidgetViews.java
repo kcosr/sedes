@@ -98,7 +98,8 @@ final class NativeVoiceWidgetViews {
             case STOP -> new Icon(R.drawable.voice_widget_stop, R.string.voice_widget_stop);
             case END -> new Icon(R.drawable.voice_widget_stop, R.string.voice_widget_end);
             case LISTEN -> new Icon(R.drawable.camera_mic, R.string.voice_widget_listen);
-            case OPEN_THREAD, PICK, START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE ->
+            case OPEN_THREAD, PICK, START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE,
+                    TARGET, RELEASE_TARGET, CALL_GPT, CALL_THREAD, MUTE, UNMUTE, HANG_UP, CAMERA, STOP_CAMERA, OPEN_SETTINGS ->
                 throw new IllegalArgumentException("no_button_icon");
         };
     }

@@ -9,7 +9,8 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
     boolean picking, Leading leading, Action secondary, Action stop, Action primary, Action body, boolean handsFree) {
     enum Leading { NONE, HOME, AUDIO, WORKING, SPEAKING, MIC, MIC_AND_SPEECH }
     enum Action { OPEN, OPEN_THREAD, PICK, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN,
-        START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE;
+        START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE,
+        TARGET, RELEASE_TARGET, CALL_GPT, CALL_THREAD, MUTE, UNMUTE, HANG_UP, CAMERA, STOP_CAMERA, OPEN_SETTINGS;
 
         boolean keepsPickerOpen() {
             return this == HOLD || this == RELEASE || this == ENABLE_HANDS_FREE || this == DISABLE_HANDS_FREE;
@@ -24,7 +25,8 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
                 Objects.equals(interaction, other.interaction) && Objects.equals(recording, other.recording);
         }
     }
-    record Frame(String token, Scope scope, NativeVoiceWidgetState view, String lastViewedId, long captureStartedElapsedMs) {
+    record Frame(String token, Scope scope, NativeVoiceWidgetState view, String lastViewedId, long captureStartedElapsedMs,
+            boolean checkingTarget) {
         static Frame from(Frame previous, JSONObject state, String session, String lastViewedId,
                 long captureStartedElapsedMs, boolean mutationPending) {
             JSONObject active = state.optJSONObject("active");
@@ -44,7 +46,10 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
                 id, active == null ? null : active.optString("id"), recordingId, defaultId,
                 view.picking || pending, view.primary == Action.START && view.holdDefault);
             String token = previous != null && previous.scope.equals(scope) ? previous.token : UUID.randomUUID().toString();
-            return new Frame(token, scope, view, lastViewedId, view.listening ? captureStartedElapsedMs : 0);
+            return new Frame(token, scope, view, lastViewedId, view.listening ? captureStartedElapsedMs : 0, false);
+        }
+        Frame checking() {
+            return new Frame(token, scope, view.checking(), lastViewedId, captureStartedElapsedMs, true);
         }
         boolean ownsPicker(String expected) {
             return token.equals(expected) && scope.session != null && scope.selectable;
@@ -74,8 +79,11 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
         return new NativeVoiceWidgetState("Sedes Voice", reason, false, false, false, false, Leading.NONE, null, null, Action.OPEN, Action.OPEN, false);
     }
 
+    boolean speaking() { return leading == Leading.SPEAKING || leading == Leading.MIC_AND_SPEECH; }
+
     NativeVoiceWidgetState checking() {
-        return new NativeVoiceWidgetState(title, "Checking thread…", listening, held, holdDefault, false, Leading.WORKING, null, stop, null, body, handsFree);
+        return new NativeVoiceWidgetState(title, "Checking thread…", listening, held, holdDefault, false,
+            speaking() ? leading : Leading.WORKING, null, stop, null, body, handsFree);
     }
 
     boolean busy() {

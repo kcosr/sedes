@@ -113,13 +113,16 @@ panel uses the current Sedes connection and voice service. It requires
 no overlay permission.
 
 On Android 11 or later the separate [Floating voice shortcut](voice.md#android-floating-voice-bar)
-can display a compact bar using the running Input or Speak service. The
+can display a compact bar for Input, Speak or Realtime. The
 manifest declares `SYSTEM_ALERT_WINDOW` for this opt-in feature. Only
 **Floating voice** asks you to open system settings to grant it. This
 Android special access is per installation and remains until revoked.
-The window belongs to one live voice session. Switching profiles, ending
-the session or removing the bar clears the window and picker. The shortcut
-stores no connection, thread or recording data.
+The bar uses the active speech session or the current Realtime connection.
+Idle Realtime needs no microphone service. Tapping a call button brings
+up a private activity for microphone permission and foreground service
+startup. Camera sharing still requires the dedicated preview. Switching
+profiles, turning voice off or removing the bar clears the window and
+picker. The shortcut stores no connection, thread or recording data.
 
 ## Saved connections and pairing
 

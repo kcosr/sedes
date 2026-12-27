@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="VoiceCallTheme" parent="VoiceOverlaySetupTheme">
+        <item name="android:backgroundDimAmount">0.28</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
+    <string name="voice_call_starting">Starting Realtime call…</string>
+    <string name="voice_call_camera">Opening camera preview…</string>
+    <string name="voice_call_timeout">Voice took too long to start. Tap the control again.</string>
+</resources>

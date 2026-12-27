@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:importantForAutofill="noExcludeDescendants"
+    android:orientation="horizontal"
+    android:paddingStart="20dp"
+    android:paddingEnd="12dp"
+    android:paddingVertical="16dp">
+    <ProgressBar
+        android:layout_width="26dp"
+        android:layout_height="26dp"
+        android:importantForAccessibility="no"
+        android:indeterminateTint="@color/voice_shortcut_accent" />
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="14dp"
+        android:orientation="vertical">
+        <TextView
+            style="@style/VoicePanelLabel"
+            android:accessibilityHeading="true"
+            android:text="@string/voice_panel_name" />
+        <TextView
+            android:id="@+id/voice_call_progress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:accessibilityLiveRegion="polite"
+            android:saveEnabled="false"
+            android:textSize="14sp"
+            android:textColor="#B2B7BF" />
+    </LinearLayout>
+    <Button
+        android:id="@+id/voice_call_cancel"
+        style="@style/Widget.AppCompat.Button.Borderless.Colored"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:text="@android:string/cancel"
+        android:textAllCaps="false" />
+</LinearLayout>

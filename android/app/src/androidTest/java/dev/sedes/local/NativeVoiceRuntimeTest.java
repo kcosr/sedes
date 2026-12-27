@@ -3277,6 +3277,272 @@ public class NativeVoiceRuntimeTest {
         return task.get(10, TimeUnit.SECONDS);
     }
 
+    @Test public void overlayTargetsOnlyTheStillVisibleThread() throws Exception {
+        for (boolean listening : new boolean[] { false, true }) try (Fixture f = new Fixture(false, false)) {
+            String pinned = UUID.randomUUID().toString();
+            f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("voiceThreadId", pinned));
+            f.foreground(f.target);
+            if (listening) {
+                assertNull(f.command("startManualListen", new JSONObject()));
+                RecognitionJob job = f.completeClientTarget(pinned);
+                f.runtime.captureStarted(job.captureId); f.flush();
+            }
+            f.holdDeliveryPreference = true;
+            NativeVoiceWidgetState.Action target = NativeVoiceWidgetState.Action.TARGET;
+            Feedback panel = new Feedback(error -> {});
+            NativeVoiceWidgetState.Frame original = f.runtime.widgetFrame();
+            JSONObject shown = f.runtime.snapshot();
+            assertEquals(pinned, original.scope().target());
+            assertEquals(target, NativeVoiceOverlayState.from(original, shown).targetAction());
+            f.runtime.overlayAction(original, shown, target, panel);
+            f.replyToWidgetSummary(false);
+            assertEquals(pinned, f.runtime.widgetFrame().scope().target());
+
+            // Even during capture, when the recording ID stays the same, navigation invalidates the lookup.
+            f.runtime.overlayAction(original, shown, target, panel); f.flush();
+            assertEquals(1, f.deliveryPreferences.size());
+            f.foreground(UUID.randomUUID().toString());
+            f.replyToWidgetSummary(true);
+            assertEquals(pinned, f.runtime.widgetFrame().scope().target());
+            assertTrue(f.runtime.snapshot().isNull("nextRecordingTarget"));
+
+            f.foreground(f.target);
+            f.runtime.overlayAction(f.runtime.widgetFrame(), f.runtime.snapshot(), target, panel);
+            f.replyToWidgetSummary(true);
+            JSONObject applied = f.runtime.snapshot();
+            assertNull(NativeVoiceOverlayState.from(f.runtime.widgetFrame(), applied).targetAction());
+            assertEquals(pinned, applied.getJSONObject("settings").getString("voiceThreadId"));
+            if (listening) {
+                JSONObject active = applied.getJSONObject("active");
+                assertEquals(original.scope().recording(), active.getJSONObject("recording").getString("id"));
+                assertEquals(f.target, active.getString("recognitionThreadId"));
+                assertEquals("Verified title", active.getString("recognitionThreadTitle"));
+                assertTrue(applied.isNull("nextRecordingTarget"));
+            } else {
+                assertEquals(f.target, applied.getJSONObject("nextRecordingTarget").getString("threadId"));
+                assertEquals("Verified title", applied.getJSONObject("nextRecordingTarget").getString("threadTitle"));
+            }
+            assertTrue(f.openThreads.isEmpty()); assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
+    @Test public void overlayReleasesOnlyTheShownRetainedTarget() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("pinDefaultVoiceThread", false));
+            String viewed = UUID.randomUUID().toString();
+            f.foreground(viewed); f.idleReplay(f.target, "first-turn");
+            NativeVoiceWidgetState.Frame first = f.runtime.widgetFrame();
+            JSONObject shown = f.runtime.snapshot();
+            f.idleReplay(f.target, "second-turn");
+            assertTrue(retainedRevision(f.runtime.snapshot()) > retainedRevision(shown));
+            NativeVoiceWidgetState.Action release = NativeVoiceWidgetState.Action.RELEASE_TARGET;
+            assertEquals(release, NativeVoiceOverlayState.from(first, shown).targetAction());
+            Feedback panel = new Feedback(error -> {});
+            f.runtime.overlayAction(first, shown, release, panel); f.flushEvents();
+            assertEquals(f.target, f.runtime.widgetFrame().scope().target());
+            f.runtime.overlayAction(f.runtime.widgetFrame(), f.runtime.snapshot(), release, panel); f.flushEvents();
+            assertEquals(viewed, f.runtime.widgetFrame().scope().target());
+            assertTrue(f.runtime.snapshot().isNull("nextRecordingTarget"));
+            assertTrue(f.runtime.snapshot().isNull("active")); assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
+    private static NativeRealtimeMedia activeOverlayCall(Fixture f) throws Exception {
+        // The real coordinator and mute worker, without starting WebRTC, audio or a provider call.
+        NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
+        NativeRealtimeAudio audio = new NativeRealtimeAudio(0, 100, false);
+        realtime.prepare(f.runtime.snapshot().getLong("connectionGeneration"), f.request.getJSONObject("origin").getString("clientId"),
+            NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), f.runtime.snapshot().getJSONObject("settings")),
+            audio, NativeRealtimeVoice.CameraMode.OFF);
+        Object call = field(realtime, "session");
+        NativeRealtimeMedia media = new NativeRealtimeMedia(f.context, audio, false, null);
+        set(call, "media", media);
+        set(call, "phase", "active");
+        set(call, "timing", new NativeRealtimeVoice.CallTime(0, 0, 0, SystemClock.elapsedRealtime()));
+        set(call, "leaseDeadline", SystemClock.elapsedRealtime() + 60_000L);
+        f.invoke("publish", new Class<?>[0]);
+        return media;
+    }
+
+    @Test public void overlayFollowsAudioModeChangesUntilOff() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        for (boolean midCall : new boolean[]{false, true}) try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(true);
+            CountDownLatch start = new CountDownLatch(1), release = new CountDownLatch(1);
+            f.runtime.setTestSessionStarter(intent -> start.countDown());
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                String speech = f.runtime.overlaySession();
+                assertTrue(onOverlayMain(() -> overlay.show(speech)));
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                f.settings(NativeVoiceJson.object("audioMode", "realtime"));
+                f.flushEvents();
+                assertSame(bar, onOverlayMain(overlay::view));
+                assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_target).isShown()));
+                assertFalse(onOverlayMain(() -> overlay.show(speech)));
+                if (midCall) {
+                    // Keep teardown in flight until the main thread has observed the new speech mode.
+                    f.onOwner(() -> {
+                        NativeRealtimeMedia media = activeOverlayCall(f);
+                        ((java.util.concurrent.Executor) field(media, "worker")).execute(() -> {
+                            try { release.await(10, TimeUnit.SECONDS); }
+                            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                        });
+                    });
+                    f.settings(NativeVoiceJson.object("audioMode", "input"));
+                    assertEquals("ending", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+                } else {
+                    // A catalog refresh publishes this snapshot before requestSessionStart.
+                    f.onOwner(() -> {
+                        NativeVoiceSettings settings = (NativeVoiceSettings) field(f.runtime, "settings");
+                        set(f.runtime, "settings", settings.patch(settings.revision, NativeVoiceJson.object("audioMode", "input")));
+                        set(f.runtime, "catalogStatus", "loading");
+                        f.invoke("publish", new Class<?>[0]);
+                    });
+                }
+                f.flushEvents();
+                assertEquals("off", f.runtime.snapshot().getString("phase"));
+                assertSame(bar, onOverlayMain(overlay::view));
+                if (midCall) release.countDown();
+                else f.onOwner(() -> f.invoke("requestSessionStart", new Class<?>[0]));
+                assertTrue(start.await(10, TimeUnit.SECONDS));
+                f.flushEvents();
+                assertEquals("starting", f.runtime.snapshot().getString("phase"));
+                assertSame(bar, onOverlayMain(overlay::view));
+                f.onOwner(() -> {
+                    set(f.runtime, "attachedSessionId", field(f.runtime, "sessionStartId"));
+                    set(f.runtime, "sessionStartId", null);
+                    set(f.runtime, "sessionStarted", true);
+                    set(f.runtime, "phase", "idle");
+                    f.invoke("publish", new Class<?>[0]);
+                });
+                assertSame(bar, onOverlayMain(overlay::view));
+                assertTrue(f.runtime.floatingVisible());
+                f.settings(NativeVoiceJson.object("audioMode", "off"));
+                assertNull(onOverlayMain(overlay::view));
+                assertFalse(f.runtime.floatingVisible());
+            } finally {
+                release.countDown();
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close);
+            }
+        }
+    }
+
+    @Test public void overlayRealtimeStartUsesVisibleHandoffWithoutResumingChat() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        NativeVoiceAudioTest.grant(app, android.Manifest.permission.RECORD_AUDIO);
+        if (android.os.Build.VERSION.SDK_INT >= 33) NativeVoiceAudioTest.grant(app, android.Manifest.permission.POST_NOTIFICATIONS);
+        try (Fixture f = new Fixture(false, false)) {
+            f.onOwner(() -> { f.store.removeEntry(f.binding, f.mutation); set(f.runtime, "active", null); });
+            f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", f.target, "voiceThreadTitle", "Target"));
+            f.runtime.nativeVisibility(false);
+            f.holdDeliveryPreference = true;
+            // Intercept the service intent after Android has resumed and focused the real handoff Activity.
+            // No media session, microphone or provider is opened by this fixture.
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                f.flushEvents();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                assertFalse(f.runtime.mainActivityVisible());
+                // The original Open slot has become Call after the status lookup.
+                SystemClock.sleep(550);
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).performClick()));
+                NativeVoiceHttp.Result lookup = f.deliveryPreferences.poll(10, TimeUnit.SECONDS);
+                assertNotNull("The visible handoff must verify the default thread first", lookup);
+                assertTrue(starts.isEmpty());
+                lookup.done(200, NativeVoiceJson.object("id", f.target, "title", NativeVoiceJson.object("text", "Target"),
+                    "inventoryState", "parked", "available", true, "backingState", "bound"), null);
+                android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                assertNotNull("No service handoff", start);
+                long generation = start.getLongExtra("voiceGeneration", -1);
+                String id = start.getStringExtra("voiceStartId");
+                assertTrue(onOverlayMain(() -> f.runtime.acceptsSessionStart(generation, id)));
+                assertFalse(f.runtime.mainActivityVisible());
+                assertEquals(f.target, f.runtime.snapshot().getJSONObject("realtime").getJSONObject("target").getString("threadId"));
+                f.runtime.startFailed(generation, id);
+                f.flushEvents();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertFalse(f.runtime.acceptsSessionStart(generation, id));
+                assertEquals("idle", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+                assertTrue(starts.isEmpty());
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
+    @Test public void overlayRealtimeControlsFollowTheLiveConnectionAndCall() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        try (Fixture f = new Fixture(false, false)) {
+            f.onOwner(() -> {
+                f.store.removeEntry(f.binding, f.mutation);
+                set(f.runtime, "active", null);
+            });
+            f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", f.target, "voiceThreadTitle", "Target"));
+            assertFalse((boolean) field(f.runtime, "sessionStarted"));
+            String session = f.runtime.overlaySession(); assertNotNull(session);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(session)));
+                f.flushEvents();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                assertTrue(onOverlayMain(bar::isAttachedToWindow));
+                assertTrue(f.runtime.floatingVisible());
+                assertEquals("available", f.runtime.snapshot().getJSONObject("realtime").getString("availability"));
+                long connection = f.runtime.snapshot().getLong("connectionGeneration");
+                f.onOwner(() -> activeOverlayCall(f));
+                f.flushEvents();
+                assertEquals(session, f.runtime.overlaySession());
+                assertSame(bar, onOverlayMain(overlay::view));
+                Feedback panel = new Feedback(error -> {});
+                NativeVoiceWidgetState.Frame frame = f.runtime.widgetFrame();
+                long generation = f.runtime.snapshot().getJSONObject("realtime").getLong("generation");
+                for (boolean previousConnection : new boolean[] { false, true }) {
+                    JSONObject stale = f.runtime.snapshot();
+                    if (previousConnection) NativeVoiceJson.put(stale, "connectionGeneration", connection + 1);
+                    else NativeVoiceJson.put(stale.getJSONObject("realtime"), "generation", generation - 1);
+                    f.runtime.overlayAction(frame, stale, NativeVoiceWidgetState.Action.MUTE, panel);
+                    f.runtime.overlayAction(frame, stale, NativeVoiceWidgetState.Action.HANG_UP, panel);
+                    f.flushEvents();
+                    JSONObject live = f.runtime.snapshot().getJSONObject("realtime");
+                    assertEquals("active", live.getString("phase")); assertFalse(live.getBoolean("muted"));
+                }
+                f.runtime.overlayAction(frame, f.runtime.snapshot(), NativeVoiceWidgetState.Action.MUTE, panel);
+                f.flushEvents();
+                assertTrue(f.runtime.snapshot().getJSONObject("realtime").getBoolean("muted"));
+                f.runtime.overlayAction(f.runtime.widgetFrame(), f.runtime.snapshot(), NativeVoiceWidgetState.Action.UNMUTE, panel);
+                f.flushEvents();
+                assertFalse(f.runtime.snapshot().getJSONObject("realtime").getBoolean("muted"));
+                CountDownLatch ended = new CountDownLatch(1);
+                NativeVoiceRuntime.Observer observer = (name, state) -> {
+                    JSONObject call = state.optJSONObject("realtime");
+                    if (name.equals("stateChanged") && call != null && call.optLong("generation") == generation &&
+                        call.optString("phase").equals("idle")) ended.countDown();
+                };
+                f.runtime.observe(observer);
+                try {
+                    f.runtime.overlayAction(f.runtime.widgetFrame(), f.runtime.snapshot(), NativeVoiceWidgetState.Action.HANG_UP, panel);
+                    assertTrue("Hang up never returned to idle", ended.await(10, TimeUnit.SECONDS));
+                } finally { f.runtime.unobserve(observer); }
+                f.flushEvents();
+                assertEquals(session, f.runtime.overlaySession());
+                assertSame(bar, onOverlayMain(overlay::view)); assertTrue(onOverlayMain(bar::isAttachedToWindow));
+                assertTrue(f.runtime.floatingVisible());
+                assertNull(f.command("disconnect", new JSONObject())); f.flushEvents();
+                assertFalse(f.runtime.floatingVisible());
+                assertNull(f.runtime.overlaySession()); assertNull(onOverlayMain(overlay::view));
+                assertFalse(onOverlayMain(() -> overlay.show(session)));
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
     @Test public void overlayCollapsesOnConfirmedSendAndRemovalLeavesHandsFreeRecording() throws Exception {
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));

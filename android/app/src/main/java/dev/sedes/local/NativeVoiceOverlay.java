@@ -3,6 +3,8 @@ package dev.sedes.local;
 import android.app.AppOpsManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.ComponentCallbacks;
+import android.content.res.Configuration;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -19,7 +21,6 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowManager.LayoutParams;
@@ -29,14 +30,17 @@ import androidx.annotation.RequiresApi;
 import androidx.core.content.ContextCompat;
 import dev.sedes.local.NativeVoiceWidgetState.Action;
 import dev.sedes.local.NativeVoiceWidgetState.Frame;
+import org.json.JSONObject;
 
-/** A single, user-requested window owned by the live voice service. All window work is on main. */
+/** A single, user-requested window owned by the voice runtime. All window work is on main. */
 @RequiresApi(30)
-final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
+final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, ComponentCallbacks {
     private final Context app;
     private final NativeVoiceRuntime runtime;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable observer = this::refresh;
+    private final Runnable speechTimeout = this::close;
+    private boolean awaitingSpeech;
     private final AppOpsManager.OnOpChangedListener permission = (op, name) -> main.post(observer);
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -46,11 +50,13 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
     };
     private String session;
     private long generation;
-    private boolean screenOff, expanded, watching, registered;
+    private boolean screenOff, expanded, watching, registered, realtime;
     private NativeVoiceOverlayView bar;
     private NativeVoicePicker picker;
     private NativeVoiceControls.Feedback feedback;
     private Frame displayed;
+    private JSONObject shown;
+    private NativeVoiceOverlayHandle handle;
     private WindowManager windows;
     private LayoutParams params;
     private Runnable removeBack;
@@ -76,6 +82,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
         close();
         session = expectedSession;
         generation = runtime.widgetFrame().scope().connection();
+        realtime = runtime.widgetFrame().scope().session() == null;
         screenOff = false;
         movedAt = -1;
         try {
@@ -83,11 +90,12 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
             filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(Intent.ACTION_USER_PRESENT);
             ContextCompat.registerReceiver(app, screen, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+            app.registerComponentCallbacks(this);
             registered = true;
             app.getSystemService(AppOpsManager.class).startWatchingMode(
                 AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, app.getPackageName(), permission);
             watching = true;
-            runtime.observeWidget(observer);
+            runtime.observeFloating(observer);
             runtime.observeWidgetLookup(observer);
             expand();
             refresh();
@@ -101,16 +109,23 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
     void close() {
         if (session == null) return;
         session = null;
-        runtime.unobserveWidget(observer);
+        runtime.unobserveFloating(observer);
         runtime.unobserveWidgetLookup(observer);
-        if (registered) app.unregisterReceiver(screen);
+        if (registered) {
+            app.unregisterReceiver(screen);
+            app.unregisterComponentCallbacks(this);
+        }
         if (watching) app.getSystemService(AppOpsManager.class).stopWatchingMode(permission);
         registered = watching = false;
         main.removeCallbacks(observer);
+        clearSpeechTimeout();
         hide();
     }
 
     private void hide() {
+        if (handle != null) handle.cancel();
+        handle = null;
+        runtime.floatingVisibility(false);
         detachControls();
         if (bar != null) {
             bar.stop();
@@ -124,6 +139,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
         params = null;
         imeOverlap = -1;
         displayed = null;
+        shown = null;
     }
 
     private void expand() {
@@ -152,21 +168,72 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
     private boolean unlocked() { return !screenOff && NativeVoiceControls.unlocked(app); }
 
     private boolean current(Frame frame) {
-        return session != null && session.equals(runtime.overlaySession()) && session.equals(frame.scope().session())
+        return session != null && session.equals(runtime.overlaySession())
             && generation == frame.scope().connection() && Settings.canDrawOverlays(app);
+    }
+
+    private void clearSpeechTimeout() {
+        if (awaitingSpeech) main.removeCallbacks(speechTimeout);
+        awaitingSpeech = false;
+    }
+
+    // Follow an explicit change of audio mode on this connection. A replacement speech
+    // session, losing the service, turning Voice off or changing profile still closes the bar.
+    private boolean followMode(Frame frame, JSONObject state) {
+        if (generation != frame.scope().connection() || generation != state.optLong("connectionGeneration") ||
+                !Settings.canDrawOverlays(app)) return false;
+        String mode = state.optJSONObject("settings").optString("audioMode");
+        if (realtime == mode.equals("realtime")) return false;
+        String next = runtime.overlaySession();
+        if (next == null) {
+            if (!realtime || !(mode.equals("input") || mode.equals("speak")) ||
+                    state.optString("phase").equals("error")) return false;
+            // Closing call media and refreshing the catalog can each publish the new
+            // speech mode before the service starts. Bound the entire gap, not each frame.
+            if (!awaitingSpeech) main.postDelayed(speechTimeout, 20_000);
+            awaitingSpeech = true;
+            return true;
+        }
+        if (handle != null) handle.cancel();
+        detachControls();
+        movedAt = SystemClock.elapsedRealtime();
+        session = next;
+        realtime = mode.equals("realtime");
+        clearSpeechTimeout();
+        return true;
     }
 
     private void refresh() {
         if (session == null) return;
         Frame next = runtime.widgetFrame();
-        if (!current(next)) { close(); return; }
-        if (!unlocked()) { hide(); return; }
+        JSONObject state = runtime.overlaySnapshot();
+        if (current(next)) clearSpeechTimeout();
+        else if (!followMode(next, state)) { close(); return; }
         try {
+            if (!unlocked() || awaitingSpeech) {
+                // Between calls there is no service. A cached process may have its unlock
+                // broadcasts deferred. Keep only an inert icon behind the keyguard, with
+                // no title, call state, listener for Send, or background status polling.
+                if (!realtime || bar == null) { hide(); return; }
+                handle.cancel();
+                detachControls();
+                runtime.floatingVisibility(false);
+                displayed = null;
+                shown = null;
+                bar.render(NativeVoiceWidgetState.open("Open Sedes"), 0, false, false, null, null, false);
+                layout();
+                return;
+            }
             if (bar == null) createWindow();
-            if (displayed != null && !displayed.token().equals(next.token())) bar.cancelPresses();
+            NativeVoiceOverlayState controls = NativeVoiceOverlayState.from(next, state);
+            if (displayed != null && (!displayed.token().equals(next.token()) ||
+                    !NativeVoiceOverlayState.sameControls(shown, state))) bar.cancelPresses();
             displayed = next;
-            bar.render(next.view(), next.captureStartedElapsedMs(), expanded, picker != null);
+            shown = state;
+            bar.render(controls.view(), next.captureStartedElapsedMs(), expanded, picker != null,
+                controls.targetAction(), controls.realtime(), runtime.showFloatingCost());
             layout();
+            runtime.floatingVisibility(true);
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException |
                 IllegalArgumentException | SecurityException unavailable) {
             // Settings can revoke access between canDrawOverlays and the window transaction.
@@ -201,20 +268,28 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
             collapse();
             return true;
         });
-        root.handle().setOnTouchListener(new Drag());
-        root.handle().setOnClickListener(button -> {
-            if (bar != root || !unlocked() || moving()) return;
-            if (picker != null) back();
-            else if (expanded) collapse();
-            else {
-                movedAt = SystemClock.elapsedRealtime();
-                expand();
+        handle = new NativeVoiceOverlayHandle(root.handle(), new NativeVoiceOverlayHandle.Listener() {
+            @Override public void tap() {
+                if (bar != root || !unlocked() || moving()) return;
+                if (picker != null) back();
+                else if (expanded) collapse();
+                else {
+                    movedAt = SystemClock.elapsedRealtime();
+                    expand();
+                    refresh();
+                }
+            }
+            @Override public void remove() {
+                if (bar == root && unlocked()) close();
+            }
+            @Override public boolean canDrag() { return bar == root && picker == null && unlocked(); }
+            @Override public void dragBy(float dx, float dy) {
+                // A few pixels of drift on a nearly full-width bar must not send the icon across the screen.
+                if (spanX >= dp(56)) horizontal = Math.max(0, Math.min(1, horizontal + dx / spanX));
+                if (spanY > 0) vertical = Math.max(0, Math.min(1, vertical + dy / spanY));
                 refresh();
             }
-        });
-        root.handle().setOnLongClickListener(button -> {
-            if (bar == root) close();
-            return true;
+            @Override public void dragEnd() { movedAt = SystemClock.elapsedRealtime(); }
         });
     }
 
@@ -243,14 +318,18 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
         params.x = gutter + Math.round(horizontal * spanX);
         params.y = gutter + (picker != null ? 0 : Math.round(vertical * spanY));
         params.flags = LayoutParams.FLAG_SECURE | LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        if (displayed == null) params.flags |= LayoutParams.FLAG_NOT_TOUCHABLE;
         if (picker == null) params.flags |= LayoutParams.FLAG_NOT_FOCUSABLE;
         if (expanded) params.flags |= LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         if (bar.getParent() == null) windows.addView(bar, params);
         else windows.updateViewLayout(bar, params);
     }
 
-    void configurationChanged() {
+    @Override public void onLowMemory() {}
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
         if (bar == null) return;
+        handle.cancel();
         bar.cancelPresses();
         main.post(observer);
     }
@@ -258,46 +337,13 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
     private int dp(int value) { return Math.round(value * bar.getResources().getDisplayMetrics().density); }
     private boolean moving() { return movedAt >= 0 && SystemClock.elapsedRealtime() - movedAt < 500; }
 
-    private final class Drag implements View.OnTouchListener {
-        private float downX, downY, startX, startY;
-        private boolean dragging;
-
-        @Override public boolean onTouch(View handle, MotionEvent event) {
-            if (bar == null || handle != bar.handle() || picker != null) return false;
-            float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN -> {
-                    dragging = false;
-                    downX = event.getRawX(); downY = event.getRawY();
-                    startX = horizontal; startY = vertical;
-                }
-                case MotionEvent.ACTION_MOVE -> {
-                    if (!dragging && Math.hypot(dx, dy) > ViewConfiguration.get(handle.getContext()).getScaledTouchSlop()) {
-                        dragging = true;
-                        handle.cancelLongPress();
-                        handle.setPressed(false);
-                    }
-                    if (dragging) {
-                        if (spanX > 0) horizontal = Math.max(0, Math.min(1, startX + dx / spanX));
-                        if (spanY > 0) vertical = Math.max(0, Math.min(1, startY + dy / spanY));
-                        refresh();
-                    }
-                }
-                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (dragging) movedAt = SystemClock.elapsedRealtime();
-                }
-            }
-            return dragging;
-        }
-    }
-
     @Override public void action(View source, Action action) {
         if (bar == null || !expanded || moving() || !unlocked()) return;
         Frame frame = runtime.widgetFrame();
         if (displayed == null || !current(frame) || !frame.token().equals(displayed.token())) { refresh(); return; }
         if (!bar.accept(source, action)) return;
         if (action == Action.PICK && picker != null) { back(); return; }
-        if (action == Action.OPEN ? frame.view().primary() != Action.OPEN : !frame.accepts(displayed.token(), action)) {
+        if (!NativeVoiceOverlayState.from(displayed, shown).allows(action)) {
             refresh();
             return;
         }
@@ -309,14 +355,20 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener {
             if (picker == null) return;
             if (Build.VERSION.SDK_INT >= 33) removeBack = registerBack(bar, this::back);
             picker.start();
-        } else if (action == Action.OPEN) {
+        } else if (action == Action.OPEN || action == Action.OPEN_SETTINGS || action == Action.OPEN_THREAD) {
             collapse();
-            app.startActivity(Intent.makeMainActivity(new ComponentName(app, MainActivity.class))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            Intent open = switch (action) {
+                case OPEN_SETTINGS -> FloatingVoicePlugin.controls(app);
+                case OPEN_THREAD -> new Intent(app, MainActivity.class).setAction(NativeVoiceWidgetProvider.OPEN_THREAD)
+                    .setIdentifier(frame.token()).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                default -> Intent.makeMainActivity(new ComponentName(app, MainActivity.class));
+            };
+            app.startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } else {
             if (!action.keepsPickerOpen()) disposePicker();
-            runtime.widgetAction(frame.token(), action, feedback);
-            refresh();
+            runtime.overlayAction(displayed, shown, action, feedback);
+            if (action == Action.CAMERA) collapse();
+            else refresh();
         }
     }
 

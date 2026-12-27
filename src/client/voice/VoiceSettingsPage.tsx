@@ -30,7 +30,7 @@ import { hasRecordingWork, VoiceMicrophone } from "./VoiceMicrophone.js";
 import { pendingPickerProps } from "./VoiceSheetRows.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
-import { useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useShowCallCost, useVoiceBarVisibility, type VoiceBarVisibility } from "./voice-bar-preference.js";
 import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
@@ -81,7 +81,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   const earlyReplyHelpId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const [picker, setPicker] = useState(false);
-  const [showBarWhenOff, setShowBarWhenOff] = useShowVoiceBarWhenOff();
+  const [barVisibility, setBarVisibility] = useVoiceBarVisibility();
   const [showCallCost, setShowCallCost] = useShowCallCost();
   const video = useRealtimeVideoSettings();
   const native = state.native;
@@ -149,8 +149,16 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
           </SelectContent>
         </Select>
       </SettingsField> : null}
-      <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
-        checked={showBarWhenOff} onCheckedChange={setShowBarWhenOff} />
+      {isAndroidClient() ? <SettingsField label="In-app voice bar"
+        description="Hide when floating hides this bar while the floating bar or icon is visible. Floating voice sends speech alone and leaves your Chat draft intact. Recovery and required call controls stay available.">
+        <NativeSelect value={barVisibility} onChange={event => setBarVisibility(event.currentTarget.value as VoiceBarVisibility)}>
+          <option value="always">Always</option>
+          <option value="enabled">When enabled</option>
+          <option value="floating">Hide when floating</option>
+          <option value="hidden">Hidden</option>
+        </NativeSelect>
+      </SettingsField> : <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
+        checked={barVisibility === "always"} onCheckedChange={show => setBarVisibility(show ? "always" : "enabled")} />}
       {isSpeechMode(settings.audioMode) && native.actions.canResume ? <Button disabled={state.pending} onClick={() => { void resumeVoice(store).catch(() => undefined); }}>Resume voice</Button> : null}
       <p role="status">{realtime ? <>{realtime.status}{native.realtime.phase !== "idle" && realtime.title ? ` · ${realtime.title}` : ""}</>
         : native.ready ? voiceThreadFilterWarning(settings) ?? voiceReadiness(native.readiness) : voiceReadiness(native.readiness)}</p>
