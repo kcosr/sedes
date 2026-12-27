@@ -60,6 +60,7 @@ import {
   codexForkCreationMarker,
   codexSubmissionReconciliationClientUserMessageIds,
 } from "../../src/server/backends/codex/codex-submission-correlation.js";
+import * as codexHistory from "../../src/server/backends/codex/codex-history-projector.js";
 import { codexBackendTurnId } from "../../src/server/backends/codex/codex-history-projector.js";
 import { CodexBackendDriverFactory } from "../../src/server/backends/codex/codex-driver-factory.js";
 import {
@@ -16907,6 +16908,73 @@ describe("CodexConversationHandle", () => {
       await handle.close();
     },
   );
+
+  it.each([0, 9])("updates concurrent commands incrementally with %i older turns", async older => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    const active = { ...nativeTurn(older), items: [], status: "inProgress", completedAt: null, durationMs: null };
+    const thread = nativeThread({
+      status: { type: "active", activeFlags: [] },
+      turns: [...Array.from({ length: older }, (_, i) => nativeCommandTurn(i)), active],
+    });
+    const established = await establish(harness, handle, thread);
+    const events: BackendConversationEvent[] = [];
+    established.subscribeFromNext(({ event }) => events.push(event));
+    const route = { threadId: thread.id, turnId: active.id };
+    const command = (i: number) => ({
+      ...nativeCommandTurn(i).items[1]!, id: `concurrent-${i}`, command: `echo ${i}`,
+      aggregatedOutput: `done #${i} 🎧\n"é"`,
+    });
+    const start = (i: number) => harness.notify("item/started", {
+      ...route, startedAtMs: 1_700_000_020_000 + i,
+      item: { ...command(i), status: "inProgress", aggregatedOutput: null, durationMs: null, exitCode: null },
+    });
+    const complete = (i: number) => harness.notify("item/completed", {
+      ...route, completedAtMs: 1_700_000_021_000 + i, item: command(i),
+    });
+    const history = vi.spyOn(codexHistory, "projectCodexHistory");
+    try {
+      start(1);
+      const delta = { ...route, itemId: command(1).id };
+      harness.notify("item/commandExecution/outputDelta", { ...delta, delta: "pending" });
+      harness.notify("item/commandExecution/outputDelta", { ...delta, delta: " 🔧" });
+      start(2);
+      complete(2);
+      const before = (await handle.readCurrent()).snapshot;
+      const id = before.activeBackendTurnId!;
+      const tokens = before.turnsById[id]!.orderedBackendItemIds;
+      expect(tokens.map(key => before.itemsById[key])).toMatchObject([
+        { sourceOrder: 0, status: "streaming", output: { text: "pending 🔧" } },
+        { sourceOrder: 1, status: "completed", output: { text: command(2).aggregatedOutput } },
+      ]);
+      complete(1);
+      complete(3); // Some tools arrive with no start.
+      const incremental = (await handle.readCurrent()).snapshot;
+      const ids = incremental.turnsById[id]!.orderedBackendItemIds;
+      expect(ids).toHaveLength(3);
+      expect(ids.slice(0, 2)).toEqual(tokens);
+      expect(ids.map(key => incremental.itemsById[key])).toMatchObject([1, 2, 3].map(i => ({
+        sourceOrder: i - 1, semanticKind: "command", status: "completed",
+        output: { text: command(i).aggregatedOutput },
+        completedAt: new Date(1_700_000_021_000 + i).toISOString(),
+      })));
+      expect(established.snapshot.turnsById[id]!.orderedBackendItemIds).toEqual([]);
+      expect(events.filter(event => event.type === "item_completed")).toHaveLength(3);
+      expect(events.filter(event => event.type === "turn_updated")).toHaveLength(3);
+      expect(history).not.toHaveBeenCalled();
+
+      // A full lifecycle install checks the exact ledger, and reprojects
+      // every item independently from native state and retained timestamps.
+      harness.notify("thread/status/changed", { threadId: thread.id, status: thread.status });
+      expect(history).toHaveBeenCalledTimes(1);
+      expect((await handle.readCurrent()).snapshot).toEqual(incremental);
+      expect(events.some(event => event.type === "resnapshot_required")).toBe(false);
+    } finally {
+      history.mockRestore();
+      harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+      await handle.close();
+    }
+  });
 
   it("keeps the exact live snapshot ledger through tail growth and repeated replacements", async () => {
     const harness = new RpcHarness();

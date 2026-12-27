@@ -38,6 +38,8 @@ import {
   type CodexHistoryItemTimestamps,
 } from "../../src/server/backends/codex/codex-history-projector.js";
 import { displayFileName } from "../../src/server/output-artifacts/display-file-name.js";
+import { planCodexLiveItem } from "../../src/server/backends/codex/codex-live-item-projection.js";
+import { MAXIMUM_PROVIDER_FRAME_BYTES } from "../../src/server/provider-protocol/transport/framed-message-limits.js";
 import {
   mapCodexHistoryProjectionError,
   verifiedCodexProjectionBytes,
@@ -4429,6 +4431,50 @@ describe("Codex 0.180.0 C1 history projector", () => {
         ),
       "codex_history_invalid",
     );
+  });
+
+  it.each([false, true])("matches full projection and exact live item budgets (append after an item: %s)", populated => {
+    const previous = { type: "plan", id: "prior", text: "before" } as const;
+    const head = turn("live", populated ? [previous] : [], {
+      status: "inProgress", completedAt: null, durationMs: null,
+    }) as CodexTurn;
+    const native = thread([head], { status: { type: "active", activeFlags: [] } }) as CodexThread;
+    const baseline = projectCodexHistory(native);
+    const item = { type: "plan", id: "next", text: 'After 🎧 "é"\n' } as const;
+    const nextTurn = { ...head, items: [...head.items, item] };
+    const updated = { ...native, turns: [nextTurn] };
+    const canonical = projectCodexHistory(updated);
+    const scope = correlationScope();
+    const input = {
+      snapshot: baseline.snapshot, turn: nextTurn, item, starting: false, appending: true,
+      timestamps: { startedAtMs: null, completedAtMs: null },
+      itemTimestamps: baseline.itemTimestamps,
+      coordinates: baseline.projectedItemByNativeCoordinate,
+      otherStreams: [], correlationScope: scope,
+      images: {
+        scope: { tenantId: scope.tenantId, principalId: scope.principalId },
+        applicationThreadId: "819dd2a6-012a-45b2-ac85-469743b7f503",
+        outputArtifacts: testOutputArtifactPublisher(), verifiedPublicationKeys: new Set<string>(),
+      },
+      snapshotBytes: baseline.serializedSnapshotBytes, itemCount: baseline.projectedItemCount,
+      reservedImageBytes: 0, reservedTurnImages: 0, fixedNativeBytes: baseline.rawNativeHistoryBytes,
+    };
+    const plan = planCodexLiveItem(input)!;
+    expect(plan.fixedNativeBytes).toBe(serializedUtf8Bytes(updated));
+    expect(plan.snapshotBytes).toBe(serializedUtf8Bytes(canonical.snapshot));
+    expect(plan.coordinate).toEqual(canonical.projectedItemByNativeCoordinate.get(codexNativeItemCoordinate(head.id, item.id)));
+    expect(plan.projectedTurn).toEqual(canonical.snapshot.turnsById[plan.coordinate.backendTurnId]);
+    expect(plan.changes).toEqual([canonical.snapshot.itemsById[plan.coordinate.orderedBackendItemIds[0]!]]);
+    const atLimit = {
+      ...input,
+      reservedImageBytes: MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES - plan.snapshotBytes,
+      fixedNativeBytes: input.fixedNativeBytes + MAXIMUM_PROVIDER_FRAME_BYTES - plan.fixedNativeBytes,
+    };
+    expect(planCodexLiveItem(atLimit)).toBeDefined();
+    expect(planCodexLiveItem({ ...atLimit, reservedImageBytes: atLimit.reservedImageBytes + 1 })).toBeUndefined();
+    expect(planCodexLiveItem({ ...atLimit, fixedNativeBytes: atLimit.fixedNativeBytes + 1 })).toBeUndefined();
+    expect(planCodexLiveItem({ ...input, reservedTurnImages: CODEX_C1_MAX_ITEMS_PER_TURN - input.itemCount })).toBeUndefined();
+    expect(planCodexLiveItem({ ...input, turn: { ...nextTurn, id: "unrelated" } })).toBeUndefined();
   });
 
   it("rejects duplicate identities and excessive counts", () => {
