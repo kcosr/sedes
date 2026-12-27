@@ -152,6 +152,7 @@ User-facing changes are collected here before release. See the
   a thread’s **Client controls** to let its agent open HTTPS links on the
   unlocked Android device that started the turn. Refresh tool discovery for
   the existing `client.*` tools at schema version 4.
+  ([#276](https://github.com/kcosr/sedes/pull/276))
 
 - Add the [Sedes Voice home screen widget](docs/operator/clients/voice.md#android-home-screen-widget)
   on Android to record, switch voice threads, open the selected Chat,
