@@ -165,8 +165,9 @@ User-facing changes are collected here before release. See the
 - Add the [Sedes Voice home screen widget](docs/operator/clients/voice.md#android-home-screen-widget)
   on Android to record, switch voice threads, open the selected Chat,
   return to the default target and control playback from the launcher.
-  It shares the floating bar's colors and four voice modes. Tap the Sedes
-  icon to switch modes without enabling the floating bar. Rebuild the Android client.
+  It shares the floating bar's dark background, colored outlines and four
+  voice modes. Tap the Sedes icon to switch modes without enabling the
+  floating bar. Rebuild the Android client.
   ([#273](https://github.com/kcosr/sedes/pull/273), [#277](https://github.com/kcosr/sedes/pull/277))
 - Adjust [Realtime call volume](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
   during calls on Android and Electron. Android can also play replies through

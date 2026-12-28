@@ -4,6 +4,9 @@ import static org.junit.Assert.*;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ImageView;
@@ -185,6 +188,15 @@ public class NativeVoiceWidgetViewsTest {
         assertEquals(recording, controls);
         assertEquals(compact ? View.GONE : View.VISIBLE, logo.getVisibility());
         assertEquals(context.getColor(R.color.voice_bar_recording), ((TextView) status).getCurrentTextColor());
+        ImageView outline = bar.findViewById(R.id.voice_widget_outline);
+        Bitmap pixels = Bitmap.createBitmap(outline.getWidth(), outline.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            outline.draw(new Canvas(pixels));
+            assertEquals(Color.TRANSPARENT, pixels.getPixel(pixels.getWidth() / 2, pixels.getHeight() / 2));
+            assertEquals(context.getColor(R.color.voice_bar_recording), pixels.getPixel(pixels.getWidth() / 2, 0));
+        } finally {
+            pixels.recycle();
+        }
         assertEquals(textStart, startEdge(body));
         assertEquals(View.GONE, indicator.getVisibility());
         assertTrue(home.hasOnClickListeners());
