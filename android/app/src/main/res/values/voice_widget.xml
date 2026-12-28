@@ -36,4 +36,20 @@
         <item name="android:scaleType">center</item>
         <item name="android:background">@drawable/voice_widget_button</item>
     </style>
+
+    <!-- Launcher RemoteViews use framework ImageViews, including in the static widget preview. -->
+    <style name="VoiceWidgetPrimary" parent="VoiceWidgetButton">
+        <item name="android:background">?android:attr/selectableItemBackgroundBorderless</item>
+        <item name="android:tint">@color/voice_bar_background</item>
+    </style>
+    <style name="VoiceWidgetBadge">
+        <item name="android:layout_width">22dp</item>
+        <item name="android:layout_height">22dp</item>
+        <item name="android:layout_gravity">bottom|end</item>
+        <item name="android:importantForAccessibility">no</item>
+    </style>
+    <style name="VoiceWidgetBadgeIcon" parent="VoiceWidgetBadge">
+        <item name="android:padding">4dp</item>
+        <item name="android:tint">@color/voice_bar_background</item>
+    </style>
 </resources>

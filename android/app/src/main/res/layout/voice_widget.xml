@@ -19,14 +19,10 @@
                 android:contentDescription="@string/voice_overlay_bar_modes">
                 <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
                     android:importantForAccessibility="no" android:src="@mipmap/ic_launcher_foreground" />
-                <ImageView android:id="@+id/voice_widget_badge_fill"
-                    android:layout_width="22dp" android:layout_height="22dp" android:layout_gravity="bottom|end"
-                    android:scaleType="fitXY" android:src="@drawable/voice_widget_circle"
-                    android:importantForAccessibility="no" />
-                <ImageView android:id="@+id/voice_widget_badge"
-                    android:layout_width="22dp" android:layout_height="22dp" android:layout_gravity="bottom|end"
-                    android:padding="4dp" android:importantForAccessibility="no"
-                    android:src="@drawable/voice_widget_speaking" android:tint="@color/voice_bar_background" />
+                <ImageView android:id="@+id/voice_widget_badge_fill" style="@style/VoiceWidgetBadge"
+                    android:contentDescription="@null" android:scaleType="fitXY" android:src="@drawable/voice_widget_circle" />
+                <ImageView android:id="@+id/voice_widget_badge" style="@style/VoiceWidgetBadgeIcon"
+                    android:contentDescription="@null" android:src="@drawable/voice_widget_speaking" />
             </FrameLayout>
             <ImageButton android:id="@+id/voice_widget_home" style="@style/VoiceWidgetButton"
                 android:visibility="gone" android:contentDescription="@string/voice_widget_home" />
@@ -67,9 +63,9 @@
             <ImageButton android:id="@+id/voice_widget_compact_home" style="@style/VoiceWidgetButton"
                 android:visibility="gone" android:contentDescription="@string/voice_widget_home" />
             <ImageButton android:id="@+id/voice_widget_secondary" style="@style/VoiceWidgetButton"
-                android:visibility="gone" />
+                android:contentDescription="@string/voice_widget_hold" android:visibility="gone" />
             <ImageButton android:id="@+id/voice_widget_stop" style="@style/VoiceWidgetButton"
-                android:visibility="gone" />
+                android:contentDescription="@string/voice_widget_stop" android:visibility="gone" />
             <FrameLayout android:id="@+id/voice_widget_primary_slot"
                 android:layout_width="@dimen/voice_widget_touch_target"
                 android:layout_height="@dimen/voice_widget_touch_target">
@@ -77,9 +73,8 @@
                     android:layout_width="match_parent" android:layout_height="match_parent"
                     android:padding="2dp" android:scaleType="fitXY" android:src="@drawable/voice_widget_circle"
                     android:importantForAccessibility="no" />
-                <ImageButton android:id="@+id/voice_widget_primary" style="@style/VoiceWidgetButton"
-                    android:background="?android:attr/selectableItemBackgroundBorderless"
-                    android:src="@drawable/camera_mic" android:tint="@color/voice_bar_background"
+                <ImageButton android:id="@+id/voice_widget_primary" style="@style/VoiceWidgetPrimary"
+                    android:src="@drawable/camera_mic"
                     android:contentDescription="@string/voice_widget_start" />
             </FrameLayout>
         </LinearLayout>

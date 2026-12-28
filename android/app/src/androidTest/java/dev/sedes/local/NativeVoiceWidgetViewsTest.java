@@ -205,6 +205,20 @@ public class NativeVoiceWidgetViewsTest {
         assertFalse(home.hasOnClickListeners());
         assertEquals(textStart, startEdge(body));
         assertEquals(startLeft, primarySlot.getLeft());
+        // A recording update briefly disables retargeting even after the lookup finishes.
+        Frame before = frame(listening);
+        NativeVoiceWidgetState saving = new NativeVoiceWidgetState(listening.title(), "Listening", true, true, false,
+            false, Leading.MIC, null, Action.CANCEL, null, Action.OPEN_THREAD, false);
+        Frame mutation = new Frame(before.token(), before.scope(), saving, null, false, before.menu(), before.indicator());
+        NativeVoiceWidgetViews.render(context, mutation, compact, intent).reapply(context, bar);
+        layout(bar, compact);
+        assertEquals(compact ? View.GONE : View.VISIBLE, logo.getVisibility());
+        assertEquals(View.VISIBLE, indicator.getVisibility());
+        assertEquals(homeLeft, indicator.getLeft());
+        assertFalse(indicator.isClickable());
+        assertFalse(home.hasOnClickListeners());
+        assertEquals(textStart, startEdge(body));
+        assertEquals(startLeft, primarySlot.getLeft());
         controls.clear();
         NativeVoiceWidgetViews.render(context, frame(idle).checking(), compact, intent).reapply(context, bar);
         layout(bar, compact);

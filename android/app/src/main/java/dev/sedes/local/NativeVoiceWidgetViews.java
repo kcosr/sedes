@@ -49,19 +49,19 @@ final class NativeVoiceWidgetViews {
             state.held() ? R.drawable.voice_widget_held : R.drawable.voice_widget_button);
 
         // Narrow hosts fit one leading control. While recording with a default thread, Home
-        // replaces the mode menu (switching is blocked). Keep that slot inert during lookup.
+        // replaces the mode menu (switching is blocked). Keep its slot through lookup and save.
         boolean home = state.allows(Action.HOME);
-        boolean checkingHome = frame != null && frame.checkingTarget() && frame.scope().selectable() &&
+        boolean reserveHome = !home && frame != null && frame.scope().selectable() &&
             frame.scope().defaultId() != null;
         boolean compactHome = compact && !state.listening();
-        boolean hideLogo = compact && !compactHome && (home || checkingHome);
+        boolean hideLogo = compact && state.listening() && (home || reserveHome);
         views.setViewVisibility(R.id.voice_widget_modes, hideLogo ? View.GONE : View.VISIBLE);
         views.setContentDescription(R.id.voice_widget_modes, context.getString(menu
             ? R.string.voice_overlay_bar_modes : R.string.voice_widget_open));
         views.setOnClickPendingIntent(R.id.voice_widget_modes, hideLogo ? null : menu ? intent.apply(Action.MODES) : open);
         button(context, views, R.id.voice_widget_home, home && !compactHome ? Action.HOME : null, state, intent);
         button(context, views, R.id.voice_widget_compact_home, home && compactHome ? Action.HOME : null, state, intent);
-        if (checkingHome && compactHome) views.setViewVisibility(R.id.voice_widget_compact_home, View.INVISIBLE);
+        if (reserveHome && compactHome) views.setViewVisibility(R.id.voice_widget_compact_home, View.INVISIBLE);
         int indicator = compact && !hideLogo ? 0 : indicator(state.leading());
         views.setViewVisibility(R.id.voice_widget_indicator, indicator == 0 ? View.GONE : View.VISIBLE);
         if (indicator != 0) tint(context, views, R.id.voice_widget_indicator, indicator, signal);
