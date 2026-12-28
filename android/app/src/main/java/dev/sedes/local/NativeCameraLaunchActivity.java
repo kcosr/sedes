@@ -135,10 +135,20 @@ public final class NativeCameraLaunchActivity extends AppCompatActivity {
         super.onPause();
     }
     @Override protected void onStop() {
-        if (launch != null) finish();
+        // An opaque permission prompt can stop its caller. The grant still needs a
+        // focused, unlocked window before the original permission deadline.
+        if (launch != null && (requestCamera == null || !NativeVoiceControls.unlocked(this))) finish();
         super.onStop();
     }
+    @Override protected void onDestroy() {
+        releaseLaunch();
+        super.onDestroy();
+    }
     @Override public void finish() {
+        releaseLaunch();
+        super.finish();
+    }
+    private void releaseLaunch() {
         Launch old = launch;
         launch = null;
         if (old != null) {
@@ -148,7 +158,6 @@ public final class NativeCameraLaunchActivity extends AppCompatActivity {
         permission.cancel();
         if (requestCamera != null) requestCamera.unregister();
         requestCamera = null;
-        super.finish();
     }
 
     private boolean granted() { return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
