@@ -26,8 +26,8 @@ public class ClientLinkActivityTest {
         BlockingQueue<NativeClientLinks.Result> results = new LinkedBlockingQueue<>();
         scenario.onActivity(activity -> NativeVoiceRuntime.get(activity).links.open(NativeVoiceJson.object(
             "id", UUID.randomUUID().toString(), "action", "open_url", "url", URL,
-            "sourceThreadId", "source", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 120000
-        ), results::add));
+            "sourceThreadId", "source", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 25_000
+        ), () -> true, results::add));
         return results.poll(10, TimeUnit.SECONDS);
     }
 

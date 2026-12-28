@@ -45,6 +45,7 @@ public final class NativeRealtimeCameraPanelTest {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             Call call = open(scenario, null);
             call.onCamera(activity -> {
+                assertTrue(NativeRealtimeCameraActivity.blocksLinkLaunch());
                 assertEquals(!lenses.rear(), call.front);
                 assertEquals(activity.getString(R.string.camera_starting), text(activity, R.id.camera_status));
                 assertAction(activity, R.id.camera_stop, R.string.camera_stop);
@@ -392,6 +393,7 @@ public final class NativeRealtimeCameraPanelTest {
         Call call = launch(scenario, service, true);
         call.onCamera(activity -> {
             assertTrue("The camera must enter PiP before capture", activity.isInPictureInPictureMode());
+            assertFalse(NativeRealtimeCameraActivity.blocksLinkLaunch());
             assertNotEquals("The camera owns a separate task", call.callerTask, activity.getTaskId());
             assertFalse("An unconfirmed sender must not survive navigation", call.pictureInPicture);
             call.confirm();

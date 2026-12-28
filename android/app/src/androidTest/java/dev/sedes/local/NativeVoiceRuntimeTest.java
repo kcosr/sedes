@@ -11175,9 +11175,9 @@ public class NativeVoiceRuntimeTest {
             });
             JSONObject command = NativeVoiceJson.object("id", UUID.randomUUID().toString(), "action", "open_url",
                 "url", "https://store.example/product", "sourceThreadId", f.target, "sourceTurnId", "turn",
-                "expiresAt", System.currentTimeMillis() + 120000);
+                "expiresAt", System.currentTimeMillis() + 25_000);
             BlockingQueue<JSONObject> results = new LinkedBlockingQueue<>();
-            f.onOwner(() -> f.runtime.openLink(command, results::add));
+            f.onOwner(() -> f.runtime.openLink(command, () -> true, results::add));
             assertClientResult(results.poll(10, TimeUnit.SECONDS), "applied", "handed_to_android");
             f.onOwner(() -> {
                 assertSame(before, call ? field(realtime, "session") : field(f.runtime, "active"));

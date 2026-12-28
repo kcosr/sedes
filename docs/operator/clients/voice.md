@@ -386,14 +386,18 @@ if you hide or remove the bar. Existing **Open link** grants work in the
 background with this access. Revoke the Android access to limit links to
 the foreground, or disable **Open link** for the thread to stop both.
 
-Sedes must still be connected. If Android suspends Sedes, a request may
-be missed. The request never waits for you to return. If the agent sends
-several links at once, Android tries only the first, even if it fails. After
-a successful handoff, a new turn can open another link in the background
-without a visit to Sedes. Browser and Electron clients report this action
-as unsupported. Use the link in chat
-if the handoff is skipped or unconfirmed. A successful handoff confirms
-Android received the request. The agent cannot see whether the page loaded.
+Sedes must still be connected. A full-screen camera or another active
+Sedes panel blocks background opening. If Android suspends Sedes or the
+phone's clock is ahead of the server, the link can expire. The request
+never waits for you to return.
+
+If the agent sends several links at once, Android tries only the first,
+even if it fails. After a successful handoff, Sedes skips another background
+link from the same turn, including a Steer. Start a new turn to open the
+next link without returning to Sedes. Browser and Electron clients report
+this action as unsupported. Even after a successful handoff, Android can
+block the launch without telling Sedes. Use the link in chat if nothing
+opens. The agent cannot see whether the page loaded.
 
 The grant allows the agent to send a URL to another app without a Sedes
 confirmation tap. A provider may still require approval. For example, Codex's

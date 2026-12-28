@@ -1,10 +1,15 @@
 package dev.sedes.local;
 
 import android.app.Activity;
+import android.app.Application;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Bundle;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -14,13 +19,15 @@ import okhttp3.HttpUrl;
 import org.json.JSONObject;
 
 /** Bind each request to one focused Activity or one uninterrupted background interval. */
-final class NativeClientLinks {
+final class NativeClientLinks implements Application.ActivityLifecycleCallbacks {
     private static final long CLAIM_TIMEOUT_MS = 3000;
+    private static final int RECENT_TURNS = 32;
     interface Host { Result openLink(String url); }
     enum Result {
         OPENED("applied", "handed_to_android"),
         BACKGROUND("noop", "client_in_background"),
         BUSY("noop", "link_already_opening"),
+        REPEAT("noop", "link_already_opened_for_turn"),
         TIMEOUT("noop", "link_launch_timeout"),
         EXPIRED("noop", "expired"),
         INVALID("failed", "invalid_url"),
@@ -36,8 +43,11 @@ final class NativeClientLinks {
         Window(Host host) { this.host = host; }
     }
     private record Source(String threadId, String turnId) {}
-    private Source lastOpened; // UI thread only. Never retain the URL.
+    // Only the UI thread edits a set. Disconnect replaces it so a late launch
+    // cannot populate the next connection's history. Never retain URLs.
+    private volatile LinkedHashSet<Source> opened = new LinkedHashSet<>();
     private volatile Window window;
+    private final Set<Object> resumedActivities = new HashSet<>();
     private final Host background;
     private final BooleanSupplier backgroundAllowed;
     private final AtomicReference<Object> pending = new AtomicReference<>();
@@ -52,8 +62,21 @@ final class NativeClientLinks {
         window = new Window(background);
     }
 
-    /** A resumed but unfocused Activity must not fall through to a background launch. */
-    void activityVisibility(boolean resumed) { visibility(background, !resumed); }
+    // Only the process singleton observes activities. No background handoff over a
+    // Sedes panel, permission handoff or resumed but unfocused main window.
+    @Override public void onActivityResumed(Activity activity) { activityVisibility(activity, true); }
+    @Override public void onActivityPaused(Activity activity) { activityVisibility(activity, false); }
+    @Override public void onActivityCreated(Activity activity, Bundle state) {}
+    @Override public void onActivityStarted(Activity activity) {}
+    @Override public void onActivityStopped(Activity activity) {}
+    @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
+    @Override public void onActivityDestroyed(Activity activity) { activityVisibility(activity, false); }
+
+    void activityVisibility(Object activity, boolean resumed) {
+        if (resumed) resumedActivities.add(activity);
+        else resumedActivities.remove(activity);
+        visibility(background, resumedActivities.isEmpty());
+    }
 
     /** Called on the main thread. Regaining focus never revives an earlier request. */
     void visibility(Host host, boolean active) {
@@ -63,7 +86,10 @@ final class NativeClientLinks {
         } else if (current != null && current.host == host) window = null;
     }
 
-    void disconnect() { pending.set(null); }
+    void disconnect() {
+        pending.set(null);
+        opened = new LinkedHashSet<>();
+    }
 
     private boolean eligible(Window target) {
         if (target == null) return false;
@@ -73,6 +99,7 @@ final class NativeClientLinks {
     }
 
     static Result launch(Context context, String url) {
+        if (NativeRealtimeCameraActivity.blocksLinkLaunch()) return Result.BACKGROUND;
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE);
         if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
@@ -102,17 +129,18 @@ final class NativeClientLinks {
     }
 
     /** The owner serializes commands but stays available for voice, disconnect and the timeout. */
-    void open(JSONObject command, Consumer<Result> done) {
+    void open(JSONObject command, BooleanSupplier fresh, Consumer<Result> done) {
         final String url;
         final long expires;
         try {
             url = destination(command);
             expires = NativeVoiceJson.integer(command, "expiresAt", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
         } catch (IllegalArgumentException invalid) { done.accept(Result.INVALID); return; }
-        if (expires <= System.currentTimeMillis()) { done.accept(Result.EXPIRED); return; }
+        if (!fresh.getAsBoolean() || expires <= System.currentTimeMillis()) { done.accept(Result.EXPIRED); return; }
         Window target = window;
         if (!eligible(target)) { done.accept(Result.BACKGROUND); return; }
         Source source = new Source(command.optString("sourceThreadId"), command.optString("sourceTurnId"));
+        LinkedHashSet<Source> history = opened;
         Object claim = new Object();
         if (!pending.compareAndSet(null, claim)) { done.accept(Result.BUSY); return; }
         long started = System.nanoTime();
@@ -127,15 +155,16 @@ final class NativeClientLinks {
             Result result;
             if (!allowed) result = Result.BACKGROUND;
             else if (System.nanoTime() - started >= TimeUnit.MILLISECONDS.toNanos(CLAIM_TIMEOUT_MS)) result = Result.TIMEOUT;
-            else if (expires <= System.currentTimeMillis()) result = Result.EXPIRED;
-            // A background handoff need not change focus. Let the next turn open a link
-            // without a visit to Sedes, but suppress a second launch from the same turn.
-            else if (target.host == background ? source.equals(lastOpened) : target.launched) result = Result.BUSY;
+            else if (!fresh.getAsBoolean() || expires <= System.currentTimeMillis()) result = Result.EXPIRED;
+            else if (target.host == background && history.contains(source)) result = Result.REPEAT;
+            else if (target.host != background && target.launched) result = Result.BUSY;
             else {
                 result = target.host.openLink(url);
                 if (result == Result.OPENED) {
                     target.launched = true;
-                    lastOpened = source;
+                    history.remove(source);
+                    history.add(source);
+                    if (history.size() > RECENT_TURNS) history.remove(history.iterator().next());
                 }
             }
             owner.accept(() -> done.accept(result));

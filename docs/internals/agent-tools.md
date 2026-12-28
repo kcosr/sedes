@@ -760,24 +760,27 @@ The server requires an absolute HTTPS URL without user information, backslashes,
 control characters or whitespace, bounded to 2,048 characters before and after
 URL normalization. The server sends the canonical URL without fetching it.
 Native code validates the destination again. On an unlocked phone, the
-focused, top-resumed main activity sends a browsable `ACTION_VIEW`. While
-the activity is paused, the application context can send the same intent
+focused, top-resumed main activity sends a browsable `ACTION_VIEW`. When
+no Sedes activity is resumed, the application context can send the same intent
 with `FLAG_ACTIVITY_NEW_TASK` if Android grants `SYSTEM_ALERT_WINDOW`.
-Check access and unlock at admission and again on the UI thread. A resumed
-activity without focus cannot use the background path. Audio readiness
-and floating bar visibility are irrelevant.
+Android checks background access and unlock at admission and again on the
+UI thread. A full-screen camera or pending camera transition prevents
+dispatch. Audio readiness and floating bar visibility are irrelevant.
 
-The command uses the immediate expiry and acknowledgement limits used for
-replay. The UI has three seconds to claim the launch. Disconnecting, losing
-focus or changing between foreground and background invalidates a pending
-launch. Only the first link in a poll can launch. Later links in that poll
-return `noop/link_batch_limit`. A foreground launch blocks another until
-focus changes. In the background, consecutive handoffs from the same
-source thread and turn are suppressed. A new turn can open another link.
+The link expires at the server's 25-second acknowledgement deadline.
+Android also rejects links from polls at least 25 seconds old by its own
+elapsed clock, including device sleep. The UI has at most three seconds
+to claim the launch. Disconnecting, losing focus or changing between
+foreground and background invalidates a pending launch. Only the first
+link in a poll can launch. Later links in that poll return `noop/link_batch_limit`.
+A foreground launch blocks another until focus changes. Background dispatch
+rejects a source thread and turn among the connection's 32 most recent
+successful handoffs with `noop/link_already_opened_for_turn`.
 
 An `applied/handed_to_android` result confirms dispatch only. Missing access,
-expiry, an outstanding launch or an unclaimed UI timeout return `noop`. Missing
-or blocked handlers fail. Treat a lost acknowledgement as uncertain and
+expiry, an outstanding launch or an unclaimed UI timeout return `noop`.
+Missing handlers and security exceptions fail. Android can also silently
+suppress a launch. Treat a lost acknowledgement as uncertain and
 supply the link in chat. See [Open links on Android](../operator/clients/voice.md#open-links-on-android)
 for grant risks and provider approvals.
 

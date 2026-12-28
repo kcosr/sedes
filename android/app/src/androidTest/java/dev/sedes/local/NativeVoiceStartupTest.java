@@ -189,17 +189,28 @@ public class NativeVoiceStartupTest {
 
     private static JSONObject openLink() {
         return NativeVoiceJson.object("id", UUID.randomUUID().toString(), "action", "open_url", "url", "https://store.example/item",
-            "sourceThreadId", "source", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 120000);
+            "sourceThreadId", "source", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 25_000);
     }
 
     @Test public void backgroundLinkUsesAndroidAccessEvenWithVoiceAndFloatingBarOff() throws Exception {
+        checkBackgroundLink(true);
+    }
+
+    @Test public void backgroundLinkRequiresAndroidAccess() throws Exception {
+        checkBackgroundLink(false);
+    }
+
+    private void checkBackgroundLink(boolean allowed) throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        org.junit.Assume.assumeTrue("Unlock the device", NativeVoiceControls.unlocked(app));
+        org.junit.Assume.assumeTrue("Display over other apps must be " + (allowed ? "granted" : "denied"),
+            android.provider.Settings.canDrawOverlays(app) == allowed);
         try (Fixture f = new Fixture("off", false, false)) {
             f.runtime.nativeVisibility(true);
             f.connect();
             f.runtime.nativeVisibility(false);
             f.flush();
             assertFalse(f.runtime.floatingEnabled());
-            boolean allowed = android.provider.Settings.canDrawOverlays(f.context) && NativeVoiceControls.unlocked(f.context);
             JSONObject link = openLink();
             f.take(f.polls).done(200, NativeVoiceJson.object("commands", new JSONArray().put(link)), null);
             f.take(f.polls);
