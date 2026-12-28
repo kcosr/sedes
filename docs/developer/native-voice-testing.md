@@ -399,6 +399,29 @@ checks with **Sedes Voice** on the home screen.
    and after a new session. Verify no microphone or send starts from an old
    control. Check Off, profile removal and disconnect clear the displayed title.
 
+## Android floating voice checks
+
+On a disposable Android 11 or later device, run `NativeVoiceShortcutTest`,
+`NativeVoiceOverlayViewTest` and the `overlay*` cases in
+`NativeVoiceRuntimeTest`. Grant microphone and **Display over other apps**
+access for the window tests and check the skip count.
+
+1. Open **Show floating bar** from Voice and from **Settings → Voice**.
+   Try denying access, then granting it. Check that showing the controls
+   starts neither recording nor a call.
+2. Set **In-app voice bar** to **Always**. Drag the icon away from its
+   default position. Verify both bars can appear together. Enable **Hide
+   floating bar in Sedes** and switch between Sedes and another app twice.
+   Check the icon returns to the same spot outside Sedes. Repeat after
+   locking and unlocking, and after rotating the device in Sedes. With
+   **Tap floating icon to record** enabled, verify no recording starts.
+3. Use **Collapse bar** during a recording, then **Hide bar**. Check the
+   recording survives both actions and the icon stays hidden after switching
+   apps. Repeat using **Hide floating bar** while the icon is hidden in Sedes.
+4. Upgrade over an installation with pinned voice shortcuts and a home
+   widget. Open Sedes once. Confirm the retired shortcut is unavailable and
+   **Floating voice** and the home widget still work.
+
 ## Android voice interruption checks
 
 For an offline WebRTC check on a disposable Android device, grant
