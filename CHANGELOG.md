@@ -620,6 +620,7 @@ User-facing changes are collected here before release. See the
   Existing preferences carry over. In **Settings → Voice**, expand a group to
   change device settings or shared call defaults. Drag a volume slider or tap
   its percentage to enter an exact value.
+  ([#279](https://github.com/kcosr/sedes/pull/279))
 
 - The sidebar hides disconnected threads and threads on offline hosts by
   default. Enable **View options → Show → Disconnected threads** to see them.
