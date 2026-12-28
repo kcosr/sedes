@@ -162,9 +162,10 @@ that can reopen the Voice sheet, choose **Settings → Voice → In-app voice ba
 
 On Android 11 or later, choose **Show floating bar** in Voice or
 **Settings → Voice** to use [voice over other apps](../operator/clients/voice.md#android-floating-voice-bar).
-With **Always**, the floating icon disappears while Sedes is open and
-returns to the same spot when you switch apps. **Hide when floating**
-hides the in-app bar instead. Tap the Sedes icon on the expanded bar to
+You can keep both bars visible. Turn on **Hide floating bar in Sedes** to
+hide the floating icon until you switch apps. It returns to the same spot.
+**Hide when floating** hides the in-app bar when floating controls are
+visible. Tap the Sedes icon on the expanded bar to
 change modes. **Collapse bar** leaves the icon on screen. **Hide bar**
 hides both while voice keeps running. You can also hide both by holding
 the icon still for two seconds and releasing.

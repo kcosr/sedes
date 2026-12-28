@@ -812,8 +812,7 @@ app does not wait for voice.
   for that provider and endpoint; they are separate from the Sedes pairing credential.
 - **In-app voice bar** on Android controls the bar below the composer
   on this device. **When enabled** is the default. **Always** keeps a dimmed
-  card when voice is off and hides the floating controls while Sedes is
-  open. Switch to another app and the icon returns to its previous spot.
+  card when voice is off. You can use both bars together.
   **Hide when floating** hides the in-app bar while the floating bar or icon
   is on screen. **Hidden** hides the regular bar even without the icon.
   Recovery, required actions and Realtime controls without a floating
@@ -823,6 +822,9 @@ app does not wait for voice.
   [floating controls](../operator/clients/voice.md#android-floating-voice-bar)
   for this Android device. **Hide floating bar** turns them off until you
   show them again. Both leave your current recording or call running.
+- **Hide floating bar in Sedes** is off by default. Turn it on to hide
+  the floating controls only while Sedes is open. The icon returns to the
+  same spot when you switch apps. This works with any in-app bar setting.
 - **Tap floating icon to record** is off by default on Android. Turn it
   on to expand the bar and start recording with one tap when Input or
   Speak is idle and a thread is ready. This choice applies to this device.

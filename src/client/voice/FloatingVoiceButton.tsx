@@ -5,7 +5,7 @@ import { isAndroidClient } from "../app/client-platform.js";
 import { Button } from "../components/ui/button.js";
 import { floatingVoice, hasFloatingVoice, type FloatingVoiceState } from "./floating-voice.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
-import { useVoiceBarVisibility } from "./voice-bar-preference.js";
+import { useHideFloatingBarInSedes } from "./voice-bar-preference.js";
 
 interface Props {
   store: NativeVoiceStore;
@@ -27,7 +27,7 @@ function failureMessage(error: unknown): string {
 }
 
 function FloatingControl({ store, connectionGeneration }: Props) {
-  const [barVisibility] = useVoiceBarVisibility();
+  const [hideInApp] = useHideFloatingBarInSedes();
   const [state, setState] = useState<FloatingVoiceState>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -92,7 +92,7 @@ function FloatingControl({ store, connectionGeneration }: Props) {
   if (state ? !state.supported : !error && !pending) return null;
   const hint = error ?? (showRequested && !pending && !state?.enabled
     ? "Allow Sedes to display over other apps in Android settings, then return here."
-    : barVisibility === "always" ? "With Always, the floating icon appears when you leave Sedes." : undefined);
+    : hideInApp && state?.enabled ? "The floating icon will appear when you leave Sedes." : undefined);
   return <div className="grid gap-1.5">
     <Button type="button" variant="outline" className="h-(--control-touch) aria-disabled:opacity-(--disabled-opacity)"
       aria-disabled={pending || undefined} aria-describedby={hint ? helpId : undefined} onClick={() => void change()}>

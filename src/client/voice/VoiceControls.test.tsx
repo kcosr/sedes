@@ -101,26 +101,31 @@ describe("Android floating voice and the in-app bar", () => {
     for (const [name, listener] of floating.addListener.mock.calls) if (name === "visibilityChanged") listener(present(visible, enabled));
   });
   const noCard = () => expect(screen.queryByRole("group", { name: "Voice controls" })).toBeNull();
-  it("requests automatic hiding only while Always has a connected in-app dock", async () => {
+  it("keeps the floating bar visible with Always until automatic hiding is enabled separately", async () => {
     localStorage.setItem("sedes-device-voice-bar-when-off", "true");
-    voice.fake.plugin.setConnection.mockResolvedValue(voiceSnapshot());
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
     const view = renderControls();
     await findCard();
-    expect(floating.configure).toHaveBeenNthCalledWith(1, expect.objectContaining({ hideInApp: false }));
+    expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: false }));
+    changeVisibility(true);
+    expect(card()).toBeVisible();
+    const key = "sedes-device-hide-floating-bar-in-sedes";
+    localStorage.setItem(key, "true");
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key })); });
     expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: true }));
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     try {
       act(() => { document.dispatchEvent(new Event("visibilitychange")); });
       expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: true }));
       view.setShowWhenOff(false);
-      expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: false }));
-      view.setShowWhenOff(true);
       expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: true }));
-      act(() => voice.fake.emit("stateChanged", disconnectedVoiceSnapshot(2)));
+      localStorage.removeItem(key);
+      act(() => { window.dispatchEvent(new StorageEvent("storage", { key })); });
       expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: false }));
     } finally { visibility.mockRestore(); }
   });
   it.each(["off", "input", "speak", "realtime"] as const)("controls the floating bar in %s without starting voice", async audioMode => {
+    localStorage.setItem("sedes-device-hide-floating-bar-in-sedes", "true");
     voice.fake.plugin.setConnection.mockResolvedValue(voiceSnapshot({ settings: voiceSettings({ audioMode }) }));
     floating.getState.mockResolvedValueOnce(present(false, true));
     renderControls(true);

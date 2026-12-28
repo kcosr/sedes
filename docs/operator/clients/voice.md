@@ -1059,10 +1059,11 @@ other apps** and return. The home screen widget works without this access.
 
 Showing the bar doesn’t start a recording or call. The bar, home screen
 widget and notification use the same voice session. Hold the title to open
-the Voice sheet. Choose **Settings → Voice → In-app voice bar** to decide
-which controls you see in Sedes. With **Always**, the floating controls
-step aside while Sedes is in front. Switch apps and the icon returns to its
-last position. With **Hide when floating**, the bar below the composer
+the Voice sheet. By default, you can use the floating controls in Sedes
+even with **In-app voice bar → Always**. Turn on **Settings → Voice →
+Hide floating bar in Sedes** to hide the floating controls while Sedes is
+in front. Switch apps and the icon returns to its last position. With
+**In-app voice bar → Hide when floating**, the bar below the composer
 steps aside while the floating bar or icon is visible.
 
 - Recordings started or sent from the floating bar send speech alone.

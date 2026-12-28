@@ -750,7 +750,7 @@ describe("voice settings page", () => {
     const { fake, store } = await renderPage(voiceSnapshot());
     const preference = screen.getByRole("combobox", { name: "In-app voice bar" });
     expect(preference).toHaveValue("hidden");
-    expect(preference).toHaveAccessibleDescription(/Always.*outside Sedes/);
+    expect(preference).toHaveAccessibleDescription(/Always keeps the bottom bar visible/);
     const show = await screen.findByRole("button", { name: "Show floating bar" });
     overlay.setEnabled.mockRejectedValueOnce({ code: "floating_voice_unavailable" });
     await act(async () => fireEvent.click(show));
@@ -778,6 +778,10 @@ describe("voice settings page", () => {
   it("chooses the Android in-app bar on this device without changing the native voice session", async () => {
     const { fake, store } = await renderPage(voiceSnapshot());
     const select = screen.getByRole("combobox", { name: "In-app voice bar" });
+    const hideInApp = screen.getByRole("switch", { name: "Hide floating bar in Sedes" });
+    expect(hideInApp).not.toBeChecked();
+    fireEvent.click(hideInApp);
+    expect(localStorage.getItem("sedes-device-hide-floating-bar-in-sedes")).toBe("true");
     const record = screen.getByRole("switch", { name: "Tap floating icon to record" });
     expect(record).not.toBeChecked();
     expect(record).toHaveAccessibleDescription(/Input or Speak is idle.*expands the bar and starts recording/);
@@ -793,7 +797,10 @@ describe("voice settings page", () => {
       expect(localStorage.getItem("sedes-device-voice-bar-when-off")).toBe(stored);
       expect(record).toBeVisible();
       expect(record).toBeChecked();
+      expect(hideInApp).toBeChecked();
     }
+    fireEvent.click(hideInApp);
+    expect(localStorage.getItem("sedes-device-hide-floating-bar-in-sedes")).toBeNull();
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     store.dispose();
   });
@@ -802,6 +809,7 @@ describe("voice settings page", () => {
     const { fake, store } = await renderPage(voiceSnapshot());
     expect(screen.queryByRole("combobox", { name: "In-app voice bar" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Tap floating icon to record" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Hide floating bar in Sedes" })).toBeNull();
     const toggle = screen.getByRole("switch", { name: "Show voice bar when off" });
     expect(toggle).toHaveAccessibleDescription("Keep a dimmed bar under the composer.");
     expect(toggle).toHaveAttribute("aria-checked", "false");

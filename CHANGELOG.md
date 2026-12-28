@@ -156,7 +156,7 @@ User-facing changes are collected here before release. See the
 
 - On Android 11 or later, choose [Show floating bar](docs/operator/clients/voice.md#android-floating-voice-bar)
   in Voice or **Settings → Voice** to record, switch threads or control
-  Realtime calls over other apps. With **In-app voice bar → Always**, the
+  Realtime calls over other apps. With **Hide floating bar in Sedes**, the
   floating icon steps aside in Sedes and returns to the same spot when you
   switch apps. **Hide bar** removes it without stopping voice.
   ([#277](https://github.com/kcosr/sedes/pull/277))

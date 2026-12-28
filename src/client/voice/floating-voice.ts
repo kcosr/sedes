@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useRef, useState } from "react";
-import { useKeepSharingWithScreenOff, useRealtimeVideo, useTapFloatingIconToRecord } from "./voice-bar-preference.js";
+import { useHideFloatingBarInSedes, useKeepSharingWithScreenOff, useRealtimeVideo, useTapFloatingIconToRecord } from "./voice-bar-preference.js";
 
 export type FloatingVoiceState = { visible: boolean; enabled: boolean; supported: boolean };
 interface FloatingVoicePlugin {
@@ -15,11 +15,12 @@ export const floatingVoice = registerPlugin<FloatingVoicePlugin>("FloatingVoice"
 export const hasFloatingVoice = () => Capacitor.isPluginAvailable("FloatingVoice");
 
 /** Native reports actual window visibility, including temporary hiding while Sedes is in front. */
-export function useFloatingVoice(android: boolean, showCallCost: boolean, hideInApp: boolean, openControls: () => void): boolean {
+export function useFloatingVoice(android: boolean, showCallCost: boolean, openControls: () => void): boolean {
   const enabled = android && hasFloatingVoice();
   const [video] = useRealtimeVideo();
   const [keepSharingWithScreenOff] = useKeepSharingWithScreenOff();
   const [tapToRecord] = useTapFloatingIconToRecord();
+  const [hideInApp] = useHideFloatingBarInSedes();
   const [visible, setVisible] = useState(false);
   const revision = useRef(0);
 
