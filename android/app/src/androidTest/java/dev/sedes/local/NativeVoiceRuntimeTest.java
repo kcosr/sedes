@@ -15,6 +15,8 @@ import android.widget.FrameLayout;
 import android.widget.ListView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
+import androidx.test.runner.lifecycle.Stage;
 import dev.sedes.local.NativeVoiceControls.Feedback;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -3470,6 +3472,14 @@ public class NativeVoiceRuntimeTest {
                 assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
                 NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
                 tapOverlayHandle(overlay);
+                assertTrue(onOverlayMain(() -> {
+                    // A compact landscape layout may put a row under the handle's previous position.
+                    NativeVoiceModeMenu menu = overlay.menu();
+                    set(overlay, "movedAt", SystemClock.elapsedRealtime());
+                    menu.option("off").performClick();
+                    menu.option("collapse").performClick();
+                    return overlay.menu() == menu;
+                }));
                 chooseOverlayOption(overlay, "collapse");
                 assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
                 tapOverlayHandle(overlay);
@@ -3537,22 +3547,51 @@ public class NativeVoiceRuntimeTest {
                 assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
                 assertNotNull("Launching the shortcut while Off must open the menu", onOverlayMain(overlay::menu));
 
-                // Let Android focus the handoff Activity, then stop before the service opens any audio.
-                chooseOverlayOption(overlay, "input");
-                android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
-                assertNotNull("No service handoff for Input", start);
-                long generation = start.getLongExtra("voiceGeneration", -1);
-                String id = start.getStringExtra("voiceStartId");
-                assertTrue(onOverlayMain(() -> f.runtime.acceptsSessionStart(generation, id)));
-                assertFalse(f.runtime.mainActivityVisible());
-                JSONObject starting = f.runtime.snapshot();
-                assertEquals("input", starting.getJSONObject("settings").getString("audioMode"));
-                assertEquals("starting", starting.getString("phase"));
-                assertTrue(starting.isNull("active")); assertTrue(f.contexts.isEmpty());
-                f.runtime.startFailed(generation, id); f.flushEvents();
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-                assertFalse(f.runtime.acceptsSessionStart(generation, id));
-                assertFalse(f.runtime.mainActivityVisible()); assertTrue(starts.isEmpty());
+                // Use a focused Activity and intercept service startup. No real media or provider.
+                for (String result : List.of("cancel", "failure", "attach")) {
+                    if (onOverlayMain(overlay::menu) == null) tapOverlayHandle(overlay);
+                    chooseOverlayOption(overlay, "input");
+                    android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                    assertNotNull("No service handoff for Input", start);
+                    long generation = start.getLongExtra("voiceGeneration", -1);
+                    String id = start.getStringExtra("voiceStartId");
+                    assertTrue(onOverlayMain(() -> f.runtime.acceptsSessionStart(generation, id)));
+                    assertFalse(f.runtime.mainActivityVisible());
+                    assertEquals("off", f.store.settings(f.binding).mode());
+                    assertEquals("starting", f.runtime.snapshot().getString("phase"));
+                    if (result.equals("cancel")) {
+                        assertTrue(onOverlayMain(() -> {
+                            for (android.app.Activity activity : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED))
+                                if (activity instanceof NativeVoiceCallActivity)
+                                    return activity.findViewById(R.id.voice_call_cancel).performClick();
+                            return false;
+                        }));
+                        assertFalse(onOverlayMain(() -> f.runtime.acceptsSessionStart(generation, id)));
+                        f.runtime.deferSessionStart(generation, id);
+                    } else if (result.equals("failure")) {
+                        f.runtime.startFailed(generation, id);
+                    } else {
+                        NativeVoiceRuntimeService service = new NativeVoiceRuntimeService();
+                        try {
+                            f.runtime.attached(service, generation, id);
+                            f.onOwner(() -> f.invoke("closeEvents", new Class<?>[0]));
+                            f.flushEvents();
+                            assertTrue((boolean) field(f.runtime, "sessionStarted"));
+                            assertEquals("input", f.store.settings(f.binding).mode());
+                            assertSame(bar, onOverlayMain(overlay::view));
+                            assertFalse(f.runtime.mainActivityVisible());
+                            assertTrue(f.runtime.snapshot().isNull("active")); assertTrue(f.contexts.isEmpty());
+                        } finally { f.runtime.detached(service); f.flushEvents(); }
+                        break;
+                    }
+                    f.flushEvents();
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                    assertEquals("off", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                    assertEquals("off", f.store.settings(f.binding).mode());
+                    assertSame(bar, onOverlayMain(overlay::view));
+                    assertFalse(f.runtime.acceptsSessionStart(generation, id));
+                    assertFalse(f.runtime.mainActivityVisible()); assertTrue(starts.isEmpty());
+                }
             } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
         }
     }

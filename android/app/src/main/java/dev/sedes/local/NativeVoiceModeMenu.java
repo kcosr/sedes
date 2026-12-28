@@ -2,7 +2,6 @@ package dev.sedes.local;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
-import android.os.Build;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -58,7 +57,7 @@ final class NativeVoiceModeMenu extends ScrollView {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        if (Build.VERSION.SDK_INT >= 33 || event.getKeyCode() != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event);
+        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event);
         if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) back.run();
         return true;
     }

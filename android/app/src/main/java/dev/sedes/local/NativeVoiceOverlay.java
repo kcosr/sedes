@@ -230,8 +230,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
                 if (!passive || bar == null) { hide(); return; }
                 handle.cancel();
                 detachControls();
-                // Keep a visible, unlocked permission handoff authorized through speech startup.
-                runtime.floatingVisibility(awaitingSpeech && unlocked());
+                runtime.floatingVisibility(false);
                 displayed = null;
                 shown = null;
                 bar.render(NativeVoiceWidgetState.open("Open Sedes"), false, false, null, null, false);
@@ -346,6 +345,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         if (picker != null) picker.inlineSearch(inline ? Math.round((params.width - strip) * .38f) : 0);
         spanX = Math.max(0, width - params.width - 2 * gutter);
         spanY = Math.max(0, height - params.height - 2 * gutter);
+        int previousY = params.y;
         params.x = gutter + Math.round(horizontal * spanX);
         params.y = gutter + (picker != null ? 0 : Math.round(vertical * spanY));
         params.flags = LayoutParams.FLAG_SECURE | LayoutParams.FLAG_NOT_TOUCH_MODAL;
@@ -353,6 +353,8 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         if (picker == null) params.flags |= LayoutParams.FLAG_NOT_FOCUSABLE;
         if (expanded || menu != null) params.flags |= LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         LayoutParams popup = menu == null ? null : menuBounds(width, height, gutter);
+        // In landscape the menu can take the handle's former position under a second tap.
+        if (menu != null && params.y != previousY) movedAt = SystemClock.elapsedRealtime();
         if (bar.getParent() == null) windows.addView(bar, params);
         else windows.updateViewLayout(bar, params);
         if (menu != null) {
@@ -396,7 +398,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
             disposeMenu();
             if (!mode.equals(active) && current(opened, state)) runtime.overlayMode(opened, state, mode, feedback);
             refresh();
-        }, this::collapse, this::back);
+        }, () -> { if (menu != null && !moving()) collapse(); }, this::back);
         bar.cancelPresses();
         refresh();
     }
