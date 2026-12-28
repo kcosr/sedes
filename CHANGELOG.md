@@ -159,6 +159,7 @@ User-facing changes are collected here before release. See the
   Realtime calls over other apps. With **Hide floating bar in Sedes**, the
   floating icon steps aside in Sedes and returns to the same spot when you
   switch apps. **Hide bar** removes it without stopping voice.
+  Screenshots and screen recordings can include the floating controls.
   ([#277](https://github.com/kcosr/sedes/pull/277))
 
 - Add the [Sedes Voice home screen widget](docs/operator/clients/voice.md#android-home-screen-widget)

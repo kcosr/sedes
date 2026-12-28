@@ -1075,6 +1075,9 @@ in front. Switch apps and the icon returns to its last position. With
 **In-app voice bar → Hide when floating**, the bar below the composer
 steps aside while the floating bar or icon is visible.
 
+Screenshots and whole-screen recordings can include the floating bar,
+its mode menu and any thread titles or search results shown in its picker.
+
 - Recordings started or sent from the floating bar send speech alone.
   This includes **Record reply**, **Listen now**, messages that finish
   while the bar is expanded and follow-ups in a [Hands-free](#hands-free)

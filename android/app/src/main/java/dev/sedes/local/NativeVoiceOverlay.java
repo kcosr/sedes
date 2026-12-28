@@ -353,7 +353,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         int previousY = params.y;
         params.x = gutter + Math.round(horizontal * spanX);
         params.y = gutter + (picker != null ? 0 : Math.round(vertical * spanY));
-        params.flags = LayoutParams.FLAG_SECURE | LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        params.flags = LayoutParams.FLAG_NOT_TOUCH_MODAL;
         if (displayed == null) params.flags |= LayoutParams.FLAG_NOT_TOUCHABLE;
         if (picker == null) params.flags |= LayoutParams.FLAG_NOT_FOCUSABLE;
         if (expanded || menu != null) params.flags |= LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
@@ -374,7 +374,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
     // still belongs to the app below. Move the bar only if the menu would run off screen.
     private LayoutParams menuBounds(int width, int height, int gutter) {
         LayoutParams popup = new LayoutParams(LayoutParams.TYPE_APPLICATION_OVERLAY,
-            LayoutParams.FLAG_SECURE | LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+            LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_ALT_FOCUSABLE_IM,
             PixelFormat.TRANSLUCENT);
         popup.gravity = params.gravity;
         popup.setFitInsetsTypes(params.getFitInsetsTypes());

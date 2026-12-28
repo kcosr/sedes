@@ -3615,6 +3615,8 @@ public class NativeVoiceRuntimeTest {
                 NativeVoiceModeMenu menu = onOverlayMain(overlay::menu);
                 assertNotNull(menu);
                 assertTrue(onOverlayMain(() -> {
+                    WindowManager.LayoutParams popup = (WindowManager.LayoutParams) menu.getRootView().getLayoutParams();
+                    assertEquals(0, popup.flags & WindowManager.LayoutParams.FLAG_SECURE);
                     android.widget.Button remove = (android.widget.Button) menu.option("remove");
                     assertEquals(app.getString(R.string.voice_overlay_bar_remove), remove.getText().toString());
                     assertTrue(remove.getHeight() >= app.getResources().getDimensionPixelSize(R.dimen.voice_widget_touch_target));
@@ -4023,7 +4025,7 @@ public class NativeVoiceRuntimeTest {
                     assertTrue(bar.isAttachedToWindow());
                     WindowManager.LayoutParams window = (WindowManager.LayoutParams) bar.getRootView().getLayoutParams();
                     assertEquals(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, window.type);
-                    assertTrue((window.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
+                    assertEquals(0, window.flags & WindowManager.LayoutParams.FLAG_SECURE);
                     assertTrue((window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
                     View mic = bar.findViewById(R.id.voice_overlay_primary);
                     assertTrue(mic.isShown());
