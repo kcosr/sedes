@@ -154,15 +154,11 @@ User-facing changes are collected here before release. See the
   the existing `client.*` tools at schema version 4.
   ([#276](https://github.com/kcosr/sedes/pull/276))
 
-- For voice over other apps, choose **Bubble** on the pinned [Sedes Voice](docs/operator/clients/voice.md#android-voice-bubble)
-  shortcut on supported Android 17 launchers, or tap [Floating voice](docs/operator/clients/voice.md#android-floating-voice-bar)
-  on Android 11 or later for a compact bar. Only the bar needs **Display over other apps**.
-  Hold the mic for Hands-free. Both controls collapse after a successful send.
-  The bar can switch voice modes, target the visible Chat and control
-  Realtime calls. Startup stays on the floating bar, and a gold ring
-  marks live calls. Voice settings include
-  **Tap floating icon to record** and **Hide when floating**.
-  Tap **Hide floating bar**, or hold still for two seconds and release.
+- On Android 11 or later, choose [Show floating bar](docs/operator/clients/voice.md#android-floating-voice-bar)
+  in Voice or **Settings → Voice** to record, switch threads or control
+  Realtime calls over other apps. With **In-app voice bar → Always**, the
+  floating icon steps aside in Sedes and returns to the same spot when you
+  switch apps. **Hide bar** removes it without stopping voice.
   ([#277](https://github.com/kcosr/sedes/pull/277))
 
 - Add the [Sedes Voice home screen widget](docs/operator/clients/voice.md#android-home-screen-widget)

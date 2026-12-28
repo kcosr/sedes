@@ -104,19 +104,12 @@ Picture-in-picture adds no manifest permissions.
 enabled for the call, Android 11 and later add the camera service type at
 Share. This requires call notifications.
 
-After opening Sedes on Android 17 or later, you can pin the
-[Sedes Voice shortcut](voice.md#android-voice-bubble). Launchers that support
-app bubbles for shortcuts can float these controls over other apps.
-The shortcut is installed for the Android user and contains no server,
-profile or thread information. It opens a private native activity. The
-panel uses the current Sedes connection and voice service. It requires
-no overlay permission.
-
-On Android 11 or later the separate [Floating voice shortcut](voice.md#android-floating-voice-bar)
-can display a compact bar for Input, Speak or Realtime. The
-manifest declares `SYSTEM_ALERT_WINDOW` for this opt-in feature. Only
-**Floating voice** asks you to open system settings to grant it. This
-Android special access is per installation and remains until revoked.
+On Android 11 or later, choose **Show floating bar** in the Voice sheet or
+**Settings → Voice**. You can also hold the app icon and tap
+[Floating voice](voice.md#android-floating-voice-bar) without pinning a
+shortcut. The manifest declares `SYSTEM_ALERT_WINDOW` for this opt-in feature.
+Android’s **Display over other apps** access applies to this installation
+until revoked. The home screen widget works without it.
 The icon can stay on screen while voice is Off or Realtime is idle.
 Neither state needs a microphone service. Off also stops Realtime polling.
 Starting a call or switching from Off or Realtime to Input or Speak opens

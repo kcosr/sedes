@@ -25,6 +25,7 @@ import { RealtimeQuickSettings, VoiceSheetHeading } from "./RealtimeQuickSetting
 import { VoiceMicrophone } from "./VoiceMicrophone.js";
 import { useRealtimeVideoSettings, useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
 import { useShowCallCost } from "./voice-bar-preference.js";
+import { FloatingVoiceButton } from "./FloatingVoiceButton.js";
 
 const modes = [
   ["off", "Off", MicOff, "pauses voice. Choose an audio mode to use voice."],
@@ -118,6 +119,7 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
               <Icon className="hidden size-(--icon-md) min-[380px]:block" aria-hidden="true" />{label}</SegmentedControlItem>)}
           </SegmentedControl>
           <p className={realtime ? "sr-only" : "voice-sheet-help"}><strong>{mode[1]}</strong> {speechBlocked && settings.audioMode === "off" ? "pauses voice. Set up speech in All voice settings to use Input or Speak." : mode[3]}</p>
+          {open && <FloatingVoiceButton store={store} connectionGeneration={native.connectionGeneration} />}
           {settings.audioMode === "speak" ? <>
             <SwitchRow icon={<Volume2 aria-hidden="true" />} label="Announce events" description="Speak the event and thread title"
               checked={settings.announceEvents} locked={locked} onCheckedChange={announceEvents => update({ announceEvents })} />

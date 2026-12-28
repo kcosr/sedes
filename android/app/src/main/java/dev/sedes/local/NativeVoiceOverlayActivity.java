@@ -2,6 +2,7 @@ package dev.sedes.local;
 
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Build;
@@ -15,10 +16,16 @@ import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
 
-/** One explicit shortcut tap. Never restore a pending request after process death. */
+/** One explicit shortcut or in-app setup request. Never restore a pending request after process death. */
 public final class NativeVoiceOverlayActivity extends AppCompatActivity {
+    private static final String SESSION = "dev.sedes.local.voice.OVERLAY_SESSION";
     private String expectedSession;
     private boolean awaitingSettings;
+
+    static Intent setup(Context context, String session) {
+        return new Intent(context, NativeVoiceOverlayActivity.class).setAction(Intent.ACTION_VIEW)
+            .putExtra(SESSION, session);
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -39,6 +46,10 @@ public final class NativeVoiceOverlayActivity extends AppCompatActivity {
                 !NativeVoiceControls.unlocked(this)) { finish(); return; }
         NativeVoiceRuntime runtime = NativeVoiceRuntime.current();
         expectedSession = runtime == null ? null : runtime.overlaySession();
+        if (intent.hasExtra(SESSION) && (expectedSession == null || !expectedSession.equals(intent.getStringExtra(SESSION)))) {
+            close(R.string.voice_overlay_setup_changed);
+            return;
+        }
         boolean session = expectedSession != null;
         if (session && Settings.canDrawOverlays(this)) { showOverlay(); return; }
 

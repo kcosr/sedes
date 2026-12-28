@@ -27,6 +27,7 @@ import android.view.WindowManager.LayoutParams;
 import android.view.WindowMetrics;
 import android.widget.Toast;
 import androidx.annotation.RequiresApi;
+import dev.sedes.local.NativeVoiceRuntime.FloatingDisplay;
 import dev.sedes.local.NativeVoiceWidgetState.Action;
 import dev.sedes.local.NativeVoiceWidgetState.Frame;
 import org.json.JSONObject;
@@ -76,9 +77,9 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         return "off".equals(state.optJSONObject("settings").optString("audioMode"));
     }
 
-    private void openShortcut() {
+    private void openControls() {
         boolean modes = off(runtime.overlaySnapshot());
-        if (!expanded && !modes) expand();
+        if (!expanded && !modes && !runtime.hideFloatingInApp()) expand();
         refresh();
         if (modes && menu == null && displayed != null && off(shown)) showMenu();
     }
@@ -86,9 +87,9 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
     boolean show(String expectedSession) {
         if (expectedSession == null || !expectedSession.equals(runtime.overlaySession()) ||
                 !Settings.canDrawOverlays(app) || !NativeVoiceControls.unlocked(app)) return false;
-        if (expectedSession.equals(session) && bar != null) {
-            openShortcut();
-            return bar != null;
+        if (expectedSession.equals(session)) {
+            openControls();
+            return session != null;
         }
         close();
         session = expectedSession;
@@ -109,8 +110,8 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
             watching = true;
             runtime.observeFloating(observer);
             runtime.observeWidgetLookup(observer);
-            openShortcut();
-            return bar != null;
+            openControls();
+            return session != null;
         } catch (SecurityException | IllegalStateException unavailable) {
             close();
             return false;
@@ -136,7 +137,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
     private void hide() {
         if (handle != null) handle.cancel();
         handle = null;
-        runtime.floatingVisibility(false);
+        runtime.floatingVisibility(session == null ? FloatingDisplay.DISABLED : FloatingDisplay.HIDDEN);
         detachControls();
         if (bar != null) {
             bar.stop();
@@ -156,7 +157,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
     private void expand() {
         expanded = true;
         feedback = new NativeVoiceControls.Feedback(this::message, this::collapse);
-        NativeVoiceRuntime.panelFocused(feedback, true);
+        runtime.overlayExpanded(feedback, true);
     }
 
     private void detachControls() {
@@ -164,7 +165,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         disposeMenu();
         disposePicker();
         if (feedback != null) {
-            NativeVoiceRuntime.panelFocused(feedback, false);
+            runtime.overlayExpanded(feedback, false);
             feedback.detach();
             feedback = null;
         }
@@ -223,14 +224,18 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         if (current(next, state)) clearSpeechTimeout();
         else if (!followMode(next, state)) { close(); return; }
         try {
+            // Leave the owner, permission observer and normalized drag position intact. When
+            // Sedes leaves the foreground, restore only the icon, never an open picker or mic.
+            if (runtime.hideFloatingInApp()) { hide(); return; }
             if (!unlocked() || awaitingSpeech) {
                 // Between calls there is no service. A cached process may have its unlock
                 // broadcasts deferred. Keep only an inert icon behind the keyguard, with
                 // no title, call state, listener for Send, or background status polling.
-                if (!passive || bar == null) { hide(); return; }
+                if (!passive) { hide(); return; }
+                if (bar == null) createWindow();
                 handle.cancel();
                 detachControls();
-                runtime.floatingVisibility(false);
+                runtime.floatingVisibility(FloatingDisplay.HIDDEN);
                 displayed = null;
                 shown = null;
                 bar.render(NativeVoiceWidgetState.open("Open Sedes"), false, false, null, null, false);
@@ -255,7 +260,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
                 controls.targetAction(), controls.realtime(), runtime.showFloatingCost());
             if (!expanded) bar.collapsedAction(quickStart);
             layout();
-            runtime.floatingVisibility(true);
+            runtime.floatingVisibility(FloatingDisplay.VISIBLE);
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException |
                 IllegalArgumentException | SecurityException unavailable) {
             // Settings can revoke access between canDrawOverlays and the window transaction.
@@ -273,7 +278,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         params.setFitInsetsTypes(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
         params.softInputMode = LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
         params.setTitle("Sedes Voice");
-        NativeVoiceOverlayView root = new NativeVoiceOverlayView(new ContextThemeWrapper(window, R.style.VoicePanelTheme), this);
+        NativeVoiceOverlayView root = new NativeVoiceOverlayView(new ContextThemeWrapper(window, R.style.VoiceOverlayTheme), this);
         bar = root;
         root.setFilterTouchesWhenObscured(true);
         root.setOnApplyWindowInsetsListener((view, insets) -> {

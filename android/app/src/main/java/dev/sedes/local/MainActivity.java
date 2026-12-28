@@ -19,7 +19,7 @@ import static dev.sedes.local.StartupDiagnosticsLog.Mark;
 
 public class MainActivity extends BridgeActivity {
     StartupDiagnostics startup;
-    private volatile long cameraGeneration;
+    private volatile long presentationGeneration;
     private final Object cameraOwner = new Object();
     private boolean resumed, topResumed, focused;
     private final NativeClientLinks.Host linkHost = this::openLink;
@@ -108,19 +108,19 @@ public class MainActivity extends BridgeActivity {
         super.onTopResumedActivityChanged(top);
         topResumed = top;
         updateLinkVisibility();
-        if (!top) cameraGeneration++;
+        if (!top) presentationGeneration++;
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         focused = hasFocus;
         updateLinkVisibility();
-        if (!hasFocus) cameraGeneration++;
+        if (!hasFocus) presentationGeneration++;
         if (hasFocus) startup.mark(Mark.windowFocus);
     }
     @Override public void onPause() {
         resumed = false;
         updateLinkVisibility();
-        cameraGeneration++;
+        presentationGeneration++;
         startup.pause();
         NativeVoiceRuntime.get(this).nativeVisibility(false);
         super.onPause();
@@ -131,7 +131,7 @@ public class MainActivity extends BridgeActivity {
     }
     @Override public void onDestroy() { closeRealtimeCamera(); super.onDestroy(); }
     @Override protected void onNewIntent(Intent intent) {
-        cameraGeneration++;
+        presentationGeneration++;
         NativeRealtimeCameraActivity.closeForOwner(cameraOwner, true);
         super.onNewIntent(intent);
         setIntent(intent);
@@ -152,8 +152,9 @@ public class MainActivity extends BridgeActivity {
     }
 
     // A bridge request queued before navigation or a foreground transition cannot
-    // reopen the panel for a later page. Only the main thread advances this value.
-    long realtimeCameraGeneration() { return cameraGeneration; }
+    // open native controls for a later page. Only the main thread advances this value.
+    long presentationGeneration() { return presentationGeneration; }
+    boolean canPresent(long page) { return page == presentationGeneration && cameraVisible(); }
 
     private boolean unlocked() {
         return !isFinishing() && !isDestroyed() && getSystemService(PowerManager.class).isInteractive()
@@ -182,7 +183,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     void closeRealtimeCamera() {
-        cameraGeneration++;
+        presentationGeneration++;
         NativeRealtimeCameraActivity.closeForOwner(cameraOwner, false);
     }
 }

@@ -17,12 +17,12 @@ public class NativeVoiceOverlayStateTest {
     private final JSONObject state = object("phase", "idle", "settings", settings, "actions", actions,
         "connectionGeneration", 1, "clientConnectionToken", "client", "realtime", call, "foreground", foreground);
 
-    private Frame frame() { return Frame.from(null, state, "session", "chat", 0, false); }
+    private Frame frame() { return Frame.from(null, state, "session", "chat", false); }
     private NativeVoiceOverlayState speech() { return NativeVoiceOverlayState.from(frame(), state); }
 
     private NativeVoiceOverlayState realtime() throws Exception {
         settings.put("audioMode", "realtime");
-        return NativeVoiceOverlayState.from(Frame.from(null, state, null, null, 0, false), state);
+        return NativeVoiceOverlayState.from(Frame.from(null, state, null, null, false), state);
     }
 
     @Test public void visibleChatShortcutRespectsTheDisplayedTargetAndPendingLookup() throws Exception {

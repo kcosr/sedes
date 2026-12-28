@@ -30,10 +30,9 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
                 Objects.equals(interaction, other.interaction) && Objects.equals(recording, other.recording);
         }
     }
-    record Frame(String token, Scope scope, NativeVoiceWidgetState view, String lastViewedId, long captureStartedElapsedMs,
-            boolean checkingTarget) {
+    record Frame(String token, Scope scope, NativeVoiceWidgetState view, String lastViewedId, boolean checkingTarget) {
         static Frame from(Frame previous, JSONObject state, String session, String lastViewedId,
-                long captureStartedElapsedMs, boolean mutationPending) {
+                boolean mutationPending) {
             JSONObject active = state.optJSONObject("active");
             JSONObject recording = active == null ? null : active.optJSONObject("recording");
             JSONObject settings = state.optJSONObject("settings");
@@ -51,10 +50,10 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
                 id, active == null ? null : active.optString("id"), recordingId, defaultId,
                 view.picking || pending, view.primary == Action.START && view.holdDefault);
             String token = previous != null && previous.scope.equals(scope) ? previous.token : UUID.randomUUID().toString();
-            return new Frame(token, scope, view, lastViewedId, view.listening ? captureStartedElapsedMs : 0, false);
+            return new Frame(token, scope, view, lastViewedId, false);
         }
         Frame checking() {
-            return new Frame(token, scope, view.checking(), lastViewedId, captureStartedElapsedMs, true);
+            return new Frame(token, scope, view.checking(), lastViewedId, true);
         }
         boolean ownsPicker(String expected) {
             return token.equals(expected) && scope.session != null && scope.selectable;

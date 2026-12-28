@@ -15,21 +15,16 @@ import org.junit.Assume;
 import org.junit.Test;
 
 public class NativeVoiceShortcutTest {
-    @Test public void shortcutsOpenSeparatePrivateActivitiesWithoutCommands() throws Exception {
+    @Test public void floatingVoiceShortcutOpensPrivateOverlaySetupWithoutCommands() throws Exception {
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        checkShortcut(app, NativeVoiceShortcut.build(app), "sedes-voice", R.string.voice_panel_name, NativeVoicePanelActivity.class);
-        checkShortcut(app, NativeVoiceShortcut.overlay(app), "sedes-floating-voice", R.string.voice_overlay_setup_name,
-            NativeVoiceOverlayActivity.class);
-    }
-
-    private static void checkShortcut(Context app, ShortcutInfo shortcut, String id, int label, Class<?> target) throws Exception {
-        assertEquals(id, shortcut.getId());
+        ShortcutInfo shortcut = NativeVoiceShortcut.overlay(app);
+        assertEquals("sedes-floating-voice", shortcut.getId());
         assertEquals(new ComponentName(app, MainActivity.class), shortcut.getActivity());
-        assertEquals(app.getString(label), shortcut.getShortLabel());
+        assertEquals(app.getString(R.string.voice_overlay_setup_name), shortcut.getShortLabel());
         assertNull(shortcut.getExtras());
         assertEquals(1, shortcut.getIntents().length);
         Intent intent = shortcut.getIntent();
-        assertEquals(new ComponentName(app, target), intent.getComponent());
+        assertEquals(new ComponentName(app, NativeVoiceOverlayActivity.class), intent.getComponent());
         assertFalse(app.getPackageManager().getActivityInfo(intent.getComponent(), 0).exported);
         assertEquals(Intent.ACTION_VIEW, intent.getAction());
         assertNull(intent.getIdentifier());

@@ -192,7 +192,7 @@ final class NativeVoiceOverlayView extends FrameLayout {
         setVisibility(VISIBLE);
 
         int accent = indicator.accent();
-        String detail = next.handsFree() ? getContext().getString(R.string.voice_panel_hands_free_status, next.status()) : next.status();
+        String detail = next.handsFree() ? getContext().getString(R.string.voice_overlay_bar_hands_free_status, next.status()) : next.status();
         renderHandle(detail, realtime != null && indicator.active());
         if (!expanded) {
             clearControls();
@@ -259,9 +259,9 @@ final class NativeVoiceOverlayView extends FrameLayout {
         }
         // Preserve the purple Hands-free outline while the badge reports actual playback.
         int playback = getContext().getColor(R.color.voice_overlay_playback);
-        int accent = next.handsFree() ? getContext().getColor(R.color.voice_panel_hands_free)
+        int accent = next.handsFree() ? getContext().getColor(R.color.voice_overlay_bar_hands_free)
             : next.listening() ? 0xffff999d : next.speaking() ? playback : blue;
-        int icon = next.handsFree() ? R.drawable.voice_panel_repeat
+        int icon = next.handsFree() ? R.drawable.voice_overlay_bar_repeat
             : next.listening() ? R.drawable.camera_mic : R.drawable.voice_widget_speaking;
         return new Indicator(accent, next.speaking() ? playback : accent, icon,
             next.listening() || next.handsFree() || next.speaking());
@@ -270,7 +270,7 @@ final class NativeVoiceOverlayView extends FrameLayout {
     void collapsedAction(boolean record) {
         int label = state.leading() == Leading.OFF ? R.string.voice_overlay_bar_modes :
             record ? R.string.voice_widget_start : R.string.voice_overlay_bar_expand;
-        labelHandle(label, state.handsFree() ? getContext().getString(R.string.voice_panel_hands_free_status, state.status()) : state.status());
+        labelHandle(label, state.handsFree() ? getContext().getString(R.string.voice_overlay_bar_hands_free_status, state.status()) : state.status());
     }
 
     private void labelHandle(int label, String detail) {

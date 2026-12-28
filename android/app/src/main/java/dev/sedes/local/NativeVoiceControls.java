@@ -13,7 +13,7 @@ import java.util.IdentityHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-/** Shared safeguards for launcher broadcasts and taps in the native panel. */
+/** Shared safeguards for launcher broadcasts and taps on the floating bar. */
 final class NativeVoiceControls {
     private NativeVoiceControls() {}
 
@@ -57,9 +57,9 @@ final class NativeVoiceControls {
                     info.setClassName(Button.class.getName());
                     if (longPress == null) return;
                     int label = switch (longPress) {
-                        case START_HANDS_FREE -> R.string.voice_panel_start_hands_free;
-                        case ENABLE_HANDS_FREE -> R.string.voice_panel_enable_hands_free;
-                        case DISABLE_HANDS_FREE -> R.string.voice_panel_disable_hands_free;
+                        case START_HANDS_FREE -> R.string.voice_overlay_bar_start_hands_free;
+                        case ENABLE_HANDS_FREE -> R.string.voice_overlay_bar_enable_hands_free;
+                        case DISABLE_HANDS_FREE -> R.string.voice_overlay_bar_disable_hands_free;
                         default -> throw new IllegalStateException("Unexpected long press " + longPress);
                     };
                     info.addAction(new AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, view.getContext().getString(label)));
@@ -112,7 +112,7 @@ final class NativeVoiceControls {
         }
     }
 
-    /** Main-thread destination shared by commands on one visible panel. */
+    /** Main-thread destination shared by commands on the expanded floating bar. */
     static final class Feedback {
         private Consumer<String> display;
         private Runnable sent;

@@ -47,9 +47,9 @@ export function voiceFixtureState(): NativeVoiceState {
 
 type VoiceFixture = {
   state: NativeVoiceState;
-  floatingVisible: boolean;
+  floatingEnabled: boolean;
+  hideFloatingInApp: boolean;
   floatingTapToRecord: boolean | null;
-  setFloatingVisible(visible: boolean): void;
   openVoiceControls(): void;
   calls: { method: string; args: Record<string, unknown> }[];
   recoveredText: string;
@@ -140,12 +140,9 @@ export async function installVoiceFixture(page: Page): Promise<void> {
     const retained = sessionStorage.getItem(retainedKey);
     const fixture: VoiceFixture = window.__voiceFixture = {
       state: retained ? JSON.parse(retained) as NativeVoiceState : initial,
-      floatingVisible: false,
+      floatingEnabled: false,
+      hideFloatingInApp: false,
       floatingTapToRecord: null,
-      setFloatingVisible(visible) {
-        fixture.floatingVisible = visible;
-        emit("visibilityChanged", { visible }, "FloatingVoice");
-      },
       openVoiceControls() { emit("openControls", {}, "FloatingVoice"); },
       calls: [],
       recoveredText: "Recovered dictation text.",
@@ -265,6 +262,8 @@ export async function installVoiceFixture(page: Page): Promise<void> {
       },
     };
     const snapshot = () => structuredClone(fixture.state);
+    const floatingState = () => ({ supported: true, enabled: fixture.floatingEnabled,
+      visible: fixture.floatingEnabled && !fixture.hideFloatingInApp });
     // Queued replay identities; the fake keeps only the queue count in state, and an emptied queue drops them.
     const queuedReplays = new Set<string>();
     const header = (name: string, methods: readonly string[], events = false) => ({ name,
@@ -275,7 +274,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
         PluginHeaders: [
           header("Preferences", ["get", "set", "remove"]), header("ClientCredentials", ["getCredential", "setCredential", "removeCredential", "removeProfileCredentials"]),
           header("App", ["exitApp"], true),
-          header("FloatingVoice", ["configure"], true),
+          header("FloatingVoice", ["configure", "getState", "setEnabled"], true),
           header("NativeVoice", ["setDiagnosticsEnabled", "readDiagnostics", "clearDiagnostics", "setConnection", "getState", "disconnect", "setForegroundContext", "updateSettings", "startManualListen", "setNextRecordingTarget", "releaseRetainedVoiceTarget",
             "startRealtimeCall", "openRealtimeCamera", "setRealtimeMuted", "endRealtimeCall",
             "retargetActiveRecognition", "retargetInterruption", "setKeepListening", "setContinuousDictation", "sendRecording", "stopCurrentInteraction", "stopPlayback", "skipCurrentPlayback", "recordDuringPlayback", "retryRecordingRecognition",
@@ -296,10 +295,22 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             return;
           }
           if (plugin === "ClientCredentials") return method === "getCredential" ? { credential: null } : undefined;
-          if (plugin === "FloatingVoice" && method === "configure") {
-            if (typeof args.tapToRecord !== "boolean") throw new Error("Floating voice requires a tap-to-record preference.");
-            fixture.floatingTapToRecord = args.tapToRecord;
-            return { visible: fixture.floatingVisible };
+          if (plugin === "FloatingVoice") {
+            if (method === "getState") return floatingState();
+            if (method === "configure") {
+              if (typeof args.tapToRecord !== "boolean" || typeof args.hideInApp !== "boolean")
+                throw new Error("Missing floating voice preference.");
+              fixture.floatingTapToRecord = args.tapToRecord;
+              fixture.hideFloatingInApp = args.hideInApp;
+              emit("visibilityChanged", floatingState(), plugin);
+              return floatingState();
+            }
+            if (method !== "setEnabled" || typeof args.enabled !== "boolean" ||
+                args.expectedConnectionGeneration !== fixture.state.connectionGeneration)
+              throw new Error("Invalid floating bar request.");
+            fixture.floatingEnabled = args.enabled;
+            emit("visibilityChanged", floatingState(), plugin);
+            return;
           }
           if (plugin !== "NativeVoice") return;
           if (method === "setDiagnosticsEnabled") { diagnosticsEnabled = args.enabled === true; return; }

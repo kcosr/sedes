@@ -15,6 +15,13 @@ import { VoiceSettingsPage } from "./VoiceSettingsPage.js";
 
 const platform = vi.hoisted(() => ({ electron: false }));
 vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => !platform.electron, isElectronClient: () => platform.electron }));
+const overlay = vi.hoisted(() => ({
+  available: false,
+  getState: vi.fn(async () => ({ supported: true, visible: false, enabled: false })),
+  setEnabled: vi.fn(async (): Promise<void> => {}),
+  addListener: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })),
+}));
+vi.mock("./floating-voice.js", () => ({ floatingVoice: overlay, hasFloatingVoice: () => overlay.available }));
 
 const thread = (id: string, title: string) => normalizedApplicationThreadSummary({ id, title: { text: title } });
 const application = { snapshot: { threads: [thread("long", "T".repeat(600)), thread("untitled", ""), thread("named", "Release review")] } };
@@ -42,6 +49,9 @@ const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.pro
 beforeEach(() => {
   Object.assign(applicationStore, { threadPlayback: testThreadPlaybackStore() });
   platform.electron = false;
+  overlay.available = false;
+  overlay.getState.mockReset();
+  overlay.setEnabled.mockReset();
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
   Object.assign(HTMLElement.prototype, { scrollIntoView: vi.fn() });
 });
@@ -732,6 +742,37 @@ describe("voice settings page", () => {
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 4,
     });
+    store.dispose();
+  });
+  it("shows floating controls in Voice settings even with the in-app bar hidden and voice off", async () => {
+    overlay.available = true;
+    localStorage.setItem("sedes-device-voice-bar-when-off", "hidden");
+    const { fake, store } = await renderPage(voiceSnapshot());
+    const preference = screen.getByRole("combobox", { name: "In-app voice bar" });
+    expect(preference).toHaveValue("hidden");
+    expect(preference).toHaveAccessibleDescription(/Always.*outside Sedes/);
+    const show = await screen.findByRole("button", { name: "Show floating bar" });
+    overlay.setEnabled.mockRejectedValueOnce({ code: "floating_voice_unavailable" });
+    await act(async () => fireEvent.click(show));
+    expect(show).toHaveAccessibleDescription(/Display over other apps/);
+    overlay.getState.mockResolvedValueOnce({ supported: true, visible: true, enabled: true });
+    await act(async () => fireEvent.click(show));
+    expect(overlay.setEnabled).toHaveBeenLastCalledWith({ enabled: true, expectedConnectionGeneration: 1 });
+    expect(show).toHaveAccessibleName("Hide floating bar");
+    expect(preference).toHaveValue("hidden");
+    expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
+    store.dispose();
+  });
+  it("retries a failed status check and skips the control on unsupported Android versions", async () => {
+    overlay.available = true;
+    overlay.getState.mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({ supported: false, visible: false, enabled: false });
+    const { store } = await renderPage(voiceSnapshot());
+    const retry = await screen.findByRole("button", { name: "Retry floating bar" });
+    await act(async () => fireEvent.click(retry));
+    expect(overlay.getState).toHaveBeenCalledTimes(2);
+    expect(overlay.setEnabled).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /floating bar/ })).toBeNull();
     store.dispose();
   });
   it("chooses the Android in-app bar on this device without changing the native voice session", async () => {

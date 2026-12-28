@@ -212,9 +212,9 @@ public final class NativeVoicePlugin extends Plugin {
             call.reject(NativeVoiceRuntime.message("realtime_camera_unavailable"), "realtime_camera_unavailable");
             return;
         }
-        long page = activity.realtimeCameraGeneration();
+        long page = activity.presentationGeneration();
         runtime.openRealtimeCamera(NativeVoiceJson.copy(call.getData()), (session, screenOff) -> {
-            if (activity != getActivity() || page != activity.realtimeCameraGeneration() || !activity.cameraVisible())
+            if (activity != getActivity() || !activity.canPresent(page))
                 throw new IllegalStateException("realtime_camera_unavailable");
             activity.openRealtimeCamera(session, screenOff);
         }, reply(call));

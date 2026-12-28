@@ -25,45 +25,43 @@ final class NativeVoiceShortcut {
             LocaleList locales = app.getResources().getConfiguration().getLocales();
             if (locales.equals(publishedLocales)) return;
             try {
-                // The Android 17 bubble keeps priority if the launcher has only one free slot.
-                boolean panelReady = Build.VERSION.SDK_INT < 37 || refresh(app, build(app));
-                if (refresh(app, overlay(app)) && panelReady) publishedLocales = locales;
+                if (refresh(app)) publishedLocales = locales;
             } catch (PackageManager.NameNotFoundException | IllegalStateException | IllegalArgumentException | SecurityException unavailable) {
                 // Launcher publication is optional. Retry on the next resume.
             }
         });
     }
 
-    static ShortcutInfo build(Context app) {
-        return shortcut(app, "sedes-voice", R.string.voice_panel_name, R.drawable.voice_shortcut,
-            NativeVoicePanelActivity.class).setLongLived(true).build();
-    }
-
     static ShortcutInfo overlay(Context app) {
-        return shortcut(app, "sedes-floating-voice", R.string.voice_overlay_setup_name, R.drawable.voice_overlay_shortcut,
-            NativeVoiceOverlayActivity.class).build();
-    }
-
-    private static ShortcutInfo.Builder shortcut(Context app, String id, int label, int icon, Class<?> target) {
-        return new ShortcutInfo.Builder(app, id)
+        return new ShortcutInfo.Builder(app, "sedes-floating-voice")
             .setActivity(new ComponentName(app, MainActivity.class))
-            .setShortLabel(app.getString(label))
-            .setIcon(Icon.createWithResource(app, icon))
-            .setIntent(new Intent(Intent.ACTION_VIEW).setClass(app, target));
+            .setShortLabel(app.getString(R.string.voice_overlay_setup_name))
+            .setIcon(Icon.createWithResource(app, R.drawable.voice_overlay_shortcut))
+            .setIntent(new Intent(Intent.ACTION_VIEW).setClass(app, NativeVoiceOverlayActivity.class))
+            .build();
     }
 
     @RequiresApi(30)
-    private static boolean refresh(Context app, ShortcutInfo voice) throws PackageManager.NameNotFoundException {
+    private static boolean refresh(Context app) throws PackageManager.NameNotFoundException {
         ShortcutManager manager = app.getSystemService(ShortcutManager.class);
-        if (manager == null || manager.isRateLimitingActive()) return false;
+        if (manager == null) return false;
+        ShortcutInfo voice = overlay(app);
         ShortcutInfo existing = null;
         int used = 0;
         for (ShortcutInfo item : manager.getShortcuts(ShortcutManager.FLAG_MATCH_DYNAMIC |
-                ShortcutManager.FLAG_MATCH_PINNED | ShortcutManager.FLAG_MATCH_MANIFEST)) {
+                ShortcutManager.FLAG_MATCH_PINNED | ShortcutManager.FLAG_MATCH_MANIFEST | ShortcutManager.FLAG_MATCH_CACHED)) {
+            // Retire the old long-lived shortcut before counting slots. Only the launcher can unpin it.
+            if ("sedes-voice".equals(item.getId()) && !item.isImmutable()) {
+                List<String> ids = List.of(item.getId());
+                if (item.isDynamic() || item.isCached()) manager.removeLongLivedShortcuts(ids);
+                if (item.isPinned() && item.isEnabled())
+                    manager.disableShortcuts(ids, app.getString(R.string.voice_overlay_setup_retired));
+                continue;
+            }
             if (voice.getId().equals(item.getId())) existing = item;
             if ((item.isDynamic() || item.isDeclaredInManifest()) && voice.getActivity().equals(item.getActivity())) used++;
         }
-        if (existing != null && existing.isImmutable()) return false;
+        if (manager.isRateLimitingActive() || existing != null && existing.isImmutable()) return false;
         boolean dynamic = existing != null && existing.isDynamic();
         // A push also refreshes pinned copies, but can evict an unrelated shortcut at capacity.
         if (!dynamic && used < manager.getMaxShortcutCountPerActivity()) {

@@ -294,12 +294,6 @@ function assertVoiceNativeContract(manifest) {
   assert(main && /android:launchMode=["']singleTask["']/u.test(main) && main.includes("android.intent.action.MAIN") &&
     main.includes("android.intent.category.LAUNCHER") && manifest.match(/android\.intent\.category\.LAUNCHER\b/gu)?.length === 1,
     "android_launcher_entry_changed");
-  const panel = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoicePanelActivity["']/u.test(activity));
-  assert(panel && /android:exported=["']false["']/u.test(panel) && /android:resizeableActivity=["']true["']/u.test(panel) &&
-    /android:taskAffinity=["'](?:\$\{applicationId\}|dev\.sedes\.local)\.voicepanel["']/u.test(panel) &&
-    /android:launchMode=["']standard["']/u.test(panel) && /android:documentLaunchMode=["']always["']/u.test(panel) &&
-    /android:excludeFromRecents=["']true["']/u.test(panel) && /android:windowSoftInputMode=["']adjustResize["']/u.test(panel),
-    "voice_panel_task_invalid");
   const overlay = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceOverlayActivity["']/u.test(activity));
   assert(overlay && /android:exported=["']false["']/u.test(overlay) && /android:launchMode=["']singleTask["']/u.test(overlay) &&
     /android:taskAffinity=["'](?:\$\{applicationId\}|dev\.sedes\.local)\.voiceoverlay["']/u.test(overlay) &&

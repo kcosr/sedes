@@ -158,13 +158,16 @@ Send is finishing or sending. After cancellation
 or an empty transcript, queued speech continues, or voice returns to idle if the
 queue is empty. **Off** clears the voice queue. To keep a dimmed card
 that can reopen the Voice sheet, choose **Settings → Voice → In-app voice bar
-→ Always** on Android or **Show voice bar when off** on desktop. On Android,
-**Hide when floating** makes room below the composer while the
-[floating bar or icon](../operator/clients/voice.md#android-floating-voice-bar)
-is on screen. Tap the Sedes icon on the expanded bar to change voice modes,
-collapse the bar or choose **Hide floating bar**. Hiding the bar leaves
-voice running. You can also hold the icon still for two seconds and release.
-To bring it back, hold the Sedes app icon and tap **Floating voice**.
+→ Always** on Android or **Show voice bar when off** on desktop.
+
+On Android 11 or later, choose **Show floating bar** in Voice or
+**Settings → Voice** to use [voice over other apps](../operator/clients/voice.md#android-floating-voice-bar).
+With **Always**, the floating icon disappears while Sedes is open and
+returns to the same spot when you switch apps. **Hide when floating**
+hides the in-app bar instead. Tap the Sedes icon on the expanded bar to
+change modes. **Collapse bar** leaves the icon on screen. **Hide bar**
+hides both while voice keeps running. You can also hide both by holding
+the icon still for two seconds and releasing.
 A gold ring around the collapsed icon means a Realtime call is live.
 Sending from the floating bar leaves the Chat draft and attachments in place.
 Turning off **Quick settings → Notifications → Enabled** pauses

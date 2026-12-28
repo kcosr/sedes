@@ -15,14 +15,14 @@
                 android:layout_gravity="end|bottom" android:importantForAccessibility="no" />
         </FrameLayout>
 
-        <ImageButton android:id="@+id/voice_overlay_home" style="@style/VoicePanelButton"
+        <ImageButton android:id="@+id/voice_overlay_home" style="@style/VoiceOverlayBarButton"
             android:contentDescription="@string/voice_widget_home" />
 
         <LinearLayout android:id="@+id/voice_overlay_target"
             android:layout_width="0dp" android:layout_height="60dp" android:layout_weight="1"
             android:orientation="vertical" android:gravity="center_vertical" android:paddingHorizontal="2dp"
             android:importantForAccessibility="yes" android:background="?attr/selectableItemBackground">
-            <TextView android:id="@+id/voice_overlay_title" style="@style/VoicePanelLabel"
+            <TextView android:id="@+id/voice_overlay_title" style="@style/VoiceOverlayBarLabel"
                 android:layout_height="28dp" android:gravity="start|bottom"
                 android:drawablePadding="2dp" android:importantForAccessibility="no"
                 android:textSize="16sp" android:letterSpacing="-0.015"
@@ -39,13 +39,13 @@
             </LinearLayout>
         </LinearLayout>
 
-        <ImageButton android:id="@+id/voice_overlay_locate" style="@style/VoicePanelButton"
+        <ImageButton android:id="@+id/voice_overlay_locate" style="@style/VoiceOverlayBarButton"
             android:visibility="gone" android:contentDescription="@string/voice_overlay_bar_target" />
-        <ImageButton android:id="@+id/voice_overlay_secondary" style="@style/VoicePanelButton"
+        <ImageButton android:id="@+id/voice_overlay_secondary" style="@style/VoiceOverlayBarButton"
             android:contentDescription="@string/voice_widget_hold" />
-        <ImageButton android:id="@+id/voice_overlay_stop" style="@style/VoicePanelButton"
+        <ImageButton android:id="@+id/voice_overlay_stop" style="@style/VoiceOverlayBarButton"
             android:contentDescription="@string/voice_widget_cancel" />
-        <ImageButton android:id="@+id/voice_overlay_primary" style="@style/VoicePanelButton"
+        <ImageButton android:id="@+id/voice_overlay_primary" style="@style/VoiceOverlayBarButton"
             android:contentDescription="@string/voice_widget_start" />
     </LinearLayout>
 

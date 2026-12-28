@@ -100,7 +100,8 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   }, [threadId, closeDrawer]);
   useLayoutEffect(() => store.registerNativeThreadOpener(revealThread), [store, revealThread]);
   const android = isAndroidClient();
-  const floating = useFloatingVoice(android, showCallCost, requestControls);
+  const hideFloatingInApp = barVisibility === "always" && state.native != null;
+  const floating = useFloatingVoice(android, showCallCost, hideFloatingInApp, requestControls);
   const threads = useVoiceDestinationThreads(inventory, {
     applicationStore: state.native && isSpeechMode(state.native.settings.audioMode) ? applicationStore : undefined,
     authoritative: backgroundWorkCurrent, viewedId: threadId, nextId: state.native?.nextRecordingTarget?.threadId,

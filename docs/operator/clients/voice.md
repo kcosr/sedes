@@ -1049,69 +1049,28 @@ stopped session. If Android kills the process, the launcher may keep an old
 title and buttons until the next tap, refresh or app launch. A stale control
 refreshes the bar without starting the microphone or sending anything.
 
-### Android voice bubble
-
-On Android 17 or later, open Sedes once and set up **Input** or **Speak**.
-On a supported launcher such as Pixel Launcher, touch and hold the Sedes
-app icon and drag the **Sedes Voice** shortcut onto your home screen.
-Touch and hold that shortcut and choose **Bubble**. Choosing **Bubble** on
-the regular Sedes icon opens the full app instead. A normal tap on the
-shortcut opens the voice panel in its own window. If the launcher has no
-**Bubble** option for shortcuts, use the home screen widget or notification.
-
-Tap the floating icon over another app, check the target and tap the
-microphone. Expanding the bubble alone never starts recording. The panel,
-widget, notification and voice card share the same session. A home screen
-widget is optional.
-
-- Tap the house to target the saved default, or tap the title to use the
-  widget's thread list and search. Changing the voice target leaves Chat
-  where it was. Recording continues while choosing a thread. Tap **Keep
-  listening** (∞) for more time.
-- Hold the microphone to start [Hands-free](#hands-free). Hold **Send**
-  while recording to turn Hands-free on or off without sending. The purple
-  waveform and repeat icon mean Hands-free is active. The ∞ button applies
-  to this message only.
-- Pause to send automatically with silence detection, tap the arrow to
-  send now, or tap × to cancel. With ∞ on, tap the arrow to send. Voice
-  collapses to its icon once the server accepts the message, including
-  queued messages. A regular shortcut window moves to the background.
-  Cancelling, an empty result or a failed send leaves the panel open.
-- Tap outside or tap the floating icon to collapse it yourself. Recording,
-  playback and Hands-free continue. Reopen to stop playback or record a
-  reply when available. The panel shows no transcript or reply text.
-  Android controls the size, position and collapsed icon.
-- Recordings started here, including **Record reply** and **Listen now**,
-  send speech alone. Starting Hands-free here by holding the mic or
-  **Send** keeps this message and follow-ups speech-only after collapse,
-  even over Chat. Tapping **Send** here or
-  finishing a recording while Voice is the top activity over Chat also
-  sends speech alone, even with the notification shade open. Your draft
-  and attachments stay in Chat. With the bubble collapsed, an ordinary
-  app or headset recording that ends in the matching live Chat still uses
-  its composer.
-- Use **Open Sedes** for setup, a stopped session, saved dictation or
-  Realtime. If Sedes is already visible behind Voice, this collapses the
-  panel. Otherwise Android may open Sedes in a separate bubble. Tap the
-  regular app icon for full screen. Return to Voice and tap the microphone
-  when ready.
-
 ### Android floating voice bar
 
-On Android 11 or later, open Sedes and connect to your server.
-Touch and hold the Sedes app icon and tap **Floating voice**. You can
-also drag this shortcut onto the home screen and tap it there. The first
+On Android 11 or later, connect to your server and tap **Show floating bar**
+in the Voice sheet or **Settings → Voice**. You can also hold the Sedes app
+icon and tap **Floating voice**. You don’t need to pin a shortcut. The first
 time, choose **Open Settings**, select **Sedes**, allow **Display over
-other apps** and return. Granting access is optional. The Android 17
-**Sedes Voice** bubble and home screen widget work without it.
+other apps** and return. The home screen widget works without this access.
 
-The shortcut opens controls over your current app without starting a
-recording or call. In Input and Speak the bar shares the session and speech-only
-rules of the [voice bubble](#android-voice-bubble). Hold the title to open
-the Voice sheet in Sedes. To clear space below the composer, choose
-**Settings → Voice → In-app voice bar → Hide when floating**. The in-app
-bar steps aside even when the floating controls are collapsed to an icon.
+Showing the bar doesn’t start a recording or call. The bar, home screen
+widget and notification use the same voice session. Hold the title to open
+the Voice sheet. Choose **Settings → Voice → In-app voice bar** to decide
+which controls you see in Sedes. With **Always**, the floating controls
+step aside while Sedes is in front. Switch apps and the icon returns to its
+last position. With **Hide when floating**, the bar below the composer
+steps aside while the floating bar or icon is visible.
 
+- Recordings started or sent from the floating bar send speech alone.
+  This includes **Record reply**, **Listen now**, messages that finish
+  while the bar is expanded and follow-ups in a [Hands-free](#hands-free)
+  session started there. The Chat draft and attachments stay in place.
+  With the bar collapsed, an ordinary app or headset recording that ends
+  in the matching live Chat still uses its composer.
 - Tap the Sedes icon on the expanded bar to switch between **Off**,
   **Input**, **Speak** and **Realtime**, or choose **Collapse bar**.
   Finish a recording or end a call before switching modes. **Off** stops
@@ -1151,16 +1110,18 @@ bar steps aside even when the floating controls are collapsed to an icon.
   estimate on both the expanded bar and the in-app bar. Tap the title
   to open the Voice sheet.
 - Drag the leading icon to move the bar. Tapping outside the bar, menu
-  or picker returns control to the app
-  underneath and collapses the bar. It also collapses after a successful
-  send. To hide the bar and icon, tap the leading icon and choose **Hide
-  floating bar**. You can also hold the icon still for two seconds and release.
+  or picker returns control to the app underneath and collapses the bar.
+  The bar also collapses when the server accepts a message, including a
+  queued message. To hide both bar and icon until you choose to show them
+  again, tap the leading icon and choose **Hide bar** or use **Hide floating
+  bar** in Sedes.
+  You can also hold the icon still for two seconds and release.
   Dragging before you lift your finger keeps the icon on screen, even after
   the vibration. Hiding the bar leaves voice running. Use **Cancel**, **Stop**
   or **End call** to end the interaction.
 - The bar hides when the screen locks and returns as an icon on unlock.
   Some apps and system screens can hide overlays. If Sedes disconnects
-  or Android stops the process, reopen Sedes and tap **Floating voice**
+  or Android stops the process, reopen Sedes and tap **Show floating bar**
   again. You can revoke access in Android’s **Display over other apps** settings.
 
 ### Hands-free

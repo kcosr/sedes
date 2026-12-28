@@ -32,6 +32,7 @@ import { pendingPickerProps } from "./VoiceSheetRows.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
 import { useShowCallCost, useTapFloatingIconToRecord, useVoiceBarVisibility, type VoiceBarVisibility } from "./voice-bar-preference.js";
+import { FloatingVoiceButton } from "./FloatingVoiceButton.js";
 import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
@@ -150,7 +151,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
         </Select>
       </SettingsField> : null}
       {isAndroidClient() ? <SettingsField label="In-app voice bar"
-        description="Hide when floating hides this bar while the floating bar or icon is visible. Floating voice sends speech alone and leaves your Chat draft intact. Recovery and required call controls stay available.">
+        description="Always keeps the in-app bar visible and moves floating controls outside Sedes. Hide when floating hides the in-app bar while the floating bar or icon is visible. Floating voice sends speech alone and leaves your Chat draft intact. Recovery and required call controls stay available.">
         <NativeSelect value={barVisibility} onChange={event => setBarVisibility(event.currentTarget.value as VoiceBarVisibility)}>
           <option value="always">Always</option>
           <option value="enabled">When enabled</option>
@@ -159,6 +160,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
         </NativeSelect>
       </SettingsField> : <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
         checked={barVisibility === "always"} onCheckedChange={show => setBarVisibility(show ? "always" : "enabled")} />}
+      <FloatingVoiceButton store={store} connectionGeneration={native.connectionGeneration} />
       {isAndroidClient() && <SwitchField label="Tap floating icon to record"
         description="When Input or Speak is idle, tapping the floating icon expands the bar and starts recording."
         checked={tapToRecord} onCheckedChange={setTapToRecord} />}

@@ -45,7 +45,7 @@ public class NativeVoiceOverlayViewTest {
 
     private static final class Screen implements NativeVoiceOverlayView.Listener {
         final Context context = new ContextThemeWrapper(InstrumentationRegistry.getInstrumentation().getTargetContext(),
-            R.style.VoicePanelTheme);
+            R.style.VoiceOverlayTheme);
         final NativeVoiceOverlayView bar = new NativeVoiceOverlayView(context, this);
         final View target = bar.findViewById(R.id.voice_overlay_target);
         final View detail = bar.findViewById(R.id.voice_overlay_detail);
@@ -96,7 +96,7 @@ public class NativeVoiceOverlayViewTest {
                 assertTrue(right <= s.bar.getWidth());
                 assertEquals("Listening", s.status.getText().toString());
                 assertEquals(s.detail.getWidth(), s.status.getWidth());
-                assertEquals(s.context.getColor(R.color.voice_panel_hands_free), s.status.getCurrentTextColor());
+                assertEquals(s.context.getColor(R.color.voice_overlay_bar_hands_free), s.status.getCurrentTextColor());
             }
             s.home.performClick();
             s.secondary.performClick();
@@ -135,7 +135,7 @@ public class NativeVoiceOverlayViewTest {
             config.densityDpi = 420;
             config.fontScale = 1f;
             Context context = new ContextThemeWrapper(InstrumentationRegistry.getInstrumentation().getTargetContext()
-                .createConfigurationContext(config), R.style.VoicePanelTheme);
+                .createConfigurationContext(config), R.style.VoiceOverlayTheme);
             NativeVoiceModeMenu menu = new NativeVoiceModeMenu(context, "input", true, (source, mode) -> {}, () -> {});
             Button hide = (Button) menu.option("remove");
             float density = context.getResources().getDisplayMetrics().density;
@@ -146,6 +146,8 @@ public class NativeVoiceOverlayViewTest {
             int normalWidth = menu.getWidth();
             assertTrue(normalWidth < wide);
 
+            // Exercise a longer translation independently of the short English label.
+            hide.setText("Hide voice controls");
             hide.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28);
             layoutMenu(menu, wide, tall);
             assertTrue(menu.getWidth() > normalWidth);
@@ -361,7 +363,7 @@ public class NativeVoiceOverlayViewTest {
             NativeVoiceJson.put(active, "videoSharing", true);
             JSONObject snapshot = NativeVoiceJson.object("connectionGeneration", 1, "realtime", active,
                 "settings", NativeVoiceJson.object("audioMode", "realtime"));
-            NativeVoiceWidgetState.Frame frame = NativeVoiceWidgetState.Frame.from(null, snapshot, null, null, 0, false);
+            NativeVoiceWidgetState.Frame frame = NativeVoiceWidgetState.Frame.from(null, snapshot, null, null, false);
             NativeVoiceWidgetState sharing = NativeVoiceOverlayState.from(frame, snapshot).view();
             s.bar.render(sharing, false, false, null, active, true);
             assertBadge(s, R.color.voice_overlay_standby, R.drawable.camera_mic_off);

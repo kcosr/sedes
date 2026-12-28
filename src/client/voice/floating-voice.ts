@@ -3,17 +3,20 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor
 import { useEffect, useRef, useState } from "react";
 import { useKeepSharingWithScreenOff, useRealtimeVideo, useTapFloatingIconToRecord } from "./voice-bar-preference.js";
 
-type Visibility = { visible: boolean };
+export type FloatingVoiceState = { visible: boolean; enabled: boolean; supported: boolean };
 interface FloatingVoicePlugin {
-  configure(options: { video: boolean; keepSharingWithScreenOff: boolean; showCallCost: boolean; tapToRecord: boolean }): Promise<Visibility>;
-  addListener(event: "visibilityChanged", listener: (state: Visibility) => void): Promise<PluginListenerHandle>;
+  configure(options: { video: boolean; keepSharingWithScreenOff: boolean; showCallCost: boolean; tapToRecord: boolean; hideInApp: boolean }): Promise<FloatingVoiceState>;
+  getState(): Promise<FloatingVoiceState>;
+  setEnabled(options: { enabled: boolean; expectedConnectionGeneration: number }): Promise<void>;
+  addListener(event: "visibilityChanged", listener: (state: FloatingVoiceState) => void): Promise<PluginListenerHandle>;
   addListener(event: "openControls", listener: () => void): Promise<PluginListenerHandle>;
 }
-const floatingVoice = registerPlugin<FloatingVoicePlugin>("FloatingVoice");
+export const floatingVoice = registerPlugin<FloatingVoicePlugin>("FloatingVoice");
+export const hasFloatingVoice = () => Capacitor.isPluginAvailable("FloatingVoice");
 
-/** Native owns whether the bar or icon is on screen, independently of the in-app display preference. */
-export function useFloatingVoice(android: boolean, showCallCost: boolean, openControls: () => void): boolean {
-  const enabled = android && Capacitor.isPluginAvailable("FloatingVoice");
+/** Native reports actual window visibility, including temporary hiding while Sedes is in front. */
+export function useFloatingVoice(android: boolean, showCallCost: boolean, hideInApp: boolean, openControls: () => void): boolean {
+  const enabled = android && hasFloatingVoice();
   const [video] = useRealtimeVideo();
   const [keepSharingWithScreenOff] = useKeepSharingWithScreenOff();
   const [tapToRecord] = useTapFloatingIconToRecord();
@@ -45,7 +48,7 @@ export function useFloatingVoice(android: boolean, showCallCost: boolean, openCo
       const request = ++revision.current;
       let present = false;
       try {
-        present = (await floatingVoice.configure({ video, keepSharingWithScreenOff, showCallCost, tapToRecord })).visible === true;
+        present = (await floatingVoice.configure({ video, keepSharingWithScreenOff, showCallCost, tapToRecord, hideInApp })).visible === true;
       } catch { /* Keep the in-app controls available when native visibility is unknown. */ }
       // A new request or an actual window change takes precedence over this snapshot.
       if (alive && request === revision.current) setVisible(present);
@@ -56,7 +59,7 @@ export function useFloatingVoice(android: boolean, showCallCost: boolean, openCo
       alive = false;
       void resume.then(handle => handle?.remove()).catch(() => undefined);
     };
-  }, [enabled, video, keepSharingWithScreenOff, showCallCost, tapToRecord]);
+  }, [enabled, video, keepSharingWithScreenOff, showCallCost, tapToRecord, hideInApp]);
 
   return enabled && visible;
 }
