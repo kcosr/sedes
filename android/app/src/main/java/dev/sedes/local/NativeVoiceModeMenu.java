@@ -18,6 +18,8 @@ final class NativeVoiceModeMenu extends ScrollView {
             BiConsumer<NativeVoiceModeMenu, String> choose, Runnable back) {
         super(context);
         this.back = back;
+        // Resolve start icons before the first measurement, while the menu is still unattached.
+        setLayoutDirection(context.getResources().getConfiguration().getLayoutDirection());
         setFilterTouchesWhenObscured(true);
         setSaveFromParentEnabled(false);
         setMotionEventSplittingEnabled(false);

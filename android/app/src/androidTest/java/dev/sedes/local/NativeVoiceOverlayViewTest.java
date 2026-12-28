@@ -137,7 +137,6 @@ public class NativeVoiceOverlayViewTest {
             Context context = new ContextThemeWrapper(InstrumentationRegistry.getInstrumentation().getTargetContext()
                 .createConfigurationContext(config), R.style.VoicePanelTheme);
             NativeVoiceModeMenu menu = new NativeVoiceModeMenu(context, "input", true, (source, mode) -> {}, () -> {});
-            menu.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
             Button hide = (Button) menu.option("remove");
             float density = context.getResources().getDisplayMetrics().density;
             int wide = Math.round(360 * density), tall = Math.round(620 * density);
@@ -145,6 +144,7 @@ public class NativeVoiceOverlayViewTest {
             assertEquals(1, hide.getLineCount());
             assertFalse(menu.canScrollVertically(1));
             int normalWidth = menu.getWidth();
+            assertTrue(normalWidth < wide);
 
             hide.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28);
             layoutMenu(menu, wide, tall);

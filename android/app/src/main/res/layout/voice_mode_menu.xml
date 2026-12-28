@@ -15,7 +15,8 @@
     <CheckedTextView style="@style/VoiceModeMenuRow"
         android:tag="realtime" android:text="@string/voice_mode_menu_realtime"
         android:drawableStart="@drawable/voice_overlay_bar_call" />
-    <View android:layout_width="match_parent" android:layout_height="1dp"
+    <!-- A plain View would claim the entire screen width during the first measurement. -->
+    <FrameLayout android:layout_width="match_parent" android:layout_height="1dp"
         android:layout_marginHorizontal="12dp" android:layout_marginVertical="3dp"
         android:importantForAccessibility="no" android:background="#33FFFFFF" />
     <Button style="@style/VoiceModeMenuRow"
