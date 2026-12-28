@@ -193,11 +193,22 @@ test("composer settings yield in order as the available width changes", async ({
     element.scrollTop = element.scrollHeight;
     return element.scrollTop;
   })).toBeGreaterThan(0);
-  // A refit must leave the live edge in place while a focused control is held.
+  // A font refit must leave the live edge in place while a focused control is held.
   expect(await viewport.evaluate(element => {
-    window.dispatchEvent(new Event("resize"));
+    document.fonts.dispatchEvent(new Event("loadingdone"));
     return element.scrollHeight - element.clientHeight - element.scrollTop;
   })).toBeLessThanOrEqual(2);
+  // Closing and reopening the keyboard changes only the viewport height.
+  const messageHeight = () => viewport.evaluate(element => element.clientHeight);
+  for (const height of [640, 420]) {
+    const previousHeight = await messageHeight();
+    await page.setViewportSize({ width: 300, height });
+    await expect.poll(messageHeight).not.toBe(previousHeight);
+    await expect.poll(() => viewport.evaluate(element =>
+      element.scrollHeight - element.clientHeight - element.scrollTop,
+    )).toBeLessThanOrEqual(2);
+    await expect(reasoning).toBeFocused();
+  }
   await page.keyboard.press("Shift+Tab");
   await expect(model).toBeFocused();
   await page.keyboard.press("ArrowDown");
