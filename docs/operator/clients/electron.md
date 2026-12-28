@@ -455,7 +455,8 @@ control system-root enumeration on Linux.
 
 The voice bar supplies recording, Send, Cancel, playback, target selection, and
 Keep listening controls. In **Input** or **Speak**, hold **Record** or choose
-**Start hands-free** in the Voice sheet. [Hands-free](voice.md#hands-free)
+**Rearm after each send** in the Voice sheet, then **Start recording**
+or a destination thread. [Hands-free](voice.md#hands-free)
 listens again after each successful send. While recording, hold **Send**
 or use the switch in the sheet to turn Hands-free on or off without sending.
 
@@ -467,9 +468,11 @@ before speaking again. If a sound triggers recognition and the automatic
 transcript is blank, Hands-free silently listens again with no retry limit.
 The normal wait for speech still times out. Tap **Send** to finish the current message.
 
-In **Realtime**, the Voice sheet offers [call settings](voice.md#gpt-live-calls-on-android-and-electron)
-and a device-local **Microphone input** picker. Finish the call before changing
-microphones. In the other modes the sheet includes **Recognition cues**.
+In **Realtime**, the Voice sheet offers a default thread, volume and the
+same **Microphone** picker as dictation. Finish the call before changing
+microphones. Choose [**New call defaults**](voice.md#gpt-live-calls-on-android-and-electron)
+in **Settings → Voice** for shared call preferences. **Input** and **Speak**
+also offer **Recording cues**.
 With **Speak** and **Read aloud →
 Messages**, enable **Wait for first update** to hear the first spoken reply to
 a new turn before listening again. This requires spoken turn progress.

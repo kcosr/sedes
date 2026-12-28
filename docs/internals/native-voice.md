@@ -638,7 +638,7 @@ playback, then starts one recognition on the exact requested thread using fresh
 manual-input readiness before the start cue, after the cue, and at recognition
 ready before microphone capture. It works independently of Auto-listen and
 requires an already ready native voice session. Normal recording preferences,
-including Keep listening by default, remain in effect; no background service
+including the Auto-send after silence preference, remain in effect; no background service
 start is attempted.
 When the destination is valid, a foreground request can still navigate if
 recording is blocked. Manual supersession and the background navigation fence
@@ -1169,11 +1169,18 @@ falls back to the spoken thread.
 
 ## Hands-free
 
-Holding **Record** and choosing **Start hands-free** in the Voice sheet both
-pass the optional `continuous` flag to `startManualListen`. The sheet offers
+**Record after notifications** edits `autoListen` and **Interrupt spoken
+replies** edits `interruptByVoice`. **Auto-send after silence** shows and
+writes the inverse of `keepListeningByDefault`. The ∞ control continues to
+address the current recording. Only **Rearm after each send** controls the
+temporary Hands-free session in the sheet.
+
+Holding **Record** and confirming **Start recording** from the Voice
+sheet’s **Rearm after each send** shortcut both pass `continuous: true`
+to `startManualListen`. The sheet offers
 this action in Input and Speak when manual recording is available and no
 saved dictation needs recovery. It uses the voice bar's destination policy
-and prompts for a thread if needed. Holding **Send** and toggling **Hands-free**
+and prompts for a thread if needed. Holding **Send** and toggling the repeat icon
 in the sheet both call `setContinuousDictation` with the current recording ID
 and desired boolean `enabled`. Neither ends the recording, changes Keep
 listening or submits the message.
@@ -1188,7 +1195,7 @@ interaction and never enters saved settings or admission recovery.
 
 The Android notification uses the same **Speaking · Listening** and
 **Listening** labels as the bar. It hides
-the Auto-listen **Rearm** action for the duration of the session.
+the **Auto-listen** action (`rearm`) for the duration of the session.
 During Hands-free playback, the app's `stopCurrentInteraction` and the
 notification's `stop` action end the session and preserve queued replies.
 

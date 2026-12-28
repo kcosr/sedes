@@ -4,7 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures.js";
 import { capture, createDraftThread, expectNoPageOverflow, fillAndPersistDraft, openWorkspaceDirectory } from "./helpers.js";
 import { loadE2ERunContext } from "./run-context.js";
-import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
+import { installVoiceFixture, openVoiceGroup, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
 
 test.use({ hasTouch: true });
 
@@ -478,9 +478,10 @@ test("background recording announcements are opt-in and their preparation can be
   const targetId = targetPath.split("/").at(-1)!;
   await page.goto("/settings/voice");
   await page.setViewportSize({ width: 320, height: 780 });
+  await openVoiceGroup(page, "Recording");
   const toggle = page.getByRole("switch", { name: "Announce recording thread", exact: true });
   await expect(toggle).not.toBeChecked();
-  await expect(toggle).toHaveAccessibleDescription("Read the destination before a new headset or notification recording. Skip in-app starts, playback interruptions to reply, and automatic follow-up recording.");
+  await expect(toggle).toHaveAccessibleDescription("Say the destination before a headset or notification recording.");
   await toggle.tap();
   await expect(toggle).toBeChecked();
   expect(await page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "updateSettings"))).toEqual([

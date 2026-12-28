@@ -43,6 +43,7 @@ async function renderPage(
   const store = new NativeVoiceStore(fake.asPlugin, VOICE_CONNECTION, () => undefined);
   const view = render(<VoiceSettingsPage store={store} applicationStore={applicationStore} applicationPreferences={applicationPreferences} />);
   await act(async () => { await store.initialize(); });
+  if (applicationPreferences) fireEvent.click(screen.getByText("New call defaults").closest("summary")!);
   return { fake, store, view };
 }
 const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
@@ -69,14 +70,14 @@ describe("voice settings page", () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", interruptByVoice: true }) });
     const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
       stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, interruptByVoice: false } }));
-    const toggle = screen.getByRole("switch", { name: "Interrupt by voice" });
+    const toggle = screen.getByRole("switch", { name: "Interrupt spoken replies" });
     expect(toggle).toBeChecked();
-    expect(toggle).toHaveAccessibleDescription(/talk over replies only when you see “Speaking · Listening”/);
+    expect(toggle).toHaveAccessibleDescription(/talk over replies when the bar says “Speaking · Listening”/);
     const wait = screen.getByRole("switch", { name: "Wait for first update" });
-    expect(wait).toHaveAccessibleDescription("Interrupt by voice takes priority. In Hands-free, replies can play between messages.");
+    expect(wait).toHaveAccessibleDescription("Interrupt spoken replies takes priority. Replies can play between messages while rearming.");
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked());
-    expect(wait).toHaveAccessibleDescription(/In Hands-free, wait up to 8 seconds/);
+    expect(wait).toHaveAccessibleDescription(/When rearming, wait up to 8 seconds/);
     expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
       expectedRevision: 0, patch: { interruptByVoice: false } });
     store.dispose();
@@ -95,7 +96,7 @@ describe("voice settings page", () => {
     store.dispose();
   });
 
-  it("shows the same Read aloud selector only in Speak mode", async () => {
+  it("keeps playback choices available in every mode", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", announceEvents: false, readAloud: "messages" }) });
     const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
       stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, readAloud: "summaries" } }));
@@ -109,8 +110,8 @@ describe("voice settings page", () => {
     for (const audioMode of ["input", "off"] as const) {
       act(() => fake.emit("stateChanged", { ...native, stateRevision: audioMode === "input" ? 3 : 4,
         settings: { ...native.settings, audioMode } }));
-      expect(screen.queryByRole("combobox", { name: "Read aloud" })).toBeNull();
-      expect(screen.queryByRole("switch", { name: "Announce events" })).toBeNull();
+      expect(screen.getByRole("combobox", { name: "Read aloud" })).toHaveTextContent("Messages");
+      expect(screen.getByRole("switch", { name: "Announce events" })).not.toBeChecked();
     }
     store.dispose();
   });
@@ -161,7 +162,7 @@ describe("voice settings page", () => {
     let stateRevision = 2;
     for (const [audioMode, readAloud] of [["speak", "none"], ["speak", "summaries"], ["input", "messages"], ["off", "messages"], ["speak", "messages"]] as const) {
       act(() => fake.emit("stateChanged", { ...changed, stateRevision: ++stateRevision, settings: { ...changed.settings, audioMode, readAloud } }));
-      if (audioMode === "speak" && readAloud === "messages") expect(early()).toHaveTextContent("Balanced");
+      if (readAloud === "messages") expect(early()).toHaveTextContent("Balanced");
       else expect(early()).toBeNull();
     }
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
@@ -198,13 +199,13 @@ describe("voice settings page", () => {
     expect(screen.getByRole("textbox", { name: "Speech API endpoint" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Manage speech credential" })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "Recognition model" })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "Microphone input" })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "Upload quality" })).toBeDisabled();
     expect(screen.getByRole("spinbutton", { name: "Long dictation timeout (minutes)" })).toBeDisabled();
     expect(screen.getByRole("spinbutton", { name: "Recognition result timeout (ms)" })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "Audio mode" })).toBeEnabled();
     expect(screen.getByRole("combobox", { name: "Speech model" })).toBeEnabled();
-    expect(screen.getByRole("switch", { name: "Keep listening by default" })).toBeEnabled();
+    expect(screen.getByRole("switch", { name: "Auto-send after silence" })).toBeEnabled();
     store.dispose();
   });
   it("keeps ready saved dictation available in settings while Off with revision-bound Send and Discard", async () => {
@@ -272,7 +273,10 @@ describe("voice settings page", () => {
     const { fake, store } = await renderPage(voiceSnapshot({ settings: voiceSettings({ sttModel: "" }) }));
     expect(screen.getByRole("option", { name: "Input" })).toBeDisabled();
     expect(screen.getByRole("option", { name: "Speak" })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveAccessibleDescription("Add a speech credential below.");
+    const setup = screen.getByText("Speech provider").closest("summary")!;
+    expect(setup).toHaveAccessibleDescription("Setup required");
+    expect(setup.closest("details")).toHaveAttribute("open");
+    expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveAccessibleDescription("Add a credential in Speech provider.");
     fireEvent.change(screen.getByRole("combobox", { name: "Audio mode" }), { target: { value: audioMode } });
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     expect(fake.plugin.refreshSpeechCatalog).not.toHaveBeenCalled();
@@ -280,6 +284,7 @@ describe("voice settings page", () => {
     fake.plugin.getState.mockResolvedValue(configured);
     fake.plugin.refreshSpeechCatalog.mockResolvedValue(configured);
     act(() => fake.emit("settingsChanged", configured));
+    expect(setup).toHaveAccessibleDescription("Own speech server");
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Audio mode" })).toBeEnabled());
     expect(screen.getByRole("option", { name: "Input" })).toBeEnabled();
     expect(screen.getByRole("option", { name: "Speak" })).toBeEnabled();
@@ -292,12 +297,12 @@ describe("voice settings page", () => {
       speech: { credentialConfigured: true, catalogStatus: "idle", catalog: null, error: null } });
     const { fake, store } = await renderPage(native);
     expect(screen.getByRole("option", { name: "Input" })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveAccessibleDescription("Add a speech endpoint below.");
+    expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveAccessibleDescription("Add an endpoint in Speech provider.");
     expect(fake.plugin.refreshSpeechCatalog).not.toHaveBeenCalled();
     act(() => fake.emit("settingsChanged", { ...native, stateRevision: 2, settings: { ...native.settings, speechEndpoint: "https://voice.test/v1" } }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Audio mode" })).toBeEnabled());
     expect(screen.getByRole("option", { name: "Speak" })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveAccessibleDescription("Choose speech models and a voice below.");
+    expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveAccessibleDescription("Choose models and a voice in Speech provider.");
     store.dispose();
   });
   it.each([
@@ -309,8 +314,9 @@ describe("voice settings page", () => {
       realtime: { phase: "active", target: { kind: "responses" } } });
     const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
       stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, realtimeGain: gain } }));
-    const input = screen.getByRole("spinbutton", { name: "Realtime gain (%)" });
-    const save = screen.getByRole("button", { name: "Save Realtime gain (%)" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit call volume, 100%" }));
+    const input = screen.getByRole("spinbutton", { name: "Call volume" });
+    const save = screen.getByRole("button", { name: "Save call volume" });
     expect(input).toBeEnabled();
     expect(input).toHaveValue(100);
     for (const value of ["-1", "201", "1.5"]) {
@@ -323,12 +329,11 @@ describe("voice settings page", () => {
     fireEvent.click(save);
     await waitFor(() => expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
       expectedRevision: 0, patch: { realtimeGain: gain } }));
-    await waitFor(() => expect(input).toBeEnabled());
-    expect(save).toBeDisabled();
-    expect(input).toHaveValue(gain);
-    expect(screen.getByRole("spinbutton", { name: "Speech gain (%)" })).toHaveValue(80);
-    expect(screen.getByRole("spinbutton", { name: "Cue gain (%)" })).toHaveValue(70);
-    if (platform.electron) expect(screen.queryByRole("combobox", { name: "Realtime audio routing" })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("slider", { name: "Call volume" })).toHaveValue(String(gain)));
+    expect(screen.getByRole("button", { name: "Edit call volume, " + gain + "%" })).toHaveFocus();
+    expect(screen.getByRole("slider", { name: "Voice volume" })).toHaveValue("80");
+    expect(screen.getByRole("slider", { name: "Cue volume" })).toHaveValue("70");
+    if (platform.electron) expect(screen.queryByRole("combobox", { name: "Audio routing" })).toBeNull();
     store.dispose();
   });
   it("lets Android save a different route for the next call while the current call is active", async () => {
@@ -336,8 +341,8 @@ describe("voice settings page", () => {
       realtime: { phase: "active", target: { kind: "thread", threadId: "named", threadTitle: "Release review" } } });
     const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
       stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, realtimeAudioRouting: "media_phone_mic" } }));
-    expect(screen.getByRole("combobox", { name: "Dictation microphone" })).toBeDisabled();
-    const route = screen.getByRole("combobox", { name: "Realtime audio routing" });
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toBeDisabled();
+    const route = screen.getByRole("combobox", { name: "Audio routing" });
     expect(route).toBeEnabled();
     expect(route).toHaveDisplayValue("Automatic");
     expect(route).toHaveAccessibleDescription(/next call/);
@@ -348,8 +353,8 @@ describe("voice settings page", () => {
     store.dispose();
   });
   it.each([
-    { electron: false, label: "Dictation microphone", help: "Realtime audio routing controls the microphone for calls." },
-    { electron: true, label: "Microphone input", help: "Uses the selected microphone while it is available." },
+    { electron: false, label: "Microphone", help: "For dictation only. The built-in mic lets you keep Bluetooth media playback." },
+    { electron: true, label: "Microphone", help: "Used for dictation and Realtime calls." },
   ])("selects Realtime with $label and reports an unavailable server without requiring device speech", async ({ electron, label, help }) => {
     platform.electron = electron;
     const native = voiceSnapshot({ settings: voiceSettings({ speechEndpoint: "", voiceThreadId: "named" }) });
@@ -433,7 +438,7 @@ describe("voice settings page", () => {
       ...preferences, revision: expectedRevision + 1,
     }));
     const { fake, store } = await renderPage(native, undefined, createApplicationPreferenceControls({ read, update }));
-    const select = screen.getByRole("combobox", { name: "Speech sent to thread" });
+    const select = await screen.findByRole("combobox", { name: "Speech sent to thread" });
     await waitFor(() => expect(select).toBeEnabled());
     expect(select).toHaveValue(saved);
     expect(select).toHaveAccessibleDescription(/Latest utterance starts over after pauses longer than one second/);
@@ -660,13 +665,13 @@ describe("voice settings page", () => {
     expect(startup).toHaveAccessibleDescription(platform.electron ? "GPT-Live waits until you speak." : /share your camera right away/);
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));
-    expect(screen.queryByRole("combobox", { name: "Speech sent to thread" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Spoken replies" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "GPT call model" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Speech eagerness" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Call voice" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Conversational tone" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Call startup" })).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Speech sent to thread" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Spoken replies" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "GPT call model" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Speech eagerness" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Call voice" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Conversational tone" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Call startup" })).toBeInTheDocument();
     store.dispose();
   });
   it("keeps a save from the previous server from replacing the current speech preference", async () => {
@@ -691,7 +696,7 @@ describe("voice settings page", () => {
       read: async () => oldPreferences,
       update: () => oldSave,
     }));
-    const select = screen.getByRole("combobox", { name: "Speech sent to thread" });
+    const select = await screen.findByRole("combobox", { name: "Speech sent to thread" });
     await waitFor(() => expect(select).toBeEnabled());
     fireEvent.change(select, { target: { value: "all_since_last_delegation" } });
     expect(select).toBeDisabled();
@@ -777,6 +782,7 @@ describe("voice settings page", () => {
   });
   it("chooses the Android in-app bar on this device without changing the native voice session", async () => {
     const { fake, store } = await renderPage(voiceSnapshot());
+    fireEvent.click(screen.getByText("Bars & shortcuts").closest("summary")!);
     const select = screen.getByRole("combobox", { name: "In-app voice bar" });
     const hideInApp = screen.getByRole("switch", { name: "Hide floating bar in Sedes" });
     expect(hideInApp).not.toBeChecked();
@@ -840,7 +846,7 @@ describe("voice settings page", () => {
   });
   it("labels the default thread control with its choice and saves bridge-safe titles", async () => {
     const { fake, store } = await renderPage(voiceSnapshot());
-    expect(screen.getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Requires a default thread.");
+    expect(screen.getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Choose a default thread first. Without one, automatic playback and recording pause.");
     fireEvent.click(screen.getByRole("button", { name: "Default thread Choose thread" }));
     expect(await screen.findByRole("dialog", { name: "Default thread" })).toBeInTheDocument();
     const list = await screen.findByRole("list", { name: "Threads" });
@@ -855,7 +861,7 @@ describe("voice settings page", () => {
     expect(fake.plugin.updateSettings.mock.lastCall).toEqual([{ expectedConnectionGeneration: 1, expectedRevision: 0, patch: { voiceThreadId: "untitled", voiceThreadTitle: null } }]);
     act(() => fake.emit("settingsChanged", voiceSnapshot({ stateRevision: 3, settingsRevision: 2, settings: voiceSettings({ voiceThreadId: "untitled", voiceThreadTitle: null }) })));
     expect(screen.getByRole("button", { name: "Default thread Untitled thread" })).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Limit automatic playback to the default thread above.");
+    expect(screen.getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Also limits recording after notifications in Input.");
     // The saved default thread leads the picker under its label; the rest keep their order without a duplicate.
     fireEvent.click(screen.getByRole("button", { name: "Default thread Untitled thread" }));
     const pinned = await screen.findByRole("list", { name: "Threads" });
@@ -869,12 +875,12 @@ describe("voice settings page", () => {
       settings: { ...native.settings, pinDefaultVoiceThread: true } }));
     const pin = screen.getByRole("switch", { name: "Pin default thread" });
     expect(pin).not.toBeChecked();
-    expect(pin).toHaveAccessibleDescription("Use this as the initial recording target while viewing other threads.");
+    expect(pin).toHaveAccessibleDescription("Start on this thread even when viewing another chat.");
     fireEvent.click(pin);
     await waitFor(() => expect(pin).toBeChecked());
     expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRevision: 0, patch: { pinDefaultVoiceThread: true } });
     expect(screen.getByRole("switch", { name: "Only play from default thread" })).toBeChecked();
-    expect(screen.getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Requires a default thread.");
+    expect(screen.getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Choose a default thread first. Without one, automatic playback and recording pause.");
     store.dispose();
   });
   it("explains that the carried playback filter needs a default thread on this connection", async () => {
@@ -882,7 +888,7 @@ describe("voice settings page", () => {
     const native = voiceSnapshot({ settings, ready: true, readiness: "ready", phase: "idle" });
     const { fake, store } = await renderPage(native);
     expect(screen.getByRole("status")).toHaveTextContent("Automatic playback and listening are paused. Choose a default thread in General or Voice settings for this connection");
-    expect(screen.getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Requires a default thread.");
+    expect(screen.getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Choose a default thread first. Without one, automatic playback and recording pause.");
     act(() => fake.emit("settingsChanged", { ...native, stateRevision: 2, settingsRevision: 1,
       settings: { ...settings, onlyVoiceThread: false } }));
     expect(screen.getByRole("status")).toHaveTextContent(/^Voice is ready\.$/u);
@@ -911,7 +917,7 @@ describe("voice settings page", () => {
     });
     const toggle = screen.getByRole("switch", { name: "Announce recording thread" });
     expect(toggle).not.toBeChecked();
-    expect(toggle).toHaveAccessibleDescription("Read the destination before a new headset or notification recording. Skip in-app starts, playback interruptions to reply, and automatic follow-up recording.");
+    expect(toggle).toHaveAccessibleDescription("Say the destination before a headset or notification recording.");
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked());
     await waitFor(() => expect(toggle).toBeEnabled());
@@ -921,8 +927,8 @@ describe("voice settings page", () => {
       { expectedConnectionGeneration: 1, expectedRevision: 0, patch: { announceRecordingThread: true } },
       { expectedConnectionGeneration: 1, expectedRevision: 1, patch: { announceRecordingThread: false } },
     ]);
-    expect(screen.getByRole("switch", { name: "Auto-listen" })).not.toBeChecked();
-    expect(screen.getByRole("switch", { name: "Recognition cues" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Record after notifications" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Recording cues" })).not.toBeChecked();
     expect(fake.plugin.startManualListen).not.toHaveBeenCalled();
     store.dispose();
   });
@@ -936,23 +942,22 @@ describe("voice settings page", () => {
       vi.mocked(fake.asPlugin.updateSettings).mockImplementation(async ({ patch }) => (native = { ...native,
         stateRevision: native.stateRevision + 1, settingsRevision: native.settingsRevision + 1, settings: { ...native.settings, ...patch } }));
     });
-    const preference = screen.getByRole("switch", { name: "Keep listening by default" });
-    expect(preference).not.toBeChecked();
+    const preference = screen.getByRole("switch", { name: "Auto-send after silence" });
+    expect(preference).toBeChecked();
     expect(preference).toBeEnabled();
-    expect(preference).toHaveAccessibleDescription("Record through pauses as one message. Applies to new manual and automatic recordings. Use ∞ to change just the current recording.");
     fireEvent.click(preference);
-    await waitFor(() => expect(preference).toBeChecked());
+    await waitFor(() => expect(preference).not.toBeChecked());
     await waitFor(() => expect(preference).toBeEnabled());
     expect(store.getSnapshot().native?.active?.recording?.keepListening).toBe(keepListening);
     fireEvent.click(preference);
-    await waitFor(() => expect(preference).not.toBeChecked());
+    await waitFor(() => expect(preference).toBeChecked());
     expect(vi.mocked(fake.asPlugin.updateSettings).mock.calls.map(([input]) => input)).toEqual([
       { expectedConnectionGeneration: 1, expectedRevision: 0, patch: { keepListeningByDefault: true } },
       { expectedConnectionGeneration: 1, expectedRevision: 1, patch: { keepListeningByDefault: false } },
     ]);
     expect(store.getSnapshot().native?.active?.recording?.keepListening).toBe(keepListening);
     expect(fake.plugin.setKeepListening).not.toHaveBeenCalled();
-    expect(screen.getByRole("switch", { name: "Auto-listen" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Record after notifications" })).toBeChecked();
     store.dispose();
   });
   it("opens credential management with only a connection fence and never creates a web password field", async () => {
@@ -1217,7 +1222,7 @@ describe("voice settings page", () => {
       fake.plugin.updateSettings.mockResolvedValue({ ...native, stateRevision: 2, settingsRevision: 1,
         settings: { ...native.settings, inputDevice: null } });
     });
-    const select = screen.getByRole("combobox", { name: "Microphone input" });
+    const select = screen.getByRole("combobox", { name: "Microphone" });
     await waitFor(() => expect(select).toHaveValue("42"));
     act(() => { fake.emit("inputDevicesChanged", { devices: [builtIn] }); });
     expect(select).toHaveValue("unavailable");
@@ -1240,7 +1245,7 @@ describe("voice settings page", () => {
     const devices = [{ id: "1", label: "Headset", type: 7, address: null }, { id: "2", label: "Headset", type: 7, address: null },
       { id: "3", label: "USB mic", type: 11, address: null }];
     const { fake, store } = await renderPage(voiceSnapshot(), fake => fake.plugin.listInputDevices.mockResolvedValue({ devices }));
-    const select = screen.getByRole("combobox", { name: "Microphone input" });
+    const select = screen.getByRole("combobox", { name: "Microphone" });
     await waitFor(() => expect(within(select).getByRole("option", { name: "Headset (Bluetooth) #1" })).toBeDisabled());
     expect(within(select).getByRole("option", { name: "Headset (Bluetooth) #2" })).toBeDisabled();
     fireEvent.change(select, { target: { value: "3" } });
@@ -1254,7 +1259,7 @@ describe("voice settings page", () => {
     const { fake, store } = await renderPage(voiceSnapshot({ settings: voiceSettings({ inputDevice: preferred }) }), fake => {
       fake.plugin.listInputDevices.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     });
-    const select = screen.getByRole("combobox", { name: "Microphone input" });
+    const select = screen.getByRole("combobox", { name: "Microphone" });
     act(() => { fake.emit("inputDevicesChanged", { devices: [{ id: "99", type: 7, address: null, label: "Headset" }] }); });
     await act(async () => { finish({ devices: [] }); });
     expect(select).toHaveValue("99");
@@ -1265,7 +1270,7 @@ describe("voice settings page", () => {
     const devices = [{ id: "1", label: "Pixel 7", type: 15 }, { id: "2", label: "Pixel 7", type: 15 }, { id: "3", label: "Pixel 7", type: 7 }, { id: "4", label: "USB mic", type: 11 }, { id: "5", label: " ", type: 99 }];
     expect([...inputDeviceLabels(devices).values()]).toEqual(["Pixel 7 (Built-in) #1", "Pixel 7 (Built-in) #2", "Pixel 7 (Bluetooth)", "USB mic", "Microphone"]);
     const { store } = await renderPage(voiceSnapshot(), fake => { fake.plugin.listInputDevices.mockResolvedValue({ devices: devices.map(device => ({ ...device, address: null })) }); });
-    const select = await screen.findByRole("combobox", { name: "Microphone input" });
+    const select = await screen.findByRole("combobox", { name: "Microphone" });
     await waitFor(() => expect(within(select).getAllByRole("option").map(option => option.textContent)).toEqual(
       ["System default", "Pixel 7 (Built-in) #1", "Pixel 7 (Built-in) #2", "Pixel 7 (Bluetooth)", "USB mic", "Microphone"]));
     store.dispose();
@@ -1285,12 +1290,12 @@ describe("desktop voice settings", () => {
     expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("server");
     expect(screen.getByRole("option", { name: "OpenAI" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Speech API endpoint" })).toHaveValue("https://speech.test/v1");
-    expect(screen.getByRole("switch", { name: "Auto-listen" })).toHaveAccessibleDescription(
-      "Open the mic for one follow-up after an eligible notification. Hands-free reopens it after each successful send, even with Auto-listen off.");
-    expect(screen.getByRole("switch", { name: "Keep listening by default" })).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Recognition cues" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Record after notifications" })).toHaveAccessibleDescription(
+      "Auto-listen opens the mic after an eligible notification. In Input the thread must be on screen.");
+    expect(screen.getByRole("switch", { name: "Auto-send after silence" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Recording cues" })).toBeInTheDocument();
     expect(screen.getByRole("spinbutton", { name: "Long dictation timeout (minutes)" })).toHaveAccessibleDescription(
-      "Maximum time before Keep listening finishes and sends. Toggling it does not restart this limit.");
+      "When Auto-send after silence is off, recording still ends and sends at this limit.");
     expect(screen.queryByRole("switch", { name: "Headset controls" })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Announce recording thread" })).not.toBeInTheDocument();
     expect(screen.queryByRole("spinbutton", { name: "Startup pre-roll (ms)" })).not.toBeInTheDocument();
@@ -1330,7 +1335,7 @@ describe("desktop voice settings", () => {
       { platform: "electron" as const, id: "microphone-b", label: "USB microphone" }];
     const { store, fake } = await renderPage(voiceSnapshot({ settings: voiceSettings({ speechProvider: "server" }) }),
       fake => { fake.plugin.listInputDevices.mockResolvedValue({ devices }); });
-    const select = screen.getByRole("combobox", { name: "Microphone input" });
+    const select = screen.getByRole("combobox", { name: "Microphone" });
     await waitFor(() => expect(within(select).getByRole("option", { name: "USB microphone #1" })).toBeEnabled());
     expect(within(select).getByRole("option", { name: "USB microphone #2" })).toBeEnabled();
     fireEvent.change(select, { target: { value: "microphone-b" } });

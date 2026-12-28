@@ -570,7 +570,7 @@ Diagnostics → Voice diagnostics** and choose **Clear copy buffer**. Keep
 **Headset controls** on and **Auto-listen** off. In ordinary Speak mode, queue
 two replies and tap once during the first. Note the tap time and which reply
 plays afterward. Repeat with the same headset and mic, changing only
-**Interrupt by voice**. Choose **Copy log** promptly, then disable diagnostics.
+**Interrupt spoken replies**. Choose **Copy log** promptly, then disable diagnostics.
 Leave **Voice input capture** off. No server flag or microphone recording export
 is needed.
 

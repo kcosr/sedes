@@ -8,24 +8,6 @@ import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { NativeRealtimeVoiceTarget, NativeVoiceState } from "./native-voice-plugin.js";
 import { useKeepSharingWithScreenOff, useRealtimeVideo } from "./voice-bar-preference.js";
 
-export function useRealtimeVideoSettings() {
-  const [video, setVideo] = useRealtimeVideo();
-  const [keepSharing, setKeepSharing] = useKeepSharingWithScreenOff();
-  if (!isAndroidClient()) return null;
-  return {
-    support: {
-      label: "Video support",
-      description: "On new calls, tap Share camera to start sending video to GPT-Live immediately.",
-      checked: video, onCheckedChange: setVideo,
-    },
-    screenOff: video && {
-      label: "Keep sharing with screen off",
-      description: "On new calls, camera sharing continues when the screen turns off or locks.",
-      checked: keepSharing, onCheckedChange: setKeepSharing,
-    },
-  };
-}
-
 interface RealtimeVoiceView {
   readonly threadId: string | null;
   readonly title: string | null;

@@ -176,7 +176,7 @@ User-facing changes are collected here before release. See the
 - Adjust [Realtime call volume](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
   during calls on Android and Electron. Android can also play replies through
   a Bluetooth speaker or headphones while using the phone microphone.
-  Both settings are under **Settings → Voice → Audio and timing**.
+  Both settings are under **Settings → Voice → Realtime calls**.
   ([#266](https://github.com/kcosr/sedes/pull/266))
 
 - Highlight words, phrases and wildcard matches in agent replies and summaries
@@ -201,16 +201,16 @@ User-facing changes are collected here before release. See the
   at work in Card and Compact views. See [thread groups](docs/user/organize-work.md#stack-related-rows).
   ([#252](https://github.com/kcosr/sedes/pull/252))
 
-- In Android Speak mode, turn on **Interrupt by voice** to talk over a
+- In Android Speak mode, turn on **Interrupt spoken replies** to talk over a
   reply when the bar says **Speaking · Listening**. Your message goes to the thread you
   hear. In Hands-free, queued replies can play
   between messages until you start speaking. Listening resumes after playback.
   A dot shows when the mic detects possible speech. **Target this thread**
   redirects your reply to the open chat without stopping playback.
-  See [voice controls](docs/operator/clients/voice.md#interrupt-by-voice).
+  See [voice controls](docs/operator/clients/voice.md#interrupt-spoken-replies).
   ([#248](https://github.com/kcosr/sedes/pull/248), [#249](https://github.com/kcosr/sedes/pull/249), [#258](https://github.com/kcosr/sedes/pull/258))
 
-- Android [voice interruptions](docs/operator/clients/voice.md#interrupt-by-voice)
+- Android [voice interruptions](docs/operator/clients/voice.md#interrupt-spoken-replies)
   can use the phone mic with a Bluetooth speaker while keeping media playback.
   Headsets still use their own mic by default. Choose the built-in mic to keep
   Bluetooth media audio with headphones.
@@ -228,8 +228,8 @@ User-facing changes are collected here before release. See the
   Hands-free can keep the same mic open for the next message to that thread.
   The microphone follows thread switches between messages
   and waits up to ten seconds for a newly opened thread to become ready.
-  Choose whether to hear the first spoken update before listening again, and toggle
-  recognition cues in the Voice sheet. The queue count shows only pending audio.
+  Choose whether to hear the first spoken update under **Playback** and toggle
+  recording cues in the Voice sheet. The queue count shows only pending audio.
   In Input mode, only the thread on screen can trigger Auto-listen when it finishes.
   ([#247](https://github.com/kcosr/sedes/pull/247), [#258](https://github.com/kcosr/sedes/pull/258))
 
@@ -304,8 +304,8 @@ User-facing changes are collected here before release. See the
   stay in place. [Separate model charges apply](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
   ([#256](https://github.com/kcosr/sedes/pull/256))
 
-- **Realtime** calls on Android and Electron use GPT-Live-1.2. Open the
-  [Voice sheet](docs/user/settings.md#voice) or **Settings → Voice** to choose
+- **Realtime** calls on Android and Electron use GPT-Live-1.2. Open
+  [**Settings → Voice → New call defaults**](docs/user/settings.md#voice) to choose
   **Call startup** and a **Call voice** for new GPT and default thread
   calls across devices. **Start quietly** is the new default. Choose
   **Greet me** for a brief hello or **Wait for my voice** for speech
@@ -613,6 +613,14 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81))
 
 ### Changed
+
+- The [Voice sheet](docs/user/settings.md#voice) shows controls for the current
+  mode. The repeat icon starts or toggles **Rearm after each send**. **Auto-send
+  after silence** replaces **Keep listening by default** with the switch reversed.
+  Existing preferences carry over. In **Settings → Voice**, expand a group to
+  change device settings or shared call defaults. Drag a volume slider or tap
+  its percentage to enter an exact value.
+  ([#279](https://github.com/kcosr/sedes/pull/279))
 
 - The sidebar hides disconnected threads and threads on offline hosts by
   default. Enable **View options → Show → Disconnected threads** to see them.

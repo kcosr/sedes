@@ -5,11 +5,13 @@ import { isAndroidClient } from "../app/client-platform.js";
 import { Button } from "../components/ui/button.js";
 import { floatingVoice, hasFloatingVoice, type FloatingVoiceState } from "./floating-voice.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
+import { VoiceShortcut } from "./VoiceSheetRows.js";
 import { useHideFloatingBarInSedes } from "./voice-bar-preference.js";
 
 interface Props {
   store: NativeVoiceStore;
   connectionGeneration: number;
+  compact?: boolean;
 }
 
 export function FloatingVoiceButton(props: Props) {
@@ -26,7 +28,7 @@ function failureMessage(error: unknown): string {
   }
 }
 
-function FloatingControl({ store, connectionGeneration }: Props) {
+function FloatingControl({ store, connectionGeneration, compact }: Props) {
   const [hideInApp] = useHideFloatingBarInSedes();
   const [state, setState] = useState<FloatingVoiceState>();
   const [pending, setPending] = useState(false);
@@ -93,6 +95,13 @@ function FloatingControl({ store, connectionGeneration }: Props) {
   const hint = error ?? (showRequested && !pending && !state?.enabled
     ? "Allow Sedes to display over other apps in Android settings, then return here."
     : hideInApp && state?.enabled ? "The floating icon will appear when you leave Sedes." : undefined);
+  if (compact) return <>
+    <VoiceShortcut label={state ? "Floating bar" : "Retry floating bar"} checked={state?.enabled}
+      locked={pending} description={hint} onClick={() => void change()}>
+      <PictureInPicture2 aria-hidden="true" />
+    </VoiceShortcut>
+    {hint && <p className="voice-sheet-help col-span-full row-start-3" role={error ? "alert" : undefined}>{hint}</p>}
+  </>;
   return <div className="grid gap-1.5">
     <Button type="button" variant="outline" className="h-(--control-touch) aria-disabled:opacity-(--disabled-opacity)"
       aria-disabled={pending || undefined} aria-describedby={hint ? helpId : undefined} onClick={() => void change()}>

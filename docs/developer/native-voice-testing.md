@@ -354,12 +354,13 @@ explicit Refresh, mode activation, and custom model/voice selection.
 
 ## Hands-free controls
 
-On Android and Electron, try **Start hands-free** in the Voice sheet with
-an existing target and with the thread picker. Compare holding **Record**
-in **Input** and **Speak**. While recording, toggle **Hands-free** in the
+On Android and Electron, open **Rearm after each send** in the Voice sheet.
+With an existing target, verify the mic stays closed until **Start recording**.
+Without a target, verify choosing a thread starts the recording. Compare
+holding **Record** in **Input** and **Speak**. While recording, tap the repeat icon in the
 sheet and hold **Send**. Verify each changes the session without sending
 or losing speech. Check that **Keep listening**, **Auto-listen** and Android's
-**Interrupt by voice** retain their settings.
+**Interrupt spoken replies** retain their settings.
 
 Trigger several automatic recordings in a row with detected speech and
 empty final transcripts. Each should return to **Listening** without a cue
@@ -505,9 +506,9 @@ detector and recording handoff. These tests cannot measure acoustic echo,
 Bluetooth latency or the quality of a call profile.
 
 For a physical check, use test threads where an unexpected send is harmless.
-Start in **Speak** with **Auto-listen** off and **Keep listening by default**
-on so you can review the destination and cancel before sending. Compare
-**Interrupt by voice** off and on with each available route.
+Start in **Speak** with **Record after notifications** and **Auto-send after silence**
+off so you can review the destination and cancel before sending. Compare
+**Interrupt spoken replies** off and on with each available route.
 
 | Playback and microphone | Check |
 | --- | --- |
@@ -515,7 +516,7 @@ on so you can review the destination and cancel before sending. Compare
 | Classic Bluetooth headset | Listen for changes in fidelity and gaps when the call profile activates or releases. Confirm both input and output stay on the headset. |
 | LE Audio headset, when available | Repeat the same prompts and record route setup latency and any clipped first syllables. |
 | Bluetooth speaker without call audio | Select **System default**. Check media playback stays on the speaker and speech near the phone can interrupt. Test quiet and loud playback for echo. |
-| Bluetooth headphones and phone mic | Choose **Built-in** under **Microphone input**. Verify that speech at the phone is captured while music-quality playback stays on the headphones. Repeat with Classic and LE where available, then restore **System default**. |
+| Bluetooth headphones and phone mic | Choose **Built-in** under **Microphone**. Verify that speech at the phone is captured while music-quality playback stays on the headphones. Repeat with Classic and LE where available, then restore **System default**. |
 
 1. Let a long reply play. Verify the mic indicator on the voice bar and
    Android notification. A brief sound may lower volume, then volume should
@@ -524,7 +525,7 @@ on so you can review the destination and cancel before sending. Compare
    a final answer. Check the time to lower volume, the first word in the
    resulting message and the spoken thread's destination. Repeat with the
    screen locked after enabling Voice. Check **Send** and cancellation.
-3. Disable **Keep listening by default** to check sending on silence. With
+3. Enable **Auto-send after silence** to check sending on silence. With
    a different chat visible, test a running turn in both Queue and Steer,
    and an idle thread. Check an existing draft stays intact and two waiting
    replies resume in order. Repeat at the boundary between two replies.
@@ -540,7 +541,7 @@ on so you can review the destination and cancel before sending. Compare
    streamed reply. If media connects before call audio, check that the
    next chunk uses the headset mic once its call profile is available.
    Repeat with **Built-in** selected and check that the phone mic stays in use.
-5. With **Interrupt by voice** on and **Keep listening by default** off,
+5. With **Interrupt spoken replies** on and **Auto-send after silence** on,
    enable **Wait for first update** and start Hands-free on A. Check the
    first recording stays open through a reply from B. Send to A. Check
    queued speech plays in order, then listening resumes without a start tone.
@@ -558,7 +559,7 @@ on so you can review the destination and cancel before sending. Compare
    two replies queued and check the second survives. Repeat while locked
    and check the delay between recording and playback. Verify
    the notification shows **Speaking · Listening** during playback only
-   when armed and hides **Rearm** until the session ends.
+   when armed and hides **Auto-listen** until the session ends.
 7. While B shows **Speaking · Listening**, view A and tap **Target this thread**.
    Check the title and notification change to A while B keeps speaking. Check
    a brief sound shows the dot only while playback is quieter. Interrupt with

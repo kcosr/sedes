@@ -13,7 +13,7 @@ describe("Hands-free hints", () => {
 
   it("explains when talking over a reply is safe, even with Auto-listen off", () => {
     expect(handsFreeHint(interrupt)).toBe("The mic reopens after each successful send. Replies can play between messages. You can interrupt when the bar says “Speaking · Listening”.");
-    expect(firstUpdateOverride(interrupt)).toContain("Interrupt by voice takes priority");
+    expect(firstUpdateOverride(interrupt)).toContain("Interrupt spoken replies takes priority");
   });
 
   it.each([{ interruptByVoice: false }, { ttsGain: 0 }, { keepListeningByDefault: true }])(
@@ -27,6 +27,6 @@ describe("Hands-free hints", () => {
   it.each([{ waitForFirstUpdate: false }, { readAloud: "summaries" }, { readAloud: "none" }] as const)(
     "explains queued replies in Speak without an eligible wait with %j", patch => {
       const settings = voiceSettings({ audioMode: "speak", waitForFirstUpdate: true, ...patch });
-      expect(handsFreeHint(settings)).toBe("The mic reopens after each successful send. Queued replies wait until Hands-free ends.");
+      expect(handsFreeHint(settings)).toBe("The mic reopens after each successful send. Queued replies wait until rearming ends.");
     });
 });

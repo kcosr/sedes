@@ -5,9 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizedApplicationThreadSummary } from "../../../tests/support/normalized-thread-snapshot.js";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { navigate, settingsPath, threadPath } from "../app/router.js";
-import type { ApplicationPreferences, UpdateApplicationPreferencesRequest } from "../../shared/protocol/application-preferences.js";
-import { GeneralSettingsPage } from "../components/settings/pages/GeneralSettingsPage.js";
-import { createApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
 import { fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, voiceActions, voiceSettings, voiceSnapshot } from "./native-voice-test-fixture.js";
@@ -66,265 +63,124 @@ afterEach(() => {
   else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });
 
-const callPreferences: ApplicationPreferences = {
-  revision: 7, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeSpeechEagerness: "medium",
-  realtimeCallStartup: "speech",
-  realtimeCallVoice: "marin",
-  realtimeConversationalTone: "direct",
-  realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, realtimeInactivityMinutes: 9,
-  realtimeResponsesModel: "gpt-6-luna", realtimeResponsesReasoningEffort: "none",
-  realtimeDelegationSpeech: "latest_utterance", realtimeAnswerCasualQuestions: false,
-  realtimeReplyMode: "automatic", realtimeHandoffAcknowledgment: false,
-};
-function accountFixture() {
-  let saved = callPreferences;
-  const read = vi.fn(async () => saved);
-  const update = vi.fn(async ({ expectedRevision, ...values }: UpdateApplicationPreferencesRequest) =>
-    (saved = { ...values, revision: expectedRevision + 1 }));
-  const controls = createApplicationPreferenceControls({ read, update });
-  const sheet = (store: NativeVoiceStore, open = true) =>
-    <VoiceQuickSheet store={store} threads={threads} open={open} onOpenChange={vi.fn()} applicationPreferences={controls} />;
-  return { read, update, controls, sheet };
-}
-
 describe("voice quick sheet", () => {
-  it("loads account controls only in Realtime and preserves the rest of the account when saving", async () => {
-    const account = accountFixture();
-    const { sheet, store, fake } = await renderSheet(ready(), account.sheet);
-    expect(account.read).not.toHaveBeenCalled();
-    fireEvent.click(within(sheet).getByRole("radio", { name: "Realtime" }));
-    const standby = await within(sheet).findByRole("switch", { name: "Standby" });
-    expect(standby).toHaveAccessibleDescription("Pause after 20 seconds of quiet");
-    await act(async () => fireEvent.click(standby));
-    expect(standby).not.toBeChecked();
-    const casual = within(sheet).getByRole("switch", { name: "Answer casual questions in the call" });
-    await act(async () => fireEvent.click(casual));
-    expect(casual).toBeChecked();
-    fireEvent.click(within(sheet).getByRole("button", { name: "Model & reasoning" }));
-    const model = await screen.findByRole("dialog", { name: "Model & reasoning" });
-    const effort = within(model).getByRole("combobox", { name: "Reasoning effort" });
-    expect(effort).toHaveValue("none");
-    await act(async () => fireEvent.click(within(model).getByRole("radio", { name: "GPT-6.2 Sol" })));
-    expect(effort).toHaveValue("default");
-    const { revision, ...previous } = callPreferences;
-    expect(account.update).toHaveBeenLastCalledWith({
-      ...previous, expectedRevision: revision + 2, realtimeStandbyEnabled: false, realtimeAnswerCasualQuestions: true,
-      realtimeResponsesModel: "gpt-6.2-sol", realtimeResponsesReasoningEffort: null,
-    });
-    expect(patches(fake)).toEqual([{ audioMode: "realtime" }]);
-    expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
+  it("commits only the released volume, even after dragging through zero or receiving an update", async () => {
+    const native = ready({ ttsGain: 73, interruptByVoice: true });
+    const { store, sheet, fake } = await renderSheet(native);
+    const range = within(sheet).getByRole("slider", { name: "Voice volume" });
+    const capture = vi.fn();
+    Object.assign(range, { setPointerCapture: capture });
+    const down = () => fireEvent.pointerDown(range, { pointerId: 1, button: 0, isPrimary: true });
+    const drag = (value: string) => fireEvent.change(range, { target: { value } });
+    down();
+    expect(capture).toHaveBeenCalledWith(1);
+    drag("0");
+    expect(range).toHaveAccessibleDescription(/above 0%/);
+    drag("17");
+    act(() => fake.emit("stateChanged", { ...native, stateRevision: 2 }));
+    expect(range).toHaveValue("17");
+    fireEvent.pointerCancel(range, { pointerId: 1 });
+    expect(range).toHaveValue("73");
+    down();
+    drag("35");
+    drag("112");
+    expect(patches(fake)).toEqual([]);
+    const release = holdNextWrite(fake);
+    fireEvent.pointerUp(range, { pointerId: 2 });
+    expect(patches(fake)).toEqual([]);
+    // The captured pointer delivers its release even beyond the track.
+    fireEvent.pointerUp(range, { pointerId: 1, clientX: -10, clientY: -10 });
+    await waitFor(() => expect(range).toHaveAttribute("aria-disabled", "true"));
+    await release();
+    expect(patches(fake)).toEqual([{ ttsGain: 112 }]);
+    expect(range).toHaveValue("112");
     store.dispose();
   });
 
-  it("discards a late read after closing the last editor and reopening", async () => {
-    const account = accountFixture();
-    let finish!: (value: ApplicationPreferences) => void;
-    account.read.mockImplementationOnce(() => new Promise<ApplicationPreferences>(resolve => { finish = resolve; }));
-    const { store, view } = await renderSheet(ready({ audioMode: "realtime" }), account.sheet);
-    expect(account.read).toHaveBeenCalledTimes(1);
-    view.rerender(account.sheet(store, false));
-    account.read.mockResolvedValueOnce({ ...callPreferences, revision: 12, realtimeSpeechEagerness: "high" });
-    view.rerender(account.sheet(store));
-    const high = await screen.findByRole("radio", { name: "High" });
-    expect(account.read).toHaveBeenCalledTimes(2);
-    expect(high).toBeChecked();
-    await act(async () => finish(callPreferences));
-    expect(high).toBeChecked();
-    await act(async () => fireEvent.click(screen.getByRole("switch", { name: "Standby" })));
-    expect(account.update).toHaveBeenCalledWith(expect.objectContaining({ expectedRevision: 12, realtimeSpeechEagerness: "high" }));
+  it("keeps focus after a failed exact volume save and lets Escape exit the editor", async () => {
+    const { store, sheet, fake, onOpenChange } = await renderSheet(ready({ ttsGain: 73 }));
+    const edit = () => within(sheet).getByRole("button", { name: "Edit voice volume, 73%" });
+    fireEvent.click(edit());
+    fireEvent.change(within(sheet).getByRole("spinbutton", { name: "Voice volume" }), { target: { value: "76" } });
+    fake.plugin.updateSettings.mockRejectedValueOnce(new Error("Volume write failed"));
+    const save = within(sheet).getByRole("button", { name: "Save voice volume" });
+    save.focus();
+    await act(async () => { fireEvent.click(save); });
+    expect(within(sheet).getByRole("status")).toHaveTextContent("Volume write failed");
+    expect(save).toHaveFocus();
+    fireEvent.keyDown(save, { key: "Escape" });
+    expect(edit()).toHaveFocus();
+    expect(onOpenChange).not.toHaveBeenCalled();
     store.dispose();
   });
 
-  it("shares a pending write and its rollback with General settings behind the sheet", async () => {
-    const account = accountFixture();
-    let reject!: (error: Error) => void;
-    account.update.mockImplementationOnce(() => new Promise<ApplicationPreferences>((_, fail) => { reject = fail; }));
-    const editors = (store: NativeVoiceStore, open = true) => <>
-      <GeneralSettingsPage applicationPreferences={account.controls} />
-      {account.sheet(store, open)}
-    </>;
-    const { store, view, sheet } = await renderSheet(ready({ audioMode: "realtime" }), editors);
-    const autoRetry = screen.getByTestId("auto-retry-model-failures-toggle");
-    expect(autoRetry).toBeEnabled();
-    fireEvent.click(within(sheet).getByRole("switch", { name: "Standby" }));
-    expect(autoRetry).toBeDisabled();
-    view.rerender(editors(store, false));
-    expect(autoRetry).toBeDisabled();
-    await act(async () => reject(new Error("Conflict")));
-    expect(screen.getByRole("alert")).toHaveTextContent("Could not save account preferences.");
-    expect(autoRetry).toBeEnabled();
-    await act(async () => fireEvent.click(autoRetry));
-    expect(account.read).toHaveBeenCalledTimes(1);
-    expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({
-      expectedRevision: 7, autoRetryModelFailures: true, realtimeStandbyEnabled: true,
-    }));
+  it("groups keyboard changes, restores the saved volume on failure and supports retry", async () => {
+    const { store, sheet, fake } = await renderSheet(ready({ ttsGain: 83 }));
+    const range = within(sheet).getByRole("slider", { name: "Voice volume" });
+    fake.plugin.updateSettings.mockRejectedValueOnce(new Error("Volume write failed"));
+    for (const value of [84, 85]) {
+      fireEvent.keyDown(range, { key: "ArrowRight" });
+      fireEvent.change(range, { target: { value: String(value) } });
+    }
+    expect(patches(fake)).toEqual([]);
+    fireEvent.keyUp(range, { key: "ArrowRight" });
+    await waitFor(() => expect(range).toHaveValue("83"));
+    expect(within(sheet).getByRole("status")).toHaveTextContent("Volume write failed");
+    fireEvent.change(range, { target: { value: "85" } });
+    await waitFor(() => expect(range).not.toHaveAttribute("aria-disabled"));
+    expect(patches(fake)).toEqual([{ ttsGain: 85 }, { ttsGain: 85 }]);
+    expect(range).toHaveValue("85");
     store.dispose();
   });
 
-  it("keeps one pending save through a quick reopen and reloads after a failed write", async () => {
-    const account = accountFixture();
-    let reject!: (error: Error) => void;
-    account.update.mockImplementationOnce(() => new Promise<ApplicationPreferences>((_, fail) => { reject = fail; }));
-    const { store, sheet, view } = await renderSheet(ready({ audioMode: "realtime" }), account.sheet);
-    fireEvent.click(await within(sheet).findByRole("radio", { name: "Low" }));
-    view.rerender(account.sheet(store, false));
-    view.rerender(account.sheet(store));
-    const high = screen.getByRole("radio", { name: "High" });
-    expect(high).toHaveAttribute("aria-disabled", "true");
-    fireEvent.click(high);
-    expect(account.update).toHaveBeenCalledTimes(1);
-    expect(account.read).toHaveBeenCalledTimes(1);
-    await act(async () => reject(new Error("Revision conflict")));
-    expect(screen.getByRole("alert")).toHaveTextContent("Could not save account preferences");
-    expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
-    account.read.mockResolvedValueOnce({ ...callPreferences, revision: 11, realtimeStandbySeconds: 45 });
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
-    expect(screen.getByRole("radio", { name: "Realtime" })).toHaveFocus();
-    expect(screen.getByRole("switch", { name: "Standby" })).toHaveAccessibleDescription("Pause after 45 seconds of quiet");
-    await act(async () => fireEvent.click(screen.getByRole("radio", { name: "High" })));
-    expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({
-      expectedRevision: 11, realtimeStandbySeconds: 45, realtimeSpeechEagerness: "high",
-    }));
-    store.dispose();
+  it("shows a shortcut name on hold without starting or offering to start the microphone", async () => {
+    const { fake, sheet, store } = await renderSheet(ready({ voiceThreadId: "standup" }));
+    const repeat = within(sheet).getByRole("button", { name: "Rearm after each send" });
+    Object.assign(repeat, { setPointerCapture: vi.fn() });
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerDown(repeat, { pointerId: 1, button: 0, isPrimary: true });
+      act(() => vi.advanceTimersByTime(500));
+      expect(repeat).toHaveAttribute("data-hint", "true");
+      fireEvent.pointerUp(repeat, { pointerId: 1 });
+      fireEvent.click(repeat, { detail: 1 });
+      expect(repeat).toHaveAttribute("aria-expanded", "false");
+      expect(fake.plugin.startManualListen).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(1500));
+      expect(repeat).not.toHaveAttribute("data-hint");
+      fireEvent.click(repeat, { detail: 1 });
+      expect(repeat).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      vi.useRealTimers();
+      store.dispose();
+    }
   });
 
-  it("keeps the standby preference when changing call startup and restores the confirmed mode on conflict", async () => {
-    const account = accountFixture();
-    account.read.mockResolvedValueOnce({ ...callPreferences, realtimeCallStartup: "quiet" });
-    const { store, sheet } = await renderSheet(ready({ audioMode: "realtime" }), account.sheet);
-    const startup = await within(sheet).findByRole("combobox", { name: "Call startup" });
-    expect(startup).toHaveAccessibleDescription(/immediately without a greeting/);
-    expect(within(sheet).queryByRole("switch", { name: "Standby" })).toBeNull();
-    await act(async () => fireEvent.change(startup, { target: { value: "greet" } }));
-    expect(startup).toHaveAccessibleDescription(/greet you briefly/);
-    expect(within(sheet).queryByRole("switch", { name: "Standby" })).toBeNull();
-    await act(async () => fireEvent.change(startup, { target: { value: "speech" } }));
-    expect(within(sheet).getByRole("switch", { name: "Standby" })).toBeChecked();
-    expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({
-      realtimeCallStartup: "speech", realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, expectedRevision: 8,
-    }));
-    account.update.mockRejectedValueOnce(new Error("Conflict"));
-    fireEvent.change(startup, { target: { value: "quiet" } });
-    expect(startup).toHaveAttribute("aria-disabled", "true");
-    await within(sheet).findByRole("alert");
-    expect(startup).toHaveValue("speech");
-    expect(within(sheet).getByRole("switch", { name: "Standby" })).toBeChecked();
-    store.dispose();
-  });
-
-  it("locks the tone while saving and restores the confirmed choice on conflict", async () => {
-    const account = accountFixture();
-    account.update.mockRejectedValueOnce(new Error("Conflict"));
-    const { store, sheet } = await renderSheet(ready({ audioMode: "realtime" }), account.sheet);
-    const tone = await within(sheet).findByRole("combobox", { name: "Conversational tone" });
-    expect(tone).toHaveValue("direct");
-    fireEvent.change(tone, { target: { value: "warm" } });
-    expect(tone).toHaveAttribute("aria-disabled", "true");
-    expect(within(sheet).getByText("Warm", { selector: "span" })).toBeVisible();
-    fireEvent.change(tone, { target: { value: "upbeat" } });
-    await within(sheet).findByRole("alert");
-    expect(account.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ realtimeConversationalTone: "warm", expectedRevision: 7 }));
-    expect(tone).toHaveValue("direct");
-    expect(tone).not.toHaveAttribute("aria-disabled");
-    store.dispose();
-  });
-
-  it("locks the call voice while saving and restores the confirmed voice if the write fails", async () => {
-    const account = accountFixture();
-    account.update.mockRejectedValueOnce(new Error("Conflict"));
-    const { store, sheet } = await renderSheet(ready({ audioMode: "realtime" }), account.sheet);
-    const voice = await within(sheet).findByRole("combobox", { name: "Call voice" });
-    expect(voice).toHaveValue("marin");
-    fireEvent.change(voice, { target: { value: "compas" } });
-    expect(voice).toHaveAttribute("aria-disabled", "true");
-    expect(within(sheet).getByText("Compás", { selector: "span" })).toBeVisible();
-    fireEvent.change(voice, { target: { value: "halo" } });
-    expect(await within(sheet).findByRole("alert")).toHaveTextContent("Could not save account preferences");
-    expect(account.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ realtimeCallVoice: "compas", expectedRevision: 7 }));
-    expect(voice).toHaveValue("marin");
-    expect(voice).not.toHaveAttribute("aria-disabled");
-    store.dispose();
-  });
-
-  it("keeps Android cues and clearing the default local when account settings are unavailable", async () => {
-    const account = accountFixture();
-    account.read.mockRejectedValueOnce(new Error("Offline"));
-    const { store, fake, sheet } = await renderSheet(ready({ audioMode: "realtime", voiceThreadId: "standup" }), account.sheet);
-    expect(await within(sheet).findByRole("alert")).toHaveTextContent("Could not load account preferences");
-    const cues = within(sheet).getByRole("switch", { name: "Recognition cues" });
-    expect(cues).toHaveAccessibleDescription("Play tones at the start and end of new calls");
-    await act(async () => fireEvent.click(cues));
-    fireEvent.click(within(sheet).getByRole("button", { name: "Default thread" }));
-    const picker = await screen.findByRole("dialog", { name: "Default thread" });
-    await act(async () => fireEvent.click(within(picker).getByRole("button", { name: "Clear default" })));
-    expect(patches(fake)).toEqual([{ recognitionCues: false }, { voiceThreadId: null, voiceThreadTitle: null }]);
-    expect(fake.plugin.listInputDevices).not.toHaveBeenCalled();
-    expect(account.update).not.toHaveBeenCalled();
-    await act(async () => fireEvent.click(within(sheet).getByRole("button", { name: "Retry" })));
-    expect(within(sheet).getByRole("radio", { name: "Medium" })).toBeChecked();
-    store.dispose();
-  });
-
-  it.each([
-    { client: "Android", reply: "automatic" },
-    { client: "Electron", reply: "agent_tool" },
-  ] as const)("edits new-call settings without redirecting an active default thread call on $client", async ({ client, reply }) => {
+  it.each(["Android", "Electron"])("edits volume and clears a future default without redirecting an active call on %s", async client => {
     platform.electron = client === "Electron";
-    const account = accountFixture();
-    account.read.mockResolvedValueOnce({ ...callPreferences, realtimeReplyMode: reply, realtimeSpeechEagerness: "low" });
     const target = { kind: "thread" as const, threadId: "standup", threadTitle: "Daily standup notes" };
     const native = voiceSnapshot({
-      settings: voiceSettings({ audioMode: "realtime", voiceThreadId: target.threadId }),
+      settings: voiceSettings({ audioMode: "realtime", voiceThreadId: target.threadId, realtimeGain: 73 }),
       realtime: { availability: "available", phase: "active", generation: 1, target },
     });
-    const { store, sheet, fake } = await renderSheet(native, account.sheet);
-    const speech = within(sheet).getByRole("combobox", { name: "Speech sent to thread" });
-    expect(speech).toHaveAccessibleDescription(/Pauses over a second/);
-    expect(within(speech).getAllByRole("option").map(option => option.textContent)).toEqual([
-      "Latest utterance", "All speech since last delegation", "Intelligent delegation",
-    ]);
-    await act(async () => fireEvent.change(speech, { target: { value: "intelligent" } }));
-    expect(speech).toHaveValue("intelligent");
-    expect(speech).toHaveAccessibleDescription(/new default thread calls.*GPT-6 Luna.*conversation.*shared camera context.*text request.*OpenAI charges extra/);
-    const { revision, ...previous } = callPreferences;
-    expect(account.update).toHaveBeenCalledExactlyOnceWith({
-      ...previous, expectedRevision: revision, realtimeReplyMode: reply, realtimeSpeechEagerness: "low", realtimeDelegationSpeech: "intelligent",
-    });
-    await act(async () => fireEvent.click(within(sheet).getByRole("radio", { name: "High" })));
-    expect(account.update).toHaveBeenCalledWith(expect.objectContaining({ realtimeSpeechEagerness: "high" }));
-    const voice = within(sheet).getByRole("combobox", { name: "Call voice" });
-    await act(async () => fireEvent.change(voice, { target: { value: "meridian" } }));
-    expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({
-      realtimeSpeechEagerness: "high", realtimeCallVoice: "meridian", realtimeDelegationSpeech: "intelligent", realtimeReplyMode: reply,
-    }));
-    expect(patches(fake)).toEqual([]);
+    const { store, sheet, fake } = await renderSheet(native);
+    const volume = within(sheet).getByRole("slider", { name: "Voice volume" });
+    expect(volume).toHaveAttribute("aria-valuetext", "73%");
+    fireEvent.change(volume, { target: { value: "119" } });
+    await waitFor(() => expect(volume).not.toHaveAttribute("aria-disabled"));
+    if (!platform.electron) {
+      expect(within(sheet).getByRole("combobox", { name: "Audio routing" })).toHaveAccessibleDescription(/next call/);
+      expect(fake.plugin.listInputDevices).not.toHaveBeenCalled();
+    }
     fireEvent.click(within(sheet).getByRole("button", { name: "Default thread" }));
     const picker = await screen.findByRole("dialog", { name: "Default thread" });
     expect(picker).toHaveAccessibleDescription(/Changes apply to your next default thread call/);
     await act(async () => fireEvent.click(within(picker).getByRole("button", { name: "Clear default" })));
+    expect(patches(fake)).toEqual([{ realtimeGain: 119 }, { voiceThreadId: null, voiceThreadTitle: null }]);
     expect(within(sheet).getByRole("status")).toHaveTextContent("Call active · Daily standup notes");
     expect(within(sheet).getByRole("button", { name: "Default thread" })).toHaveAccessibleDescription("Choose thread");
     expect(fake.plugin.endRealtimeCall).not.toHaveBeenCalled();
     expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
-    store.dispose();
-  });
-
-  it("keeps the reply submenu and selected option focused through a failed save and retry", async () => {
-    const account = accountFixture();
-    account.update.mockRejectedValueOnce(new Error("Conflict"));
-    const { store, sheet } = await renderSheet(ready({ audioMode: "realtime" }), account.sheet);
-    fireEvent.click(within(sheet).getByRole("button", { name: "Spoken replies" }));
-    const menu = await screen.findByRole("dialog", { name: "Spoken replies" });
-    const automatic = within(menu).getByRole("radio", { name: "Automatic replies" });
-    expect(automatic).toBeChecked();
-    expect(within(menu).queryByRole("switch", { name: "Acknowledge handoffs" })).toBeNull();
-    await act(async () => fireEvent.click(within(menu).getByRole("radio", { name: "Agent tool replies" })));
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(within(menu).getByRole("alert")).toHaveTextContent("Could not save account preferences.");
-    expect(automatic).toBeChecked();
-    await act(async () => fireEvent.click(within(menu).getByRole("button", { name: "Retry" })));
-    expect(automatic).toHaveFocus();
-    expect(within(menu).queryByRole("alert")).toBeNull();
     store.dispose();
   });
 
@@ -333,7 +189,7 @@ describe("voice quick sheet", () => {
     const mic = { platform: "electron" as const, id: "usb-mic", label: "Desk mic" };
     const initial = ready({ audioMode: "realtime" });
     const { store, fake, sheet } = await renderSheet(initial);
-    const picker = within(sheet).getByRole("combobox", { name: "Microphone input" });
+    const picker = within(sheet).getByRole("combobox", { name: "Microphone" });
     act(() => fake.emit("inputDevicesChanged", { devices: [mic] }));
     const finish = holdNextWrite(fake);
     picker.focus();
@@ -365,7 +221,10 @@ describe("voice quick sheet", () => {
     navigate(threadPath("long"));
     const native = ready({ audioMode: "input", pinDefaultVoiceThread: true, voiceThreadId: "standup", autoListen: false });
     const { fake, sheet, store, onOpenChange } = await renderSheet(native);
-    const start = within(sheet).getByRole("button", { name: "Start hands-free" });
+    const repeat = within(sheet).getByRole("button", { name: "Rearm after each send" });
+    fireEvent.click(repeat);
+    expect(fake.plugin.startManualListen).not.toHaveBeenCalled();
+    const start = within(sheet).getByRole("button", { name: "Start recording" });
     expect(start).toHaveAccessibleDescription(/Daily standup notes.*mic reopens.*Replies stay silent/u);
     fake.plugin.startManualListen.mockResolvedValue({ ...native, stateRevision: 2 });
     fireEvent.click(start);
@@ -379,10 +238,10 @@ describe("voice quick sheet", () => {
   it("starts Hands-free only after a destination is chosen and forgets the choice on a connection change", async () => {
     const native = ready();
     const { fake, sheet, store } = await renderSheet(native);
-    const start = within(sheet).getByRole("button", { name: "Start hands-free" });
+    const start = within(sheet).getByRole("button", { name: "Rearm after each send" });
     fireEvent.click(start);
     const picker = await screen.findByRole("dialog", { name: "Choose target thread" });
-    expect(picker).toHaveAccessibleDescription("Choose a thread and start Hands-free.");
+    expect(picker).toHaveAccessibleDescription("Choose a thread to start recording and rearm after each send.");
     expect(fake.plugin.startManualListen).not.toHaveBeenCalled();
     const reconnected = { ...native, connectionGeneration: 2, stateRevision: 2 };
     act(() => fake.emit("stateChanged", reconnected));
@@ -403,7 +262,7 @@ describe("voice quick sheet", () => {
       recording: { id: "recording", keepListening: true, reconnecting: false } };
     const native = { ...ready({ autoListen: false }), active, phase: "listening" as const, actions: voiceActions({ canSend: true }) };
     const { fake, sheet, store } = await renderSheet(native);
-    const toggle = within(sheet).getByRole("switch", { name: "Hands-free" });
+    const toggle = within(sheet).getByRole("switch", { name: "Rearm after each send" });
     fake.plugin.setContinuousDictation.mockResolvedValueOnce({ ...native, active: { ...active, continuous: true }, stateRevision: 2 })
       .mockResolvedValueOnce({ ...native, stateRevision: 3 });
     fireEvent.click(toggle);
@@ -425,10 +284,10 @@ describe("voice quick sheet", () => {
       eventKind: "turn.completed", automatic: true, recognitionThreadId: null, recognitionThreadTitle: null, continuous: true as const };
     const native = { ...ready({ interruptByVoice: true }), phase: "speaking" as const, active, actions: voiceActions({ canSkip: true, canStop: true }) };
     const { sheet, fake, store } = await renderSheet(native);
-    const toggle = within(sheet).getByRole("switch", { name: "Hands-free" });
+    const toggle = within(sheet).getByRole("switch", { name: "Rearm after each send" });
     expect(toggle).toBeChecked();
     expect(toggle).toHaveAttribute("aria-disabled", "true");
-    expect(toggle).toHaveAccessibleDescription(/Change this while recording.*tap Stop/u);
+    expect(toggle).toHaveAccessibleDescription(/Change while recording.*Use Stop/u);
     expect(within(sheet).getByRole("status")).toHaveTextContent(/^Speaking$/u);
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, active: { ...active,
       interruption: { threadId: "standup", threadTitle: "Daily standup notes", armed: true, speechDetected: false } } }));
@@ -440,45 +299,29 @@ describe("voice quick sheet", () => {
 
   it("opts in to interrupting spoken replies without changing Auto-listen", async () => {
     const { fake, sheet, store } = await renderSheet(ready({ interruptByVoice: false, autoListen: false, waitForFirstUpdate: true }));
-    const toggle = within(sheet).getByRole("switch", { name: "Interrupt by voice" });
-    const wait = within(sheet).getByRole("switch", { name: "Wait for first update" });
+    const toggle = within(sheet).getByRole("switch", { name: "Interrupt spoken replies" });
     expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked());
-    expect(wait).toBeChecked();
-    expect(wait).toHaveAccessibleDescription(/Interrupt by voice takes priority/);
-    expect(within(sheet).getByRole("button", { name: "Start hands-free" })).toHaveAccessibleDescription(/between messages.*Speaking · Listening/);
+    expect(store.getSnapshot().native?.settings.waitForFirstUpdate).toBe(true);
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked());
-    expect(wait).toBeChecked();
-    expect(wait).toHaveAccessibleDescription(/Pause Hands-free/);
     expect(patches(fake)).toEqual([{ interruptByVoice: true }, { interruptByVoice: false }]);
-    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).not.toBeChecked();
+    expect(within(sheet).getByRole("switch", { name: "Record after notifications" })).not.toBeChecked();
     store.dispose();
   });
 
   it.each(["electron", "input"])("limits voice interruption controls to Android Speak (%s)", async mode => {
     platform.electron = mode === "electron";
     const { sheet, store } = await renderSheet(ready({ audioMode: platform.electron ? "speak" : "input" }));
-    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toBeEnabled();
-    expect(within(sheet).queryByRole("switch", { name: "Interrupt by voice" })).toBeNull();
-    store.dispose();
-  });
-
-  it("offers the continuous dictation wait in Speak independently of Auto-listen", async () => {
-    const { fake, sheet, store } = await renderSheet(ready({ autoListen: false }));
-    const toggle = within(sheet).getByRole("switch", { name: "Wait for first update" });
-    expect(toggle).not.toBeChecked();
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle).toBeChecked());
-    expect(patches(fake)).toEqual([{ waitForFirstUpdate: true }]);
-    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).not.toBeChecked();
+    expect(within(sheet).getByRole("switch", { name: "Record after notifications" })).toBeEnabled();
+    expect(within(sheet).queryByRole("switch", { name: "Interrupt spoken replies" })).toBeNull();
     store.dispose();
   });
 
   it("changes the existing recognition cue preference from the quick sheet", async () => {
     const { fake, sheet } = await renderSheet(ready({ recognitionCues: true }));
-    const cues = within(sheet).getByRole("switch", { name: "Recognition cues" });
+    const cues = within(sheet).getByRole("switch", { name: "Recording cues" });
     fireEvent.click(cues);
     await waitFor(() => expect(cues).not.toBeChecked());
     expect(fake.plugin.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ patch: { recognitionCues: false } }));
@@ -490,29 +333,23 @@ describe("voice quick sheet", () => {
     expect(within(sheet).getByRole("radiogroup", { name: "Audio mode" })).toBeInTheDocument();
     expect(within(sheet).getByRole("radio", { name: "Speak" })).toHaveAttribute("aria-checked", "true");
     expect(sheet).toHaveTextContent("Speak reads selected notifications aloud.");
-    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toHaveAccessibleDescription("Listen after eligible notifications outside Hands-free");
-    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toBeChecked();
-    expect(within(sheet).getByRole("switch", { name: "Keep listening by default" })).toHaveAccessibleDescription("Keep one message open through pauses");
-    expect(within(sheet).getByRole("switch", { name: "Keep listening by default" })).not.toBeChecked();
+    expect(within(sheet).getByRole("switch", { name: "Record after notifications" })).toBeChecked();
+    expect(within(sheet).getByRole("switch", { name: "Auto-send after silence" })).toBeChecked();
     expect(within(sheet).getByRole("button", { name: "Default thread" })).toHaveAccessibleDescription("Daily standup notes");
-    expect(within(sheet).getByRole("switch", { name: "Pin default thread" })).toHaveAccessibleDescription("Use this initial recording target");
     expect(within(sheet).getByRole("switch", { name: "Pin default thread" })).not.toBeChecked();
-    expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Limit automatic playback to this thread");
     expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).not.toBeChecked();
-    expect(within(sheet).getByRole("switch", { name: "Follow composer mode" })).toHaveAccessibleDescription("Use its Steer or Queue choice");
-    expect(within(sheet).getByRole("switch", { name: "Follow composer mode" })).toBeChecked();
+    expect(within(sheet).getByRole("slider", { name: "Voice volume" })).toHaveAttribute("aria-valuetext", "100%");
     expect(within(sheet).getByRole("button", { name: "All voice settings" })).toBeEnabled();
     store.dispose();
   });
   it("selects the Android dictation environment independently of timing and other settings", async () => {
     const { fake, store, sheet } = await renderSheet(ready({ audioMode: "input" }));
-    const choices = within(within(sheet).getByRole("radiogroup", { name: "Dictation environment" }));
-    expect(choices.getByRole("radio", { name: "Quiet" })).toHaveAttribute("aria-checked", "true");
-    for (const name of ["Everyday", "Loud", "Quiet"]) {
-      const option = choices.getByRole("radio", { name });
-      fireEvent.click(option);
-      await waitFor(() => expect(option).toHaveAttribute("aria-checked", "true"));
-      await waitFor(() => expect(option).not.toHaveAttribute("aria-disabled"));
+    const choices = within(sheet).getByRole("combobox", { name: "Dictation environment" });
+    expect(choices).toHaveValue("quiet");
+    for (const value of ["everyday", "loud", "quiet"]) {
+      fireEvent.change(choices, { target: { value } });
+      await waitFor(() => expect(choices).toHaveValue(value));
+      await waitFor(() => expect(choices).not.toHaveAttribute("aria-disabled"));
     }
     expect(fake.plugin.setDictationEnvironment.mock.calls).toEqual(["everyday", "loud", "quiet"].map((preset, expectedEnvironmentRevision) =>
       [{ expectedConnectionGeneration: 1, expectedEnvironmentRevision, preset }]));
@@ -533,21 +370,21 @@ describe("voice quick sheet", () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked());
     expect(patches(fake)).toEqual([{ announceRecordingThread: false }, { announceRecordingThread: true }]);
-    expect(within(sheet).getByRole("switch", { name: "Announce events" })).not.toBeChecked();
+    expect(store.getSnapshot().native?.settings.announceEvents).toBe(false);
     store.dispose();
   });
   it("limits recording announcements to Android while retaining Electron event announcements", async () => {
     platform.electron = true;
     const { store, sheet } = await renderSheet(ready());
     expect(within(sheet).queryByRole("switch", { name: "Announce recording thread" })).toBeNull();
-    expect(within(sheet).queryByRole("radiogroup", { name: "Dictation environment" })).toBeNull();
-    expect(within(sheet).getByRole("switch", { name: "Announce events" })).toBeChecked();
+    expect(within(sheet).queryByRole("combobox", { name: "Dictation environment" })).toBeNull();
+    expect(store.getSnapshot().native?.settings.announceEvents).toBe(true);
     store.dispose();
   });
   it("reports readiness while a mode is on but voice is not ready", async () => {
     const { store, sheet } = await renderSheet(voiceSnapshot({ phase: "starting", readiness: "starting", settings: voiceSettings({ audioMode: "input", speechEndpoint }) }));
     expect(within(sheet).getByRole("status")).toHaveTextContent("Voice is starting…");
-    expect(sheet).toHaveTextContent("Input keeps replies silent. Auto-listen applies only to the thread on screen.");
+    expect(sheet).toHaveTextContent("Input keeps replies silent. Only the thread on screen can start recording after a notification.");
     store.dispose();
   });
   it("remembers Read aloud across Input and Off while keeping auto-listen separate", async () => {
@@ -558,11 +395,6 @@ describe("voice quick sheet", () => {
       await waitFor(() => expect(within(sheet).getByRole("combobox", { name: "Read aloud" })).toHaveTextContent(label));
       await waitFor(() => expect(within(sheet).getByRole("combobox", { name: "Read aloud" })).not.toHaveAttribute("aria-disabled"));
     };
-    const announce = within(sheet).getByRole("switch", { name: "Announce events" });
-    expect(announce).toBeChecked();
-    fireEvent.click(announce);
-    await waitFor(() => expect(announce).not.toBeChecked());
-    await waitFor(() => expect(announce).not.toHaveAttribute("aria-disabled"));
     await choose("None");
     await choose("Messages");
     for (const mode of ["Input", "Off"]) {
@@ -574,8 +406,8 @@ describe("voice quick sheet", () => {
       await waitFor(() => expect(within(sheet).getByRole("radio", { name: "Speak" })).not.toHaveAttribute("aria-disabled"));
     }
     await choose("Summaries");
-    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toBeChecked();
-    expect(patches(fake)).toEqual([{ announceEvents: false }, { readAloud: "none" }, { readAloud: "messages" },
+    expect(within(sheet).getByRole("switch", { name: "Record after notifications" })).toBeChecked();
+    expect(patches(fake)).toEqual([{ readAloud: "none" }, { readAloud: "messages" },
       { audioMode: "input" }, { audioMode: "speak" }, { audioMode: "off" }, { audioMode: "speak" }, { readAloud: "summaries" }]);
     store.dispose();
   });
@@ -636,7 +468,7 @@ describe("voice quick sheet", () => {
     fireEvent.click(within(sheet).getByRole("radio", { name: "Realtime" }));
     await waitFor(() => expect(within(sheet).getByRole("radio", { name: "Realtime" })).toBeChecked());
     expect(within(sheet).queryByRole("switch", { name: "Announce recording thread" })).toBeNull();
-    expect(within(sheet).queryByRole("radiogroup", { name: "Dictation environment" })).toBeNull();
+    expect(within(sheet).queryByRole("combobox", { name: "Dictation environment" })).toBeNull();
     expect(within(sheet).getByRole("status")).toHaveTextContent("Choose a default thread for thread calls.");
     expect(sheet).toHaveTextContent("Realtime uses the Voice bar’s waveform for a GPT call and the handset for your default thread.");
     expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
@@ -652,18 +484,15 @@ describe("voice quick sheet", () => {
   });
   it("explains the missing default before and after enabling playback filtering", async () => {
     const { fake, store, sheet } = await renderSheet(ready());
-    fireEvent.click(within(sheet).getByRole("switch", { name: "Auto-listen" }));
-    await waitFor(() => expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).not.toBeChecked());
-    await waitFor(() => expect(within(sheet).getByRole("switch", { name: "Follow composer mode" })).not.toHaveAttribute("aria-disabled"));
-    fireEvent.click(within(sheet).getByText("Use its Steer or Queue choice"));
-    await waitFor(() => expect(within(sheet).getByRole("switch", { name: "Follow composer mode" })).toBeChecked());
+    fireEvent.click(within(sheet).getByRole("switch", { name: "Record after notifications" }));
+    await waitFor(() => expect(within(sheet).getByRole("switch", { name: "Record after notifications" })).not.toBeChecked());
     await waitFor(() => expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).not.toHaveAttribute("aria-disabled"));
     expect(within(sheet).getByRole("button", { name: "Default thread" })).toHaveAccessibleDescription("Choose thread");
     expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Choose a default thread first");
     fireEvent.click(within(sheet).getByText("Choose a default thread first"));
     await waitFor(() => expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).toBeChecked());
     expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).toHaveAccessibleDescription("Choose a default thread first");
-    expect(patches(fake)).toEqual([{ autoListen: false }, { followComposerMode: true }, { onlyVoiceThread: true }]);
+    expect(patches(fake)).toEqual([{ autoListen: false }, { onlyVoiceThread: true }]);
     store.dispose();
   });
   it("pins the default recording target independently of the playback filter and preserves focus while saving", async () => {
@@ -691,8 +520,8 @@ describe("voice quick sheet", () => {
       eventKind: "manual", automatic: false, recognitionThreadId: "standup", recognitionThreadTitle: "Daily standup notes",
       recording: { id: "recording", keepListening, reconnecting: false } } };
     const { fake, store, sheet } = await renderSheet(native);
-    const preference = within(sheet).getByRole("switch", { name: "Keep listening by default" });
-    expect(preference).not.toBeChecked();
+    const preference = within(sheet).getByRole("switch", { name: "Auto-send after silence" });
+    expect(preference).toBeChecked();
     expect(preference).not.toHaveAttribute("aria-disabled");
     act(() => preference.focus());
     const release = holdNextWrite(fake);
@@ -701,19 +530,19 @@ describe("voice quick sheet", () => {
     expect(preference).toHaveFocus();
     fireEvent.click(preference);
     await release();
-    await waitFor(() => expect(preference).toBeChecked());
+    await waitFor(() => expect(preference).not.toBeChecked());
     await waitFor(() => expect(preference).not.toHaveAttribute("aria-disabled"));
     expect(preference).toHaveFocus();
     expect(store.getSnapshot().native?.active?.recording?.keepListening).toBe(keepListening);
     fireEvent.click(preference);
-    await waitFor(() => expect(preference).not.toBeChecked());
+    await waitFor(() => expect(preference).toBeChecked());
     expect(vi.mocked(fake.asPlugin.updateSettings).mock.calls.map(([input]) => input)).toEqual([
       { expectedConnectionGeneration: 1, expectedRevision: 0, patch: { keepListeningByDefault: true } },
       { expectedConnectionGeneration: 1, expectedRevision: 1, patch: { keepListeningByDefault: false } },
     ]);
     expect(store.getSnapshot().native?.active?.recording?.keepListening).toBe(keepListening);
     expect(fake.plugin.setKeepListening).not.toHaveBeenCalled();
-    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toBeChecked();
+    expect(within(sheet).getByRole("switch", { name: "Record after notifications" })).toBeChecked();
     store.dispose();
   });
   it("chooses a default thread above the sheet, pins the current choice, and keeps focus while its saved title is normalized", async () => {
@@ -781,15 +610,13 @@ describe("voice quick sheet", () => {
     store.dispose();
   });
   it("opens a submenu above the drawer and closes the drawer on navigation", async () => {
-    const account = accountFixture();
     const closeDrawer = vi.fn();
     const { store, sheet } = await renderSheet(ready({ audioMode: "realtime" }), store =>
-      <VoiceQuickSheet store={store} threads={threads} open onOpenChange={vi.fn()} closeDrawer={closeDrawer}
-        applicationPreferences={account.controls} />);
-    fireEvent.click(within(sheet).getByRole("button", { name: "Model & reasoning" }));
-    const menu = await screen.findByRole("dialog", { name: "Model & reasoning" });
+      <VoiceQuickSheet store={store} threads={threads} open onOpenChange={vi.fn()} closeDrawer={closeDrawer} />);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Default thread" }));
+    const menu = await screen.findByRole("dialog", { name: "Default thread" });
     expect(menu).toHaveAttribute("data-layer", "blocking");
-    fireEvent.click(within(menu).getByRole("button", { name: "Back to Voice" }));
+    fireEvent.click(within(menu).getByRole("button", { name: "Close" }));
     expect(closeDrawer).not.toHaveBeenCalled();
     fireEvent.click(within(sheet).getByRole("button", { name: "All voice settings" }));
     expect(closeDrawer).toHaveBeenCalledTimes(1);
@@ -960,16 +787,16 @@ describe("voice quick sheet", () => {
       mutationId: "50000000-0000-4000-8000-000000000001", status: "uncertain", cancelled: false } });
     const native = { ...ready(), recordingRecovery: saved };
     const { fake, store, sheet } = await renderSheet(native);
-    const explanation = "Resolve saved dictation first to start with Keep listening.";
+    const explanation = "Resolve saved dictation first or turn on Auto-send after silence.";
     expect(within(sheet).getByRole("button", { name: "Start new recording" })).toBeEnabled();
     expect(within(sheet).queryByText(explanation)).toBeNull();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settingsRevision: 1,
       settings: { ...native.settings, keepListeningByDefault: true }, actions: { ...native.actions, canStart: false } }));
-    expect(within(sheet).getByRole("switch", { name: "Keep listening by default" })).toBeChecked();
+    expect(within(sheet).getByRole("switch", { name: "Auto-send after silence" })).not.toBeChecked();
     expect(within(sheet).queryByRole("button", { name: "Start new recording" })).toBeNull();
     expect(within(sheet).getByText(explanation)).toBeInTheDocument();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 3, settingsRevision: 2 }));
-    expect(within(sheet).getByRole("switch", { name: "Keep listening by default" })).not.toBeChecked();
+    expect(within(sheet).getByRole("switch", { name: "Auto-send after silence" })).toBeChecked();
     expect(within(sheet).getByRole("button", { name: "Start new recording" })).toBeEnabled();
     expect(within(sheet).queryByText(explanation)).toBeNull();
     expect(fake.plugin.startManualListen).not.toHaveBeenCalled();
@@ -985,7 +812,7 @@ describe("voice quick sheet", () => {
     const { store, sheet } = await renderSheet(native);
     expect(within(sheet).getAllByText(/^Resolve saved dictation first/u)).toHaveLength(1);
     expect(within(sheet).getByText("Resolve saved dictation first to enable Keep listening for the current recording.")).toBeInTheDocument();
-    expect(within(sheet).queryByText("Resolve saved dictation first to start with Keep listening.")).toBeNull();
+    expect(within(sheet).queryByText("Resolve saved dictation first or turn on Auto-send after silence.")).toBeNull();
     expect(within(sheet).queryByRole("button", { name: "Start new recording" })).toBeNull();
     store.dispose();
   });

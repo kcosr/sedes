@@ -5671,7 +5671,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             case "realtime_call_changed": return "The Realtime call has changed.";
             case "realtime_camera_unavailable": return "Camera sharing is unavailable for this call.";
             case "realtime_audio_failed": return "Android could not set up call audio.";
-            case "realtime_phone_mic_unavailable": return "Android could not confirm the phone microphone. Check Realtime audio routing and try again.";
+            case "realtime_phone_mic_unavailable": return "Android could not confirm the phone microphone. Check Audio routing under Realtime calls and try again.";
             case "realtime_output_disconnected": return "The media output disconnected. The call ended to keep it private.";
             case "realtime_start_failed": return "Sedes could not start the Realtime call.";
             case "realtime_responses_unavailable": return "The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model.";

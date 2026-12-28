@@ -105,8 +105,8 @@ Picture-in-picture adds no manifest permissions.
 enabled for the call, Android 11 and later add the camera service type at
 Share. This requires call notifications.
 
-On Android 11 or later, choose **Show floating bar** in the Voice sheet or
-**Settings → Voice**. You can also hold the app icon and tap
+On Android 11 or later, tap the **Floating bar** icon in the Voice sheet or
+choose **Show floating bar** in **Settings → Voice → Bars & shortcuts**. You can also hold the app icon and tap
 [Floating voice](voice.md#android-floating-voice-bar) without pinning a
 shortcut. The manifest declares `SYSTEM_ALERT_WINDOW`. Android’s **Display
 over other apps** access applies to this installation until revoked. It

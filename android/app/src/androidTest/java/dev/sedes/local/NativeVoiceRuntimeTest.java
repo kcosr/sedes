@@ -2641,7 +2641,7 @@ public class NativeVoiceRuntimeTest {
                     assertEquals(phase[0], phase[1], notification.actions[0].title.toString());
                     assertNotNull(notification.actions[0].actionIntent);
                     assertEquals("Speak", notification.actions[1].title.toString());
-                    if (!handsFree) assertEquals("Rearm on", notification.actions[2].title.toString());
+                    if (!handsFree) assertEquals("Auto-listen on", notification.actions[2].title.toString());
                     assertEquals(NativeVoiceRuntimeService.voiceLabel(phase[0], null), notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString());
                 } finally {
                     notification.contentIntent.cancel();
@@ -2665,7 +2665,7 @@ public class NativeVoiceRuntimeTest {
                         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                             android.view.View controls = notification.bigContentView.apply(context, null);
                             int[] ids = { R.id.voice_notification_record, R.id.voice_notification_stop, R.id.voice_notification_mode, R.id.voice_notification_rearm };
-                            String[] labels = { "Send", "Cancel", "Speak", "Rearm on" };
+                            String[] labels = { "Send", "Cancel", "Speak", "Auto-listen on" };
                             for (int i = 0; i < ids.length; i++) {
                                 android.widget.TextView button = controls.findViewById(ids[i]);
                                 assertEquals(labels[i], button.getText().toString());
