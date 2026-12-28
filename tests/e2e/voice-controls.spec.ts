@@ -1052,6 +1052,7 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await expect(cardStatus).toHaveText("Sharing camera · Standby");
   await expect(actions.getByRole("button", { name: "Sharing camera", exact: true })).toBeDisabled();
   await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-camera-sharing-standby-360.png");
   // After Stop only previously accrued video time contributes to the estimate.
   await publishVoiceState(page, { realtime: { ...secondCall, phase: "active", videoAvailable: true, standby: true,
     timing: { activeMilliseconds: 600_000, standbyMilliseconds: 0, videoMilliseconds: 120_000 } } });

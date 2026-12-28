@@ -734,6 +734,7 @@ realtimePreferencesTest("Realtime quick settings share new-call preferences with
   await expect(quickStartup).toBeFocused();
   await expect(quickStartup).toHaveAccessibleDescription(/greet you briefly/);
   await expect(sheet.getByRole("switch", { name: "Standby" })).toHaveCount(0);
+  await capture(page, testInfo, "voice-call-startup-quick-320.png");
   await save(() => pace.getByRole("radio", { name: "Low" }).tap());
   await expect(sheet).toContainText("Pauses over a second");
   await expect(sheet.getByRole("switch", { name: "Recognition cues" })).toBeChecked();
@@ -810,6 +811,8 @@ realtimePreferencesTest("Realtime quick settings share new-call preferences with
   await save(() => fullStartup.selectOption("speech"));
   await expect(page.getByRole("switch", { name: "Standby" })).toBeChecked();
   await expect(fullStartup).toHaveAccessibleDescription(/share your camera right away/);
+  await fullStartup.scrollIntoViewIfNeeded();
+  await capture(page, testInfo, "voice-call-startup-settings-320.png");
   await expect(page.getByRole("switch", { name: "Show call cost" })).not.toBeChecked();
   await expect(page.getByRole("combobox", { name: "GPT call reasoning effort" })).toHaveValue("high");
   await save(() => timing.selectOption("high"));

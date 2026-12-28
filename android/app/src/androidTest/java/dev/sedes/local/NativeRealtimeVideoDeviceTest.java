@@ -16,6 +16,8 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
+import androidx.test.runner.lifecycle.Stage;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -76,19 +78,65 @@ public final class NativeRealtimeVideoDeviceTest {
 
     @Test(timeout = 120_000) public void explicitlyAuthorizedCameraOnLocalWebRtcPeers() throws Exception {
         requireCapture();
-        localCamera(false);
+        localCamera((instrumentation, activity, camera, peer, sender) -> {
+            NativeRealtimeCamera.Lenses lenses = NativeRealtimeCamera.lenses(activity);
+            share(instrumentation, activity, camera, !lenses.rear());
+            share(instrumentation, activity, camera, lenses.front());
+        });
     }
 
     @Test(timeout = 180_000) public void explicitlyAuthorizedCameraKeepsSendingInPictureInPicture() throws Exception {
         requireCapture();
         requirePictureInPicture();
-        localCamera(true);
+        localCamera(NativeRealtimeVideoDeviceTest::shareInPictureInPicture);
+    }
+
+    @Test(timeout = 180_000) public void explicitlyAuthorizedFloatingCameraSharesAndStopsInStandby() throws Exception {
+        requireCapture();
+        requirePictureInPicture();
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        localCamera((instrumentation, main, camera, peer, sender) -> {
+            awaitUi("Sedes", 90_000, () -> main.cameraVisible() && main.getBridge().getWebView().getProgress() == 100);
+            String settings = openSettings();
+            AtomicReference<NativeRealtimeCameraActivity> tile = new AtomicReference<>();
+            NativeVoiceRuntimeTest.exerciseFloatingCamera(camera, () -> {
+                awaitUi("Sharing in PiP over Settings", 30_000, () -> {
+                    for (Stage stage : List.of(Stage.PAUSED, Stage.RESUMED)) {
+                        for (var activity : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(stage)) {
+                            if (activity instanceof NativeRealtimeCameraActivity host && host.isInPictureInPictureMode() &&
+                                    sharing(host)) {
+                                tile.set(host);
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                });
+                assertSending(peer, sender);
+                awaitForeground(settings);
+                return null;
+            });
+            awaitUi("camera dismissal", 15_000, () -> tile.get().isDestroyed());
+            awaitForeground(settings);
+            shell("input keyevent KEYCODE_BACK");
+        });
+    }
+
+    private interface LocalCameraExercise {
+        void run(Instrumentation instrumentation, MainActivity main, NativeRealtimeCamera camera,
+            PeerConnection peer, RtpSender sender) throws Exception;
+    }
+
+    private static boolean sharing(NativeRealtimeCameraActivity activity) {
+        TextView status = activity.findViewById(R.id.camera_status);
+        return status != null && activity.getString(R.string.camera_sharing).contentEquals(status.getText());
     }
 
     /** Exercise Camera2 and the actual sender on emulators without hardware H.264.
      * Only this local peer pair uses the built-in codec list. The production
      * H.264 negotiation and device qualification above remain separate. */
-    private static void localCamera(boolean pictureInPicture) throws Exception {
+    private static void localCamera(LocalCameraExercise exercise) throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();
         NativeRealtimeMedia.initialize(context);
@@ -111,16 +159,10 @@ public final class NativeRealtimeVideoDeviceTest {
             outbound.peer.setRemoteDescription(remote, new SessionDescription(SessionDescription.Type.ANSWER, answer));
             remote.await();
             assertEquals(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, transceiver.getCurrentDirection());
-            if (pictureInPicture) {
-                RtpSender sender = transceiver.getSender();
-                shareInPictureInPicture(instrumentation, activity, camera, outbound.peer, sender);
-                // The media worker serializes detachment before this check.
-                worker.submit(() -> assertNull(sender.track())).get(10, TimeUnit.SECONDS);
-            } else {
-                NativeRealtimeCamera.Lenses lenses = NativeRealtimeCamera.lenses(context);
-                share(instrumentation, activity, camera, !lenses.rear());
-                share(instrumentation, activity, camera, lenses.front());
-            }
+            RtpSender sender = transceiver.getSender();
+            exercise.run(instrumentation, activity, camera, outbound.peer, sender);
+            // The media worker serializes detachment before this check.
+            worker.submit(() -> assertNull(sender.track())).get(10, TimeUnit.SECONDS);
             assertTrue(available.get());
         } finally {
             worker.submit(camera::close).get(10, TimeUnit.SECONDS);
@@ -160,7 +202,7 @@ public final class NativeRealtimeVideoDeviceTest {
             SurfaceViewRenderer renderer = preview.get();
             NativeRealtimeCameraActivity activity = (NativeRealtimeCameraActivity) renderer.getContext();
             awaitUi("PiP over Sedes", 15_000, () -> main.cameraVisible() && activity.isInPictureInPictureMode() &&
-                activity.getString(R.string.camera_sharing).contentEquals(((TextView) activity.findViewById(R.id.camera_status)).getText()) &&
+                sharing(activity) &&
                 !activity.findViewById(R.id.camera_controls).isShown() && renderer.isShown() &&
                 renderer.getHolder().getSurface().isValid());
             instrumentation.runOnMainSync(() -> {

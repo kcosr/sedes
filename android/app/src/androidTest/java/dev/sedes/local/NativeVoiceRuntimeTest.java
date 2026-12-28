@@ -3376,18 +3376,32 @@ public class NativeVoiceRuntimeTest {
     }
 
     private static NativeRealtimeMedia activeOverlayCall(Fixture f) throws Exception {
-        // The real coordinator and mute worker, without starting WebRTC, audio or a provider call.
+        return activeOverlayCall(f, null);
+    }
+
+    private static NativeRealtimeMedia activeOverlayCall(Fixture f, NativeRealtimeCamera camera) throws Exception {
+        // Real coordinator, no microphone or provider. Only the opt-in local peer test lends a camera.
         NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
         NativeRealtimeAudio audio = new NativeRealtimeAudio(0, 100, false);
         realtime.prepare(f.runtime.snapshot().getLong("connectionGeneration"), f.request.getJSONObject("origin").getString("clientId"),
             NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), f.runtime.snapshot().getJSONObject("settings")),
-            audio, NativeRealtimeVoice.CameraMode.OFF);
+            audio, camera == null ? NativeRealtimeVoice.CameraMode.OFF : NativeRealtimeVoice.CameraMode.VISIBLE_ONLY);
         Object call = field(realtime, "session");
-        NativeRealtimeMedia media = new NativeRealtimeMedia(f.context, audio, false, null);
+        NativeRealtimeMedia media = new NativeRealtimeMedia(f.context, audio, camera != null, null);
         set(call, "media", media);
         set(call, "phase", "active");
         set(call, "timing", new NativeRealtimeVoice.CallTime(0, 0, 0, SystemClock.elapsedRealtime()));
         set(call, "leaseDeadline", SystemClock.elapsedRealtime() + 60_000L);
+        if (camera != null) {
+            f.owner.removeCallbacks((Runnable) field(call, "setupTimeout"));
+            set(media, "camera", camera);
+            set(call, "mediaConnected", true);
+            set(call, "standby", true);
+            NativeRealtimeCameraControl control = (NativeRealtimeCameraControl) field(call, "camera");
+            control.heartbeat(new NativeRealtimeCameraControl.Readiness(false, 0), SystemClock.elapsedRealtime() + 60_000);
+            f.cameraHeartbeat = NativeVoiceJson.object("leaseMilliseconds", 15_000, "standby", true,
+                "camera", NativeVoiceJson.object("ready", false, "pauseRevision", 0));
+        }
         f.invoke("publish", new Class<?>[0]);
         return media;
     }
@@ -8161,6 +8175,58 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    /** Only called by NativeRealtimeVideoDeviceTest after its explicit camera grant and opt-in checks. */
+    static void exerciseFloatingCamera(NativeRealtimeCamera camera, Callable<Void> checkVideo) throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        try (Fixture f = new Fixture(false, false)) {
+            f.onOwner(() -> { f.store.removeEntry(f.binding, f.mutation); set(f.runtime, "active", null); });
+            f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", f.target, "voiceThreadTitle", "Target"));
+            AtomicReference<NativeRealtimeMedia> media = new AtomicReference<>();
+            f.onOwner(() -> media.set(activeOverlayCall(f, camera)));
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                f.flushEvents();
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                View button = onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_secondary));
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(button.isShown());
+                    assertEquals(NativeVoiceWidgetState.Action.CAMERA, button.getTag());
+                    return button.performClick();
+                }));
+                CameraRequest share = f.cameraRequests.poll(20, TimeUnit.SECONDS);
+                assertNotNull("No camera request from the floating bar", share);
+                assertTrue(share.body().getBoolean("sharing"));
+                assertEquals(0, share.body().getLong("pauseRevision"));
+                share.result().done(200, share.body(), null);
+                checkVideo.call();
+                assertFalse(f.runtime.mainActivityVisible());
+                JSONObject live = f.runtime.snapshot().getJSONObject("realtime");
+                assertTrue(live.getBoolean("standby")); assertTrue(live.getBoolean("videoSharing"));
+                tapOverlayHandle(overlay);
+                SystemClock.sleep(550);
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(button.isShown());
+                    assertEquals(NativeVoiceWidgetState.Action.STOP_CAMERA, button.getTag());
+                    return button.performClick();
+                }));
+                CameraRequest stop = f.cameraRequests.poll(10, TimeUnit.SECONDS);
+                assertNotNull("No Stop from the floating bar", stop);
+                assertFalse(stop.body().getBoolean("sharing"));
+                stop.result().done(200, stop.body(), null);
+                f.flushEvents();
+                JSONObject stopped = f.runtime.snapshot().getJSONObject("realtime");
+                assertEquals("active", stopped.getString("phase"));
+                assertFalse(stopped.getBoolean("videoSharing"));
+                assertTrue(f.cameraRequests.isEmpty());
+            } finally {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close);
+                // The local peer harness owns capture disposal and EGL, including on assertion failure.
+                f.onOwner(() -> set(media.get(), "camera", null));
+            }
+        }
+    }
+
     @Test public void cameraSignalsAreScopedToTheCallAndOldResponsesCannotSettleANewerRequest() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
@@ -10755,6 +10821,7 @@ public class NativeVoiceRuntimeTest {
         final AtomicReference<JSONObject> receiptResponse = new AtomicReference<>(NativeVoiceJson.object("status", "notObserved"));
         final AtomicReference<String> realtimeEndReason = new AtomicReference<>();
         final BlockingQueue<CameraRequest> cameraRequests = new LinkedBlockingQueue<>();
+        volatile JSONObject cameraHeartbeat;
         final BlockingQueue<NativeVoiceHttp.Result> inputs = new LinkedBlockingQueue<>(), sessions = new LinkedBlockingQueue<>(), contexts = new LinkedBlockingQueue<>();
         final BlockingQueue<NativeVoiceHttp.Result> deliveryPreferences = new LinkedBlockingQueue<>();
         boolean holdDeliveryPreference;
@@ -10814,6 +10881,8 @@ public class NativeVoiceRuntimeTest {
                         result.done(200, NativeVoiceJson.object("reason", realtimeEndReason.get()), null);
                     else if (method.equals("POST") && path.startsWith("/api/realtime-voice/calls/") && path.endsWith("/camera"))
                         cameraRequests.add(new CameraRequest(path, NativeVoiceJson.copy(body), result));
+                    else if (cameraHeartbeat != null && method.equals("POST") && path.startsWith("/api/realtime-voice/calls/") && path.endsWith("/heartbeat"))
+                        result.done(200, cameraHeartbeat, null);
                     else if (method.equals("PUT") && path.endsWith("/early-reply")) {
                         interests.add(NativeVoiceJson.copy(body)); if (holdInterest) interestResults.add(result); else result.done(204, null, null);
                     }
