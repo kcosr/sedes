@@ -27,7 +27,6 @@ import android.view.WindowManager.LayoutParams;
 import android.view.WindowMetrics;
 import android.widget.Toast;
 import androidx.annotation.RequiresApi;
-import androidx.core.content.ContextCompat;
 import dev.sedes.local.NativeVoiceWidgetState.Action;
 import dev.sedes.local.NativeVoiceWidgetState.Frame;
 import org.json.JSONObject;
@@ -101,7 +100,8 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(Intent.ACTION_USER_PRESENT);
-            ContextCompat.registerReceiver(app, screen, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+            // All three broadcasts are protected. System UI can send USER_PRESENT from its own UID.
+            app.registerReceiver(screen, filter);
             app.registerComponentCallbacks(this);
             registered = true;
             app.getSystemService(AppOpsManager.class).startWatchingMode(
