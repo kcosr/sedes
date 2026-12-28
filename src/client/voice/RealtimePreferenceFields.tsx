@@ -9,7 +9,6 @@ import { isAndroidClient } from "../app/client-platform.js";
 import { useAccountPreferences, type ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import { Button } from "../components/ui/button.js";
 import { Callout } from "../components/ui/callout.js";
-import { pendingPickerProps } from "./VoiceSheetRows.js";
 import { NativeSelect } from "../components/ui/native-select.js";
 
 export const realtimeResponsesModelLabels = {
@@ -116,13 +115,12 @@ export function useRealtimePreferences(controls: ApplicationPreferenceControls) 
 
 type RealtimeAccount = ReturnType<typeof useRealtimePreferences>;
 
-export function ReasoningEffortSelect({ account, quick = false }: { account: RealtimeAccount; quick?: boolean }) {
+export function ReasoningEffortSelect({ account }: { account: RealtimeAccount }) {
   const selectedModel = account.preferences?.realtimeResponsesModel;
   const selectedEffort = account.preferences?.realtimeResponsesReasoningEffort;
   const availableEfforts = selectedModel ? realtimeResponsesReasoningEfforts(selectedModel) : [];
   return <NativeSelect value={account.preferences ? selectedEffort ?? "default" : ""}
-    {...pendingPickerProps(quick && account.saving)}
-    disabled={!account.preferences || (!quick && account.saving)} onChange={event => {
+    disabled={!account.preferences || account.saving} onChange={event => {
       if (account.saving) return;
       const effort = event.currentTarget.value;
       void account.update({ realtimeResponsesReasoningEffort: effort === "default" ? null : effort as RealtimeResponsesReasoningEffort });
@@ -138,8 +136,8 @@ export function ReasoningEffortSelect({ account, quick = false }: { account: Rea
 export function RealtimePreferenceError({ account }: { account: RealtimeAccount }) {
   return account.error ? <Callout tone="danger" role="alert"
     action={<Button variant="outline" size="sm" onClick={event => {
-      // Retry disappears when the read starts. Restore focus inside the current sheet.
-      event.currentTarget.closest(".voice-sheet")?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+      // Retry disappears when the read starts. Restore focus to the disclosure.
+      event.currentTarget.closest("details")?.querySelector("summary")?.focus();
       void account.load();
     }}>Retry</Button>}>
     {account.error}

@@ -28,13 +28,12 @@ bar** starts a **GPT call**. The handset starts a call with this device's
 While connected, the bar identifies the destination and offers a microphone
 button and a red hangup handset. End the call to choose another destination.
 
-Open the caret on the Voice bar to change **Call startup**, **Speech eagerness**,
-**Call voice**, **Conversational tone**, GPT **Model & reasoning**, and default thread call settings, including
-**Spoken replies**. These choices apply to new calls on all of your devices
-connected to this server. The **This device** section includes the default
-thread and either Android call tones or the Electron microphone. **All voice
-settings** opens the [full Voice page](../../user/settings.md#voice), including
-the standby delay and inactivity timeout.
+Open the Voice sheet to choose this device’s default thread and adjust
+call volume. Android also offers **Audio routing**. Electron offers
+**Microphone**. Open [**Settings → Voice → New call defaults**](../../user/settings.md#voice)
+to choose startup, voice, tone, model, reasoning effort, thread handoffs,
+spoken replies and timeouts. These choices apply to future calls on all
+your devices connected to this server.
 
 **Call startup** applies to both GPT and default thread calls.
 
@@ -49,7 +48,7 @@ the standby delay and inactivity timeout.
 Starting a call or showing the camera sends no message to a thread.
 **Disconnect after inactivity** applies to all three choices.
 
-Choose **Call voice** in either place to select a
+Choose **Call voice** to select a
 [built-in GPT-Live voice](https://developers.openai.com/api/docs/guides/live-conversations#voice-options).
 New and existing accounts start with Marin. The server uses your saved voice
 when starting a GPT or default thread call. Changing it during a call leaves
@@ -62,7 +61,7 @@ humor when appropriate. Each tone asks GPT-Live to keep replies brief,
 including when relaying answers and updates. Changing tone leaves active
 calls, written thread replies and **Speak** playback unchanged.
 
-Choose **Speech eagerness** in either place to
+Choose **Speech eagerness** to
 control when GPT-Live starts replying during a pause. **Low** gives you more
 time to finish, **Medium** is the default, and **High** encourages earlier
 replies. This account setting applies to new GPT and default-thread calls
@@ -70,7 +69,7 @@ on Android and Electron. It leaves playback speed unchanged.
 
 A GPT call uses OpenAI's Responses backend and can search the web for current
 information. You can start it with no default thread. Under **Settings → Voice
-→ Voice session**, choose **GPT call model**. GPT-6 Luna is the default. You
+→ New call defaults**, choose **GPT call model**. GPT-6 Luna is the default. You
 can also choose GPT-6 Sol, GPT-6.1 Terra, or GPT-6.2 Sol. **GPT call reasoning
 effort** offers **Model default**, **Low**, **Medium**, **High**, and **Extra
 high** for every model. GPT-6 Luna, GPT-6 Sol, and GPT-6.1 Terra also offer
@@ -80,16 +79,18 @@ web search. Your account shares both settings across Android and Electron
 on this server. Changes apply to new GPT calls and new default thread calls
 using **Intelligent delegation**.
 
-Under **Settings → Voice → Audio and timing**, enter a whole number from 0
-to 200 in **Realtime gain (%)** and select **Save**. This changes the volume
+Under **Settings → Voice → Realtime calls**, drag **Call volume** or tap
+the percentage to enter a whole number from 0 to 200. The Realtime quick
+sheet labels the same slider **Voice volume**. This changes the volume
 of GPT and default thread replies on this device, including during a call.
 100% is the original level. Higher values can distort speech. At 0% the
 call stays connected and your microphone keeps its current mute setting.
-**Speech gain** controls ordinary speech playback. **Cue gain** controls tones.
+**Playback → Voice volume** controls ordinary speech playback.
+**Recording → Cue volume** controls tones.
 
 Android starts either call from the visible app, then continues it through
 the foreground voice service when the app moves to the background.
-Choose **Realtime audio routing** in the same section before starting a call.
+Choose **Audio routing** under **Realtime calls** before starting a call.
 Changes take effect on the next call on this device.
 
 - **Automatic** (default) prefers a wired, USB, or call-capable Bluetooth
@@ -102,7 +103,7 @@ Changes take effect on the next call on this device.
   or Sedes cannot verify the phone microphone. If the assistant hears itself,
   lower the volume or try headphones.
 
-These calls work independently of **Interrupt by voice** and the Android
+These calls work independently of **Interrupt spoken replies** and the Android
 dictation microphone selection.
 
 When another app asks Android to lower the volume, the Realtime call stays
@@ -115,7 +116,7 @@ focus ends the call.
 
 With **Headset controls** enabled, an Android headset-hook or Play/Pause press
 ends a connected Realtime call, including in standby.
-Android uses the **Recognition cues** and **Cue gain** settings at the start of
+Android uses the **Recording cues** and **Cue volume** settings at the start of
 each call. The rising two-note start tone plays on the call route before the
 microphone opens. On a normal hangup, the falling two-note tone plays after
 call audio stops and before Android releases the route and audio focus.
@@ -123,8 +124,7 @@ The Android call notification also offers mute and end controls when
 notifications are allowed. The same signed-in identity can have one connecting
 or active call on this server across its devices.
 
-On Android, **Video support** under **This device** in the Voice sheet or
-**Settings → Voice** is off by default. Turning it on allows a new GPT or
+On Android, **Video support** under **Settings → Voice → Realtime calls** is off by default. Turning it on allows a new GPT or
 default thread call to negotiate a [WebRTC camera track](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live#share-video).
 It leaves the camera closed. **Share camera** requires a connected call
 and a compatible H.264 sender. Changing the setting during a call affects
@@ -197,8 +197,8 @@ devices update on their next status check. Standby keeps the mute and hangup
 controls available.
 
 The calling device shows an estimated US dollar amount while connected.
-**Show call cost** is on by default. Change it on the Voice sheet under
-**This device** or in **Settings → Voice**. Hiding the amount stops display
+**Show call cost** is on by default. Change it in
+**Settings → Voice → Realtime calls**. Hiding the amount stops display
 updates. Turning it back on shows the estimate for the entire call.
 Tap the amount to see active and standby time at the [GPT-Live-1.2 rates](https://developers.openai.com/api/docs/pricing#live-session-duration)
 of 5¢ and 2¢ per minute respectively. Sharing adds 2¢ per active minute,
@@ -211,7 +211,7 @@ reports a change. Billing can differ, especially for short calls. OpenAI
 The estimate excludes initialization and separate model, image input and tool charges,
 including the model and frames used by Intelligent delegation.
 
-In **Settings → Voice → Voice session**, select **Wait for my voice** and
+In **Settings → Voice → New call defaults**, select **Wait for my voice** and
 use **Standby** to allow GPT-Live to
 pause in the same call. **Standby after** accepts 5–60 whole seconds and defaults
 to 60. Turning Standby off keeps the saved interval and GPT-Live continues
@@ -225,13 +225,13 @@ request and the thread retains its usual history and tools. A GPT call keeps
 its own conversation and handles requests through the configured GPT model.
 
 Turn on **Answer casual questions in the call** under **Settings → Voice →
-Voice session** to let GPT-Live answer casual questions that need no thread
+New call defaults** to let GPT-Live answer casual questions that need no thread
 context, tools, current information, or actions. Explicit handoffs and
 follow-ups to delegated work go to the default thread. The setting defaults
 off, works with both **Spoken replies** modes, and applies to new default-thread
 calls on Android and Electron for your account on this server.
 
-Under **Settings → Voice → Voice session**, choose **Speech sent to thread**.
+Under **Settings → Voice → New call defaults**, choose **Speech sent to thread**.
 **Latest utterance** is the default. A pause longer than one second starts a
 new group of words, even with **Speech eagerness** set to **Low**. Only the
 last group goes to the thread. If the handoff comes more than 1.5 seconds
@@ -267,7 +267,7 @@ the device confirms the
 timeout. Android uses the falling hangup cue on the call route if
 Recognition cues are enabled and the app still has audio focus.
 
-In **Settings → Voice → Voice session**, choose **Spoken replies** for calls
+In **Settings → Voice → New call defaults**, choose **Spoken replies** for calls
 to the default thread. The choice applies to new Android and Electron calls
 for your account on this server. Requests start a turn when the default thread
 is idle. When it is busy, Sedes follows the thread's saved Steer or Queue
@@ -410,7 +410,7 @@ cancel pending thread navigation.
 ## Configure a session
 
 1. Pair the Android app with Sedes as described in [Android](android.md).
-2. In **Settings → Voice**, choose **OpenAI** or **Own speech server**.
+2. In **Settings → Voice → Speech provider**, choose **OpenAI** or **Own speech server**.
    OpenAI uses its hosted API; the server option uses an HTTP or HTTPS
    API base you supply, including `/v1`. The speech endpoint is separate from
    Sedes and is not inferred from the Sedes connection.
@@ -494,7 +494,7 @@ its own, from 2 seconds doubling to 60 while visible, and immediately when it
 resumes, becomes visible, or comes back online. Messages sent from the composer
 before voice connects carry no client-origin metadata.
 
-The status line in the Voice settings **Voice session** section reports the
+The status line under **Audio mode** in Voice settings reports the
 first unmet requirement: the Sedes connection, voice Off, microphone
 permission, speech configuration and a credential, a service start that needs
 **Resume voice**, then the notification stream. **Connecting to Sedes
@@ -530,11 +530,11 @@ For background summaries, select **Summaries**, enable voice for **Summary publi
 
 The thread playback menus appear on Android and Electron in Input or Speak mode. To hear regular replies from your summarizer while using Summaries elsewhere, open **Voice playback** from the summarizer’s thread header or sidebar menu. Choose **Override for thread → Full replies** and turn **Announce events** off. With notifications enabled and the device in Speak mode, completed answers play even when the global **Turn completed → Voice** action is Off. A full reply uses the final answer, falling back to unclassified text. **Summaries** can likewise speak published summaries for the source thread. An override that enables speech on an otherwise disabled event never starts the microphone. Other event types retain their configured Voice actions. The recipient’s own notification-triggered work still honors **Allow voice for the recipient’s reply**.
 
-Choose **Use default** to restore device preferences for one thread. **Settings → Voice → Reset thread overrides…** clears all your thread overrides across devices, including the ones that silence new delegated threads. Voice settings and the Quick settings voice switch stay available on these clients in Off mode. Manual playback still reads the reply variant you selected.
+Choose **Use default** to restore device preferences for one thread. **Settings → Voice → Threads & sending → Reset thread overrides…** clears all your thread overrides across devices, including the ones that silence new delegated threads. Voice settings and the Quick settings voice switch stay available on these clients in Off mode. Manual playback still reads the reply variant you selected.
 
 ### Early reply playback
 
-In **Settings → Voice**, choose **Speak** and select **Read aloud → Messages** to
+In **Settings → Voice → Playback**, select **Read aloud → Messages** to
 show **Early reply playback**. This preference belongs to the device and defaults
 to **Off**. Codex can identify a progress update or final answer as soon as it
 starts writing the message. To hear progress, set **Voice: Turn progress** to **Speak**
@@ -597,10 +597,10 @@ in the completion’s **Response text**, ordinary completion playback reads that
 section before the final answer. When the final answer has already played
 early, its remaining selected sections may follow it.
 
-### Interrupt by voice
+### Interrupt spoken replies
 
-On Android, open the voice bar in **Speak** and turn on **Interrupt by voice**.
-The same switch is in **Settings → Voice**. It starts off and applies to this
+On Android, open the voice bar in **Speak** and turn on **Interrupt spoken replies**.
+The same switch is in **Settings → Voice → Recording**. It starts off and applies to this
 device across connections. Start Voice from the visible app with microphone
 permission. The active voice service can also listen during replies when you
 put the phone down or lock it.
@@ -631,8 +631,8 @@ redirects an interruption.
   Sedes checks the destination before passing confirmed speech, including
   its opening words, to the configured transcription service. Nearby speech
   or loud echo can trigger a reply. If the thread refuses input or setup
-  outlasts the five-second buffer, the words are discarded. Turn on
-  **Keep listening by default** to require a manual Send.
+  outlasts the five-second buffer, the words are discarded. Turn off
+  **Auto-send after silence** to require a manual Send.
 - An interruption sends speech alone. Existing drafts and attachments stay
   in the composer. A busy thread uses Queue unless **Follow composer mode**
   is on. With it on, Sedes uses that thread's selected mode and checks for a
@@ -641,7 +641,7 @@ redirects an interruption.
 - **Auto-listen** controls ordinary follow-ups. A [Hands-free](#hands-free)
   session remembers where to listen next, even if you interrupt a reply
   from another thread.
-- On Android 12 or later, choose **Settings → Voice → Microphone input**.
+- On Android 12 or later, choose **Settings → Voice → Recording → Microphone**.
   The choice also applies to ordinary dictation. Realtime calls use their
   own communication route.
 
@@ -760,7 +760,7 @@ use its existing PCM protocol and does not expose Android's quality selector.
 
 ## Speech text
 
-**Settings → Voice → Clean up formatting for speech** is on by default. It reads
+**Settings → Voice → Playback → Clean up formatting for speech** is on by default. It reads
 Markdown as text, including link labels and code contents, with pauses between
 paragraphs and list items. Tables use cell separators; task lists retain checked
 and unchecked status. Footnote contents are read with numbered references.
@@ -1095,8 +1095,9 @@ refreshes the bar without starting the microphone or sending anything.
 
 ### Android floating voice bar
 
-On Android 11 or later, connect to your server and tap **Show floating bar**
-in the Voice sheet or **Settings → Voice**. You can also hold the Sedes app
+On Android 11 or later, connect to your server and tap the **Floating bar**
+icon in the Voice sheet or **Show floating bar** in **Settings → Voice →
+Bars & shortcuts**. You can also hold the Sedes app
 icon and tap **Floating voice**. You don’t need to pin a shortcut. The first
 time, choose **Open Settings**, select **Sedes**, allow **Display over
 other apps** and return. The home screen widget works without this access.
@@ -1105,7 +1106,7 @@ Showing the bar doesn’t start a recording or call. The bar, home screen
 widget and notification use the same voice session. Hold the title to open
 the Voice sheet. By default, you can use the floating controls in Sedes
 even with **In-app voice bar → Always**. Turn on **Settings → Voice →
-Hide floating bar in Sedes** to hide the floating controls while Sedes is
+Bars & shortcuts → Hide floating bar in Sedes** to hide the floating controls while Sedes is
 in front. Switch apps and the icon returns to its last position. With
 **In-app voice bar → Hide when floating**, the bar below the composer
 steps aside while the floating bar or icon is visible.
@@ -1125,7 +1126,7 @@ its mode menu and any thread titles or search results shown in its picker.
   When starting voice, Android may ask for microphone access. Press
   **Back** to cancel a pending start.
 - By default, tapping the collapsed icon expands the controls. Turn on
-  **Settings → Voice → Tap floating icon to record** to also start recording
+  **Settings → Voice → Bars & shortcuts → Tap floating icon to record** to also start recording
   when Input or Speak is idle with a ready destination. During recording,
   playback and Realtime calls, a tap still just opens the controls.
 - Tap the microphone to record or hold it for Hands-free. Hold **Send** to
@@ -1179,12 +1180,12 @@ on while Sedes is sending or speaking. Wait for **Listening** to speak. On
 Android, **Speaking · Listening** means you can also talk over the reply.
 
 On Android or Electron, choose **Input** or **Speak**. Hold **Record** for
-about half a second, or open the **Voice** sheet and tap **Start hands-free**.
-The sheet shows the destination or asks you to choose a thread. It explains
-when listening resumes with your current settings. The start button appears
-when recording is available and no saved dictation needs attention.
+about half a second, or open the **Voice** sheet and tap the repeat icon
+(**Rearm after each send**). Check the destination and tap **Start recording**.
+If there is no destination, choosing one in the picker starts recording.
+Resolve any saved dictation first. Holding either header icon shows its name.
 
-While recording, use the **Hands-free** switch in the sheet or hold **Send**
+While recording, tap the repeat icon or hold **Send**
 to turn the session on or off without sending. The recording stays open and
 keeps any speech already captured. If silence ends capture during the hold,
 the message sends as usual and the hold can still change whether the mic
@@ -1203,7 +1204,7 @@ on the focused button.
 
 **Keep listening** (∞) lets you pause within one message. **Auto-listen**
 opens the mic for a follow-up after eligible notifications. Hands-free leaves
-both preferences and **Interrupt by voice** unchanged.
+both preferences and **Interrupt spoken replies** unchanged.
 
 If a click or other sound triggers recognition and the recording ends
 automatically with an empty transcript, Hands-free listens again without a
@@ -1228,8 +1229,8 @@ If the thread is read-only, unavailable or takes too long, the session ends
 without sending the message to either thread. Ordinary recordings are discarded.
 On Android, **Keep listening** preserves captured speech in saved dictation.
 
-On Android, use **Speak** with **Interrupt by voice** on, speech gain above
-zero and **Keep listening by default** off to hear replies between messages.
+On Android, use **Speak** with **Interrupt spoken replies** on, voice volume above
+zero and **Auto-send after silence** on to hear replies between messages.
 This combination takes priority over **Wait for first update** and works
 even with **Auto-listen** off. Your saved settings stay the same.
 
@@ -1257,8 +1258,8 @@ even with **Auto-listen** off. Your saved settings stay the same.
 
 Otherwise the mic reopens as soon as the send succeeds. To hear an initial
 reply first, choose **Speak** and **Read aloud → Messages**, set **Turn progress**
-to **Speak** in Notifications, then turn on **Wait for first update** in the
-Voice sheet or **Settings → Voice**. This preference applies to this device.
+to **Speak** in Notifications, then turn on **Wait for first update** in
+**Settings → Voice → Playback**. This preference applies to this device.
 
 When a message starts a new turn, the bar shows **Waiting for update**.
 The mic reopens after the first spoken progress update finishes, or after
@@ -1278,20 +1279,19 @@ controls eligible replies after playback. The usual Queue and Steer rules apply.
 
 On Android the active voice service can keep going with the screen locked.
 Use the notification to send or cancel. Saved dictation cannot restart
-Hands-free. Toggle **Recognition cues** in the **Voice**
+Hands-free. Toggle **Recording cues** in the **Voice**
 sheet to silence recording and recognition tones.
 
 ### Keep listening and Send
 
 During **Listening**, the infinity button toggles **Keep listening** for the current
-recording. **Keep listening by default**, available in the quick sheet and
-**Settings → Voice**, starts new manual and automatic recordings with it enabled.
-The preference initially defaults to off. Changing the preference affects the
-next recording; the infinity button overrides only the current recording.
-The idle Start button shows infinity when that default is enabled, and a
-microphone otherwise, so its icon indicates how the next recording will start.
-Turn it on to keep recording through pauses;
-turn it off to restore ordinary silence and completion limits with fresh clocks.
+recording. **Auto-send after silence** in the Voice sheet and **Settings →
+Voice → Recording** sets the default for future manual and automatic recordings.
+Leave it on (the default) to send on silence, or turn it off to start with
+Keep listening. The idle Start button shows a mic for automatic sending or
+∞ for Keep listening. During recording, tap ∞ to keep recording through
+pauses. Tap again to restore ordinary silence and completion limits with
+fresh clocks.
 All audio and text already collected remain part of the same message. With or
 without Keep listening, the right-side **Send** arrow stops capture, finishes
 recognition, and sends one message. In Keep listening, headset Play/Pause does
@@ -1313,13 +1313,12 @@ listening is accepted, includes screen-off time, and never resets when toggled.
 At the limit, capture stops and recognition finishes into **Ready to send**;
 it does not send automatically. There is no on-screen timer or live transcript.
 
-The left status icon, marked with a small caret, opens the **Voice** sheet in
-every state. In **Realtime**, it shows the [call settings](#gpt-live-calls-on-android-and-electron).
-In other modes the sheet has **Audio mode**, **Recognition cues**, **Auto-listen**, **Keep listening by
-default**, **Follow composer mode**, **Pin default
-thread**, **Only play from default thread**, **Default thread**, and
-**All voice settings**, which opens
-**Settings → Voice**. The default thread picker in either place edits the same
+The left status icon opens the **Voice** sheet in every mode. In **Input**
+and **Speak**, choose recording behavior, the default thread and a microphone.
+**Speak** also shows playback controls. In **Realtime**, adjust
+[call audio and the default thread](#gpt-live-calls-on-android-and-electron).
+**All voice settings** opens **Settings → Voice** in any mode.
+The default thread picker in either place edits the same
 choice as **Settings → General** and the thread sidebar menu.
 The sheet shows the current Hands-free phase, readiness or the latest error.
 It offers **Resume voice** when a session needs it.
@@ -1365,16 +1364,17 @@ from explicit choice to pinned default, retained destination, visible thread
 or saved default. **Start** is available when recording can begin there.
 The **Input** or **Speak** button switches modes.
 
-During Hands-free, the notification hides **Rearm**.
+During Hands-free, the notification hides **Auto-listen**.
 **Speaking · Listening** means you can
 interrupt the reply. Use **Send** or **Cancel** while recording and
 **Listen now** or **Stop** while waiting or hearing a reply.
 
-Outside Hands-free, **Rearm on** or **Rearm off** toggles Auto-listen.
+Outside Hands-free, **Auto-listen on** or **Auto-listen off** toggles
+**Record after notifications**.
 During playback, the expanded notification shows Record, Next, Stop, the
-mode button and Rearm. During ordinary recording, it shows Send, Cancel,
-the mode button and Rearm. With an idle retained destination, it shows
-Start, Next, the mode button and Rearm. During Keep listening, it offers
+mode button and Auto-listen. During ordinary recording, it shows Send, Cancel,
+the mode button and Auto-listen. With an idle retained destination, it shows
+Start, Next, the mode button and Auto-listen. During Keep listening, it offers
 **Cancel** and **Send**.
 
 During Keep listening, headset Play/Pause finishes recognition and
@@ -1396,7 +1396,7 @@ clears the queue and releases the retained voice destination. Dedicated headset 
 keeps its existing cancellation behavior and preserves retention.
 If a tap briefly cuts the sound and playback continues, use
 [Voice diagnostics](../../developer/diagnostics.md#android-headset-taps)
-to compare headset controls and audio changes with **Interrupt by voice** off and on.
+to compare headset controls and audio changes with **Interrupt spoken replies** off and on.
 
 Headset controls apply only during an active voice session. Android controls
 lock-screen visibility and any promoted presentation; these are not guaranteed.
@@ -1477,7 +1477,7 @@ waits up to 5 seconds for that route and otherwise reports that the microphone
 could not be routed.
 
 On Android, **Announce recording thread** is off by default. You can change it
-in the voice quick sheet under **Keep listening by default** or in **Settings → Voice**. When
+under **Recording** in the Voice sheet or in **Settings → Voice**. When
 on, a new recording started from the headset or notification while idle begins
 with “Replying to {thread title}.” using the current title of the thread that
 will receive it. This also applies to a separate start just after playback ends.
@@ -1493,11 +1493,11 @@ with **Cancel**; headset Stop or Next can cancel it too. If the announcement fai
 recording does not start. Internal recognition retries, reconnects, Keep listening,
 and retargeting an existing recording do not repeat it.
 
-With **Recognition cues** on, a rising tone marks the start of an interaction.
+With **Recording cues** on, a rising tone marks the start of an interaction.
 A single tone confirms recognition. Check input recovery for any later delivery
 problem. A descending tone signals failed recognition, an automatically
 recognized stop command, or an explicit Stop while recognizing. An empty
-explicit Send ends without a completion tone. **Cue gain** controls all three
+explicit Send ends without a completion tone. **Cue volume** controls all three
 tones independently of speech volume. Completion tones play after microphone
 capture stops. Turning voice Off or switching connections cancels pending cues
 without another tone.
@@ -1562,7 +1562,7 @@ An older input whose admission is uncertain stays accessible while ordinary
 recording continues, but must be resolved before adopting another recording.
 Use **Start new recording** in the Voice sheet when that older item permits it;
 the new recording uses the normal voice-target selection.
-With **Keep listening by default** enabled, resolve the older saved dictation
+With **Auto-send after silence** off, resolve the older saved dictation
 first; new manual and automatic recordings cannot start, and no start cue plays.
 An interruption that leaves no saved audio or text reports its cause without
 keeping an empty draft or blocking the next recording. This also applies when

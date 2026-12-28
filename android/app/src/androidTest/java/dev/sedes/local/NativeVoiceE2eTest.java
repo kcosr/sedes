@@ -1277,10 +1277,10 @@ public class NativeVoiceE2eTest {
                     !"Ready".contentEquals(notification.extras.getCharSequence(Notification.EXTRA_TEXT, "")) ||
                     notification.actions == null || notification.actions.length == 0 || !"Start".contentEquals(notification.actions[0].title)) continue;
                 assertNull("Visible-thread idle uses the standard template", notification.bigContentView);
-                assertEquals("Start, mode, and Rearm fit the standard template", 3, notification.actions.length);
+                assertEquals("Start, mode, and Auto-listen fit the standard template", 3, notification.actions.length);
                 assertNotNull(notification.actions[0].actionIntent);
                 assertTrue(List.of("Input", "Speak").contains(notification.actions[1].title.toString()));
-                assertTrue(List.of("Rearm on", "Rearm off").contains(notification.actions[2].title.toString()));
+                assertTrue(List.of("Auto-listen on", "Auto-listen off").contains(notification.actions[2].title.toString()));
                 for (Notification.Action action : notification.actions) {
                     assertNotEquals("Next", action.title.toString()); assertNotEquals("Stop", action.title.toString());
                 }

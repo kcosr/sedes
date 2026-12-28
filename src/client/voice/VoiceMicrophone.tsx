@@ -1,7 +1,6 @@
 import type { PluginListenerHandle } from "@capacitor/core";
-import { Mic } from "lucide-react";
 import { useEffect, useState } from "react";
-import { isAndroidClient, isElectronClient } from "../app/client-platform.js";
+import { isElectronClient } from "../app/client-platform.js";
 import { SettingsField } from "../components/settings/SettingsField.js";
 import { NativeSelect } from "../components/ui/native-select.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
@@ -62,19 +61,16 @@ export function VoiceMicrophone({ store, native, pending, quick = false }: {
     {unavailable && <option value="unavailable">{unavailable}</option>}
   </>;
   if (quick) return <>
-    <VoiceSheetSelect icon={<Mic aria-hidden="true" />} label="Microphone input"
+    <VoiceSheetSelect label="Microphone"
       choice={unavailable ?? labels.get(value) ?? "System default"} value={value} pending={pending} disabled={busy} onChange={change}>
       {options}
     </VoiceSheetSelect>
-    {native.realtime.phase !== "idle" && <p className="voice-sheet-help mx-3">Finish the call to change microphones.</p>}
+    {busy && <p className="voice-sheet-help mx-3">{native.realtime.phase !== "idle" ? "Finish the call" : "Finish recording"} to change microphones.</p>}
   </>;
 
-  const androidRealtime = native.settings.audioMode === "realtime" && isAndroidClient();
-  return <SettingsField label={androidRealtime ? "Dictation microphone" : "Microphone input"} description={androidRealtime
-    ? "Realtime audio routing controls the microphone for calls."
-    : unavailable ? "Recording requires this microphone. Reconnect it or choose another input."
-    : isElectronClient() ? "Uses the selected microphone while it is available."
-    : "Remembers this microphone when it reconnects. Indistinguishable inputs cannot be selected individually."}>
+  return <SettingsField label="Microphone" description={unavailable ? "Recording requires this microphone. Reconnect it or choose another input."
+    : isElectronClient() ? "Used for dictation and Realtime calls."
+    : "For dictation only. The built-in mic lets you keep Bluetooth media playback."}>
     <NativeSelect value={value} disabled={pending || busy} onChange={event => change(event.currentTarget.value)}>{options}</NativeSelect>
   </SettingsField>;
 }

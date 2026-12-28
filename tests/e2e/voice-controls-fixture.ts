@@ -4,6 +4,11 @@ import { normalizedApplicationSessionSchema } from "../../src/shared/protocol/ap
 import { applicationPreferencesSchema } from "../../src/shared/protocol/application-preferences.js";
 import { expect, test } from "./fixtures.js";
 
+export async function openVoiceGroup(page: Page, title: string) {
+  const summary = page.locator(`summary[aria-label="${title}"]`);
+  if (!await summary.evaluate(node => node.closest("details")!.open)) await summary.click();
+}
+
 /** Account changes outlive the browser context when Realtime specs run on one server. */
 export const realtimePreferencesTest = test.extend({
   page: async ({ page }, use) => {

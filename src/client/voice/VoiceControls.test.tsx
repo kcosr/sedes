@@ -34,6 +34,7 @@ vi.mock("./native-voice-plugin.js", async (importOriginal) => ({
 }));
 
 import { VoiceProvider, useNativeVoice } from "./VoiceProvider.js";
+import { RealtimeDeviceOptions } from "./VoiceSettingsPage.js";
 import { VoiceControls } from "./VoiceControls.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
@@ -130,15 +131,15 @@ describe("Android floating voice and the in-app bar", () => {
     floating.getState.mockResolvedValueOnce(present(false, true));
     renderControls(true);
     fireEvent.click(within(await findCard()).getByRole("button", { name: "Open voice controls" }));
-    const toggle = await screen.findByRole("button", { name: "Hide floating bar" });
+    const toggle = await screen.findByRole("switch", { name: "Floating bar", checked: true });
     expect(toggle).toHaveAccessibleDescription(/when you leave Sedes/);
     await act(async () => fireEvent.click(toggle));
     expect(floating.setEnabled).toHaveBeenCalledExactlyOnceWith({ enabled: false, expectedConnectionGeneration: 1 });
-    expect(toggle).toHaveAccessibleName("Show floating bar");
+    expect(toggle).not.toBeChecked();
     floating.getState.mockResolvedValueOnce(present(false, true));
     await act(async () => fireEvent.click(toggle));
     expect(floating.setEnabled).toHaveBeenLastCalledWith({ enabled: true, expectedConnectionGeneration: 1 });
-    expect(toggle).toHaveAccessibleName("Hide floating bar");
+    expect(toggle).toBeChecked();
     expect(voice.fake.plugin.startManualListen).not.toHaveBeenCalled();
     expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
     expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
@@ -147,7 +148,7 @@ describe("Android floating voice and the in-app bar", () => {
     voice.fake.plugin.setConnection.mockResolvedValue(ready());
     renderControls();
     fireEvent.click(within(await findCard()).getByRole("button", { name: "Open voice controls" }));
-    const button = await screen.findByRole("button", { name: "Show floating bar" });
+    const button = await screen.findByRole("switch", { name: "Floating bar", checked: false });
     let finish!: () => void;
     floating.setEnabled.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     fireEvent.click(button);
@@ -155,10 +156,10 @@ describe("Android floating voice and the in-app bar", () => {
     fireEvent.click(button);
     await act(async () => finish());
     expect(button).toHaveAccessibleDescription(/Allow Sedes to display over other apps/);
-    expect(button).toHaveAccessibleName("Show floating bar");
+    expect(button).not.toBeChecked();
     floating.getState.mockResolvedValueOnce(present(true));
     await act(async () => { for (const [name, listener] of app.addListener.mock.calls) if (name === "resume") listener(); });
-    expect(button).toHaveAccessibleName("Hide floating bar");
+    expect(button).toBeChecked();
     expect(floating.setEnabled).toHaveBeenCalledOnce();
   });
   it("trusts the newest visibility event over stale reads and drops a late failure after disconnect", async () => {
@@ -170,14 +171,14 @@ describe("Android floating voice and the in-app bar", () => {
     await waitFor(() => expect(floating.getState).toHaveBeenCalledOnce());
     changeVisibility(true);
     await act(async () => read(present(false)));
-    const button = screen.getByRole("button", { name: "Hide floating bar" });
+    const button = screen.getByRole("switch", { name: "Floating bar", checked: true });
     let fail!: (reason: unknown) => void;
     floating.setEnabled.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
     fireEvent.click(button);
     act(() => voice.fake.emit("stateChanged", disconnectedVoiceSnapshot(2)));
     act(() => voice.fake.emit("stateChanged", ready({ connectionGeneration: 2 })));
     fireEvent.click(within(await findCard()).getByRole("button", { name: "Open voice controls" }));
-    const fresh = await screen.findByRole("button", { name: "Show floating bar" });
+    const fresh = await screen.findByRole("switch", { name: "Floating bar", checked: false });
     await act(async () => fail({ code: "voice_changed" }));
     expect(screen.queryByRole("alert")).toBeNull();
     floating.setEnabled.mockRejectedValueOnce({ code: "resume_from_visible_app" });
@@ -763,18 +764,16 @@ describe("voice controls card", () => {
     voice.fake.plugin.openRealtimeCamera.mockResolvedValue(active);
     renderControls();
     const bar = within(await findCard());
-    const toggleVideo = async (enable: boolean) => {
-      fireEvent.click(bar.getByRole("button", { name: "Open voice controls" }));
-      const sheet = within(await screen.findByRole("dialog", { name: "Voice" }));
-      const toggle = sheet.getByRole("switch", { name: "Video support" });
+    const toggleVideo = (enable: boolean) => {
+      const settings = render(<RealtimeDeviceOptions />);
+      const toggle = settings.getByRole("switch", { name: "Video support" });
       expect(toggle).toHaveAttribute("aria-checked", String(!enable));
       fireEvent.click(toggle);
       expect(toggle).toHaveAttribute("aria-checked", String(enable));
-      if (!enable) fireEvent.click(sheet.getByRole("switch", { name: "Show call cost" }));
-      fireEvent.click(sheet.getByRole("button", { name: "Close" }));
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Voice" })).toBeNull());
+      if (!enable) fireEvent.click(settings.getByRole("switch", { name: "Show call cost" }));
+      settings.unmount();
     };
-    await toggleVideo(true);
+    toggleVideo(true);
     expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
     fireEvent.click(bar.getByRole("button", { name: kind === "responses" ? "Start GPT call" : "Start default thread call" }));
     await bar.findByRole("button", { name: "Hang up" });
@@ -792,7 +791,7 @@ describe("voice controls card", () => {
       expectedConnectionGeneration: 1, expectedRealtimeGeneration: 2,
     });
     expect(lines()[1]).toBe("Call standby");
-    await toggleVideo(false);
+    toggleVideo(false);
     expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
     expect(bar.getByRole("button", { name: "Share camera" })).toBe(camera);
     act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 4,
@@ -824,34 +823,26 @@ describe("voice controls card", () => {
     voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...idle, stateRevision: 3 });
     renderControls();
     const bar = within(await findCard());
-    const open = async () => {
-      fireEvent.click(bar.getByRole("button", { name: "Open voice controls" }));
-      return within(await screen.findByRole("dialog", { name: "Voice" }));
-    };
-    const close = async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Close" }));
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Voice" })).toBeNull());
-    };
     const video = { name: "Video support" };
     const keepSharing = { name: "Keep sharing with screen off" };
-    const first = await open();
+    const first = render(<RealtimeDeviceOptions />);
     expect(first.queryByRole("switch", keepSharing)).toBeNull();
     fireEvent.click(first.getByRole("switch", video));
     const toggle = first.getByRole("switch", keepSharing);
     expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
     expect(toggle).toBeChecked();
-    await close();
+    first.unmount();
     const start = { name: kind === "responses" ? "Start GPT call" : "Start default thread call" };
     const command = { expectedConnectionGeneration: 1, expectedSettingsRevision: 0, target: kind };
     fireEvent.click(bar.getByRole("button", start));
     await bar.findByRole("button", { name: "Share camera" });
     expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({ ...command, video: true, keepSharingWithScreenOff: true });
-    const duringCall = await open();
+    const duringCall = render(<RealtimeDeviceOptions />);
     expect(duringCall.getByRole("switch", keepSharing)).toBeChecked();
     fireEvent.click(duringCall.getByRole("switch", video));
     expect(duringCall.queryByRole("switch", keepSharing)).toBeNull();
-    await close();
+    duringCall.unmount();
     expect(bar.getByRole("button", { name: "Share camera" })).toBeEnabled();
     expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
     expect(voice.fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
@@ -874,7 +865,7 @@ describe("voice controls card", () => {
     expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({
       expectedConnectionGeneration: 1, expectedSettingsRevision: 0, target: "responses",
     });
-    fireEvent.click(bar.getByRole("button", { name: "Open voice controls" }));
+    render(<RealtimeDeviceOptions />);
     expect(screen.queryByRole("switch", { name: "Video support" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Keep sharing with screen off" })).toBeNull();
   });
@@ -888,7 +879,7 @@ describe("voice controls card", () => {
     const bar = within(await findCard());
     const cost = () => bar.queryByRole("button", { name: /^Estimated voice cost/ });
     expect(cost()).toHaveTextContent("$0.14");
-    fireEvent.click(bar.getByRole("button", { name: "Open voice controls" }));
+    render(<RealtimeDeviceOptions />);
     const toggle = screen.getByRole("switch", { name: "Show call cost" });
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
@@ -1076,12 +1067,15 @@ describe("voice controls card", () => {
     fireEvent.click(within(card()).getByRole("button", { name: "Open voice controls" }));
     const sheet = await screen.findByRole("dialog", { name: "Voice" });
     expect(within(sheet).getByRole("status")).toHaveTextContent("Automatic playback and listening are paused. Choose a default thread in General or Voice settings for this connection");
-    expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).toBeChecked();
+    if (audioMode === "speak") expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).toBeChecked();
+    const defaultThread = within(sheet).getByRole("button", { name: "Default thread" });
+    expect(defaultThread).toHaveAccessibleDescription("Choose thread");
     // Choosing this account's default clears the warning without weakening the saved playback filter.
     act(() => voice.fake.emit("settingsChanged", ready({ stateRevision: 2, settingsRevision: 1,
       settings: { ...settings, voiceThreadId: "named", voiceThreadTitle: "Release review" } })));
     expect(within(sheet).getByRole("status")).toHaveTextContent(/^Ready$/u);
-    expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).toBeChecked();
+    if (audioMode === "speak") expect(within(sheet).getByRole("switch", { name: "Only play from default thread" })).toBeChecked();
+    expect(defaultThread).toHaveAccessibleDescription("Release review");
     fireEvent.keyDown(sheet, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Voice" })).toBeNull());
     expect(lines()[1]).toBe(`Ready · ${audioMode === "input" ? "Input" : "Speak"} · Auto-listen on`);

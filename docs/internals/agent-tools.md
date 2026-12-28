@@ -674,7 +674,7 @@ voice session and starts recognition without navigating now or when the app
 returns. Backgrounding at acceptance or while a request is pending permanently
 makes it voice-only. Background `listen: false` is a no-op. Neither operation
 enables voice or changes the pinned/default thread. Recording preferences,
-including Keep listening by default, still apply.
+including Auto-send after silence, still apply.
 If its destination is valid, a foreground switch can still navigate when
 listening is blocked; manual supersession and the background fence still
 prevent navigation.

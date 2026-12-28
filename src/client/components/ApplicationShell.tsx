@@ -630,7 +630,7 @@ function ApplicationShellContent({
           ) : null}
           </div>
           <VoiceControls threads={defaultThreadChoices(state.snapshot?.threads ?? [], defaultThread?.thread)} applicationStore={applicationStore}
-            applicationPreferences={applicationPreferences} locations={voiceLocations} backgroundWorkCurrent={state.authoritative && state.connection === "connected"}
+            locations={voiceLocations} backgroundWorkCurrent={state.authoritative && state.connection === "connected"}
             closeDrawer={drawerOpen && mobileLayout ? () => setDrawerOpen(false) : undefined} />
         </div>
         <DiscardChangesDialog

@@ -5,7 +5,7 @@ import { applicationPreferencesSchema } from "../../src/shared/protocol/applicat
 import { expect, test } from "./fixtures.js";
 import { capture, createDraftThread, expectNoPageOverflow, fillAndPersistDraft, openSettingsPage, openWorkspaceDirectory, returnFromSettings, sendCurrentDraft } from "./helpers.js";
 import { loadE2ERunContext } from "./run-context.js";
-import { installVoiceFixture, publishVoiceState, realtimePreferencesTest, voiceFixtureState } from "./voice-controls-fixture.js";
+import { installVoiceFixture, openVoiceGroup, publishVoiceState, realtimePreferencesTest, voiceFixtureState } from "./voice-controls-fixture.js";
 
 test("native dictation keeps its controls reachable on narrow screens and retains saved recovery while Off", async ({ page }, testInfo) => {
   const workspace = path.join(loadE2ERunContext().workspacesDirectory, "voice-controls");
@@ -667,7 +667,11 @@ test("native dictation keeps its controls reachable on narrow screens and retain
       const box = (await voiceSheet.getByRole("radio", { name: mode, exact: true }).boundingBox())!;
       expect(box.width).toBeGreaterThanOrEqual(68); expect(box.height).toBeGreaterThanOrEqual(44);
     }
-    await expect(voiceSheet.getByRole("switch", { name: "Announce events" })).toBeChecked();
+    await expect(voiceSheet.getByRole("switch", { name: "Recording cues" })).toBeChecked();
+    const speechVolume = voiceSheet.getByRole("slider", { name: "Voice volume" });
+    await expect(speechVolume).toHaveValue("100");
+    await speechVolume.scrollIntoViewIfNeeded();
+    await capture(page, testInfo, `voice-quick-playback-${width}.png`);
     await voiceSheet.getByRole("combobox", { name: "Read aloud" }).click();
     const choices = page.getByRole("listbox");
     await expect(choices.getByRole("option")).toHaveCount(3);
@@ -679,13 +683,13 @@ test("native dictation keeps its controls reachable on narrow screens and retain
     await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Summaries");
     await voiceSheet.getByRole("radio", { name: "Input", exact: true }).click();
     await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toHaveCount(0);
-    await expect(voiceSheet.getByRole("switch", { name: "Auto-listen", exact: true })).toBeChecked();
-    const environment = voiceSheet.getByRole("radiogroup", { name: "Dictation environment" });
-    await expect(environment.getByRole("radio", { name: width === 320 ? "Quiet" : "Everyday" })).toBeChecked();
-    const preset = environment.getByRole("radio", { name: width === 320 ? "Everyday" : "Loud" });
-    await preset.click();
-    await expect(preset).toBeChecked();
-    expect((await preset.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(voiceSheet.getByRole("switch", { name: "Record after notifications", exact: true })).toBeChecked();
+    const environment = voiceSheet.getByRole("combobox", { name: "Dictation environment" });
+    await expect(environment).toHaveValue(width === 320 ? "quiet" : "everyday");
+    const preset = width === 320 ? "everyday" : "loud";
+    await environment.selectOption(preset);
+    await expect(environment).toHaveValue(preset);
+    expect((await environment.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await expectNoPageOverflow(page);
     await capture(page, testInfo, `voice-input-mode-${width}.png`);
     await voiceSheet.getByRole("radio", { name: "Speak", exact: true }).click();
@@ -694,9 +698,9 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   await page.setViewportSize({ width: 320, height: 780 });
   await publishVoiceState(page, { clientConnectionToken: "a".repeat(43), realtime: { ...base.realtime, availability: "available" } });
   await voiceSheet.getByRole("radio", { name: "Realtime", exact: true }).click();
-  await expect(voiceSheet.getByRole("radiogroup", { name: "Speech eagerness" })).toBeVisible();
+  await expect(voiceSheet.getByRole("combobox", { name: "Audio routing" })).toBeVisible();
   await expect(voiceSheet.getByRole("status")).toHaveText("Choose a default thread for thread calls.");
-  await expect(voiceSheet.getByRole("switch", { name: "Auto-listen", exact: true })).toHaveCount(0);
+  await expect(voiceSheet.getByRole("switch", { name: "Record after notifications", exact: true })).toHaveCount(0);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-default-needed-narrow.png");
   await voiceSheet.press("Escape");
@@ -1011,20 +1015,21 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await capture(page, testInfo, "voice-realtime-ready-narrow.png");
   await toolbar.getByRole("button", { name: "Open voice controls" }).click();
   const quickSheet = page.getByRole("dialog", { name: "Voice", exact: true });
-  const quickVideo = quickSheet.getByRole("switch", { name: "Video support" });
-  const quickScreenOff = quickSheet.getByRole("switch", { name: "Keep sharing with screen off" });
-  await expect(quickVideo).not.toBeChecked();
-  await expect(quickScreenOff).toHaveCount(0);
-  await quickVideo.click();
-  await expect(quickVideo).toBeChecked();
-  await expect(quickScreenOff).not.toBeChecked();
-  await quickScreenOff.click();
-  await expect(quickScreenOff).toBeChecked();
-  await quickSheet.getByRole("button", { name: "All voice settings" }).scrollIntoViewIfNeeded();
-  expect(await quickSheet.evaluate(sheet => sheet.scrollWidth <= sheet.clientWidth)).toBe(true);
-  await capture(page, testInfo, "voice-quick-screen-off-320.png");
-  await page.keyboard.press("Escape");
-  await expect(quickVideo).toBeHidden();
+  await expect(quickSheet.getByRole("slider", { name: "Voice volume" })).toBeVisible();
+  await quickSheet.getByRole("button", { name: "All voice settings" }).click();
+  await openVoiceGroup(page, "Realtime calls");
+  const video = page.getByRole("switch", { name: "Video support" });
+  const shareWhileLocked = page.getByRole("switch", { name: "Keep sharing with screen off" });
+  await expect(video).not.toBeChecked();
+  await expect(shareWhileLocked).toHaveCount(0);
+  await video.click();
+  await expect(video).toBeChecked();
+  await expect(shareWhileLocked).not.toBeChecked();
+  await shareWhileLocked.click();
+  await expect(shareWhileLocked).toBeChecked();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-screen-off-320.png");
+  await returnFromSettings(page);
   await startThreadCall.click();
   await expect(cardStatus).toHaveText("Connecting call…");
   await expect(camera).toHaveCount(0);
@@ -1091,6 +1096,7 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await capture(page, testInfo, "voice-realtime-inactivity-narrow.png");
 
   const voiceSettings = await openSettingsPage(page, "voice");
+  await openVoiceGroup(page, "Realtime calls");
   await expect(voiceSettings.getByRole("switch", { name: "Video support" })).toBeChecked();
   const screenOff = voiceSettings.getByRole("switch", { name: "Keep sharing with screen off" });
   await expect(screenOff).toBeChecked();
@@ -1098,6 +1104,7 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await expect(screenOff).not.toBeChecked();
   const waitForPreferencesSave = () => page.waitForResponse(response =>
     response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  await openVoiceGroup(page, "New call defaults");
   const gptCallModel = voiceSettings.getByRole("combobox", { name: "GPT call model", exact: true });
   await expect(gptCallModel).toBeEnabled();
   await expect(gptCallModel).toHaveValue("gpt-6-luna");
@@ -1186,6 +1193,7 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await expect(standby).toBeEnabled();
   await returnFromSettings(page);
   await openSettingsPage(page, "voice");
+  await openVoiceGroup(page, "New call defaults");
   await expect(gptCallModel).toHaveValue("gpt-6.2-sol");
   await expect(gptCallEffort).toHaveValue("high");
   await expect(eagerness).toHaveValue("low");
@@ -1208,11 +1216,13 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await casualQuestions.click();
   expect(applicationPreferencesSchema.parse(await (await casualQuestionsDisabled).json()).realtimeAnswerCasualQuestions)
     .toBe(false);
-  const gain = voiceSettings.getByRole("spinbutton", { name: "Realtime gain (%)" });
+  await openVoiceGroup(page, "Realtime calls");
+  await voiceSettings.getByRole("button", { name: "Edit call volume, 100%" }).click();
+  const gain = voiceSettings.getByRole("spinbutton", { name: "Call volume" });
   await expect(gain).toHaveValue("100");
   await gain.fill("125");
-  await voiceSettings.getByRole("button", { name: "Save Realtime gain (%)" }).click();
-  const routing = voiceSettings.getByRole("combobox", { name: "Realtime audio routing" });
+  await voiceSettings.getByRole("button", { name: "Save call volume" }).click();
+  const routing = voiceSettings.getByRole("combobox", { name: "Audio routing" });
   await expect(routing).toHaveValue("automatic");
   await routing.selectOption({ label: "Media output + phone mic" });
   await expect.poll(() => page.evaluate(() => window.__voiceFixture.state.settings))

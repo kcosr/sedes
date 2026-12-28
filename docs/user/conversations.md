@@ -100,17 +100,17 @@ keyboard stays closed until you tap the search field. **Default thread** in
 the voice sheet or **Settings → Voice** edits the same shared choice as
 **Settings → General** and the thread’s sidebar menu.
 Once recognition finishes, its target and delivery policy stay fixed through
-any connection recovery. The left status icon opens the **Voice** sheet with
-**Audio mode**, **Auto-listen**, **Keep listening by default**, **Follow composer mode**, **Pin default
-thread**, **Only play from default thread**, **Default thread**, and
-**All voice settings**. The playback filter limits automatic playback to the default thread; it does not change
-where explicit recordings go.
+any connection recovery. The left status icon opens the **Voice** sheet. Choose the
+audio mode, adjust recording or playback and select **All voice settings**
+for additional controls, including **Threads & sending → Follow composer
+mode**. **Only play from default thread** in Speak limits automatic playback
+without changing where explicit recordings go.
 
-**Keep listening by default** is initially off. Enable it in either voice settings
-menu to start new manual and auto-listen recordings in infinity mode. The infinity
-button changes only the current recording; changing the saved preference takes
-effect on the next recording. The idle Start button shows infinity when that
-default is on and a microphone when it is off.
+**Auto-send after silence** starts on. Turn it off to start new manual and
+automatic recordings with **Keep listening** (∞). The idle Start button
+shows ∞ when Auto-send is off and a microphone when it is on. The ∞ button
+during recording changes only the current message.
+
 The compact voice bar keeps its title and status beside the controls. Playback
 shows Next, Stop, Record, hiding Next when nothing is queued and Auto-listen
 is off; recording shows Keep listening, Cancel, Send. While Listening on another

@@ -2,7 +2,6 @@
    sheet-size title, a status dot and a raised Audio mode thumb. Rows and
    controls are the ui primitives. Tokens only. */
 .voice-sheet {
-  --dialog-title-line: calc(var(--text-sheet-title) * var(--leading-snug));
   padding-top: 18px;
 }
 
@@ -11,13 +10,16 @@
 }
 
 .voice-sheet > [data-slot="dialog-close"] {
-  top: calc(18px + (var(--dialog-title-line) - var(--dialog-close-size)) / 2);
+  top: calc(18px + (48px - var(--dialog-close-size)) / 2);
 }
 
 /* The dot sits on the first line when a readiness message wraps. */
 .voice-sheet-status {
   display: flex;
   gap: var(--space-1-5);
+  grid-column: 1 / -1;
+  grid-row: 2;
+  overflow-wrap: anywhere;
 }
 
 .voice-sheet-status::before {
@@ -60,4 +62,175 @@
 .voice-sheet-help strong {
   color: var(--foreground);
   font-weight: var(--weight-medium);
+}
+
+.voice-sheet > [data-slot="dialog-header"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(48px, auto);
+  align-items: center;
+  column-gap: 0;
+}
+
+.voice-shortcut {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  color: var(--muted-foreground);
+  isolation: isolate;
+  cursor: pointer;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.voice-shortcut::before {
+  position: absolute;
+  z-index: -1;
+  inset: 4px;
+  border-radius: inherit;
+  background: var(--muted);
+  content: "";
+}
+
+.voice-shortcut[aria-checked="true"] {
+  color: var(--info);
+}
+
+.voice-shortcut[aria-checked="true"]::before {
+  background: var(--info-soft);
+  box-shadow: inset 0 0 0 1px var(--info-border);
+}
+
+.voice-shortcut[aria-checked="true"][data-rearm] {
+  color: var(--purple-text);
+}
+
+.voice-shortcut[aria-checked="true"][data-rearm]::before {
+  background: var(--purple-soft);
+  box-shadow: inset 0 0 0 1px var(--purple-border);
+}
+
+.voice-shortcut[aria-expanded="true"]::before,
+.voice-shortcut:hover::before {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.voice-shortcut[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+.voice-shortcut[aria-disabled="true"]:not([aria-checked="true"]) > svg {
+  opacity: var(--disabled-opacity);
+}
+
+.voice-shortcut svg {
+  width: 21px;
+  height: 21px;
+}
+
+.voice-shortcut .voice-shortcut-check {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--popover);
+  stroke-width: 3px;
+}
+
+.voice-shortcut-hint {
+  position: absolute;
+  z-index: var(--z-sticky);
+  top: 100%;
+  inset-inline-end: 0;
+  visibility: hidden;
+  width: max-content;
+  max-width: min(56vw, 240px);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-ctl);
+  color: var(--background);
+  background: var(--foreground);
+  font-size: var(--text-ui);
+  line-height: var(--leading-snug);
+  pointer-events: none;
+}
+
+.voice-shortcut:is(:focus-visible, [data-hint]) .voice-shortcut-hint {
+  visibility: visible;
+}
+
+@media (hover: hover) {
+  .voice-shortcut:hover .voice-shortcut-hint {
+    visibility: visible;
+    transition: visibility 0s 450ms;
+  }
+}
+
+.voice-sheet-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-3) var(--space-1);
+  color: var(--info);
+  font-size: var(--text-meta);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.voice-sheet-heading:not(:first-child) {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
+}
+
+.voice-sheet-heading svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.voice-options .voice-choice {
+  margin-inline-start: auto;
+  max-width: 52%;
+  color: var(--info);
+  text-align: end;
+  font-weight: var(--weight-medium);
+}
+
+.voice-level-row {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  align-items: center;
+  min-height: 48px;
+  gap: var(--space-1) var(--space-2);
+  padding-inline: var(--space-3);
+  font-size: var(--text-title);
+}
+
+.voice-level-row:has([data-voice-volume-editor]) {
+  grid-template-columns: 1fr;
+}
+
+.voice-level-row > p {
+  grid-column: 1 / -1;
+}
+
+.voice-volume {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.voice-volume .settings-slider-input {
+  height: 44px;
+  accent-color: var(--info);
+}
+
+.voice-volume [aria-disabled="true"] {
+  pointer-events: none;
+  opacity: var(--disabled-opacity);
 }

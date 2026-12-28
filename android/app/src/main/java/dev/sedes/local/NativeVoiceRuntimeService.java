@@ -318,7 +318,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
         }
         String mode = settings != null && settings.optString("audioMode").equals("input") ? "Input" : "Speak";
         boolean handsFree = handsFree(active);
-        String rearm = settings != null && settings.optBoolean("autoListen") ? "Rearm on" : "Rearm off";
+        String rearm = settings != null && settings.optBoolean("autoListen") ? "Auto-listen on" : "Auto-listen off";
         JSONObject recording = active == null ? null : active.optJSONObject("recording");
         boolean held = recording != null && recording.optBoolean("keepListening");
         boolean retainedIdle = retainedIdleControls(state);

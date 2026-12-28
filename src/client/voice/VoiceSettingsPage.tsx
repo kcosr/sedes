@@ -1,5 +1,8 @@
 import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, Clock3, Headphones, MessageSquare, Mic, PanelBottom, Phone, Settings2, Volume2, type LucideIcon } from "lucide-react";
+import { CallRouting, DictationEnvironment } from "./VoiceAudioFields.js";
+import { VoiceVolume } from "./VoiceVolume.js";
 import {
   realtimeInactivityMinutes, realtimeResponsesModelSchema, realtimeDelegationSpeechSchema, realtimeReplyModeSchema,
   realtimeSpeechEagernessSchema, realtimeStandbySeconds,
@@ -31,12 +34,12 @@ import { hasRecordingWork, VoiceMicrophone } from "./VoiceMicrophone.js";
 import { pendingPickerProps } from "./VoiceSheetRows.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
-import { useHideFloatingBarInSedes, useShowCallCost, useTapFloatingIconToRecord, useVoiceBarVisibility, type VoiceBarVisibility } from "./voice-bar-preference.js";
+import { useHideFloatingBarInSedes, useKeepSharingWithScreenOff, useRealtimeVideo, useShowCallCost, useTapFloatingIconToRecord, useVoiceBarVisibility, type VoiceBarVisibility } from "./voice-bar-preference.js";
 import { FloatingVoiceButton } from "./FloatingVoiceButton.js";
 import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
-import { useRealtimeVideoSettings, useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
+import { useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
 
 const earlyReplyOptions = [
   ["off", "Off", "Wait for the progress update or turn to finish."],
@@ -44,31 +47,39 @@ const earlyReplyOptions = [
   ["balanced", "Balanced", "Read ready sentences once they total 15 words."],
   ["natural", "Natural", "Group at least 15 words at paragraph breaks. Allow sentence breaks once a paragraph reaches 60 words."],
 ] as const;
-const toggles = [
-  ["pinDefaultVoiceThread", "Pin default thread", "Use this as the initial recording target while viewing other threads."],
-  ["autoListen", "Auto-listen", "Open the mic for one follow-up after an eligible notification. Hands-free reopens it after each successful send, even with Auto-listen off."],
-  ["interruptByVoice", "Interrupt by voice", "In Speak, talk over replies only when you see “Speaking · Listening”, even when locked. A pause sends unless Keep listening is on. Bluetooth speakers without a mic use the phone mic. Headsets may use call audio. Choose the built-in mic under Microphone input to keep Bluetooth media audio."],
-  ["waitForFirstUpdate", "Wait for first update", "In Hands-free, wait up to 8 seconds for a new turn’s first spoken update to start. Listening resumes after playback. Requires Speak, Messages and spoken turn progress."],
-  ["keepListeningByDefault", "Keep listening by default", "Record through pauses as one message. Applies to new manual and automatic recordings. Use ∞ to change just the current recording."],
-  ["ignoreOtherDevices", "Ignore voice started on other devices", "Automations are still included."],
-  ["onlyVoiceThread", "Only play from default thread", "Limit automatic playback to the default thread above."],
-  ["followComposerMode", "Follow composer's selected mode", "Use its Steer or Queue choice. Otherwise queue while a thread is running."],
-  ["recognizeStopCommand", "Recognize stop command", "Say “stop” or “stop listening” and pause to cancel. With Keep listening on, use Cancel. Tapping Send submits those words."],
-  ["announceRecordingThread", "Announce recording thread", "Read the destination before a new headset or notification recording. Skip in-app starts, playback interruptions to reply, and automatic follow-up recording."],
-  ["recognitionCues", "Recognition cues", "Play tones for recording and recognition results."],
-  ["headsetControls", "Headset controls", "Use headset buttons to control recording and speech or end an active Realtime call."],
-] as const;
 const numbers = [
-  ["speechTextLimit", "Speech chunk limit", 2, 4096, "Characters per request; longer speech is split into chunks."],
+  ["speechTextLimit", "Speech chunk limit", 2, 4096, "Longer speech is split into requests of this many characters."],
   ["recognitionStartTimeoutMs", "Recognition start timeout (ms)", 1000, 300000, "Maximum wait for speech to begin."],
   ["recognitionCompletionTimeoutMs", "Recognition completion timeout (ms)", 1000, 300000, "Maximum recording time after speech begins."],
   ["recognitionResultTimeoutMs", "Recognition result timeout (ms)", 1000, 300000, "Maximum wait for the final transcript after recording ends."],
   ["recognitionEndSilenceMs", "Recognition end silence (ms)", 100, 30000, "Silence before ending capture."],
   ["startupPreRollMs", "Startup pre-roll (ms)", 0, 5000, "Playback and cue warmup silence before recording."],
-  ["cueGain", "Cue gain (%)", 0, 200, "Volume of recognition cues."],
-  ["ttsGain", "Speech gain (%)", 0, 200, "Volume of spoken notifications and replies outside Realtime."],
-  ["realtimeGain", "Realtime gain (%)", 0, 200, "Call volume changes on save. 0% silences replies and keeps the call connected with your mic unchanged. Speech may distort above 100%."],
 ] as const;
+
+/** Keep mounted controls and unsaved edits when another group opens. */
+function VoiceGroup({ title, detail, icon: Icon, children, needsSetup = false, lazy = false }: {
+  title: string; detail: string; icon: LucideIcon; children: ReactNode; needsSetup?: boolean; lazy?: boolean;
+}) {
+  const details = useRef<HTMLDetailsElement>(null);
+  const [visited, setVisited] = useState(!lazy);
+  // Reveal missing setup without collapsing the group as soon as a field is saved.
+  useLayoutEffect(() => {
+    if (needsSetup && details.current) details.current.open = true;
+  }, [needsSetup]);
+  return <details ref={details} className="group/voice rounded-(--radius-card) border border-border bg-card px-4"
+    onToggle={event => { if (event.currentTarget.open) setVisited(true); }}>
+    <summary aria-label={title} className="flex min-h-14 cursor-pointer list-none items-center gap-3 py-2 [&::-webkit-details-marker]:hidden">
+      <Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        <span className="text-(length:--text-title) font-semibold">{title}</span>
+        <span className="wrap-anywhere text-(length:--text-ui) text-muted-foreground">{detail}</span>
+      </span>
+      <ChevronDown className="size-4 shrink-0 text-muted-foreground group-open/voice:rotate-180" aria-hidden="true" />
+    </summary>
+    {visited && <div className="border-t border-border py-2"><SettingsSection>{children}</SettingsSection></div>}
+  </details>;
+}
+
 export function VoiceSettingsPage({ store, applicationStore, applicationPreferences }: {
   store: NativeVoiceStore;
   applicationStore: ApplicationClientStore;
@@ -85,8 +96,6 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   const [barVisibility, setBarVisibility] = useVoiceBarVisibility();
   const [hideInApp, setHideInApp] = useHideFloatingBarInSedes();
   const [tapToRecord, setTapToRecord] = useTapFloatingIconToRecord();
-  const [showCallCost, setShowCallCost] = useShowCallCost();
-  const video = useRealtimeVideoSettings();
   const native = state.native;
   const realtime = useRealtimeVoiceView(native, threads);
   const resetOverrides = <ResetThreadPlayback store={applicationStore.threadPlayback} fallbackFocus={heading} />;
@@ -99,8 +108,9 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   </SettingsPage>;
   const settings = native.settings;
   const recordingWork = hasRecordingWork(native);
-  const speechBlocked = !isSpeechMode(settings.audioMode) && !canEnableVoice(settings, native.speech.credentialConfigured);
-  const setupHelp = !settings.speechEndpoint ? "Add a speech endpoint below." : !native.speech.credentialConfigured ? "Add a speech credential below." : "Choose speech models and a voice below.";
+  const needsSetup = !canEnableVoice(settings, native.speech.credentialConfigured);
+  const speechBlocked = !isSpeechMode(settings.audioMode) && needsSetup;
+  const setupHelp = !settings.speechEndpoint ? "Add an endpoint in Speech provider." : !native.speech.credentialConfigured ? "Add a credential in Speech provider." : "Choose models and a voice in Speech provider.";
   const update = (patch: Partial<NativeVoiceSettings>) => { void store.update(patch).catch(() => undefined); };
   const errors = recentVoiceErrors(state);
   const voiceThreadLabel = settings.voiceThreadTitle ?? (settings.voiceThreadId
@@ -111,13 +121,19 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
     <div className="flex flex-wrap gap-2"><VoiceThreadButton disabled={state.pending} onClick={() => setPicker(true)}>{voiceThreadLabel}</VoiceThreadButton>
       {settings.voiceThreadId ? <Button variant="ghost" disabled={state.pending} onClick={() => update({ voiceThreadId: null, voiceThreadTitle: null })}>Clear</Button> : null}</div>
   </SettingsField>;
-  return <SettingsPage title="Voice" headingRef={heading} description="Playback defaults are saved on this device. Thread playback overrides are shared across your devices.">
+  const audio = { store, native, pending: state.pending };
+  const toggle = (key: keyof Pick<NativeVoiceSettings, "autoListen" | "headsetControls" | "followComposerMode" | "onlyVoiceThread"
+    | "pinDefaultVoiceThread" | "ignoreOtherDevices" | "announceRecordingThread" | "recognitionCues" | "interruptByVoice"
+    | "waitForFirstUpdate" | "recognizeStopCommand" | "cleanSpeechText" | "announceEvents">, label: string, description: string) =>
+    <SwitchField label={label} checked={settings[key] === true} disabled={state.pending} description={description}
+      onCheckedChange={value => update({ [key]: value })} />;
+  return <SettingsPage title="Voice" headingRef={heading} description="Thread playback overrides and new call defaults are shared across devices.">
     {errors.length ? <Callout tone="danger" role="alert" action={<Button variant="outline" size="sm" onClick={() => store.dismissErrors()}>Clear errors</Button>}>
       {errors.length === 1 ? errors[0] : <ul className="grid gap-1">{errors.map(error => <li key={error}>{error}</li>)}</ul>}
     </Callout> : null}
-    <SettingsSection title="Voice session" card>
+    <SettingsSection card>
       <SettingsField label="Audio mode" description={realtime ? realtime.canStart ? "Use the waveform in the Voice bar for a GPT call, or the handset for your default thread." : undefined : speechBlocked ? setupHelp
-        : "Input keeps replies silent and limits Auto-listen to the thread on screen. Speak reads selected notifications aloud."}>
+        : "Input records replies for the thread on screen. Speak can read replies aloud."}>
         <NativeSelect value={settings.audioMode} disabled={state.pending} onChange={event => {
           const audioMode = event.target.value as NativeVoiceSettings["audioMode"];
           if (!isSpeechMode(audioMode) || !speechBlocked) update({ audioMode });
@@ -125,49 +141,6 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
           <option value="off">Off</option><option value="input" disabled={speechBlocked}>Input</option><option value="speak" disabled={speechBlocked}>Speak</option><option value="realtime">Realtime</option>
         </NativeSelect>
       </SettingsField>
-      {settings.audioMode === "speak" ? <>
-        <SwitchField label="Announce events" checked={settings.announceEvents} disabled={state.pending}
-          onCheckedChange={announceEvents => update({ announceEvents })} />
-        <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
-      </> : null}
-      {realtime ? <>
-        {defaultThreadField}
-        <SwitchField label="Show call cost" checked={showCallCost} onCheckedChange={setShowCallCost}
-          description="Show estimated voice cost on this device’s Voice bar. Excludes model and tool charges." />
-        {video && <SwitchField {...video.support} />}
-        {video?.screenOff && <SwitchField {...video.screenOff} />}
-        {applicationPreferences ? <RealtimeAccountSettings controls={applicationPreferences} /> : null}
-      </> : resetOverrides}
-      {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
-        description="Start reading while the agent writes. This applies to final answers and enabled progress updates that the agent identifies early.">
-        <Select value={native.speech.earlyReplyPlayback} disabled={state.pending}
-          onValueChange={value => { void store.setEarlyReplyPlayback(value as NativeEarlyReplyPlaybackMode).catch(() => undefined); }}>
-          <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent className="w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-16px)]">
-            {earlyReplyOptions.map(([mode, label, help]) => <SelectItem key={mode} value={mode}
-              aria-describedby={`${earlyReplyHelpId}-${mode}`} description={<span id={`${earlyReplyHelpId}-${mode}`}>{help}</span>}>
-              {label}
-            </SelectItem>)}
-          </SelectContent>
-        </Select>
-      </SettingsField> : null}
-      {isAndroidClient() ? <SettingsField label="In-app voice bar"
-        description="Always keeps the bottom bar visible. Hide when floating hides it while the floating controls are visible. Floating voice sends speech alone and leaves your Chat draft intact. Recovery and required call controls stay available.">
-        <NativeSelect value={barVisibility} onChange={event => setBarVisibility(event.currentTarget.value as VoiceBarVisibility)}>
-          <option value="always">Always</option>
-          <option value="enabled">When enabled</option>
-          <option value="floating">Hide when floating</option>
-          <option value="hidden">Hidden</option>
-        </NativeSelect>
-      </SettingsField> : <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
-        checked={barVisibility === "always"} onCheckedChange={show => setBarVisibility(show ? "always" : "enabled")} />}
-      <FloatingVoiceButton store={store} connectionGeneration={native.connectionGeneration} />
-      {isAndroidClient() && <SwitchField label="Hide floating bar in Sedes"
-        description="Hide the floating controls while Sedes is open. The icon returns to the same spot when you switch apps."
-        checked={hideInApp} onCheckedChange={setHideInApp} />}
-      {isAndroidClient() && <SwitchField label="Tap floating icon to record"
-        description="When Input or Speak is idle, tapping the floating icon expands the bar and starts recording."
-        checked={tapToRecord} onCheckedChange={setTapToRecord} />}
       {isSpeechMode(settings.audioMode) && native.actions.canResume ? <Button disabled={state.pending} onClick={() => { void resumeVoice(store).catch(() => undefined); }}>Resume voice</Button> : null}
       <p role="status">{realtime ? <>{realtime.status}{native.realtime.phase !== "idle" && realtime.title ? ` · ${realtime.title}` : ""}</>
         : native.ready ? voiceThreadFilterWarning(settings) ?? voiceReadiness(native.readiness) : voiceReadiness(native.readiness)}</p>
@@ -177,40 +150,6 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
     {!desktop && savedRecording(native) ? <SettingsSection title="Saved dictation" card>
       <VoiceRecordingRecovery store={store} threads={threads} />
     </SettingsSection> : null}
-    <SpeechProviderSettings store={store} native={native} pending={state.pending} recordingWork={recordingWork} />
-    <SettingsSection title="Speech text" card>
-      <SwitchField label="Clean up formatting for speech" checked={settings.cleanSpeechText} disabled={state.pending}
-        description="Read Markdown as text, including link labels and code contents. Applies to queued and future speech."
-        onCheckedChange={cleanSpeechText => update({ cleanSpeechText })} />
-    </SettingsSection>
-    <SettingsSection title="Targets and behavior" card>
-      {!realtime ? defaultThreadField : null}
-      {toggles.filter(([key]) => !desktop || (key !== "interruptByVoice" && key !== "headsetControls" && key !== "announceRecordingThread")).map(([key, label, description]) => <SwitchField key={key} label={label}
-        description={key === "waitForFirstUpdate" ? firstUpdateOverride(settings) ?? description
-          : key === "onlyVoiceThread" && !settings.voiceThreadId ? "Requires a default thread."
-          : key === "recognitionCues" && !desktop ? "Play tones for recording, recognition results, and Realtime calls." : description}
-        checked={settings[key] === true} disabled={state.pending}
-        onCheckedChange={value => update({ [key]: value })} />)}
-    </SettingsSection>
-    <SettingsSection title="Audio and timing" card>
-      <VoiceMicrophone store={store} native={native} pending={state.pending} />
-      <VoiceTextSetting label="Long dictation timeout (minutes)" description={desktop
-        ? "Maximum time before Keep listening finishes and sends. Toggling it does not restart this limit."
-        : "Maximum time after Keep listening is first enabled. Pauses and toggling it do not restart this limit."}
-        value={String(settings.longDictationTimeoutMs / 60_000)} min={1} max={1440} disabled={state.pending || recordingWork}
-        onSave={value => store.update({ longDictationTimeoutMs: Number(value) * 60_000 })} />
-      {numbers.filter(([key]) => !desktop || key !== "startupPreRollMs").map(([key, label, min, max, description]) => <VoiceTextSetting key={key} label={label}
-        description={key === "cueGain" && !desktop ? "Volume of recognition and Realtime call cues." : description} value={String(settings[key])} min={min} max={max}
-        disabled={state.pending || (recordingWork && key.startsWith("recognition"))} onSave={value => store.update({ [key]: Number(value) })} />)}
-      {isAndroidClient() && <SettingsField label="Realtime audio routing"
-        description="Applies to your next call. Media output pairs Android’s selected speaker or Bluetooth headset with the phone mic. Speakers may echo. Disconnecting can end the call.">
-        <NativeSelect value={settings.realtimeAudioRouting} disabled={state.pending}
-          onChange={event => update({ realtimeAudioRouting: event.currentTarget.value as NativeVoiceSettings["realtimeAudioRouting"] })}>
-          <option value="automatic">Automatic</option>
-          <option value="media_phone_mic">Media output + phone mic</option>
-        </NativeSelect>
-      </SettingsField>}
-    </SettingsSection>
     {!desktop && native.recovery.length ? <SettingsSection title="Pending input recovery" card>
       {native.recovery.some(input => input.status === "prepared") && <p>Inputs waiting for a client connection send automatically when it returns.</p>}
       <p>These inputs may have reached Sedes. Resume checks delivery and retries the same input if needed.
@@ -228,13 +167,121 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
       </div>)}
     </SettingsSection> : null}
     {native.queue.droppedCount ? <Callout>{native.queue.droppedCount} automatic voice items were dropped because the queue was full or the item became ineligible.</Callout> : null}
+    <div className="grid min-w-0 gap-2">
+      <VoiceGroup title="Bars &amp; shortcuts" detail={desktop ? "Voice bar" : "Visibility and headset"} icon={PanelBottom}>
+        {isAndroidClient() ? <SettingsField label="In-app voice bar"
+          description="Always keeps the bottom bar visible. Hide when floating hides it while the floating controls are visible. Floating voice sends speech alone and leaves your Chat draft intact. Recovery and required call controls stay available.">
+          <NativeSelect value={barVisibility} onChange={event => setBarVisibility(event.currentTarget.value as VoiceBarVisibility)}>
+            <option value="always">Always</option>
+            <option value="enabled">When enabled</option>
+            <option value="floating">Hide when floating</option>
+            <option value="hidden">Hidden</option>
+          </NativeSelect>
+        </SettingsField> : <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
+          checked={barVisibility === "always"} onCheckedChange={show => setBarVisibility(show ? "always" : "enabled")} />}
+        <FloatingVoiceButton store={store} connectionGeneration={native.connectionGeneration} />
+        {isAndroidClient() && <SwitchField label="Hide floating bar in Sedes"
+          description="Hide the floating controls while Sedes is open. The icon returns to the same spot when you switch apps."
+          checked={hideInApp} onCheckedChange={setHideInApp} />}
+        {isAndroidClient() && <SwitchField label="Tap floating icon to record"
+          description="When Input or Speak is idle, tapping the floating icon expands the bar and starts recording."
+          checked={tapToRecord} onCheckedChange={setTapToRecord} />}
+        {!desktop && toggle("headsetControls", "Headset controls", "Use headset buttons for recording, playback or ending a call.")}
+      </VoiceGroup>
+      <VoiceGroup title="Threads &amp; sending" detail="Default thread and filters" icon={MessageSquare}>
+        {defaultThreadField}
+        {toggle("pinDefaultVoiceThread", "Pin default thread", "Start on this thread even when viewing another chat.")}
+        {toggle("onlyVoiceThread", "Only play from default thread", settings.voiceThreadId
+          ? "Also limits recording after notifications in Input." : "Choose a default thread first. Without one, automatic playback and recording pause.")}
+        {toggle("followComposerMode", "Follow composer mode", "Use the composer’s Steer or Queue choice. Otherwise queue while a thread is running.")}
+        {toggle("ignoreOtherDevices", "Ignore voice started on other devices", "Automations are still included.")}
+        <div className="py-1">{resetOverrides}</div>
+      </VoiceGroup>
+      <VoiceGroup title="Recording" detail="Microphone, sending and cues" icon={Mic}>
+        {toggle("autoListen", "Record after notifications", "Auto-listen opens the mic after an eligible notification. In Input the thread must be on screen.")}
+        {!desktop && toggle("interruptByVoice", "Interrupt spoken replies",
+          "In Speak, talk over replies when the bar says “Speaking · Listening”, even when locked. Headsets may use call audio.")}
+        <SwitchField label="Auto-send after silence" checked={!settings.keepListeningByDefault} disabled={state.pending}
+          onCheckedChange={enabled => update({ keepListeningByDefault: !enabled })} />
+        {isAndroidClient() && <DictationEnvironment {...audio} />}
+        <VoiceMicrophone {...audio} />
+        {toggle("recognitionCues", "Recording cues", desktop ? "Play tones for recording and results." : "Play tones for recording, results and Realtime calls.")}
+        <VoiceVolume setting="cueGain" {...audio} />
+        {!desktop && toggle("announceRecordingThread", "Announce recording thread", "Say the destination before a headset or notification recording.")}
+        {toggle("recognizeStopCommand", "Recognize stop command", "Say “stop” or “stop listening” and pause to cancel. With ∞ on, use Cancel. Tapping Send submits those words.")}
+      </VoiceGroup>
+      <VoiceGroup title="Playback" detail={"Voice volume " + settings.ttsGain + "%"} icon={Volume2}>
+        {toggle("announceEvents", "Announce events", "Say the event and thread title in Speak.")}
+        <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
+        <VoiceVolume setting="ttsGain" {...audio} />
+        {toggle("waitForFirstUpdate", "Wait for first update", firstUpdateOverride(settings)
+          ?? "When rearming, wait up to 8 seconds for the first spoken update. Requires Speak, Messages and spoken turn progress.")}
+        {settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
+          description="Start reading while the agent writes. This applies to final answers and enabled progress updates that the agent identifies early.">
+          <Select value={native.speech.earlyReplyPlayback} disabled={state.pending}
+            onValueChange={value => { void store.setEarlyReplyPlayback(value as NativeEarlyReplyPlaybackMode).catch(() => undefined); }}>
+            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent className="w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-16px)]">
+              {earlyReplyOptions.map(([mode, label, help]) => <SelectItem key={mode} value={mode}
+                aria-describedby={`${earlyReplyHelpId}-${mode}`} description={<span id={`${earlyReplyHelpId}-${mode}`}>{help}</span>}>
+                {label}
+              </SelectItem>)}
+            </SelectContent>
+          </Select>
+        </SettingsField> : null}
+        {toggle("cleanSpeechText", "Clean up formatting for speech", "Read Markdown as text, including link labels and code contents.")}
+      </VoiceGroup>
+      <VoiceGroup title="Realtime calls" detail={"This device · Call volume " + settings.realtimeGain + "%"} icon={Phone}>
+        <VoiceVolume setting="realtimeGain" {...audio} />
+        {isAndroidClient() && <CallRouting {...audio} />}
+        <RealtimeDeviceOptions />
+      </VoiceGroup>
+      {applicationPreferences && <VoiceGroup title="New call defaults" detail="All devices on this server" icon={Settings2} lazy>
+        <RealtimeAccountSettings key={native.connectionGeneration} controls={applicationPreferences} />
+      </VoiceGroup>}
+    </div>
+    <SettingsSection title="Advanced">
+      {native.speech.error && <Callout tone="danger">{native.speech.error}</Callout>}
+      <div className="grid min-w-0 gap-2">
+        <VoiceGroup title="Speech provider" icon={Headphones} needsSetup={needsSetup}
+          detail={needsSetup ? "Setup required" : native.speech.error ? "Check speech settings" : settings.speechProvider === "openai" ? "OpenAI" : "Own speech server"}>
+          <SpeechProviderSettings {...audio} recordingWork={recordingWork} />
+        </VoiceGroup>
+        <VoiceGroup title="Timing &amp; limits" icon={Clock3} detail="Silence and timeouts">
+          <VoiceTextSetting label="Long dictation timeout (minutes)" description={desktop
+            ? "When Auto-send after silence is off, recording still ends and sends at this limit."
+            : "Starts the first time ∞ is active. Pauses and toggling ∞ do not restart this limit."}
+            value={String(settings.longDictationTimeoutMs / 60_000)} min={1} max={1440} disabled={state.pending || recordingWork}
+            onSave={value => store.update({ longDictationTimeoutMs: Number(value) * 60_000 })} />
+          {numbers.filter(([key]) => !desktop || key !== "startupPreRollMs").map(([key, label, min, max, description]) => <VoiceTextSetting key={key} label={label}
+            description={description} value={String(settings[key])} min={min} max={max}
+            disabled={state.pending || (recordingWork && key.startsWith("recognition"))} onSave={value => store.update({ [key]: Number(value) })} />)}
+        </VoiceGroup>
+      </div>
+    </SettingsSection>
     <ThreadPicker threads={threads} open={picker} onOpenChange={setPicker} title="Default thread"
       description={defaultThreadHelp}
       selectedThreadId={settings.voiceThreadId} pinned={{ threadId: settings.voiceThreadId, label: "Current default thread" }} onSelect={thread => update({ voiceThreadId: thread.id, voiceThreadTitle: nativeThreadTitle(thread.title.text) })} />
   </SettingsPage>;
 }
 
-function RealtimeAccountSettings({ controls }: { controls: ApplicationPreferenceControls }): React.JSX.Element {
+export function RealtimeDeviceOptions() {
+  const [showCallCost, setShowCallCost] = useShowCallCost();
+  const [video, setVideo] = useRealtimeVideo();
+  const [keepSharing, setKeepSharing] = useKeepSharingWithScreenOff();
+  return <>
+    <SwitchField label="Show call cost" checked={showCallCost} onCheckedChange={setShowCallCost}
+      description="Estimated voice cost on the Voice bar. Excludes model and tool charges." />
+    {isAndroidClient() && <>
+      <SwitchField label="Video support" checked={video} onCheckedChange={setVideo}
+        description="On new calls, tap Share camera to start sending video to GPT-Live immediately." />
+      {video && <SwitchField label="Keep sharing with screen off" checked={keepSharing} onCheckedChange={setKeepSharing}
+        description="On new calls, camera sharing continues when the screen turns off or locks." />}
+    </>}
+  </>;
+}
+
+export function RealtimeAccountSettings({ controls }: { controls: ApplicationPreferenceControls }): React.JSX.Element {
   const account = useRealtimePreferences(controls);
   return <>
     <SettingsField label="Speech eagerness"
@@ -352,7 +399,8 @@ function SpeechProviderSettings({ store, native, pending, recordingWork }: { sto
   const unsupportedQuality = compressedQuality && supportsOpus === false;
   const unknownQualitySupport = supportsOpus === undefined;
   const pendingQualityLabel = speech.catalogStatus === "loading" ? "checking support…" : "support unverified";
-  return <SettingsSection title="Speech provider" description="Voices are AI-generated." card>
+  return <>
+    <p className="text-sm text-muted-foreground">Voices are AI-generated.</p>
     <SettingsField label="Provider">
       <NativeSelect value={settings.speechProvider} disabled={pending || recordingWork} onChange={event => {
         const provider = event.target.value as NativeVoiceSettings["speechProvider"];
@@ -373,7 +421,7 @@ function SpeechProviderSettings({ store, native, pending, recordingWork }: { sto
       <Button variant="outline" aria-label="Refresh models and voices" disabled={pending || speech.catalogStatus === "loading" || !settings.speechEndpoint || !speech.credentialConfigured} onClick={() => {
         void store.run(() => store.plugin.refreshSpeechCatalog({ ...store.commandContext(), force: true })).catch(() => undefined);
       }}>{speech.catalogStatus === "loading" ? "Refreshing…" : "Refresh"}</Button>
-      {speech.catalogStatus === "error" ? <p role="status">{speech.error ?? "Couldn’t refresh."}</p> : null}
+      {speech.catalogStatus === "error" && !speech.error ? <p role="status">Couldn’t refresh.</p> : null}
     </div>
     <VoiceChoiceSetting label="Recognition model" value={settings.sttModel} disabled={pending || recordingWork} options={catalog?.sttModels} onSave={sttModel => update({ sttModel })} />
     {android ? <SettingsField label="Upload quality" error={unsupportedQuality
@@ -399,7 +447,7 @@ function SpeechProviderSettings({ store, native, pending, recordingWork }: { sto
     <VoiceTextSetting label="Speech speed" value={String(settings.ttsSpeed)} disabled={pending} min={Math.max(0.25, speed?.min ?? 0.25)} max={Math.min(4, speed?.max ?? 4)} step={0.05}
       description={speed ? "1 is normal speed." : "1 is normal speed. Model support is unverified."} onSave={ttsSpeed => update({ ttsSpeed: Number(ttsSpeed) })} />
     {catalog && !catalog.formats.includes("pcm") ? <p className="text-sm text-muted-foreground">Playback requires PCM audio; model support is unverified.</p> : null}
-  </SettingsSection>;
+  </>;
 }
 
 function VoiceChoiceSetting({ label, value, disabled, options = [], onSave }: {

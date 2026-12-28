@@ -38,7 +38,7 @@ function playsBetweenMessages(settings: NativeVoiceSettings): boolean {
 }
 
 export function handsFreeHint(settings: NativeVoiceSettings): string {
-  if (!isSpeechMode(settings.audioMode)) return "Choose Input or Speak to use Hands-free.";
+  if (!isSpeechMode(settings.audioMode)) return "Choose Input or Speak to rearm after each send.";
   const reopens = "The mic reopens after each successful send";
   const pauses = settings.keepListeningByDefault ? " A pause won’t send your next recording." : "";
   if (settings.audioMode === "input") return `${reopens}. Replies stay silent.${pauses}`;
@@ -46,13 +46,13 @@ export function handsFreeHint(settings: NativeVoiceSettings): string {
   if (settings.readAloud === "messages" && settings.waitForFirstUpdate) {
     return `${reopens}, sometimes waiting for the first spoken update.${pauses}`;
   }
-  return `${reopens}. Queued replies wait until Hands-free ends.${pauses}`;
+  return `${reopens}. Queued replies wait until rearming ends.${pauses}`;
 }
 
 /** Keep the saved wait preference visible when Android is listening between replies instead. */
 export function firstUpdateOverride(settings: NativeVoiceSettings): string | null {
   return playsBetweenMessages(settings)
-    ? "Interrupt by voice takes priority. In Hands-free, replies can play between messages."
+    ? "Interrupt spoken replies takes priority. Replies can play between messages while rearming."
     : null;
 }
 

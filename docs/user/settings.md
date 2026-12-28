@@ -669,32 +669,29 @@ terminal**.
 
 On Android and Electron, **Settings → Voice** is available even when voice is Off.
 It configures [voice](../operator/clients/voice.md) for the selected server
-connection. The caret on the voice card opens the **Voice** sheet. Choose
-**Realtime** to adjust settings for new calls on all your devices on this server.
+connection. Tap the caret on the voice bar to open the **Voice** sheet.
+The shortcuts change with the audio mode. Hold a header icon to see its name.
 
-- **All calls** includes **Call startup**, **Speech eagerness**, **Call voice**
-  and **Conversational tone**. **Start quietly** (default) starts the call
-  immediately and asks GPT-Live to skip the greeting. **Greet me** asks for
-  a brief hello. **Wait for my voice** starts listening and waits for speech
-  to wake GPT-Live. This choice shows the **Standby** switch and its saved
-  delay. Open **All voice settings** to change the delay or inactivity timeout.
-- **GPT calls & Intelligent delegation → Model & reasoning** lets you choose the model and reasoning
-  effort for delegated work. If the new model does not support your effort
-  setting, the selection returns to **Model default**.
-- **Default thread calls** lets you choose **Speech sent to thread** and
-  **Answer casual questions in the call**. Open **Spoken replies** to choose
-  **Automatic replies** or **Agent tool replies**. With agent tools, you can
-  also toggle **Acknowledge handoffs**.
-- **This device** includes **Show call cost**, on by default. You can hide
-  the amount during a call and turn it back on to see the estimate for the
-  whole call. This section also lets you choose or clear the **Default thread**. Android
-  offers **Recognition cues** for call tones and **Video support** for the
-  camera. Turn on Video support to see **Keep sharing with screen off**.
-  These choices apply to new calls.
-  Electron lets you choose the **Microphone input** while idle.
+- In **Input** or **Speak**, choose when to record and send, select the
+  microphone and set the default thread. **Speak** adds playback controls.
+  The repeat icon controls **Rearm after each send** for the current session.
+- In **Realtime**, change the default thread, adjust call volume or choose
+  **Audio routing** on Android. On Electron, **Microphone** selects the same
+  input for calls and dictation.
+- On Android the **Floating bar** icon shows or hides floating controls,
+  including when voice is Off.
 
-Changes to account settings apply to the next call. The **All voice settings**
-row opens this page. Thread playback overrides also belong to your account.
+Select **All voice settings** to open this page. Expand a group to edit it
+in any mode. **Realtime calls** holds device controls including **Show call
+cost** and Android video settings. **New call defaults** applies to future
+calls on every device on this server. Thread playback overrides are also shared.
+
+Under **New call defaults**, choose **Call startup**. **Start quietly**
+(default) starts immediately and asks GPT-Live to skip the greeting.
+**Greet me** asks for a brief hello. **Wait for my voice** waits for speech
+to wake GPT-Live and shows **Standby** and its saved delay. This group also
+contains the call model and reasoning effort, voice and tone, and default
+thread handoff and reply options.
 
 While voice connects, the page shows **Connecting voice to this server…**. If
 voice cannot connect, it shows the error and **Retry voice connection**; the app
@@ -707,8 +704,8 @@ app does not wait for voice.
   speech configuration and a key, or the Sedes notification connection. When
   notifications are unavailable, explicit recording still works.
 - **Realtime** uses GPT-Live. Use the waveform in the Voice bar to start a
-  **GPT call** with web search. Set its model and reasoning effort in the sheet or
-  under **Voice session**. Use the handset to call your default thread. While
+  **GPT call** with web search. Set its model and reasoning effort
+  under **New call defaults**. Use the handset to call your default thread. While
   connected, use the microphone button to mute or unmute and the red handset
   to hang up. Tap the dollar amount to see estimated GPT-Live cost,
   time connected and the active, video and standby rates. Muting alone keeps the
@@ -744,13 +741,14 @@ app does not wait for voice.
   per-account setting applies to new calls on both clients.
   Realtime pauses regular dictation, automatic listening, and speech playback
   while selected. [GPT-Live setup](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
-- Under **Audio and timing**, set **Realtime gain (%)** to 0–200 and save
-  to adjust incoming speech, including during a call. The default is 100%.
-  At 0% the call continues and the microphone can still hear you.
-  **Speech gain** and **Cue gain** are independent.
-- Android's **Realtime audio routing** starts on **Automatic**. To hear
+- Drag a volume slider or tap the percentage to enter any whole number
+  from 0 to 200. **Playback → Voice volume**, **Recording → Cue volume**
+  and **Realtime calls → Call volume** are independent. The Voice sheet’s
+  **Voice volume** slider adjusts the current mode. Changes to call volume
+  apply immediately. At 0% the call continues and your mic keeps its mute state.
+- Android's **Audio routing** starts on **Automatic**. To hear
   replies through a Bluetooth speaker, select it as Android's media output
-  and choose **Media output + phone mic** under **Audio and timing**
+  and choose **Media output + phone mic** under **Realtime calls**
   before calling. See [call routing and disconnections](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
 - **Video support** starts off on Android and applies to new Realtime calls
   on this device. Tap **Share camera** on the in-app or floating bar.
@@ -778,9 +776,9 @@ app does not wait for voice.
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. In **Input**, Auto-listen can open the mic after a turn finishes only if you keep that thread on screen until listening starts.
 - [Hands-free](../operator/clients/voice.md#hands-free) listens again after
   each successful send. In **Input** or **Speak**, hold **Record** or open
-  the Voice sheet, check the destination and tap **Start hands-free**.
-  Choose a thread if prompted. While recording, hold **Send** or use the
-  **Hands-free** switch in the sheet to turn it on or off without sending.
+  the Voice sheet and tap the repeat icon. Check the destination and tap
+  **Start recording**, or choose a thread if prompted. While recording, hold **Send** or use the
+  **Rearm after each send** switch in the sheet to turn it on or off without sending.
   If background noise triggers an empty transcript, Hands-free listens
   again every time. The usual timeout for silence still applies.
   On Android, turn on **Follow composer mode** to keep using the thread's
@@ -791,8 +789,11 @@ app does not wait for voice.
   If you let the reply finish, the mic can stay open for the same thread.
   Your words go to the thread shown in the bar. **Listen now** skips playback
   and starts the next recording. **Stop** ends the session.
-- **Keep listening** (∞) lets you pause within one message. **Auto-listen**
-  reopens the mic after eligible notifications. **Interrupt by voice** lets
+- **Auto-send after silence** is on by default. Turn it off to start future
+  recordings with **Keep listening** (∞). The ∞ button changes only the
+  current recording. **Record after notifications** (called **Auto-listen** on
+  the bar and notification) reopens the mic after eligible notifications.
+  **Interrupt spoken replies** lets
   you talk over replies on Android in **Speak**. Hands-free leaves these
   settings unchanged.
 - With this device in **Input** or **Speak** mode, open **Voice playback** in the thread’s header or sidebar menu. On mobile, the controls open in the same bottom sheet. Choose **Override for thread**, then set **Read aloud** and **Announce events**. For example, choose **Full replies** on your summarizer and leave announcements off. With your device in Speak mode, its regular answers play even with **Turn completed → Voice** off. Its notification-started replies still follow **Allow voice for the recipient’s reply**. Summaries it publishes use the source thread’s playback settings.
@@ -818,7 +819,8 @@ app does not wait for voice.
   Recovery, required actions and Realtime controls without a floating
   replacement stay accessible. Desktop has **Show voice bar when off**.
   These choices leave voice mode and recording unchanged.
-- **Show floating bar** in Voice or **Settings → Voice** turns on
+- The **Floating bar** icon in Voice or **Show floating bar** under
+  **Settings → Voice → Bars & shortcuts** turns on
   [floating controls](../operator/clients/voice.md#android-floating-voice-bar)
   for this Android device. **Hide floating bar** turns them off until you
   show them again. Both leave your current recording or call running.
@@ -840,7 +842,7 @@ app does not wait for voice.
   recordings on the default thread, even while another thread is visible.
   If it is missing or unavailable, the record button asks you to choose a
   default. Pinning does not redirect a recording or playback already in progress.
-- **Microphone input** lists Android's inputs. Inputs that share a name add
+- **Recording → Microphone** lists Android's inputs. Inputs that share a name add
   their type, such as Bluetooth or USB, and then a number.
 - **Pending input recovery** lists spoken messages whose delivery is uncertain.
   Voice keeps checking them without resending. **Resume input** checks again
