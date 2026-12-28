@@ -147,8 +147,10 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private volatile FloatingDisplay floatingDisplay = FloatingDisplay.DISABLED;
     private final CopyOnWriteArrayList<Runnable> floatingObservers = new CopyOnWriteArrayList<>();
     private volatile FloatingRequest floatingRequest;
-    private volatile FloatingStart floatingStart;
-    private record FloatingStart(FloatingRequest request, BooleanSupplier visible, Reply reply) {}
+    private volatile ControlStart controlStart;
+    // The visible owner can be the floating handoff window or the widget menu itself.
+    private record ControlStart(String speechMode, long connection, long revision, long call,
+            BooleanSupplier visible, Reply reply) {}
     private record FloatingRequest(String token, Action action, long connection, long revision, long call,
             FloatingVoicePlugin.Options options, long expires) {}
     private final CopyOnWriteArrayList<Runnable> widgetObservers = new CopyOnWriteArrayList<>();
@@ -1081,19 +1083,19 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private void startRealtimeCall(JSONObject args, boolean userInitiated) {
         startRealtimeCall(args, userInitiated, null);
     }
-    private void startRealtimeCall(JSONObject args, boolean userInitiated, FloatingStart from) {
+    private void startRealtimeCall(JSONObject args, boolean userInitiated, ControlStart from) {
         NativeVoiceJson.keys(args, "expectedSettingsRevision", "target", "video", "keepSharingWithScreenOff");
         NativeRealtimeVoice.CameraMode cameraMode = NativeRealtimeVoice.CameraMode.fromStart(args);
         long revision = NativeVoiceJson.integer(args, "expectedSettingsRevision", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
         if (!settings.realtime()) throw new IllegalStateException("realtime_mode_required");
-        if (floatingStart != null) throw new IllegalStateException("voice_busy");
+        if (controlStart != null || sessionStartId != null) throw new IllegalStateException("voice_busy");
         if (revision != settings.revision) throw new IllegalStateException("settings_revision_conflict");
         if (!userInitiated || !(from == null ? nativeVisible : from.visible().getAsBoolean()))
             throw new IllegalStateException("realtime_visible_app_required");
         if (!audio.hasPermission()) throw new IllegalStateException("realtime_microphone_permission_required");
         NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(args, settings.value);
         realtime.prepare(connectionGeneration, originId, target, NativeRealtimeAudio.from(settings), cameraMode);
-        floatingStart = from;
+        controlStart = from;
         scheduleSessionStart();
     }
     boolean canPromoteCamera(NativeVoiceRuntimeService candidate) {
@@ -1202,7 +1204,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         return currentSessionStart(generation, startId) && startVisible();
     }
     private boolean startVisible() {
-        FloatingStart request = floatingStart;
+        ControlStart request = controlStart;
         return request == null ? nativeVisible : request.visible().getAsBoolean();
     }
     void deferSessionStart(long generation, String startId) {
@@ -1210,7 +1212,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (!currentSessionStart(generation, startId)) return;
             if (realtime.starting()) { realtime.stop("realtime_visible_app_required"); return; }
             sessionStartId = null; phase = "off";
-            failFloatingStart("resume_from_visible_app");
+            failControlStart("resume_from_visible_app");
             // Visibility may have returned while this callback waited for the owner.
             resumeEnabledSession(); publish();
         });
@@ -1221,13 +1223,13 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             sessionStartId = null;
             // Keep the previous mode until the visible window has actually obtained the
             // microphone service. Cancel, lock or a rejected start must leave Off intact.
-            FloatingStart start = floatingStart;
-            if (start != null && start.request().action().speechMode() != null) {
+            ControlStart start = controlStart;
+            if (start != null && start.speechMode() != null) {
                 try {
-                    requireFloatingSpeech(start.request(), start.visible());
-                    applyFloatingMode(start.request().action().speechMode());
+                    requireSpeechStart(start);
+                    applyControlMode(start.speechMode());
                 } catch (Exception error) {
-                    failFloatingStart(code(error));
+                    failControlStart(code(error));
                     main.post(() -> service.finishStart(generation, startId));
                     phase = "off"; resumeEnabledSession(); publish();
                     return;
@@ -1236,7 +1238,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             this.service = service;
             attachedSessionId = startId;
             if (settings.realtime() && realtime.starting()) {
-                if (floatingStart != null && !startVisible()) { realtime.stop("realtime_visible_app_required"); return; }
+                if (controlStart != null && !startVisible()) { realtime.stop("realtime_visible_app_required"); return; }
                 if (!audio.hasPermission()) { realtime.stop("realtime_microphone_permission_required"); return; }
                 phase = "off";
                 realtime.startMedia();
@@ -1247,8 +1249,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 }
                 sessionStarted = true; phase = "idle"; connectEvents(); drain(); publish();
             }
-            FloatingStart request = floatingStart;
-            floatingStart = null;
+            ControlStart request = controlStart;
+            controlStart = null;
             if (request != null) request.reply().done(snapshot());
             // Snapshots are published only on change; the new owner still needs its first controls and media session state.
             JSONObject snapshot = snapshot(); main.post(() -> service.render(snapshot));
@@ -1258,7 +1260,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         handler.post(() -> {
             if (!currentSessionStart(generation, startId)) return;
             if (realtime.starting()) { realtime.stop("realtime_visible_app_required"); return; }
-            failFloatingStart("foreground_start_rejected");
+            failControlStart("foreground_start_rejected");
             sessionStartId = null; sessionStarted = false; phase = "error"; report("foreground_start_rejected");
         });
     }
@@ -1273,13 +1275,13 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             queue.clearReplays(); cancelActive(false, "service_stopped"); closeSpeech(); closeEvents(); phase = "off"; publish();
         });
     }
-    private void failFloatingStart(String code) {
-        FloatingStart request = floatingStart;
-        floatingStart = null;
+    private void failControlStart(String code) {
+        ControlStart request = controlStart;
+        controlStart = null;
         if (request != null) request.reply().failed(code, message(code));
     }
     private void stopSession() {
-        failFloatingStart(settings.realtime() ? "realtime_visible_app_required" : "resume_from_visible_app");
+        failControlStart(settings.realtime() ? "realtime_visible_app_required" : "resume_from_visible_app");
         clearRetainedVoiceTarget();
         sessionStartId = null; sessionStarted = false; clientActions.discardListens(); closeSpeech(); audio.stop(); closeEvents();
         streamFailures = 0; streamFailureReported = false;
@@ -4922,26 +4924,53 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     /** A menu choice belongs to the displayed connection, settings and interaction. */
     void overlayMode(Frame frame, JSONObject shown, String mode, Feedback bar) {
         handler.post(() -> {
-            if (!floatingControlVisible() || binding == null || floatingStart != null || !frame.token().equals(widget.token()) ||
+            if (!floatingControlVisible() || binding == null || controlStart != null || !frame.token().equals(widget.token()) ||
                     shown.optLong("connectionGeneration") != connectionGeneration ||
                     shown.optLong("settingsRevision") != settings.revision ||
                     shown.optJSONObject("realtime").optLong("generation") != state.optJSONObject("realtime").optLong("generation") ||
                     settings.mode().equals(mode)) { updateFloating(); return; }
             WidgetCommand command = new WidgetCommand(bar);
-            if (realtime.running()) { command.feedback("End the call before switching voice modes."); return; }
-            if (conventionalVoicePending()) { command.feedback("Finish or cancel the recording before switching voice modes."); return; }
-            if (!sessionStarted && ("input".equals(mode) || "speak".equals(mode))) {
-                if (!speechReady()) { command.feedback(message("speech_configuration_required")); return; }
-                if (csrf == null || originId == null) { command.feedback("Connect to Sedes before starting voice."); return; }
-                requestFloatingWindow(mode.equals("input") ? Action.MODE_INPUT : Action.MODE_SPEAK,
-                    shown.optJSONObject("realtime").optLong("generation"), command);
-                return;
-            }
-            try { applyFloatingMode(mode); }
-            catch (Exception error) { publish(); command.feedback(message(code(error))); }
+            chooseMode(mode, action -> requestFloatingWindow(action, shown.optJSONObject("realtime").optLong("generation"), command),
+                command::feedback);
         });
     }
-    private void applyFloatingMode(String mode) throws Exception {
+
+    // A launcher menu owns its foreground handoff. It neither depends on nor enables the overlay.
+    // After a system permission prompt, re-enter through the same guards with the original menu key.
+    void widgetMode(String key, String mode, BooleanSupplier visible, Runnable permissions, Consumer<String> result) {
+        handler.post(() -> {
+            Frame frame = widget;
+            if (!frame.ownsMenu(key) || binding == null || frame.scope().connection() != connectionGeneration ||
+                    frame.menu().revision() != settings.revision || !frame.menu().mode().equals(settings.mode()) ||
+                    frame.menu().call() != state.optJSONObject("realtime").optLong("generation") ||
+                    !visible.getAsBoolean() || !NativeVoiceControls.unlocked(context)) {
+                result.accept(WIDGET_CHANGED); return;
+            }
+            chooseMode(mode, action -> {
+                if (permissions != null) { main.post(permissions); return; }
+                beginSpeechStart(new ControlStart(action.speechMode(), connectionGeneration, settings.revision,
+                    frame.menu().call(), () -> widget.ownsMenu(key) && visible.getAsBoolean() &&
+                        NativeVoiceControls.unlocked(context), widgetReply(result)));
+            }, result);
+        });
+    }
+
+    private void chooseMode(String mode, Consumer<Action> start, Consumer<String> result) {
+        if (settings.mode().equals(mode)) { result.accept(null); return; }
+        if (controlStart != null || sessionStartId != null) { result.accept(WIDGET_CHANGED); return; }
+        if (realtime.running()) { result.accept("End the call before switching voice modes."); return; }
+        if (conventionalVoicePending()) { result.accept("Finish or cancel the recording before switching voice modes."); return; }
+        if (!sessionStarted && ("input".equals(mode) || "speak".equals(mode))) {
+            if (!speechReady()) { result.accept(message("speech_configuration_required")); return; }
+            if (csrf == null || originId == null) { result.accept("Connect to Sedes before starting voice."); return; }
+            start.accept(mode.equals("input") ? Action.MODE_INPUT : Action.MODE_SPEAK);
+            return;
+        }
+        try { applyControlMode(mode); }
+        catch (Exception error) { publish(); result.accept(message(code(error))); return; }
+        result.accept(null);
+    }
+    private void applyControlMode(String mode) throws Exception {
         // Any required service launch is already owned by the visible handoff window.
         updateSettings(NativeVoiceJson.object("expectedRevision", settings.revision,
             "patch", NativeVoiceJson.object("audioMode", mode)), false);
@@ -4999,6 +5028,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
 
     private void requestFloatingWindow(Action action, long call, WidgetCommand command) {
+        if (controlStart != null || sessionStartId != null) { command.feedback(WIDGET_CHANGED); return; }
         FloatingRequest request = new FloatingRequest(UUID.randomUUID().toString(), action, connectionGeneration,
             settings.revision, call, floatingOptions, SystemClock.elapsedRealtime() + 75_000);
         floatingRequest = request;
@@ -5025,8 +5055,18 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             request.call() == snapshot.optJSONObject("realtime").optLong("generation") &&
             (action.speechMode() != null || "realtime".equals(snapshot.optJSONObject("settings").optString("audioMode")));
     }
-    private void requireFloatingSpeech(FloatingRequest request, BooleanSupplier visible) {
-        if (!visible.getAsBoolean()) throw new IllegalStateException("resume_from_visible_app");
+    private void beginSpeechStart(ControlStart request) {
+        try {
+            if (controlStart != null) throw new IllegalStateException("voice_busy");
+            requireSpeechStart(request);
+        } catch (IllegalStateException error) {
+            request.reply().failed(code(error), message(code(error))); return;
+        }
+        controlStart = request;
+        scheduleSessionStart();
+    }
+    private void requireSpeechStart(ControlStart request) {
+        if (!request.visible().getAsBoolean()) throw new IllegalStateException("resume_from_visible_app");
         if (settings.active() || realtime.running() || sessionStarted || sessionStartId != null ||
                 conventionalVoicePending() || binding == null || csrf == null || originId == null ||
                 settings.revision != request.revision() || connectionGeneration != request.connection() ||
@@ -5047,10 +5087,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             }
             if (action.speechMode() != null) {
                 floatingRequest = null;
-                try { requireFloatingSpeech(request, visible); }
-                catch (IllegalStateException error) { reply.failed(code(error), message(code(error))); return; }
-                floatingStart = new FloatingStart(request, visible, reply);
-                scheduleSessionStart();
+                beginSpeechStart(new ControlStart(action.speechMode(), request.connection(), request.revision(),
+                    request.call(), visible, reply));
                 return;
             }
             if (!NativeVoiceOverlayState.from(widgetFrame(), state).allows(action)) {
@@ -5088,7 +5126,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (request.options().video()) NativeVoiceJson.put(args, "video", true);
         if (request.options().screenOff()) NativeVoiceJson.put(args, "keepSharingWithScreenOff", true);
         try {
-            startRealtimeCall(args, true, new FloatingStart(request, visible, reply));
+            startRealtimeCall(args, true, new ControlStart(null, request.connection(), request.revision(), request.call(), visible, reply));
         } catch (IllegalArgumentException | IllegalStateException error) { reply.failed(code(error), message(code(error))); }
     }
     void tapFloatingIcon(Frame frame, JSONObject shown, Feedback bar) {

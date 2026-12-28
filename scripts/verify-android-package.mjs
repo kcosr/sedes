@@ -306,6 +306,10 @@ function assertVoiceNativeContract(manifest) {
   assert(picker && /android:exported=["']false["']/u.test(picker) && /android:taskAffinity=["']["']/u.test(picker) &&
     /android:launchMode=["']singleInstance["']/u.test(picker) && /android:excludeFromRecents=["']true["']/u.test(picker),
     "voice_widget_picker_task_invalid");
+  const modes = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetModeActivity["']/u.test(activity));
+  assert(modes && /android:exported=["']false["']/u.test(modes) && /android:taskAffinity=["']["']/u.test(modes) &&
+    /android:launchMode=["']singleTask["']/u.test(modes) && /android:excludeFromRecents=["']true["']/u.test(modes),
+    "voice_widget_mode_task_invalid");
   const receivers = [...manifest.matchAll(/<receiver\b[^>]*>/giu)].map(match => match[0]);
   const widget = receivers.find(receiver => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetProvider["']/u.test(receiver));
   assert(widget && /android:exported=["']false["']/u.test(widget), "voice_widget_receiver_invalid");

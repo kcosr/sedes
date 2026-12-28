@@ -35,8 +35,9 @@ Background voice, another viewed thread, TUI, and historical Chat views use
 native submission and preserve the unsent composer draft.
 
 Add the [Sedes Voice widget](../operator/clients/voice.md#android-home-screen-widget)
-to your Android home screen to use the same voice controls there. Tap the
-thread name to choose a target or the house to target your saved default.
+to your Android home screen. Tap its Sedes icon to switch between **Off**,
+**Input**, **Speak** and **Realtime**. Tap the thread name to choose a
+target or the house to target your saved default.
 Both leave the open conversation in place. Recordings started from the widget
 send only speech, even if you open the matching Chat before sending.
 

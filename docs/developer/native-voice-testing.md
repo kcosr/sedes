@@ -398,6 +398,14 @@ checks with **Sedes Voice** on the home screen.
 4. Stop the process with a control visible. Test cached controls after death
    and after a new session. Verify no microphone or send starts from an old
    control. Check Off, profile removal and disconnect clear the displayed title.
+5. Upgrade with the widget in place. Resize between 256dp and 304dp and
+   check the title and control positions during a Home lookup, recording and
+   playback. Check light and dark launcher themes and increased text size.
+6. With overlay access denied, tap the Sedes icon. Check all four modes,
+   the checkmark, Back, outside dismissal and return to the launcher.
+   Deny and grant microphone access from Off. Cancel or lock during startup
+   and verify the old mode survives. Check a successful switch leaves the
+   microphone idle. An active call or recording must survive a blocked switch.
 
 ## Android floating voice checks
 

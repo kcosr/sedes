@@ -56,6 +56,15 @@
             android:theme="@style/VoicePickerTheme" />
 
         <activity
+            android:name=".NativeVoiceWidgetModeActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
+            android:theme="@style/VoiceCallTheme" />
+
+        <activity
             android:name=".NativeVoiceOverlayActivity"
             android:label="@string/voice_overlay_setup_name"
             android:icon="@drawable/voice_overlay_shortcut"

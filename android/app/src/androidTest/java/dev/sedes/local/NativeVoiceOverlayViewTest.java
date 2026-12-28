@@ -136,7 +136,8 @@ public class NativeVoiceOverlayViewTest {
             config.fontScale = 1f;
             Context context = new ContextThemeWrapper(InstrumentationRegistry.getInstrumentation().getTargetContext()
                 .createConfigurationContext(config), R.style.VoiceOverlayTheme);
-            NativeVoiceModeMenu menu = new NativeVoiceModeMenu(context, "input", true, (source, mode) -> {}, () -> {});
+            NativeVoiceModeMenu menu = new NativeVoiceModeMenu(context, "input", NativeVoiceModeMenu.Surface.BAR,
+                (source, mode) -> {}, () -> {});
             Button hide = (Button) menu.option("remove");
             float density = context.getResources().getDisplayMetrics().density;
             int wide = Math.round(360 * density), tall = Math.round(620 * density);

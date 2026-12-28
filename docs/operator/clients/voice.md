@@ -1018,11 +1018,20 @@ can start recording on its own thread again.
 
 ### Android home screen widget
 
-In Sedes, configure **Input** or **Speak** and allow microphone access.
-Add **Sedes Voice** from your launcher's widget picker. The bar shows the
-current voice thread title on your home screen. Widen it to see longer titles.
-The widget, voice card, and notification all control the same session.
+Connect in Sedes and add **Sedes Voice** from your launcher's widget picker.
+The widget, floating bar, voice card and notification control the same
+session. The widget works without **Display over other apps** access.
 
+- Tap the Sedes icon to choose **Off**, **Input**, **Speak** or **Realtime**.
+  A check marks the current mode. Tap outside or press Back to dismiss.
+  Finish a recording or end a call before switching. Selecting a mode alone
+  starts no recording or call. Input and Speak need speech setup and may
+  prompt for microphone access. A canceled or failed start keeps the previous mode.
+- The bar shows the current voice thread title on your home screen. Widen
+  it to see longer titles. The badge turns red for recording, mint for
+  playback and gold during a Realtime call. Purple marks Hands-free.
+  On a narrow widget, the house sits beside the microphone while idle and
+  replaces the Sedes icon while recording.
 - Tap the status line or the space beside the title to open the displayed
   thread in Chat. With no target, this opens Sedes.
 - Tap the title or its chevron to choose a thread or search. The widget
@@ -1044,7 +1053,7 @@ Recordings started from the widget, including **Record reply** and **Listen
 now**, send speech alone. Even if you open the destination Chat and use the
 voice card's Send button, its draft and attachments stay in the composer.
 
-**Open Sedes** opens the app for setup, recovery, Realtime or resuming a
+**Open Sedes** opens the app for setup, recovery, Realtime call controls or resuming a
 stopped session. If Android kills the process, the launcher may keep an old
 title and buttons until the next tap, refresh or app launch. A stale control
 refreshes the bar without starting the microphone or sending anything.

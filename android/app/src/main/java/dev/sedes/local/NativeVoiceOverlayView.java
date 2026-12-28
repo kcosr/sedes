@@ -45,7 +45,7 @@ final class NativeVoiceOverlayView extends FrameLayout {
     private final Drawable settings;
     private final Runnable updateCost = this::renderCost;
     private NativeVoiceWidgetState state;
-    private Indicator indicator;
+    private NativeVoiceIndicator indicator;
     private Action targetAction;
     private CostClock clock;
     private boolean expanded, picking, showCost;
@@ -180,7 +180,7 @@ final class NativeVoiceOverlayView extends FrameLayout {
             showCost = showCallCost && expanded;
             renderCost();
         }
-        Indicator indicator = indicator(next, realtime);
+        NativeVoiceIndicator indicator = NativeVoiceIndicator.from(next, realtime);
         if (next.equals(state) && indicator.equals(this.indicator) && this.expanded == expanded &&
                 this.picking == picking && this.targetAction == targetAction) return;
         if (this.expanded != expanded || this.picking != picking || this.targetAction != targetAction) cancelPresses();
@@ -191,7 +191,7 @@ final class NativeVoiceOverlayView extends FrameLayout {
         state = next;
         setVisibility(VISIBLE);
 
-        int accent = indicator.accent();
+        int accent = indicator.accent(getContext());
         String detail = next.handsFree() ? getContext().getString(R.string.voice_overlay_bar_hands_free_status, next.status()) : next.status();
         renderHandle(detail, realtime != null && indicator.active());
         if (!expanded) {
@@ -220,8 +220,8 @@ final class NativeVoiceOverlayView extends FrameLayout {
         title.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
             canPick ? chevron : tap == Action.OPEN_SETTINGS ? settings : null, null);
         status.setText(next.status());
-        status.setTextColor(indicator.active() || realtime != null ? indicator.signal() : 0xffb8bec9);
-        cost.setTextColor(indicator.signal());
+        status.setTextColor(indicator.active() || realtime != null ? indicator.signal(getContext()) : color(R.color.voice_bar_status));
+        cost.setTextColor(indicator.signal(getContext()));
 
         boolean hasHome = next.allows(Action.HOME);
         button(home, hasHome ? Action.HOME : targetAction, accent);
@@ -230,7 +230,7 @@ final class NativeVoiceOverlayView extends FrameLayout {
             home.setVisibility(VISIBLE);
             home.setBackground(null);
             home.setImageResource(NativeVoiceWidgetViews.indicator(next.leading()));
-            home.setImageTintList(ColorStateList.valueOf(indicator.signal()));
+            home.setImageTintList(ColorStateList.valueOf(indicator.signal(getContext())));
         }
         // GPT and Hang up share a physical slot so a second tap cannot end the new call.
         boolean gpt = next.secondary() == Action.CALL_GPT;
@@ -240,31 +240,6 @@ final class NativeVoiceOverlayView extends FrameLayout {
         // Cancel must never move under Start or Send while the owner is checking the target.
         if (next.primary() == null && !gpt) primary.setVisibility(INVISIBLE);
         if (next.stop() == null && next.secondary() != null && !gpt) stop.setVisibility(INVISIBLE);
-    }
-
-    private record Indicator(int accent, int signal, int icon, boolean active) {}
-
-    private Indicator indicator(NativeVoiceWidgetState next, JSONObject realtime) {
-        if (next.leading() == Leading.OFF) {
-            int gray = getContext().getColor(R.color.voice_overlay_off);
-            return new Indicator(gray, gray, R.drawable.voice_overlay_bar_power, false);
-        }
-        int blue = getContext().getColor(R.color.voice_overlay_idle);
-        if (realtime != null) {
-            boolean active = "active".equals(realtime.optString("phase"));
-            int color = active ? getContext().getColor(realtime.optBoolean("standby") ? R.color.voice_overlay_standby : R.color.voice_overlay_call) : blue;
-            int icon = active && realtime.optBoolean("muted") ? R.drawable.camera_mic_off
-                : active && realtime.optBoolean("videoSharing") ? R.drawable.voice_overlay_bar_camera : R.drawable.voice_overlay_bar_call;
-            return new Indicator(color, color, icon, active);
-        }
-        // Preserve the purple Hands-free outline while the badge reports actual playback.
-        int playback = getContext().getColor(R.color.voice_overlay_playback);
-        int accent = next.handsFree() ? getContext().getColor(R.color.voice_overlay_bar_hands_free)
-            : next.listening() ? 0xffff999d : next.speaking() ? playback : blue;
-        int icon = next.handsFree() ? R.drawable.voice_overlay_bar_repeat
-            : next.listening() ? R.drawable.camera_mic : R.drawable.voice_widget_speaking;
-        return new Indicator(accent, next.speaking() ? playback : accent, icon,
-            next.listening() || next.handsFree() || next.speaking());
     }
 
     void collapsedAction(boolean record) {
@@ -281,19 +256,20 @@ final class NativeVoiceOverlayView extends FrameLayout {
         int size = dp(expanded ? 48 : 56);
         handle.getLayoutParams().width = handle.getLayoutParams().height = size;
         bar.getLayoutParams().height = dp(expanded ? 64 : 56);
-        bar.setBackground(expanded ? surface(0xff1a1c20, indicator.active() ? indicator.accent() : 0xff484c54) : null);
+        bar.setBackground(expanded ? surface(color(R.color.voice_bar_background),
+            indicator.active() ? indicator.accent(getContext()) : color(R.color.voice_bar_outline)) : null);
         // Reserve five 48dp icons and a 48dp target, even with fractional display densities.
         int inset = expanded ? Math.min(dp(6), (dp(304) - 6 * dp(48)) / 2) : 0;
         bar.setPadding(inset, 0, inset, 0);
-        GradientDrawable outline = surface(0xff23262d, expanded ? 0xff535965 : indicator.accent());
-        if (!expanded && activeCall) outline.setStroke(dp(2), indicator.accent());
+        GradientDrawable outline = surface(color(R.color.voice_bar_handle), expanded ? color(R.color.voice_bar_handle_outline) : indicator.accent(getContext()));
+        if (!expanded && activeCall) outline.setStroke(dp(2), indicator.accent(getContext()));
         handle.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), outline, null));
         int label = picking ? R.string.voice_overlay_bar_close : expanded ? R.string.voice_overlay_bar_modes : R.string.voice_overlay_bar_expand;
         labelHandle(label, detail);
-        badge.setBackground(surface(indicator.signal(), 0xff1a1c20));
+        badge.setBackground(surface(indicator.signal(getContext()), color(R.color.voice_bar_background)));
         badge.setPadding(dp(4), dp(4), dp(4), dp(4));
         badge.setImageResource(indicator.icon());
-        badge.setImageTintList(ColorStateList.valueOf(0xff1a1c20));
+        badge.setImageTintList(ColorStateList.valueOf(color(R.color.voice_bar_background)));
     }
 
     private Icon icon(Action action) {
@@ -324,18 +300,21 @@ final class NativeVoiceOverlayView extends FrameLayout {
         bindings.bind(button, action, button == primary ? state.longPress() : null, getContext().getString(icon.label()));
         button.setAlpha(missingThread ? .42f : 1f);
         boolean selected = action == Action.RELEASE || action == Action.STOP_CAMERA;
-        int fill = action == Action.HANG_UP ? 0xffff999d : button == primary ? accent : selected ? 0xff25476e : 0xff34373d;
-        int ink = button == primary || action == Action.HANG_UP ? 0xff1a1c20 : selected ? 0xffd5e9ff
-            : action == Action.HOLD || action == Action.CALL_GPT ? 0xffacd0ff : 0xffeceef1;
+        int fill = action == Action.HANG_UP ? color(R.color.voice_bar_recording)
+            : button == primary ? accent : selected ? color(R.color.voice_bar_selected) : color(R.color.voice_bar_button);
+        int ink = button == primary || action == Action.HANG_UP ? color(R.color.voice_bar_background) : selected ? color(R.color.voice_bar_selected_ink)
+            : action == Action.HOLD || action == Action.CALL_GPT ? color(R.color.voice_overlay_idle) : color(R.color.voice_bar_content);
         if (action == Action.UNMUTE) {
             fill = 0xff4b3920;
             ink = accent;
         }
-        Drawable circle = new InsetDrawable(surface(fill, selected ? 0xff91beff : 0), dp(button == primary ? 2 : 4));
+        Drawable circle = new InsetDrawable(surface(fill, selected ? color(R.color.voice_bar_selected_outline) : 0), dp(button == primary ? 2 : 4));
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(button == primary ? 0x33000000 : 0x33ffffff), circle, null));
         button.setImageResource(icon.drawable());
         button.setImageTintList(ColorStateList.valueOf(ink));
     }
+
+    private int color(int resource) { return getContext().getColor(resource); }
 
     private GradientDrawable surface(int fill, int stroke) {
         GradientDrawable surface = new GradientDrawable();

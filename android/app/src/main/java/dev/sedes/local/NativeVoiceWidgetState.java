@@ -8,7 +8,7 @@ import org.json.JSONObject;
 record NativeVoiceWidgetState(String title, String status, boolean listening, boolean held, boolean holdDefault,
     boolean picking, Leading leading, Action secondary, Action stop, Action primary, Action body, boolean handsFree) {
     enum Leading { NONE, OFF, HOME, AUDIO, WORKING, SPEAKING, MIC, MIC_AND_SPEECH }
-    enum Action { OPEN, OPEN_THREAD, PICK, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN,
+    enum Action { OPEN, OPEN_THREAD, PICK, MODES, HOME, START, HOLD, RELEASE, CANCEL, SEND, RECORD, SKIP, STOP, END, LISTEN,
         START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE,
         TARGET, RELEASE_TARGET, CALL_GPT, CALL_THREAD, MUTE, UNMUTE, HANG_UP, CAMERA, STOP_CAMERA, OPEN_SETTINGS,
         MODE_INPUT, MODE_SPEAK;
@@ -30,7 +30,12 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
                 Objects.equals(interaction, other.interaction) && Objects.equals(recording, other.recording);
         }
     }
-    record Frame(String token, Scope scope, NativeVoiceWidgetState view, String lastViewedId, boolean checkingTarget) {
+    // The menu can outlive a settings edit or a Realtime call, neither of which
+    // should invalidate a recording tap or dismiss an open thread picker.
+    record ModeMenu(String key, String mode, long revision, long call) {}
+
+    record Frame(String token, Scope scope, NativeVoiceWidgetState view, String lastViewedId, boolean checkingTarget,
+            ModeMenu menu, NativeVoiceIndicator indicator) {
         static Frame from(Frame previous, JSONObject state, String session, String lastViewedId,
                 boolean mutationPending) {
             JSONObject active = state.optJSONObject("active");
@@ -50,10 +55,25 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
                 id, active == null ? null : active.optString("id"), recordingId, defaultId,
                 view.picking || pending, view.primary == Action.START && view.holdDefault);
             String token = previous != null && previous.scope.equals(scope) ? previous.token : UUID.randomUUID().toString();
-            return new Frame(token, scope, view, lastViewedId, false);
+            String mode = settings.optString("audioMode");
+            JSONObject realtime = state.optJSONObject("realtime");
+            ModeMenu menu = null;
+            if (!state.isNull("identity") && (session != null || mode.equals("off") || mode.equals("realtime"))) {
+                ModeMenu old = previous == null ? null : previous.menu;
+                long revision = state.optLong("settingsRevision");
+                long call = realtime == null ? 0 : realtime.optLong("generation");
+                menu = old != null && token.equals(previous.token) && mode.equals(old.mode) &&
+                        revision == old.revision && call == old.call ? old :
+                    new ModeMenu(UUID.randomUUID().toString(), mode, revision, call);
+            }
+            return new Frame(token, scope, view, lastViewedId, false, menu,
+                NativeVoiceIndicator.from(view, mode.equals("realtime") ? realtime : null));
         }
         Frame checking() {
-            return new Frame(token, scope, view.checking(), lastViewedId, true);
+            return new Frame(token, scope, view.checking(), lastViewedId, true, menu, indicator);
+        }
+        boolean ownsMenu(String key) {
+            return menu != null && menu.key.equals(key);
         }
         boolean ownsPicker(String expected) {
             return token.equals(expected) && scope.session != null && scope.selectable;
@@ -97,6 +117,9 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
     private static NativeVoiceWidgetState project(JSONObject state, boolean session, JSONObject settings,
             JSONObject active, JSONObject recording, String id, String title, boolean hasDefault) {
         String mode = settings.optString("audioMode"), phase = state.optString("phase");
+        if (mode.equals("off") && !state.isNull("identity") && "off".equals(state.optString("readiness")))
+            return new NativeVoiceWidgetState("Sedes Voice", "Voice off", false, false, false, false,
+                Leading.OFF, null, null, Action.OPEN, Action.OPEN, false);
         if (mode.equals("realtime")) {
             JSONObject call = state.optJSONObject("realtime");
             return open(call == null || call.optString("phase").equals("idle") ? "Realtime" : NativeVoiceRuntimeService.realtimeLabel(call));

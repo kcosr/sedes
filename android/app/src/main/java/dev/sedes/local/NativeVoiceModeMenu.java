@@ -10,11 +10,12 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.function.BiConsumer;
 
-/** A compact voice mode chooser for the floating controls. */
+/** One checked mode menu for the launcher and floating controls. */
 final class NativeVoiceModeMenu extends ScrollView {
+    enum Surface { WIDGET, ICON, BAR }
     private final Runnable back;
 
-    NativeVoiceModeMenu(Context context, String current, boolean expanded,
+    NativeVoiceModeMenu(Context context, String current, Surface surface,
             BiConsumer<NativeVoiceModeMenu, String> choose, Runnable back) {
         super(context);
         this.back = back;
@@ -30,9 +31,13 @@ final class NativeVoiceModeMenu extends ScrollView {
         inflate(context, R.layout.voice_mode_menu, this);
         ViewGroup rows = (ViewGroup) getChildAt(0);
         for (int i = 0; i < rows.getChildCount(); i++) {
+            if (surface == Surface.WIDGET && !(rows.getChildAt(i) instanceof CheckedTextView)) {
+                rows.getChildAt(i).setVisibility(GONE);
+                continue;
+            }
             if (!(rows.getChildAt(i) instanceof TextView item)) continue;
             String option = (String) item.getTag();
-            if (!expanded && "collapse".equals(option)) item.setText(R.string.voice_mode_menu_close);
+            if (surface == Surface.ICON && "collapse".equals(option)) item.setText(R.string.voice_mode_menu_close);
             if (item instanceof CheckedTextView row && option.equals(current)) {
                 int accent = context.getColor(R.color.voice_shortcut_accent);
                 row.setChecked(true);

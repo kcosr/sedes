@@ -21,6 +21,58 @@ public class NativeVoiceWidgetStateTest {
 
     private Frame frame() { return Frame.from(null, state, "session", "viewed", false); }
 
+    @Test public void modeKeyTracksTheShownConnectionAndCallIndependentlyOfRecordingControls() throws Exception {
+        JSONObject call = object("phase", "idle", "generation", 1);
+        state.put("identity", "bound").put("settingsRevision", 5).put("realtime", call);
+        Frame initial = frame();
+        String key = initial.menu().key();
+        assertTrue(initial.checking().ownsMenu(key));
+        state.getJSONObject("nextRecordingTarget").put("threadTitle", "Renamed");
+        assertTrue(Frame.from(initial, state, "session", "viewed", false).ownsMenu(key));
+        state.put("settingsRevision", 6);
+        Frame changed = Frame.from(initial, state, "session", "viewed", false);
+        assertFalse(changed.ownsMenu(key));
+        assertTrue(changed.accepts(initial.token(), START));
+        assertNull(Frame.from(changed, state, null, null, false).menu());
+        settings.put("audioMode", "off");
+        state.put("readiness", "off");
+        Frame off = Frame.from(changed, state, null, null, false);
+        assertEquals("off", off.menu().mode());
+        assertEquals(R.drawable.voice_overlay_bar_power, off.indicator().icon());
+        settings.put("audioMode", "realtime");
+        call.put("otherCall", object("phase", "active"));
+        Frame idle = Frame.from(off, state, null, null, false);
+        assertFalse(idle.ownsMenu(off.menu().key()));
+        assertFalse(idle.indicator().active());
+        call.put("phase", "active").put("generation", 2);
+        Frame active = Frame.from(idle, state, null, null, false);
+        assertFalse(active.ownsMenu(idle.menu().key()));
+        assertEquals(R.color.voice_overlay_call, active.indicator().accentColor());
+        assertEquals(OPEN, active.view().primary());
+        call.put("muted", true).put("standby", true);
+        Frame muted = Frame.from(active, state, null, null, false);
+        assertTrue(muted.ownsMenu(active.menu().key()));
+        assertEquals(R.drawable.camera_mic_off, muted.indicator().icon());
+        assertEquals(R.color.voice_overlay_standby, muted.indicator().accentColor());
+        state.put("connectionGeneration", 2);
+        assertFalse(Frame.from(muted, state, null, null, false).ownsMenu(muted.menu().key()));
+        state.put("identity", JSONObject.NULL);
+        assertNull(Frame.from(muted, state, null, null, false).menu());
+    }
+
+    @Test public void handsFreeKeepsItsAccentAndShowsPlaybackOnTheBadge() throws Exception {
+        active.put("continuous", true);
+        state.put("phase", "speaking").put("active", active);
+        NativeVoiceIndicator playing = frame().checking().indicator();
+        assertEquals(R.color.voice_overlay_playback, playing.signalColor());
+        assertEquals(R.color.voice_overlay_bar_hands_free, playing.accentColor());
+        active.put("continuous", false).put("recording", recording);
+        state.put("phase", "listening");
+        NativeVoiceIndicator listening = frame().indicator();
+        assertEquals(R.color.voice_bar_recording, listening.accentColor());
+        assertEquals(R.drawable.camera_mic, listening.icon());
+    }
+
     @Test public void usesActualNotificationTargetAndManualReadinessEvenWhenNotificationsAreDown() throws Exception {
         Frame f = frame();
         assertEquals("Other", f.view().title());

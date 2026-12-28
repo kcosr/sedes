@@ -1294,6 +1294,16 @@ the connection, service session, idle destination, default, interaction and
 recording. Explicit broadcasts only reach the existing runtime. A cold
 receiver refreshes the bar with **Open Sedes**.
 
+The widget and floating bar share the indicator colors, checked mode menu
+and mode switch rules. The launcher opens the four mode rows in a separate
+non-exported task. Its opaque key also tracks the settings revision, mode and
+local call generation, independently of recording and picker actions.
+Off and Realtime can show this menu without an attached speech service.
+When switching to Input or Speak requires a service start, the focused,
+unlocked menu owns permission and startup through attachment. Only then
+does the runtime save the mode. The menu never reports Chat or floating
+bar visibility. No additional Realtime polling runs for the widget.
+
 The native picker runs in a separate task and never reports WebView visibility.
 It pages through all-scope mention candidates, supplementing the omitted anchor
 and saved default from thread summaries. With no usable anchor it accepts a

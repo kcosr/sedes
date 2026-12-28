@@ -399,7 +399,8 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         Frame opened = displayed;
         JSONObject state = shown;
         String active = state.optJSONObject("settings").optString("audioMode");
-        menu = new NativeVoiceModeMenu(bar.getContext(), active, expanded, (source, option) -> {
+        NativeVoiceModeMenu.Surface surface = expanded ? NativeVoiceModeMenu.Surface.BAR : NativeVoiceModeMenu.Surface.ICON;
+        menu = new NativeVoiceModeMenu(bar.getContext(), active, surface, (source, option) -> {
             if (menu != source || !unlocked() || moving()) return;
             if ("remove".equals(option)) { close(); return; }
             if ("collapse".equals(option)) {

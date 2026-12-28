@@ -144,6 +144,19 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
         return !granted && !denied;
     }
 
+    // Keep the same device-level notification choice for starts from either menu.
+    static String[] missingPermissions(AppCompatActivity activity) {
+        ArrayList<String> missing = new ArrayList<>();
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            missing.add(Manifest.permission.RECORD_AUDIO);
+        if (Build.VERSION.SDK_INT >= 33 && offerNotifications(
+                activity.getSharedPreferences(NativeVoiceCallActivity.class.getSimpleName(), MODE_PRIVATE),
+                activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
+                activity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)))
+            missing.add(Manifest.permission.POST_NOTIFICATIONS);
+        return missing.toArray(new String[0]);
+    }
+
     private void advance() {
         if (request == null || asking || request != current) return;
         if (!visible()) {
@@ -160,16 +173,11 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
         if (request.action != Action.CAMERA) {
             boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
             if (!asked) {
-                ArrayList<String> missing = new ArrayList<>();
-                if (!mic) missing.add(Manifest.permission.RECORD_AUDIO);
-                if (Build.VERSION.SDK_INT >= 33 && offerNotifications(getPreferences(MODE_PRIVATE),
-                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
-                        shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)))
-                    missing.add(Manifest.permission.POST_NOTIFICATIONS);
-                if (!missing.isEmpty()) {
+                String[] missing = missingPermissions(this);
+                if (missing.length != 0) {
                     asked = asking = true;
                     request.timeout(60_000);
-                    permissions.launch(missing.toArray(new String[0]));
+                    permissions.launch(missing);
                     return;
                 }
             }

@@ -3637,6 +3637,161 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void widgetModesRejectStaleChoicesAndProtectRecordingsAndCalls() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.runtime.nativeVisibility(false);
+            f.flushEvents();
+            String original = f.runtime.widgetFrame().menu().key();
+            AtomicReference<String> result = new AtomicReference<>();
+            f.runtime.widgetMode(original, "speak", () -> true, null, result::set);
+            f.flushEvents();
+            assertNull(result.get());
+            assertEquals("speak", f.store.settings(f.binding).mode());
+            f.runtime.widgetMode(original, "off", () -> true, null, result::set);
+            f.flushEvents();
+            assertNotNull(result.get());
+            assertEquals("speak", f.store.settings(f.binding).mode());
+            result.set(null);
+            f.runtime.widgetMode(f.runtime.widgetFrame().menu().key(), "realtime", () -> true, null, result::set);
+            f.flushEvents();
+            assertEquals("realtime", f.store.settings(f.binding).mode());
+            assertEquals("idle", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            String idle = f.runtime.widgetFrame().menu().key();
+            f.onOwner(() -> activeOverlayCall(f));
+            assertFalse(f.runtime.widgetFrame().ownsMenu(idle));
+            f.runtime.widgetMode(f.runtime.widgetFrame().menu().key(), "off", () -> true, null, result::set);
+            f.flushEvents();
+            assertEquals("End the call before switching voice modes.", result.get());
+            assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            assertFalse(f.runtime.mainActivityVisible());
+            assertFalse(f.runtime.floatingEnabled());
+        }
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START);
+            f.flushEvents();
+            String id = f.runtime.snapshot().getJSONObject("active").getString("id");
+            AtomicReference<String> result = new AtomicReference<>();
+            f.runtime.widgetMode(f.runtime.widgetFrame().menu().key(), "off", () -> true, null, result::set);
+            f.flushEvents();
+            assertEquals("Finish or cancel the recording before switching voice modes.", result.get());
+            assertEquals(id, f.runtime.snapshot().getJSONObject("active").getString("id"));
+        }
+    }
+
+    @Test public void widgetModeDialogChecksTheShownModeAndBackRevokesServiceStartup() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        if (android.os.Build.VERSION.SDK_INT >= 33) NativeVoiceAudioTest.grant(app, android.Manifest.permission.POST_NOTIFICATIONS);
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            f.settings(NativeVoiceJson.object("audioMode", "off"));
+            f.flushEvents();
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            Field instance = NativeVoiceRuntime.class.getDeclaredField("instance");
+            instance.setAccessible(true);
+            NativeVoiceRuntime previous = NativeVoiceRuntime.current();
+            String key = f.runtime.widgetFrame().menu().key();
+            android.content.Intent open = new android.content.Intent(app, NativeVoiceWidgetModeActivity.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).setData(Uri.parse("sedes-voice://widget/MODES/" + key));
+            synchronized (NativeVoiceRuntime.class) { instance.set(null, f.runtime); }
+            try (var scenario = androidx.test.core.app.ActivityScenario.<NativeVoiceWidgetModeActivity>launch(open)) {
+                AtomicReference<NativeVoiceWidgetModeActivity> dialog = new AtomicReference<>();
+                scenario.onActivity(dialog::set);
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                onOverlayMain(() -> {
+                    NativeVoiceWidgetModeActivity activity = dialog.get();
+                    NativeVoiceModeMenu menu = (NativeVoiceModeMenu) field(activity, "menu");
+                    assertTrue(((android.widget.CheckedTextView) menu.option("off")).isChecked());
+                    for (String mode : List.of("off", "input", "speak", "realtime")) assertTrue(menu.option(mode).isShown());
+                    assertFalse(menu.option("collapse").isShown());
+                    assertFalse(menu.option("remove").isShown());
+                    assertTrue(activity.hasWindowFocus());
+                    set(activity, "acceptAfter", Long.MAX_VALUE);
+                    menu.option("speak").performClick();
+                    assertNull(field(activity, "choice"));
+                    set(activity, "acceptAfter", 0L);
+                    menu.option("input").performClick();
+                    return null;
+                });
+                android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                assertNotNull(start);
+                long generation = start.getLongExtra("voiceGeneration", -1);
+                String id = start.getStringExtra("voiceStartId");
+                assertTrue(f.runtime.acceptsSessionStart(generation, id));
+                onOverlayMain(() -> { dialog.get().getOnBackPressedDispatcher().onBackPressed(); return null; });
+                assertFalse(f.runtime.acceptsSessionStart(generation, id));
+                f.runtime.deferSessionStart(generation, id);
+                f.flushEvents();
+                assertEquals("off", f.store.settings(f.binding).mode());
+                assertFalse(f.runtime.mainActivityVisible());
+                assertFalse(f.runtime.floatingEnabled());
+            } finally {
+                synchronized (NativeVoiceRuntime.class) { instance.set(null, previous); }
+                NativeVoiceWidgetProvider.refresh(app);
+            }
+        }
+    }
+
+    @Test public void widgetModeStartRequiresTheMenuUntilAttachmentAndNeverEnablesTheOverlay() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            f.settings(NativeVoiceJson.object("audioMode", "off"));
+            f.flushEvents();
+            for (String outcome : List.of("cancel", "failure", "attach")) {
+                String key = f.runtime.widgetFrame().menu().key();
+                CountDownLatch prompt = new CountDownLatch(1);
+                AtomicReference<String> result = new AtomicReference<>("pending");
+                java.util.concurrent.atomic.AtomicBoolean visible = new java.util.concurrent.atomic.AtomicBoolean(true);
+                f.runtime.widgetMode(key, "input", visible::get, prompt::countDown, result::set);
+                assertTrue(prompt.await(10, TimeUnit.SECONDS));
+                assertTrue(starts.isEmpty());
+                f.runtime.widgetMode(key, "input", visible::get, null, result::set);
+                android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                assertNotNull(start);
+                long generation = start.getLongExtra("voiceGeneration", -1);
+                String id = start.getStringExtra("voiceStartId");
+                assertTrue(f.runtime.acceptsSessionStart(generation, id));
+                f.runtime.widgetMode(key, "realtime", visible::get, null, ignored -> {});
+                f.flushEvents();
+                assertEquals("off", f.store.settings(f.binding).mode());
+                assertTrue(starts.isEmpty());
+                assertEquals("pending", result.get());
+                if ("cancel".equals(outcome)) {
+                    visible.set(false);
+                    assertFalse(f.runtime.acceptsSessionStart(generation, id));
+                    f.runtime.deferSessionStart(generation, id);
+                } else if ("failure".equals(outcome)) {
+                    f.runtime.startFailed(generation, id);
+                } else {
+                    NativeVoiceRuntimeService service = new NativeVoiceRuntimeService();
+                    try {
+                        f.runtime.attached(service, generation, id);
+                        f.onOwner(() -> f.invoke("closeEvents", new Class<?>[0]));
+                        f.flushEvents();
+                        assertNull(result.get());
+                        assertEquals("input", f.store.settings(f.binding).mode());
+                        assertFalse(f.runtime.mainActivityVisible());
+                        assertFalse(f.runtime.floatingEnabled());
+                        assertTrue(f.runtime.snapshot().isNull("active"));
+                        assertTrue(f.contexts.isEmpty());
+                    } finally { f.runtime.detached(service); f.flushEvents(); }
+                    break;
+                }
+                f.flushEvents();
+                assertNotEquals("pending", result.get());
+                assertNotNull(result.get());
+                assertEquals("off", f.store.settings(f.binding).mode());
+                assertFalse(f.runtime.acceptsSessionStart(generation, id));
+            }
+        }
+    }
+
     @Test public void overlayModeMenuStartsInputFromOffWithoutResumingChat() throws Exception {
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
