@@ -684,7 +684,8 @@ test("Early reply playback keeps one device preference when its voice settings a
   await page.mouse.move(track.x + track.width / 2, track.y + track.height / 2);
   await page.mouse.down();
   await page.mouse.move(track.x + 1, track.y + track.height / 2, { steps: 4 });
-  await page.mouse.move(track.x + track.width * 0.4, track.y + track.height / 2, { steps: 5 });
+  // Release outside the track, as when a finger drifts vertically at the end of a drag.
+  await page.mouse.move(track.x + track.width * 0.4, track.y + track.height + 16, { steps: 5 });
   const writes = () => page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "updateSettings"));
   expect(await writes()).toHaveLength(0);
   await page.mouse.up();

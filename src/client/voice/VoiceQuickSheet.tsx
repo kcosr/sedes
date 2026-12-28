@@ -182,7 +182,9 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
               <SwitchRow label="Only play from default thread" description={settings.voiceThreadId ? undefined : "Choose a default thread first"}
                 checked={settings.onlyVoiceThread} locked={locked} onCheckedChange={onlyVoiceThread => update({ onlyVoiceThread })} />
               <VoiceSheetHeading icon={Volume2}>Playback</VoiceSheetHeading>
-              <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
+              <div className="mx-3">
+                <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
+              </div>
               <VoiceVolume setting="ttsGain" native={native} store={store} pending={state.pending} quick />
             </>}
           </>}

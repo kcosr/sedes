@@ -85,7 +85,11 @@ export function VoiceShortcut({ label, rearm, checked, locked, expanded, descrip
       clearTimeout(timer.current);
       if (held.current) timer.current = setTimeout(cancel, 1500);
     }}
-    onClick={event => { if (!locked && (!held.current || !event.detail)) onClick(); }}>
+    onClick={event => {
+      const suppress = held.current && event.detail !== 0;
+      held.current = false;
+      if (!locked && !suppress) onClick();
+    }}>
     {children}
     {checked && <Check aria-hidden="true" className="voice-shortcut-check" />}
     <span aria-hidden="true" className="voice-shortcut-hint">{label}{locked && description ? " · " + description : ""}</span>

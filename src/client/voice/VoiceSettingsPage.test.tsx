@@ -273,6 +273,9 @@ describe("voice settings page", () => {
     const { fake, store } = await renderPage(voiceSnapshot({ settings: voiceSettings({ sttModel: "" }) }));
     expect(screen.getByRole("option", { name: "Input" })).toBeDisabled();
     expect(screen.getByRole("option", { name: "Speak" })).toBeDisabled();
+    const setup = screen.getByText("Speech provider").closest("summary")!;
+    expect(setup).toHaveAccessibleDescription("Setup required");
+    expect(setup.closest("details")).toHaveAttribute("open");
     expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveAccessibleDescription("Add a credential in Speech provider.");
     fireEvent.change(screen.getByRole("combobox", { name: "Audio mode" }), { target: { value: audioMode } });
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
@@ -281,6 +284,7 @@ describe("voice settings page", () => {
     fake.plugin.getState.mockResolvedValue(configured);
     fake.plugin.refreshSpeechCatalog.mockResolvedValue(configured);
     act(() => fake.emit("settingsChanged", configured));
+    expect(setup).toHaveAccessibleDescription("Own speech server");
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Audio mode" })).toBeEnabled());
     expect(screen.getByRole("option", { name: "Input" })).toBeEnabled();
     expect(screen.getByRole("option", { name: "Speak" })).toBeEnabled();

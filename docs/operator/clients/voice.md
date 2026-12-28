@@ -265,7 +265,7 @@ waits to speak it. If the call ends, the thread can finish its work
 independently. The Voice bar shows **Call ended due to inactivity** after
 the device confirms the
 timeout. Android uses the falling hangup cue on the call route if
-Recognition cues are enabled and the app still has audio focus.
+**Recording cues** are enabled and the app still has audio focus.
 
 In **Settings → Voice → New call defaults**, choose **Spoken replies** for calls
 to the default thread. The choice applies to new Android and Electron calls
@@ -1414,8 +1414,8 @@ settings, to retry.
 The default microphone is Android's current input. Defaults are a 30-second
 speech-start timeout, 60-second maximum recording after speech starts,
 60-second recognition-result timeout, 1,200 ms end silence,
-512 ms startup pre-roll, cues enabled, and 100% speech/cue gains. Input devices,
-timing, cues, gain, and headset controls can be changed in Voice settings.
+512 ms startup pre-roll, cues enabled, and 100% voice and cue volumes. Input devices,
+timing, cues, volume, and headset controls can be changed in Voice settings.
 Microphones that share a product name are labelled with their input type and,
 if still identical, a number. A preferred microphone is remembered by its type
 and usable device address, or by its name when no stable address is available.

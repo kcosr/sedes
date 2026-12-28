@@ -60,6 +60,7 @@ const numbers = [
 function VoiceGroup({ title, detail, icon: Icon, children, needsSetup = false, lazy = false }: {
   title: string; detail: string; icon: LucideIcon; children: ReactNode; needsSetup?: boolean; lazy?: boolean;
 }) {
+  const detailId = useId();
   const details = useRef<HTMLDetailsElement>(null);
   const [visited, setVisited] = useState(!lazy);
   // Reveal missing setup without collapsing the group as soon as a field is saved.
@@ -68,11 +69,11 @@ function VoiceGroup({ title, detail, icon: Icon, children, needsSetup = false, l
   }, [needsSetup]);
   return <details ref={details} className="group/voice rounded-(--radius-card) border border-border bg-card px-4"
     onToggle={event => { if (event.currentTarget.open) setVisited(true); }}>
-    <summary aria-label={title} className="flex min-h-14 cursor-pointer list-none items-center gap-3 py-2 [&::-webkit-details-marker]:hidden">
+    <summary aria-label={title} aria-describedby={detailId} className="flex min-h-14 cursor-pointer list-none items-center gap-3 py-2 [&::-webkit-details-marker]:hidden">
       <Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="grid min-w-0 flex-1 gap-0.5">
         <span className="text-(length:--text-title) font-semibold">{title}</span>
-        <span className="wrap-anywhere text-(length:--text-ui) text-muted-foreground">{detail}</span>
+        <span id={detailId} className="wrap-anywhere text-(length:--text-ui) text-muted-foreground">{detail}</span>
       </span>
       <ChevronDown className="size-4 shrink-0 text-muted-foreground group-open/voice:rotate-180" aria-hidden="true" />
     </summary>

@@ -29,7 +29,7 @@ function Level({ store, native, pending, setting, quick }: Props) {
   const [draft, setDraft] = useState<number>();
   const [edit, setEdit] = useState<string>();
   const [error, setError] = useState<string>();
-  const gesture = useRef<"keys" | "drag" | null>(null);
+  const gesture = useRef<"keys" | number | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
   const value = draft ?? saved;
@@ -61,13 +61,14 @@ function Level({ store, native, pending, setting, quick }: Props) {
     if (edit !== undefined) close();
   };
   const saveExact = () => {
+    if (pending) return;
     if (edit === undefined || !/^\d+$/.test(edit) || Number(edit) > 200) {
       setError("Enter a whole number from 0 to 200.");
     } else void save(Number(edit));
   };
   // Only the final level may reach native. Crossing zero mid-drag must not disarm interruption.
   const finish = (input: HTMLInputElement) => {
-    if (gesture.current) void save(input.valueAsNumber);
+    if (gesture.current !== null) void save(input.valueAsNumber);
   };
   const cancel = () => { gesture.current = null; setDraft(undefined); };
   const controls = <div className="voice-volume">
@@ -77,19 +78,23 @@ function Level({ store, native, pending, setting, quick }: Props) {
         value={value} aria-disabled={pending || undefined}
         onPointerDown={event => {
           if (pending) { event.preventDefault(); return; }
-          if (event.isPrimary && event.button === 0) gesture.current = "drag";
+          if (!event.isPrimary || event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          gesture.current = event.pointerId;
         }}
-        onPointerUp={event => finish(event.currentTarget)} onPointerCancel={cancel}
+        onPointerUp={event => { if (gesture.current === event.pointerId) finish(event.currentTarget); }}
+        onPointerCancel={event => { if (gesture.current === event.pointerId) cancel(); }}
+        onLostPointerCapture={event => { if (gesture.current === event.pointerId) cancel(); }}
         onKeyDown={event => {
           if (!rangeKeys.has(event.key)) return;
           if (pending) event.preventDefault();
           else gesture.current = "keys";
         }}
         onKeyUp={event => { if (rangeKeys.has(event.key)) finish(event.currentTarget); }}
-        onBlur={event => { if (gesture.current === "keys") finish(event.currentTarget); else if (gesture.current === "drag") cancel(); }}
+        onBlur={event => { if (gesture.current === "keys") finish(event.currentTarget); else if (gesture.current !== null) cancel(); }}
         onChange={event => {
           if (pending) return;
-          if (gesture.current) setDraft(event.currentTarget.valueAsNumber);
+          if (gesture.current !== null) setDraft(event.currentTarget.valueAsNumber);
           else void save(event.currentTarget.valueAsNumber);
         }} />
       <Button type="button" ref={button} variant="ghost" className="min-h-11 min-w-14 px-1 tabular-nums"
@@ -105,7 +110,7 @@ function Level({ store, native, pending, setting, quick }: Props) {
         onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); saveExact(); } }} />
       <span aria-hidden="true">%</span>
       <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={"Save " + label.toLowerCase()}
-        disabled={pending} onClick={saveExact}><Check /></Button>
+        aria-disabled={pending || undefined} onClick={saveExact}><Check /></Button>
       <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={"Cancel " + label.toLowerCase()}
         onClick={close}><X /></Button>
     </div>}

@@ -68,9 +68,12 @@ describe("voice quick sheet", () => {
     const native = ready({ ttsGain: 73, interruptByVoice: true });
     const { store, sheet, fake } = await renderSheet(native);
     const range = within(sheet).getByRole("slider", { name: "Voice volume" });
+    const capture = vi.fn();
+    Object.assign(range, { setPointerCapture: capture });
     const down = () => fireEvent.pointerDown(range, { pointerId: 1, button: 0, isPrimary: true });
     const drag = (value: string) => fireEvent.change(range, { target: { value } });
     down();
+    expect(capture).toHaveBeenCalledWith(1);
     drag("0");
     expect(range).toHaveAccessibleDescription(/above 0%/);
     drag("17");
@@ -83,11 +86,31 @@ describe("voice quick sheet", () => {
     drag("112");
     expect(patches(fake)).toEqual([]);
     const release = holdNextWrite(fake);
-    fireEvent.pointerUp(range, { pointerId: 1 });
+    fireEvent.pointerUp(range, { pointerId: 2 });
+    expect(patches(fake)).toEqual([]);
+    // The captured pointer delivers its release even beyond the track.
+    fireEvent.pointerUp(range, { pointerId: 1, clientX: -10, clientY: -10 });
     await waitFor(() => expect(range).toHaveAttribute("aria-disabled", "true"));
     await release();
     expect(patches(fake)).toEqual([{ ttsGain: 112 }]);
     expect(range).toHaveValue("112");
+    store.dispose();
+  });
+
+  it("keeps focus after a failed exact volume save and lets Escape exit the editor", async () => {
+    const { store, sheet, fake, onOpenChange } = await renderSheet(ready({ ttsGain: 73 }));
+    const edit = () => within(sheet).getByRole("button", { name: "Edit voice volume, 73%" });
+    fireEvent.click(edit());
+    fireEvent.change(within(sheet).getByRole("spinbutton", { name: "Voice volume" }), { target: { value: "76" } });
+    fake.plugin.updateSettings.mockRejectedValueOnce(new Error("Volume write failed"));
+    const save = within(sheet).getByRole("button", { name: "Save voice volume" });
+    save.focus();
+    await act(async () => { fireEvent.click(save); });
+    expect(within(sheet).getByRole("status")).toHaveTextContent("Volume write failed");
+    expect(save).toHaveFocus();
+    fireEvent.keyDown(save, { key: "Escape" });
+    expect(edit()).toHaveFocus();
+    expect(onOpenChange).not.toHaveBeenCalled();
     store.dispose();
   });
 
@@ -125,6 +148,8 @@ describe("voice quick sheet", () => {
       expect(fake.plugin.startManualListen).not.toHaveBeenCalled();
       act(() => vi.advanceTimersByTime(1500));
       expect(repeat).not.toHaveAttribute("data-hint");
+      fireEvent.click(repeat, { detail: 1 });
+      expect(repeat).toHaveAttribute("aria-expanded", "true");
     } finally {
       vi.useRealTimers();
       store.dispose();
