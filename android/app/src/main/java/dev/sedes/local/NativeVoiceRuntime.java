@@ -1,5 +1,6 @@
 package dev.sedes.local;
 
+import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ClipData;
@@ -9,6 +10,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import androidx.core.content.ContextCompat;
 import dev.sedes.local.NativeVoiceControls.Feedback;
 import dev.sedes.local.NativeVoiceDiagnostics.Headset;
@@ -52,7 +54,11 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private static NativeVoiceRuntime instance;
     static synchronized NativeVoiceRuntime current() { return instance; }
     static synchronized NativeVoiceRuntime get(Context context) {
-        if (instance == null) instance = new NativeVoiceRuntime(context.getApplicationContext());
+        if (instance == null) {
+            Application app = (Application) context.getApplicationContext();
+            instance = new NativeVoiceRuntime(app);
+            app.registerActivityLifecycleCallbacks(instance.links);
+        }
         return instance;
     }
     private final Context context;
@@ -345,8 +351,10 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         HandlerThread thread = new HandlerThread("sedes-native-voice"); thread.start(); handler = new Handler(thread.getLooper());
         composerSubmissionScheduler = (callback, delayMs) -> handler.postDelayed(callback, delayMs);
         audio = new NativeVoiceAudio(context, this, diagnostics);
-        clientControls = new NativeClientControls(http, handler::post, handler::postDelayed, this);
-        links = new NativeClientLinks(main::post, handler::post, handler::postDelayed);
+        clientControls = new NativeClientControls(http, handler::post, handler::postDelayed, SystemClock::elapsedRealtime, this);
+        links = new NativeClientLinks(main::post, handler::post, handler::postDelayed,
+            url -> NativeClientLinks.launch(context, url),
+            () -> !nativeVisible && NativeVoiceControls.unlocked(context) && Settings.canDrawOverlays(context));
         realtime = new NativeRealtimeVoice(context, handler, main, new NativeRealtimeVoice.Owner() {
             @Override public boolean registered(long generation, String clientId) {
                 return generation == connectionGeneration && binding != null && csrf != null && clientConnectionToken != null &&
@@ -695,7 +703,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         report("client_connection_replaced");
     }
     public void clientDisconnected() {
-        links.disconnect();
+        // A failed poll can lose an acknowledgement after Android already took the link.
+        links.cancelPending();
         clientConnectionToken = null; clientActions.clear();
         audio.disableInterruption();
         // Registration retries can finish much later. Never resume a mic from an interrupted session.
@@ -713,12 +722,12 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (reason != null) NativeVoiceJson.put(result, "reason", reason);
         return result;
     }
-    public void openLink(JSONObject command, Consumer<JSONObject> reply) {
-        if (clientConnectionToken == null || !nativeVisible) {
+    public void openLink(JSONObject command, BooleanSupplier fresh, Consumer<JSONObject> reply) {
+        if (clientConnectionToken == null) {
             reply.accept(clientResult("noop", "client_in_background"));
             return;
         }
-        links.open(command, outcome -> reply.accept(clientResult(outcome.status, outcome.reason)));
+        links.open(command, fresh, outcome -> reply.accept(clientResult(outcome.status, outcome.reason)));
     }
     public JSONObject clientCommand(JSONObject command) {
         try {
@@ -944,6 +953,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         trace(NativeVoiceDiagnostics.Event.DISCONNECTED, null, null, -1, null);
         realtime.stop("connection_changed");
         clientControls.disconnect();
+        links.clearHistory();
         waitingClientAdmissions.clear(); preparingAdmissions.clear();
         inputSubmissionContext = new Object();
         nextRecordingTarget = null;

@@ -26,8 +26,8 @@ public class ClientLinkActivityTest {
         BlockingQueue<NativeClientLinks.Result> results = new LinkedBlockingQueue<>();
         scenario.onActivity(activity -> NativeVoiceRuntime.get(activity).links.open(NativeVoiceJson.object(
             "id", UUID.randomUUID().toString(), "action", "open_url", "url", URL,
-            "sourceThreadId", "source", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 120000
-        ), results::add));
+            "sourceThreadId", "source", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 25_000
+        ), () -> true, results::add));
         return results.poll(10, TimeUnit.SECONDS);
     }
 
@@ -47,6 +47,7 @@ public class ClientLinkActivityTest {
                     if (!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
                     assertEquals(URL, intent.getDataString());
                     assertEquals(Set.of(Intent.CATEGORY_BROWSABLE), intent.getCategories());
+                    assertEquals(0, intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK);
                     assertNull(intent.getPackage()); assertNull(intent.getComponent());
                     assertNull(intent.getExtras()); assertNull(intent.getSelector());
                     int attempt = attempts.incrementAndGet();

@@ -40,11 +40,12 @@ const storedReply: SelectedAssistantResult = { final: { text: "Done." }, unclass
 const allClientTools = ["client.list", "client.settings.get", "client.settings.update", "client.switch_thread", "client.end_interaction", "client.replay_turn", "client.open_url"];
 function fixture(backendKind: BackendKind = "pi", adapter: AgentToolAdapter = "cli", boundary = "unrestricted",
   options: { replies?: Partial<Pick<TurnReplySpeechService, "select" | "latestReplyTurnId">>; enabledToolIds?: string[];
-    platform?: "android" | "browser" | "electron"; openUrl?: boolean } = {}) {
+    platform?: "android" | "browser" | "electron"; openUrl?: boolean; foreground?: boolean } = {}) {
   const clients = new ClientControlService(); services.push(clients);
   const platform = options.platform ?? "browser";
+  const clientState = { ...state, runtime: { ...state.runtime, foreground: options.foreground ?? true } };
   const register = () => clients.register(scope, undefined, { platform,
-    capabilities: { navigate: true, openUrl: options.openUrl ?? platform === "android", voice: false, voiceSettings: false }, state });
+    capabilities: { navigate: true, openUrl: options.openUrl ?? platform === "android", voice: false, voiceSettings: false }, state: clientState });
   const starting = register(), other = register();
   const originForTurn = vi.fn<() => { clientId: string } | undefined>(() => ({ clientId: starting.clientId }));
   let turn = "turn", owner = "owner", current = true;
@@ -55,7 +56,7 @@ function fixture(backendKind: BackendKind = "pi", adapter: AgentToolAdapter = "c
   }, { originForTurn }, reader,
   { select: () => storedReply, latestReplyTurnId: () => "previous-turn", ...options.replies });
   const select = vi.spyOn(controls.replies, "select"), latestReplyTurnId = vi.spyOn(controls.replies, "latestReplyTurnId");
-  const request = vi.spyOn(clients, "request").mockImplementation(async target => ({ status: "applied", state, client: clients.describe(target) }));
+  const request = vi.spyOn(clients, "request").mockImplementation(async target => ({ status: "applied", state: clientState, client: clients.describe(target) }));
   const approve = vi.fn(async () => "allow" as const);
   const release = vi.fn();
   const acquire = vi.fn(async () => ({ signal: new AbortController().signal, isCurrent: () => true, release }));
@@ -178,11 +179,14 @@ describe("client.open_url", () => {
     ["opencode", "mcp"], ["antigravity", "mcp"], ["grok_build", "cli"], ["pi", "cli"], ["pi_native", "cli"],
     ["codex_app_server", "cli"], ["claude_agent_sdk", "cli"], ["opencode", "cli"], ["antigravity", "cli"],
   ] as const)("sends a canonical link only to the initiating device via %s/%s", async (backend, adapter) => {
-    const f = fixture(backend, adapter, "environment", { platform: "android" });
-    const result = await f.invoke(tool, { url: url.replace("https://example.com", "HTTPS://EXAMPLE.com:443") });
-    expect(result).toMatchObject({ state: "completed", output: { status: "applied", client: { capabilities: { openUrl: true } } } });
-    expect(f.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientId: f.starting.clientId }),
-      { action: "open_url", sourceThreadId, sourceTurnId: "turn", url }, expect.any(AbortSignal));
+    for (const foreground of [true, false]) {
+      const f = fixture(backend, adapter, "environment", { platform: "android", foreground });
+      const result = await f.invoke(tool, { url: url.replace("https://example.com", "HTTPS://EXAMPLE.com:443") });
+      expect(result).toMatchObject({ state: "completed", output: { status: "applied",
+        state: { runtime: { foreground } }, client: { capabilities: { openUrl: true } } } });
+      expect(f.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientId: f.starting.clientId }),
+        { action: "open_url", sourceThreadId, sourceTurnId: "turn", url }, expect.any(AbortSignal));
+    }
   });
 
   it("keeps the admitted origin through a Steer and rejects a changed turn", async () => {

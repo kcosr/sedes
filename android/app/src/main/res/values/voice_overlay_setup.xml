@@ -11,7 +11,7 @@
     <string name="voice_overlay_setup_name">Floating voice</string>
     <string name="voice_overlay_setup_retired">This shortcut is no longer available. Touch and hold Sedes to find Floating voice.</string>
     <string name="voice_overlay_setup_session">Open Sedes and connect to your server. Then tap Floating voice again.</string>
-    <string name="voice_overlay_setup_permission">To keep voice controls over other apps, select Sedes in Settings, allow “Display over other apps” and come back here.</string>
+    <string name="voice_overlay_setup_permission">In Settings, select Sedes, allow “Display over other apps” and return here. This lets you use the floating bar. Threads with “Open link” can also open links over other apps even when the bar is hidden or closed.</string>
     <string name="voice_overlay_setup_tips">Tap the icon to expand, then tap it again for voice modes or Hide bar. Tap outside to collapse. Drag the icon to move it.</string>
     <string name="voice_overlay_setup_settings">Open Settings</string>
     <string name="voice_overlay_setup_changed">Voice changed. Open the floating bar again.</string>

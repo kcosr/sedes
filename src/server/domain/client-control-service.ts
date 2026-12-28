@@ -30,6 +30,7 @@ const MAX_CLIENTS = 128;
 /** Serialized `{ commands }` limit of one poll response, well under native's 1 MiB response limit. */
 export const MAX_POLL_RESPONSE_BYTES = 768 * 1_024;
 const MAX_POLL_COMMANDS = 64;
+const ACK_TIMEOUT_MS = 25_000;
 const MAX_RETIRED_REQUESTS = 128;
 const RETIRED_REQUEST_TTL_MS = 300_000;
 const EMPTY_POLL_RESPONSE_BYTES = serializedUtf8Bytes({ commands: [] });
@@ -174,10 +175,13 @@ export class ClientControlService {
     signal.throwIfAborted();
     // Only these wait for their turn's completion; settings and replay_turn act at once and are never deferred.
     const deferred = input.action === "end_interaction" || input.action === "switch_thread";
-    const command: ClientCommand = { ...input, id: randomUUID(), expiresAt: this.now() + (deferred ? 86_400_000 : 120_000) };
+    // A delivered link can sit in a suspended client's socket. Its launch authority
+    // ends with our acknowledgement wait, even when the client has yet to read it.
+    const lifetime = input.action === "open_url" ? ACK_TIMEOUT_MS : deferred ? 86_400_000 : 120_000;
+    const command: ClientCommand = { ...input, id: randomUUID(), expiresAt: this.now() + lifetime };
     const result = await new Promise<ClientActionResult>((resolve, reject) => {
       const pending = { command, delivered: false, resolve: (result?: ClientActionResult) => done(result) };
-      const timer = setTimeout(() => done(undefined), 25_000);
+      const timer = setTimeout(() => done(undefined), ACK_TIMEOUT_MS);
       const abort = () => done(undefined);
       const done = (result: ClientActionResult | undefined) => {
         clearTimeout(timer); signal.removeEventListener("abort", abort); client.pending.delete(command.id);

@@ -5224,10 +5224,12 @@ Client protocol 225 adds the device-owned `openUrl` capability. Pi SDK, Pi,
 Codex, Claude, Grok, OpenCode and Antigravity expose the same thread-only
 `client.open_url` through their supported agent tool presentations. This
 external write always targets the source turn's starting client and accepts
-no device override. Only Android supports it. Keep launch authority on the
-focused, unlocked activity, independent of speech. Validate HTTPS at both
-boundaries and acknowledge only after native dispatch. Never replay or
-reroute an unconfirmed launch. Browser and Electron declare it unsupported.
+no device override. Only Android supports it. Require an unlocked device and
+either a focused main activity or background launch permission through
+`SYSTEM_ALERT_WINDOW`. Speech and floating bar visibility are independent.
+Validate HTTPS at both boundaries and acknowledge only after native dispatch.
+Never replay or reroute an unconfirmed launch. Browser and Electron declare
+it unsupported.
 
 Realtime voice replies use the thread-only `voice.list_pending` and
 `voice.submit_result` tools. The live exact-ID policy and runtime generation

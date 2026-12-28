@@ -1,10 +1,8 @@
 package dev.sedes.local;
 
 import android.app.KeyguardManager;
-import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.view.ViewGroup;
@@ -168,13 +166,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     NativeClientLinks.Result openLink(String url) {
-        if (!cameraVisible()) return NativeClientLinks.Result.BACKGROUND;
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
-            return NativeClientLinks.Result.OPENED;
-        } catch (ActivityNotFoundException | SecurityException unavailable) {
-            return NativeClientLinks.Result.UNAVAILABLE;
-        }
+        return cameraVisible() ? NativeClientLinks.launch(this, url) : NativeClientLinks.Result.BACKGROUND;
     }
 
     void openRealtimeCamera(NativeRealtimeCameraSession session, NativeRealtimeCameraSession.ScreenOff screenOff) {

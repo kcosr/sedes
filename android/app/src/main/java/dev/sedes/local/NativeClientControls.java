@@ -2,17 +2,22 @@ package dev.sedes.local;
 
 import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import okhttp3.Call;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Live control transport, independent of the foreground voice service. All owner calls run on its handler. */
 final class NativeClientControls {
+    // A link expires 25 s after issue. This separate cap allows 20 s of idle
+    // polling before the link exists, plus 15 s for transport and UI dispatch.
+    private static final long MAX_LINK_POLL_AGE_MS = 35_000;
     interface Owner {
         JSONObject clientState();
         JSONObject clientCommand(JSONObject command);
-        void openLink(JSONObject command, Consumer<JSONObject> reply);
+        void openLink(JSONObject command, BooleanSupplier fresh, Consumer<JSONObject> reply);
         void clientRegistered(String clientId, String token);
         void clientDisconnected();
         String clientCsrf();
@@ -23,13 +28,14 @@ final class NativeClientControls {
     private final NativeVoiceHttp http;
     private final Executor handler;
     private final BiConsumer<Runnable, Long> timer;
+    private final LongSupplier elapsed;
     private final Owner owner;
     private long generation;
     private Call call;
     private String origin, credential, resumeToken;
     private boolean replaced;
-    NativeClientControls(NativeVoiceHttp http, Executor handler, BiConsumer<Runnable, Long> timer, Owner owner) {
-        this.http = http; this.handler = handler; this.timer = timer; this.owner = owner;
+    NativeClientControls(NativeVoiceHttp http, Executor handler, BiConsumer<Runnable, Long> timer, LongSupplier elapsed, Owner owner) {
+        this.http = http; this.handler = handler; this.timer = timer; this.elapsed = elapsed; this.owner = owner;
     }
     void connect(String origin, String credential) {
         disconnect(); this.origin = origin; this.credential = credential;
@@ -83,6 +89,8 @@ final class NativeClientControls {
     }
     private void poll(long expected, JSONArray acknowledgements) {
         if (expected != generation) return;
+        // Bound a buffered response independently of wall-clock skew, including device sleep.
+        long linkDeadline = elapsed.getAsLong() + MAX_LINK_POLL_AGE_MS;
         call = http.request(origin, credential, owner.clientCsrf(), "POST", "/api/client-controls/poll",
             NativeVoiceJson.object("state", owner.clientState(), "acknowledgements", acknowledgements), (status, value, error) -> handler.execute(() -> {
                 if (expected != generation) return;
@@ -94,7 +102,7 @@ final class NativeClientControls {
                     NativeVoiceJson.keys(value, "commands");
                     JSONArray commands = value.getJSONArray("commands");
                     if (commands.length() > 64) throw new IllegalArgumentException("invalid_client_commands");
-                    execute(expected, commands, new JSONArray(), false);
+                    execute(expected, commands, new JSONArray(), () -> elapsed.getAsLong() < linkDeadline);
                 } catch (Exception failure) {
                     retry(expected, 0); return;
                 }
@@ -102,17 +110,17 @@ final class NativeClientControls {
     }
 
     /** Keep ordinary batches synchronous. Only the first link can suspend the loop for the UI. */
-    private void execute(long expected, JSONArray commands, JSONArray next, boolean linkAttempted) {
+    private void execute(long expected, JSONArray commands, JSONArray next, BooleanSupplier linkFresh) {
         if (expected != generation) return;
         try {
             while (next.length() < commands.length()) {
                 JSONObject command = commands.getJSONObject(next.length());
                 String id = NativeVoiceJson.string(command, "id", 128);
                 boolean link = "open_url".equals(command.opt("action"));
-                if (link && !linkAttempted) {
-                    owner.openLink(command, result -> {
+                if (link && linkFresh != null) {
+                    owner.openLink(command, linkFresh, result -> {
                         next.put(NativeVoiceJson.object("id", id, "result", result));
-                        execute(expected, commands, next, true);
+                        execute(expected, commands, next, null);
                     });
                     return;
                 }

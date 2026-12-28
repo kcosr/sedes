@@ -31,7 +31,7 @@ describe("registered client authority", () => {
       action: "open_url", url, sourceThreadId: "source", sourceTurnId: "turn",
     }, new AbortController().signal);
     const [command] = (await poll(service, connectionToken)).commands;
-    expect(clientCommandSchema.parse(command)).toMatchObject({ url, expiresAt: 121_000 });
+    expect(clientCommandSchema.parse(command)).toMatchObject({ url, expiresAt: 26_000 });
     for (const change of [{ url: undefined }, { url: "http://x/" }, { url: "https://x" }, { listen: false }, { action: "settings.get" }]) {
       expect(clientCommandSchema.safeParse({ ...command, ...change }).success).toBe(false);
     }
@@ -42,6 +42,26 @@ describe("registered client authority", () => {
     await expect(request).resolves.toMatchObject({ status: "applied", reason: "handed_to_android", state: hidden });
     await service.complete(scope, "source", "turn");
     expect(service.target(scope, clientId).commands).toEqual([]);
+  });
+  it("expires a delivered link at the original acknowledgement deadline even after a late poll", async () => {
+    vi.useFakeTimers();
+    const service = fixture();
+    const { clientId, connectionToken } = service.register(scope, undefined, { platform: "android",
+      capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true }, state });
+    const client = service.target(scope, clientId);
+    const request = service.request(client, {
+      action: "open_url", url: "https://store.example/", sourceThreadId: "source", sourceTurnId: "turn",
+    }, new AbortController().signal);
+    const result = expect(request).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
+    await vi.advanceTimersByTimeAsync(24_000);
+    const [link] = (await poll(service, connectionToken)).commands;
+    expect(link!.expiresAt - Date.now()).toBe(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await result;
+    expect(link!.expiresAt).toBe(Date.now());
+    await poll(service, connectionToken, [{ id: link!.id, result: { status: "applied", state } }], aborted());
+    expect(client.commands).toEqual([]);
+    expect(client.pending.size).toBe(0);
   });
   it.each(["voice client", "no native recipients", "browser"] as const)("publishes complete recipient streams for a %s", async kind => {
     const service = fixture();

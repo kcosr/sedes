@@ -376,14 +376,28 @@ Android uses your usual browser, an app associated with that site, or a chooser.
 Ask “Show me the link” for a clickable reply instead.
 
 Only the device that started the turn can open the link. A later Steer from
-another device keeps that original target. Keep Sedes in front, focused and
-unlocked while the agent searches. If the phone locks or Sedes loses focus,
-the request can be skipped. The full-screen camera panel also prevents a
-launch. The request never waits for you to return. If the agent sends several
-links at once, Android tries only the first, even if it fails. Browser and
-Electron clients report this action as unsupported. Use the link in chat
-if the handoff is skipped or unconfirmed. A successful handoff confirms
-Android received the request. The agent cannot see whether the page loaded.
+another device keeps that original target. Keep the phone unlocked. With
+Sedes in front, its main window must have focus.
+
+To open links while using another app, grant Sedes **Display over other
+apps** in Android settings. This is the same access used by the
+[floating voice bar](#android-floating-voice-bar). It stays in effect even
+if you hide or remove the bar. Existing **Open link** grants work in the
+background with this access. Revoke the Android access to limit links to
+the foreground, or disable **Open link** for the thread to stop both.
+
+Sedes must still be connected. A full-screen camera or another active
+Sedes panel blocks background opening. If Android suspends Sedes or the
+phone's clock is ahead of the server, the link can expire. The request
+never waits for you to return.
+
+If the agent sends several links at once, Android tries only the first,
+even if it fails. After a successful handoff, Sedes skips another background
+link from the same turn, including a Steer. Start a new turn to open the
+next link without returning to Sedes. Browser and Electron clients report
+this action as unsupported. Even after a successful handoff, Android can
+block the launch without telling Sedes. Use the link in chat if nothing
+opens. The agent cannot see whether the page loaded.
 
 The grant allows the agent to send a URL to another app without a Sedes
 confirmation tap. A provider may still require approval. For example, Codex's

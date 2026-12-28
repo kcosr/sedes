@@ -12,17 +12,114 @@ import org.junit.Test;
 public class NativeClientLinksTest {
     private static final String URL = "https://example.org/item?size=M|L&contact=user@example.org#green";
     private final ArrayDeque<Runnable> ui = new ArrayDeque<>(), owner = new ArrayDeque<>(), timers = new ArrayDeque<>();
-    private final NativeClientLinks links = new NativeClientLinks(ui::add, owner::add, (task, delay) -> timers.add(task));
+    private boolean backgroundAllowed;
+    private final List<String> backgroundLaunches = new ArrayList<>();
+    private final NativeClientLinks links = new NativeClientLinks(ui::add, owner::add, (task, delay) -> timers.add(task),
+        url -> { backgroundLaunches.add(url); return OPENED; }, () -> backgroundAllowed);
     private final List<NativeClientLinks.Result> results = new ArrayList<>();
     private final List<String> launched = new ArrayList<>();
     private final NativeClientLinks.Host host = url -> { launched.add(url); return OPENED; };
 
     private JSONObject command(String url) {
         return NativeVoiceJson.object("id", UUID.randomUUID().toString(), "action", "open_url",
-            "sourceThreadId", "thread", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 120000, "url", url);
+            "sourceThreadId", "thread", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 25_000, "url", url);
     }
-    private void request() { links.open(command(URL), results::add); }
+    private void request() { request(command(URL)); }
+    private void request(JSONObject command) { links.open(command, () -> true, results::add); }
     private void dispatch() { ui.remove().run(); owner.remove().run(); }
+
+    @Test public void backgroundAccessMustBePresentAtAdmissionAndAtDispatch() {
+        request();
+        assertTrue(ui.isEmpty());
+        backgroundAllowed = true;
+        request();
+        backgroundAllowed = false;
+        dispatch();
+        assertTrue(backgroundLaunches.isEmpty());
+        backgroundAllowed = true;
+        request(); dispatch();
+        assertEquals(List.of(BACKGROUND, BACKGROUND, OPENED), results);
+        assertEquals(List.of(URL), backgroundLaunches);
+    }
+
+    @Test public void cannotRetargetAcrossPauseOrResumeOrBypassForegroundFocus() {
+        backgroundAllowed = true;
+        request();
+        links.activityVisibility(host, true);
+        links.activityVisibility(host, false);
+        dispatch();
+        links.activityVisibility(host, true);
+        request(); // Resumed but unfocused.
+        links.visibility(host, true);
+        request();
+        links.visibility(host, false);
+        links.activityVisibility(host, false);
+        dispatch();
+        assertEquals(List.of(BACKGROUND, BACKGROUND, BACKGROUND), results);
+        assertTrue(launched.isEmpty());
+        assertTrue(backgroundLaunches.isEmpty());
+    }
+
+    @Test public void timeoutDuringBackgroundPermissionCheckPreventsDispatch() {
+        NativeClientLinks slow = new NativeClientLinks(ui::add, owner::add, (task, delay) -> timers.add(task),
+            host, () -> {
+                if (!timers.isEmpty()) timers.remove().run();
+                return true;
+            });
+        slow.open(command(URL), () -> true, results::add);
+        ui.remove().run();
+        assertEquals(List.of(TIMEOUT), results);
+        assertTrue(launched.isEmpty());
+        assertTrue(owner.isEmpty());
+    }
+
+    @Test public void backgroundAllowsNewTurnsWithoutRefocusingButSuppressesRepeatHandoffs() {
+        backgroundAllowed = true;
+        links.activityVisibility(host, true);
+        links.visibility(host, true);
+        request(); dispatch();
+        links.visibility(host, false);
+        links.activityVisibility(host, false);
+        request(); dispatch(); // The first link sent Sedes to the background.
+        JSONObject next = command(URL);
+        NativeVoiceJson.put(next, "sourceTurnId", "next");
+        request(next); dispatch();
+        JSONObject repeat = command(URL + "-other");
+        NativeVoiceJson.put(repeat, "sourceTurnId", "next");
+        request(repeat); dispatch();
+        assertEquals(List.of(OPENED, REPEAT, OPENED, REPEAT), results);
+        assertEquals(List.of(URL), launched);
+        assertEquals(List.of(URL), backgroundLaunches);
+    }
+
+    @Test public void anotherResumedSedesPanelRevokesThePendingLaunchUntilAllPanelsLeave() {
+        backgroundAllowed = true;
+        Object camera = new Object(), menu = new Object();
+        request();
+        links.activityVisibility(camera, true);
+        links.activityVisibility(menu, true);
+        links.activityVisibility(camera, false);
+        request();
+        assertEquals(List.of(BACKGROUND), results);
+        links.activityVisibility(menu, false);
+        dispatch();
+        assertTrue(backgroundLaunches.isEmpty());
+        request(); dispatch();
+        assertEquals(List.of(BACKGROUND, BACKGROUND, OPENED), results);
+    }
+
+    @Test public void interleavedThreadsCannotRepeatAHandoffUntilTheProfileIsCleared() {
+        backgroundAllowed = true;
+        request(); dispatch();
+        JSONObject other = command(URL);
+        NativeVoiceJson.put(other, "sourceThreadId", "another-thread");
+        request(other); dispatch();
+        request(); dispatch();
+        links.clearHistory();
+        request(); dispatch();
+        assertEquals(List.of(OPENED, OPENED, REPEAT, OPENED), results);
+        assertEquals(List.of(URL, URL, URL), backgroundLaunches);
+    }
 
     @Test public void validatesTheWireUrlBeforeScheduling() {
         links.visibility(host, true);
@@ -34,10 +131,10 @@ public class NativeClientLinksTest {
         }
         JSONObject extra = command(URL);
         NativeVoiceJson.put(extra, "clientId", "another");
-        links.open(extra, results::add);
+        request(extra);
         JSONObject expired = command(URL);
         NativeVoiceJson.put(expired, "expiresAt", 0);
-        links.open(expired, results::add);
+        request(expired);
         assertEquals(List.of(INVALID, EXPIRED), results);
         assertTrue(ui.isEmpty());
         assertEquals(URL, NativeClientLinks.destination(command(URL)));
@@ -48,7 +145,7 @@ public class NativeClientLinksTest {
     @Test public void timeoutAndDisconnectRetireOnlyTheUnclaimedLaunch() {
         links.visibility(host, true);
         request(); timers.remove().run();
-        request(); links.disconnect();
+        request(); links.cancelPending();
         request();
         ui.remove().run(); ui.remove().run(); timers.remove().run();
         assertTrue(launched.isEmpty());

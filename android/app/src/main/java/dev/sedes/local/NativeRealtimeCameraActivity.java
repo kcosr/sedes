@@ -76,6 +76,12 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
         active.closeRealtimeCamera();
     }
 
+    /** Main thread. The camera can pause for permission or a PiP transition before it is safe to leave. */
+    static boolean blocksLinkLaunch() {
+        NativeRealtimeCameraActivity active = current.get();
+        return pending != null || active != null && active.mode != Mode.FLOATING;
+    }
+
     static boolean canPromoteCamera(NativeVoiceRuntimeService service) {
         NativeRealtimeCameraActivity active = current.get();
         return active != null && active.launch.screenOff == service && active.launch.session.valid()

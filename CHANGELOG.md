@@ -150,9 +150,11 @@ User-facing changes are collected here before release. See the
 
 - Enable [Open link](docs/operator/clients/voice.md#open-links-on-android) in
   a thread’s **Client controls** to let its agent open HTTPS links on the
-  unlocked Android device that started the turn. Refresh tool discovery for
-  the existing `client.*` tools at schema version 4.
-  ([#276](https://github.com/kcosr/sedes/pull/276))
+  unlocked Android device that started the turn. With **Display over other
+  apps** access, Sedes can also open links while you use another app, even
+  with the floating bar closed. Refresh tool discovery for the existing
+  `client.*` tools at schema version 4.
+  ([#276](https://github.com/kcosr/sedes/pull/276), [#278](https://github.com/kcosr/sedes/pull/278))
 
 - On Android 11 or later, choose [Show floating bar](docs/operator/clients/voice.md#android-floating-voice-bar)
   in Voice or **Settings → Voice** to record, switch threads or control
