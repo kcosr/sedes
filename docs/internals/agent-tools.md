@@ -768,14 +768,16 @@ UI thread. A full-screen camera or pending camera transition prevents
 dispatch. Audio readiness and floating bar visibility are irrelevant.
 
 The link expires at the server's 25-second acknowledgement deadline.
-Android also rejects links from polls at least 25 seconds old by its own
-elapsed clock, including device sleep. The UI has at most three seconds
+Android also rejects links from polls at least 35 seconds old by its own
+elapsed clock, including device sleep. This allows for up to 20 seconds of
+idle polling before the server issues a link. The UI has at most three seconds
 to claim the launch. Disconnecting, losing focus or changing between
 foreground and background invalidates a pending launch. Only the first
 link in a poll can launch. Later links in that poll return `noop/link_batch_limit`.
 A foreground launch blocks another until focus changes. Background dispatch
-rejects a source thread and turn among the connection's 32 most recent
-successful handoffs with `noop/link_already_opened_for_turn`.
+rejects a source thread and turn among the 32 most recent successful
+handoffs with `noop/link_already_opened_for_turn`. Sedes keeps these IDs
+through registration retries and clears them when the profile disconnects.
 
 An `applied/handed_to_android` result confirms dispatch only. Missing access,
 expiry, an outstanding launch or an unclaimed UI timeout return `noop`.

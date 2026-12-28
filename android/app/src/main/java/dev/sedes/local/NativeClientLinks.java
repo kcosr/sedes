@@ -43,8 +43,8 @@ final class NativeClientLinks implements Application.ActivityLifecycleCallbacks 
         Window(Host host) { this.host = host; }
     }
     private record Source(String threadId, String turnId) {}
-    // Only the UI thread edits a set. Disconnect replaces it so a late launch
-    // cannot populate the next connection's history. Never retain URLs.
+    // Only the UI thread edits a set. Replace it on profile teardown so a late
+    // launch cannot populate the next profile's history. Never retain URLs.
     private volatile LinkedHashSet<Source> opened = new LinkedHashSet<>();
     private volatile Window window;
     private final Set<Object> resumedActivities = new HashSet<>();
@@ -63,7 +63,7 @@ final class NativeClientLinks implements Application.ActivityLifecycleCallbacks 
     }
 
     // Only the process singleton observes activities. No background handoff over a
-    // Sedes panel, permission handoff or resumed but unfocused main window.
+    // resumed Sedes panel or an unfocused but resumed main window.
     @Override public void onActivityResumed(Activity activity) { activityVisibility(activity, true); }
     @Override public void onActivityPaused(Activity activity) { activityVisibility(activity, false); }
     @Override public void onActivityCreated(Activity activity, Bundle state) {}
@@ -86,10 +86,8 @@ final class NativeClientLinks implements Application.ActivityLifecycleCallbacks 
         } else if (current != null && current.host == host) window = null;
     }
 
-    void disconnect() {
-        pending.set(null);
-        opened = new LinkedHashSet<>();
-    }
+    void cancelPending() { pending.set(null); }
+    void clearHistory() { opened = new LinkedHashSet<>(); }
 
     private boolean eligible(Window target) {
         if (target == null) return false;

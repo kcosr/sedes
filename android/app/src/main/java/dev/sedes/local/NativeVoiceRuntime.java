@@ -703,7 +703,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         report("client_connection_replaced");
     }
     public void clientDisconnected() {
-        links.disconnect();
+        // A failed poll can lose an acknowledgement after Android already took the link.
+        links.cancelPending();
         clientConnectionToken = null; clientActions.clear();
         audio.disableInterruption();
         // Registration retries can finish much later. Never resume a mic from an interrupted session.
@@ -952,6 +953,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         trace(NativeVoiceDiagnostics.Event.DISCONNECTED, null, null, -1, null);
         realtime.stop("connection_changed");
         clientControls.disconnect();
+        links.clearHistory();
         waitingClientAdmissions.clear(); preparingAdmissions.clear();
         inputSubmissionContext = new Object();
         nextRecordingTarget = null;

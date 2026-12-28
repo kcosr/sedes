@@ -108,14 +108,14 @@ public class NativeClientLinksTest {
         assertEquals(List.of(BACKGROUND, BACKGROUND, OPENED), results);
     }
 
-    @Test public void interleavedThreadsCannotRepeatAHandoffAndDisconnectClearsTheHistory() {
+    @Test public void interleavedThreadsCannotRepeatAHandoffUntilTheProfileIsCleared() {
         backgroundAllowed = true;
         request(); dispatch();
         JSONObject other = command(URL);
         NativeVoiceJson.put(other, "sourceThreadId", "another-thread");
         request(other); dispatch();
         request(); dispatch();
-        links.disconnect();
+        links.clearHistory();
         request(); dispatch();
         assertEquals(List.of(OPENED, OPENED, REPEAT, OPENED), results);
         assertEquals(List.of(URL, URL, URL), backgroundLaunches);
@@ -145,7 +145,7 @@ public class NativeClientLinksTest {
     @Test public void timeoutAndDisconnectRetireOnlyTheUnclaimedLaunch() {
         links.visibility(host, true);
         request(); timers.remove().run();
-        request(); links.disconnect();
+        request(); links.cancelPending();
         request();
         ui.remove().run(); ui.remove().run(); timers.remove().run();
         assertTrue(launched.isEmpty());

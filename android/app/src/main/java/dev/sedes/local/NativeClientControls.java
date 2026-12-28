@@ -11,8 +11,9 @@ import org.json.JSONObject;
 
 /** Live control transport, independent of the foreground voice service. All owner calls run on its handler. */
 final class NativeClientControls {
-    // The server holds an empty poll for up to 20 s and waits 25 s for an acknowledgement.
-    private static final long MAX_LINK_POLL_AGE_MS = 25_000;
+    // A link expires 25 s after issue. This separate cap allows 20 s of idle
+    // polling before the link exists, plus 15 s for transport and UI dispatch.
+    private static final long MAX_LINK_POLL_AGE_MS = 35_000;
     interface Owner {
         JSONObject clientState();
         JSONObject clientCommand(JSONObject command);

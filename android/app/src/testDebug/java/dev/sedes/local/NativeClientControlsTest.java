@@ -84,18 +84,18 @@ public class NativeClientControlsTest implements NativeClientControls.Owner, Nat
 
     @Test public void frozenPollAndLateUiDispatchExpireDespiteAnUnexpiredWallClockDeadline() {
         links.activityVisibility(host, false);
-        elapsed = 25_000;
+        elapsed = 35_000;
         send(GET, LINK, LINK);
         expect("applied", "expired", "link_batch_limit");
         assertTrue(ui.isEmpty());
-        elapsed += 24_999;
+        elapsed += 34_999;
         send(LINK);
         elapsed++;
         ui.remove().run();
         owner.remove().run();
         expect("expired");
         assertTrue(opened.isEmpty());
-        elapsed += 20_000; // An ordinary long poll still has time to launch.
+        elapsed += 27_000; // A fresh command after 20 s of idle polling and 7 s in transit.
         send(LINK);
         ui.remove().run();
         owner.remove().run();
@@ -103,7 +103,8 @@ public class NativeClientControlsTest implements NativeClientControls.Owner, Nat
         assertEquals(List.of(URL), opened);
     }
 
-    @Test public void reconnectDropsTheOldBatchEvenWhenTheLaunchAlreadyWon() {
+    @Test public void reconnectDropsTheOldBatchButRemembersTheHandoffWhenItsAckWasLost() {
+        links.activityVisibility(host, false);
         send(LINK, GET);
         ui.remove().run();
         controls.reconnect(true);
@@ -112,6 +113,10 @@ public class NativeClientControlsTest implements NativeClientControls.Owner, Nat
         assertEquals(0, reads);
         owner.remove().run();
         expect();
+        send(LINK);
+        ui.remove().run();
+        owner.remove().run();
+        expect("link_already_opened_for_turn");
         assertEquals(List.of(URL), opened);
     }
 
@@ -119,7 +124,7 @@ public class NativeClientControlsTest implements NativeClientControls.Owner, Nat
         JSONArray commands = new JSONArray();
         for (String action : actions) {
             JSONObject command = object("id", "id" + commands.length(), "action", action,
-                "sourceThreadId", "thread", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 120000);
+                "sourceThreadId", "thread", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + (LINK.equals(action) ? 25_000 : 120_000));
             if (LINK.equals(action)) NativeVoiceJson.put(command, "url", URL);
             commands.put(command);
         }
@@ -164,7 +169,7 @@ public class NativeClientControlsTest implements NativeClientControls.Owner, Nat
         links.open(command, fresh, result -> reply.accept(object("status", result.status, "reason", result.reason, "state", clientState())));
     }
     public void clientRegistered(String id, String token) {}
-    public void clientDisconnected() { links.disconnect(); }
+    public void clientDisconnected() { links.cancelPending(); }
     public String clientCsrf() { return null; }
     public void refreshClientSession(Runnable ready, Runnable retry) { ready.run(); }
     public void clientAuthenticationLost() { fail(); }
