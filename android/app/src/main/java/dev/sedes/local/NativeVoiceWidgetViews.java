@@ -27,11 +27,18 @@ final class NativeVoiceWidgetViews {
         int accent = colors.accent(context), signal = colors.signal(context);
         tint(context, views, R.id.voice_widget_outline, R.drawable.voice_widget_outline,
             colors.active() ? accent : context.getColor(R.color.voice_bar_outline));
-        tint(context, views, R.id.voice_widget_primary_fill, R.drawable.voice_widget_circle, accent);
+        tint(context, views, R.id.voice_widget_primary_fill, R.drawable.voice_widget_circle,
+            state.primary() == Action.UNMUTE ? context.getColor(R.color.voice_bar_muted) : accent);
         tint(context, views, R.id.voice_widget_badge_fill, R.drawable.voice_widget_circle, signal);
         views.setImageViewResource(R.id.voice_widget_badge, colors.icon());
         views.setTextViewText(R.id.voice_widget_title, state.title());
-        views.setTextViewText(R.id.voice_widget_status, state.status());
+        String status = state.status();
+        if (compact && state.stop() == Action.HANG_UP) {
+            if (state.secondary() == Action.STOP_CAMERA) status = "Sharing";
+            else if (state.primary() == Action.UNMUTE) status = "Muted";
+            else status = state.primary() == null ? "Connecting…" : colors.accentColor() == R.color.voice_overlay_standby ? "Standby" : "Live";
+        }
+        views.setTextViewText(R.id.voice_widget_status, status);
         views.setTextColor(R.id.voice_widget_status, colors.active() ||
             menu && frame.menu().mode().equals("realtime") ? signal : context.getColor(R.color.voice_bar_status));
 
@@ -46,28 +53,27 @@ final class NativeVoiceWidgetViews {
         views.setTextViewCompoundDrawablesRelative(R.id.voice_widget_title, 0, 0,
             state.picking() ? R.drawable.voice_widget_chevron : state.busy() ? R.drawable.voice_widget_open : 0, 0);
         views.setInt(R.id.voice_widget_secondary, "setBackgroundResource",
-            state.held() ? R.drawable.voice_widget_held : R.drawable.voice_widget_button);
+            state.held() || state.secondary() == Action.STOP_CAMERA ? R.drawable.voice_widget_held : R.drawable.voice_widget_button);
+        views.setInt(R.id.voice_widget_stop, "setBackgroundResource",
+            state.stop() == Action.HANG_UP ? R.drawable.voice_widget_hangup : R.drawable.voice_widget_button);
 
-        // Narrow hosts fit one leading control. While recording with a default thread, Home
-        // replaces the mode menu (switching is blocked). Keep its slot through lookup and save.
+        // In a compact recording the mode menu keeps its place. The title picker still lists Home.
         boolean home = state.allows(Action.HOME);
-        boolean reserveHome = !home && frame != null && frame.scope().selectable() &&
-            frame.scope().defaultId() != null;
         boolean compactHome = compact && !state.listening();
-        boolean hideLogo = compact && state.listening() && (home || reserveHome);
-        views.setViewVisibility(R.id.voice_widget_modes, hideLogo ? View.GONE : View.VISIBLE);
         views.setContentDescription(R.id.voice_widget_modes, context.getString(menu
             ? R.string.voice_overlay_bar_modes : R.string.voice_widget_open));
-        views.setOnClickPendingIntent(R.id.voice_widget_modes, hideLogo ? null : menu ? intent.apply(Action.MODES) : open);
-        button(context, views, R.id.voice_widget_home, home && !compactHome ? Action.HOME : null, state, intent);
-        button(context, views, R.id.voice_widget_compact_home, home && compactHome ? Action.HOME : null, state, intent);
-        if (reserveHome && compactHome) views.setViewVisibility(R.id.voice_widget_compact_home, View.INVISIBLE);
-        int indicator = compact && !hideLogo ? 0 : indicator(state.leading());
+        views.setOnClickPendingIntent(R.id.voice_widget_modes, menu ? intent.apply(Action.MODES) : open);
+        button(context, views, R.id.voice_widget_home, home && !compact ? Action.HOME : null, state, intent, accent);
+        button(context, views, R.id.voice_widget_compact_home, home && compactHome ? Action.HOME : null, state, intent, accent);
+        if (compactHome && !home && frame != null && frame.scope().selectable() && frame.scope().defaultId() != null)
+            views.setViewVisibility(R.id.voice_widget_compact_home, View.INVISIBLE);
+        int indicator = compact ? 0 : indicator(state.leading());
         views.setViewVisibility(R.id.voice_widget_indicator, indicator == 0 ? View.GONE : View.VISIBLE);
         if (indicator != 0) tint(context, views, R.id.voice_widget_indicator, indicator, signal);
-        button(context, views, R.id.voice_widget_secondary, state.secondary(), state, intent);
-        button(context, views, R.id.voice_widget_stop, state.stop(), state, intent);
-        button(context, views, R.id.voice_widget_primary, state.primary(), state, intent);
+        boolean gpt = state.secondary() == Action.CALL_GPT;
+        button(context, views, R.id.voice_widget_secondary, gpt ? null : state.secondary(), state, intent, accent);
+        button(context, views, R.id.voice_widget_stop, gpt ? Action.CALL_GPT : state.stop(), state, intent, accent);
+        button(context, views, R.id.voice_widget_primary, state.primary(), state, intent, accent);
         return views;
     }
 
@@ -77,12 +83,12 @@ final class NativeVoiceWidgetViews {
     }
 
     private static void button(Context context, RemoteViews views, int id, Action action,
-            NativeVoiceWidgetState state, Function<Action, PendingIntent> intent) {
+            NativeVoiceWidgetState state, Function<Action, PendingIntent> intent, int accent) {
         views.setOnClickPendingIntent(id, action == null ? null : intent.apply(action));
         boolean primary = id == R.id.voice_widget_primary;
         if (action == null) {
             // Cancel must never move into the Start/Send slot during microphone setup or recognition.
-            boolean reserve = primary && (state.stop() != null || state.busy());
+            boolean reserve = primary && (state.stop() != null || state.busy() || state.secondary() == Action.CALL_GPT);
             if (primary) views.setViewVisibility(R.id.voice_widget_primary_slot, reserve ? View.INVISIBLE : View.GONE);
             views.setViewVisibility(id, reserve ? View.INVISIBLE : View.GONE);
             return;
@@ -91,10 +97,14 @@ final class NativeVoiceWidgetViews {
         Icon icon = icon(action, state);
         if (primary) {
             views.setViewVisibility(R.id.voice_widget_primary_slot, View.VISIBLE);
-            views.setImageViewResource(id, icon.drawable());
+            tint(context, views, id, icon.drawable(), action == Action.UNMUTE ? accent : context.getColor(R.color.voice_bar_background));
         } else {
-            int ink = action == Action.HOLD ? R.color.voice_overlay_idle :
-                action == Action.RELEASE ? R.color.voice_bar_selected_ink : R.color.voice_bar_content;
+            int ink = switch (action) {
+                case HOLD, CALL_GPT -> R.color.voice_overlay_idle;
+                case RELEASE, STOP_CAMERA -> R.color.voice_bar_selected_ink;
+                case HANG_UP -> R.color.voice_bar_background;
+                default -> R.color.voice_bar_content;
+            };
             tint(context, views, id, icon.drawable(), context.getColor(ink));
         }
         views.setContentDescription(id, context.getString(icon.label()));
@@ -129,8 +139,15 @@ final class NativeVoiceWidgetViews {
             case STOP -> new Icon(R.drawable.voice_widget_stop, R.string.voice_widget_stop);
             case END -> new Icon(R.drawable.voice_widget_stop, R.string.voice_widget_end);
             case LISTEN -> new Icon(R.drawable.camera_mic, R.string.voice_widget_listen);
+            case CALL_GPT -> new Icon(R.drawable.voice_widget_speaking, R.string.voice_overlay_bar_call_gpt);
+            case CALL_THREAD -> new Icon(R.drawable.voice_overlay_bar_call, R.string.voice_overlay_bar_call_thread);
+            case MUTE -> new Icon(R.drawable.camera_mic, R.string.voice_overlay_bar_mute);
+            case UNMUTE -> new Icon(R.drawable.camera_mic_off, R.string.voice_overlay_bar_unmute);
+            case HANG_UP -> new Icon(R.drawable.camera_hang_up, R.string.voice_overlay_bar_hang_up);
+            case CAMERA -> new Icon(R.drawable.voice_overlay_bar_camera, R.string.voice_overlay_bar_camera);
+            case STOP_CAMERA -> new Icon(R.drawable.voice_overlay_bar_stop_camera, R.string.voice_overlay_bar_stop_camera);
             case OPEN_THREAD, PICK, MODES, START_HANDS_FREE, ENABLE_HANDS_FREE, DISABLE_HANDS_FREE, MODE_INPUT, MODE_SPEAK,
-                    TARGET, RELEASE_TARGET, CALL_GPT, CALL_THREAD, MUTE, UNMUTE, HANG_UP, CAMERA, STOP_CAMERA, OPEN_SETTINGS ->
+                    TARGET, RELEASE_TARGET, OPEN_SETTINGS ->
                 throw new IllegalArgumentException("no_button_icon");
         };
     }

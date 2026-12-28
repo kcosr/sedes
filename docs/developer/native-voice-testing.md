@@ -405,7 +405,18 @@ checks with **Sedes Voice** on the home screen.
    the checkmark, Back, outside dismissal and return to the launcher.
    Deny and grant microphone access from Off. Cancel or lock during startup
    and verify the old mode survives. Check a successful switch leaves the
-   microphone idle. An active call or recording must survive a blocked switch.
+   microphone idle.
+7. With the floating bar off, call GPT and the default thread separately
+   on a local fixture. Verify a single status lookup per tap, no polling,
+   permission cancellation, another device's busy call and stale buttons.
+   Check mute, unmute, camera start and stop, hang up and rapid second taps.
+8. Run the `modeSwitch*` tests. Switch Input ↔ Speak during recording and
+   Hands-free playback. Switch to Off and Realtime during ordinary capture,
+   Keep listening, recognition after Send and an in-flight submission.
+   Verify saved dictation, one submission and no unintended microphone restart.
+   From a live call, deny microphone permission or remove speech setup and
+   verify the call stays live. On success check that call teardown precedes
+   speech service attachment. Exercise cancellation and a late attachment.
 
 ## Android floating voice checks
 

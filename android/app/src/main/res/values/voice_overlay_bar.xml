@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- The launcher and floating voice bars always use this dark palette. -->
+    <color name="voice_bar_muted">#4B3920</color>
     <color name="voice_bar_background">#1A1C20</color>
     <color name="voice_bar_outline">#484C54</color>
     <color name="voice_bar_handle">#23262D</color>

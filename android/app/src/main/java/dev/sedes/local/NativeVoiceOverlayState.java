@@ -6,7 +6,7 @@ import dev.sedes.local.NativeVoiceWidgetState.Frame;
 import dev.sedes.local.NativeVoiceWidgetState.Leading;
 import org.json.JSONObject;
 
-/** The floating bar shares the widget's speech controls and can also act on visible Chat and Realtime. */
+/** The floating bar adds actions for the visible Chat and its retained destination. */
 record NativeVoiceOverlayState(NativeVoiceWidgetState view, Action targetAction, JSONObject realtime) {
     // Two calls or visible Chats can reuse the same speech action token.
     static boolean sameControls(JSONObject before, JSONObject after) {
@@ -29,7 +29,7 @@ record NativeVoiceOverlayState(NativeVoiceWidgetState view, Action targetAction,
             return new NativeVoiceOverlayState(new NativeVoiceWidgetState("Sedes Voice", "Voice off",
                 false, false, false, false, Leading.OFF, null, null, null, null, false), null, null);
         if ("realtime".equals(settings.optString("audioMode")))
-            return call(state, settings, state.optJSONObject("realtime"));
+            return new NativeVoiceOverlayState(NativeVoiceCallControls.project(state, false), null, state.optJSONObject("realtime"));
         NativeVoiceWidgetState view = frame.view();
         // As in Chat, Stop can end the interaction after the recording itself can no longer be cancelled.
         if (frame.scope().session() != null && frame.scope().interaction() != null && view.stop() == null &&
@@ -58,71 +58,5 @@ record NativeVoiceOverlayState(NativeVoiceWidgetState view, Action targetAction,
         // An interruptible reply can move to visible Chat, but cannot use the arbitrary thread picker.
         return active != null && active.optJSONObject("interruption") != null &&
             actions.optBoolean("canSkip") && actions.optBoolean("canRetarget") ? TARGET : null;
-    }
-
-    private static NativeVoiceOverlayState call(JSONObject state, JSONObject settings, JSONObject call) {
-        if (call == null) return new NativeVoiceOverlayState(NativeVoiceWidgetState.open("Open Sedes"), null, null);
-        String phase = call.optString("phase");
-        Action secondary = null, stop = null, primary = null;
-        String title = "Realtime", status;
-        if (phase.equals("idle")) {
-            boolean hasThread = !settings.isNull("voiceThreadId");
-            if (hasThread) title = threadTitle(settings, "voiceThreadTitle");
-            String error = call.isNull("error") ? null : call.optString("error");
-            String notice = error != null ? error : call.optBoolean("endedForInactivity") ? "Call ended due to inactivity" : null;
-            String blocked = startBlock(state, call, notice);
-            if (blocked != null) {
-                status = blocked;
-                primary = OPEN;
-            } else {
-                status = notice != null ? notice : hasThread ? "Ready · Realtime" : "Choose a default thread for thread calls";
-                secondary = CALL_GPT;
-                // The server validates the default thread's availability and backing state at call start.
-                if (hasThread) primary = CALL_THREAD;
-            }
-        } else if (phase.equals("connecting") || phase.equals("active") || phase.equals("ending")) {
-            JSONObject target = call.optJSONObject("target");
-            if (target != null && target.optString("kind").equals("thread")) title = threadTitle(target, "threadTitle");
-            else if (target != null && target.optString("kind").equals("responses")) title = "GPT call";
-            status = NativeVoiceRuntimeService.realtimeLabel(call);
-            if (!phase.equals("ending")) stop = HANG_UP;
-            if (phase.equals("active")) {
-                primary = call.optBoolean("muted") ? UNMUTE : MUTE;
-                // Keep the live camera visible when a narrow status row also shows cost.
-                if (call.optBoolean("videoSharing")) status = "Sharing camera" +
-                    (call.optBoolean("standby") ? " · Standby" : "") + (call.optBoolean("muted") ? " · Muted" : "");
-                if (call.optBoolean("videoAvailable"))
-                    secondary = call.optBoolean("videoSharing") ? STOP_CAMERA : CAMERA;
-            }
-        } else {
-            status = "Open Sedes";
-            primary = OPEN;
-        }
-        return new NativeVoiceOverlayState(new NativeVoiceWidgetState(title, status, false, false, false, false,
-            Leading.NONE, secondary, stop, primary, OPEN, false), null, call);
-    }
-
-    private static String threadTitle(JSONObject target, String key) {
-        String title = target.isNull(key) ? null : NativeVoiceTitle.target(target.optString(key));
-        return title == null ? "Untitled thread" : title;
-    }
-
-    private static String startBlock(JSONObject state, JSONObject call, String notice) {
-        JSONObject other = call.optJSONObject("otherCall");
-        if (other != null) {
-            String device = other.optString("deviceName");
-            return switch (other.optString("phase")) {
-                case "connecting" -> "Connecting on " + device + "…";
-                case "ending" -> "Ending call on " + device + "…";
-                default -> (other.optBoolean("standby") ? "Call standby on " : "Call active on ") + device;
-            };
-        }
-        if (state.optString("readiness").equals("storageUnavailable")) return "Voice storage is unavailable";
-        if (state.isNull("clientConnectionToken") || state.optString("clientConnectionToken").isEmpty()) return "Connect to Sedes to start a call";
-        return switch (call.optString("availability")) {
-            case "available" -> null;
-            case "unavailable" -> call.isNull("error") ? "Realtime is unavailable on this server" : call.optString("error");
-            default -> notice != null ? notice : "Checking Realtime availability…";
-        };
     }
 }

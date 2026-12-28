@@ -13,6 +13,11 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
         TARGET, RELEASE_TARGET, CALL_GPT, CALL_THREAD, MUTE, UNMUTE, HANG_UP, CAMERA, STOP_CAMERA, OPEN_SETTINGS,
         MODE_INPUT, MODE_SPEAK;
 
+        boolean opensCallWindow() { return this == CALL_GPT || this == CALL_THREAD || this == CAMERA; }
+        boolean callControl() {
+            return opensCallWindow() || this == MUTE || this == UNMUTE || this == HANG_UP || this == STOP_CAMERA;
+        }
+
         String speechMode() {
             return this == MODE_INPUT ? "input" : this == MODE_SPEAK ? "speak" : null;
         }
@@ -75,6 +80,9 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
         boolean ownsMenu(String key) {
             return menu != null && menu.key.equals(key);
         }
+        boolean acceptsCall(String key, Action action) {
+            return ownsMenu(key) && menu.mode.equals("realtime") && action.callControl() && view.allows(action);
+        }
         boolean ownsPicker(String expected) {
             return token.equals(expected) && scope.session != null && scope.selectable;
         }
@@ -120,10 +128,8 @@ record NativeVoiceWidgetState(String title, String status, boolean listening, bo
         if (mode.equals("off") && !state.isNull("identity") && "off".equals(state.optString("readiness")))
             return new NativeVoiceWidgetState("Sedes Voice", "Voice off", false, false, false, false,
                 Leading.OFF, null, null, Action.OPEN, Action.OPEN, false);
-        if (mode.equals("realtime")) {
-            JSONObject call = state.optJSONObject("realtime");
-            return open(call == null || call.optString("phase").equals("idle") ? "Realtime" : NativeVoiceRuntimeService.realtimeLabel(call));
-        }
+        if (mode.equals("realtime"))
+            return state.isNull("identity") ? open("Open Sedes") : NativeVoiceCallControls.project(state, true);
         if (!session || !mode.equals("input") && !mode.equals("speak")) return open(switch (state.optString("readiness")) {
             case "off" -> "Voice off";
             case "permissionRequired" -> "Allow microphone";

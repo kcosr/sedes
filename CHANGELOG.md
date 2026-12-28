@@ -166,8 +166,10 @@ User-facing changes are collected here before release. See the
   on Android to record, switch voice threads, open the selected Chat,
   return to the default target and control playback from the launcher.
   It shares the floating bar's dark background, colored outlines and four
-  voice modes. Tap the Sedes icon to switch modes without enabling the
-  floating bar. Rebuild the Android client.
+  voice modes. Start a Realtime call, mute, share or stop the camera and
+  hang up directly from the widget. On Android, switching modes now ends
+  incompatible activity automatically. Switching between Input and Speak
+  keeps recordings and Hands-free running. Rebuild the Android client.
   ([#273](https://github.com/kcosr/sedes/pull/273), [#277](https://github.com/kcosr/sedes/pull/277))
 - Adjust [Realtime call volume](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
   during calls on Android and Electron. Android can also play replies through

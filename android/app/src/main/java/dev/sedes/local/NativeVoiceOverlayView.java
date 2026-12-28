@@ -276,13 +276,6 @@ final class NativeVoiceOverlayView extends FrameLayout {
         return switch (action) {
             case TARGET -> new Icon(R.drawable.voice_overlay_bar_locate, R.string.voice_overlay_bar_target);
             case RELEASE_TARGET -> new Icon(R.drawable.voice_overlay_bar_release, R.string.voice_overlay_bar_release);
-            case CALL_GPT -> new Icon(R.drawable.voice_widget_speaking, R.string.voice_overlay_bar_call_gpt);
-            case CALL_THREAD -> new Icon(R.drawable.voice_overlay_bar_call, R.string.voice_overlay_bar_call_thread);
-            case MUTE -> new Icon(R.drawable.camera_mic, R.string.voice_overlay_bar_mute);
-            case UNMUTE -> new Icon(R.drawable.camera_mic_off, R.string.voice_overlay_bar_unmute);
-            case HANG_UP -> new Icon(R.drawable.camera_hang_up, R.string.voice_overlay_bar_hang_up);
-            case CAMERA -> new Icon(R.drawable.voice_overlay_bar_camera, R.string.voice_overlay_bar_camera);
-            case STOP_CAMERA -> new Icon(R.drawable.voice_overlay_bar_stop_camera, R.string.voice_overlay_bar_stop_camera);
             default -> NativeVoiceWidgetViews.icon(action, state);
         };
     }
@@ -305,7 +298,7 @@ final class NativeVoiceOverlayView extends FrameLayout {
         int ink = button == primary || action == Action.HANG_UP ? color(R.color.voice_bar_background) : selected ? color(R.color.voice_bar_selected_ink)
             : action == Action.HOLD || action == Action.CALL_GPT ? color(R.color.voice_overlay_idle) : color(R.color.voice_bar_content);
         if (action == Action.UNMUTE) {
-            fill = 0xff4b3920;
+            fill = color(R.color.voice_bar_muted);
             ink = accent;
         }
         Drawable circle = new InsetDrawable(surface(fill, selected ? color(R.color.voice_bar_selected_outline) : 0), dp(button == primary ? 2 : 4));

@@ -986,10 +986,11 @@ drop counts report automatic items only.
 A replay joins the queue behind current speech, recording, or saved-recording
 recovery, and plays in Input and Speak mode. Drain skips notification
 eligibility for it, so `onlyVoiceThread`, `ignoreOtherDevices`, notification
-enablement, silence, and policy generation do not apply. Stream loss, a policy
-change, and Input/Speak switches keep pending and active replays, and a pending
-replay starts once a cancelled automatic item has left; Off and connection changes
-clear them with the rest of the queue. When the foreground
+enablement, silence, and policy generation do not apply. Stream loss and a
+policy change keep pending and active replays. A pending replay starts once
+a cancelled automatic item has left. Locally switching Speak to Input stops
+playback and clears pending replays. Off and connection changes clear them
+with the rest of the queue. When the foreground
 service stops, for example when Android destroys it while the process survives,
 native cancels the active item and clears pending replays without counting
 them as drops. Drain would not filter a replay later, so it would otherwise play
@@ -1302,7 +1303,26 @@ Off and Realtime can show this menu without an attached speech service.
 When switching to Input or Speak requires a service start, the focused,
 unlocked menu owns permission and startup through attachment. Only then
 does the runtime save the mode. The menu never reports Chat or floating
-bar visibility. No additional Realtime polling runs for the widget.
+bar visibility. When leaving a call, the runtime checks speech setup and
+permission before requesting shutdown. It waits for the call's service to
+detach, then rechecks the visible requester, connection, settings, call and
+permission before starting speech and again at attachment.
+
+`NativeVoiceCallControls` projects call actions for both bars. A widget call
+or camera start opens `NativeVoiceCallActivity` directly with an immutable
+intent. Its key must still match the widget mode and the current action.
+The activity owns the foreground handoff independently of the overlay.
+Call starts check availability once, then validate the default thread if
+needed. No additional Realtime polling runs for the widget. Mute, hang up
+and stop camera use broadcasts scoped to the current call generation.
+
+Device mode changes preserve capture across Input and Speak. Leaving
+speech ends the Hands-free loop, retains held audio and saves an explicit
+Send interrupted during recognition. Once a request is journaled, changing
+modes locally allows it to settle without reopening the microphone. Even
+in Off or Realtime, registration and CSRF retries keep the same mutation
+ID. An uncertain outcome still requires read-only reconciliation. Remote
+settings commands keep the existing pending-recording guard.
 
 The native picker runs in a separate task and never reports WebView visibility.
 It pages through all-scope mention candidates, supplementing the omitted anchor

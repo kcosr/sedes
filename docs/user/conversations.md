@@ -40,6 +40,9 @@ to your Android home screen. Tap its Sedes icon to switch between **Off**,
 target or the house to target your saved default.
 Both leave the open conversation in place. Recordings started from the widget
 send only speech, even if you open the matching Chat before sending.
+In Realtime, call GPT or your default thread from the widget. During
+the call you can mute, share the camera or hang up. Switching away from
+Realtime ends the call.
 
 Enable **Pin default thread** to use your default thread as the initial
 recording target while browsing elsewhere. The row picker can override it for

@@ -36,6 +36,16 @@ public class NativeVoiceWidgetViewsTest {
                 assertTrue(thread.isActivity());
                 assertTrue(modes.isActivity());
                 assertTrue(modes.isImmutable());
+                for (Action action : EnumSet.of(Action.CALL_GPT, Action.CALL_THREAD, Action.CAMERA,
+                        Action.HANG_UP, Action.MUTE, Action.UNMUTE, Action.STOP_CAMERA)) {
+                    PendingIntent control = NativeVoiceWidgetProvider.pending(context, action, "current");
+                    try {
+                        assertTrue(control.isImmutable());
+                        assertEquals(action == Action.CALL_GPT || action == Action.CALL_THREAD ||
+                            action == Action.CAMERA, control.isActivity());
+                        assertNotEquals(modes, control);
+                    } finally { control.cancel(); }
+                }
             }
             assertNotEquals(modes, picker);
             assertNotEquals(modes, expired);
@@ -183,10 +193,10 @@ public class NativeVoiceWidgetViewsTest {
             true, true, false, true, Leading.HOME, Action.RELEASE, Action.CANCEL, Action.SEND, Action.OPEN_THREAD, false);
         NativeVoiceWidgetViews.render(context, frame(listening), compact, intent).reapply(context, bar);
         layout(bar, compact);
-        EnumSet<Action> recording = EnumSet.of(Action.HOME, Action.PICK, Action.OPEN_THREAD, Action.RELEASE, Action.CANCEL, Action.SEND);
-        if (!compact) recording.add(Action.MODES);
+        EnumSet<Action> recording = EnumSet.of(Action.MODES, Action.PICK, Action.OPEN_THREAD, Action.RELEASE, Action.CANCEL, Action.SEND);
+        if (!compact) recording.add(Action.HOME);
         assertEquals(recording, controls);
-        assertEquals(compact ? View.GONE : View.VISIBLE, logo.getVisibility());
+        assertEquals(View.VISIBLE, logo.getVisibility());
         assertEquals(context.getColor(R.color.voice_bar_recording), ((TextView) status).getCurrentTextColor());
         ImageView outline = bar.findViewById(R.id.voice_widget_outline);
         Bitmap pixels = Bitmap.createBitmap(outline.getWidth(), outline.getHeight(), Bitmap.Config.ARGB_8888);
@@ -199,7 +209,7 @@ public class NativeVoiceWidgetViewsTest {
         }
         assertEquals(textStart, startEdge(body));
         assertEquals(View.GONE, indicator.getVisibility());
-        assertTrue(home.hasOnClickListeners());
+        assertEquals(!compact, home.hasOnClickListeners());
         assertTrue(name.getWidth() >= primary.getWidth());
         assertTrue(name.getContentDescription().toString().contains(listening.title()));
         assertEquals(1, name.getLineCount());
@@ -212,7 +222,7 @@ public class NativeVoiceWidgetViewsTest {
         int homeLeft = home.getLeft();
         NativeVoiceWidgetViews.render(context, frame(listening).checking(), compact, intent).reapply(context, bar);
         layout(bar, compact);
-        assertEquals(homeLeft, indicator.getLeft());
+        if (!compact) assertEquals(homeLeft, indicator.getLeft());
         assertFalse(indicator.isClickable());
         assertFalse(home.hasOnClickListeners());
         assertEquals(textStart, startEdge(body));
@@ -224,9 +234,9 @@ public class NativeVoiceWidgetViewsTest {
         Frame mutation = new Frame(before.token(), before.scope(), saving, null, false, before.menu(), before.indicator());
         NativeVoiceWidgetViews.render(context, mutation, compact, intent).reapply(context, bar);
         layout(bar, compact);
-        assertEquals(compact ? View.GONE : View.VISIBLE, logo.getVisibility());
-        assertEquals(View.VISIBLE, indicator.getVisibility());
-        assertEquals(homeLeft, indicator.getLeft());
+        assertEquals(View.VISIBLE, logo.getVisibility());
+        assertEquals(compact ? View.GONE : View.VISIBLE, indicator.getVisibility());
+        if (!compact) assertEquals(homeLeft, indicator.getLeft());
         assertFalse(indicator.isClickable());
         assertFalse(home.hasOnClickListeners());
         assertEquals(textStart, startEdge(body));
@@ -242,6 +252,28 @@ public class NativeVoiceWidgetViewsTest {
         assertEquals(View.INVISIBLE, primary.getVisibility());
         assertEquals(startLeft, primarySlot.getLeft());
 
+        // The Realtime buttons reuse the same launcher views as Send, Cancel and Keep listening.
+        NativeVoiceWidgetState call = new NativeVoiceWidgetState("GPT call", "Sharing camera · Muted", false, false,
+            false, false, Leading.NONE, Action.STOP_CAMERA, Action.HANG_UP, Action.UNMUTE, Action.OPEN, false);
+        controls.clear();
+        NativeVoiceWidgetViews.render(context, frame(call), compact, intent).reapply(context, bar);
+        layout(bar, compact);
+        assertEquals(EnumSet.of(Action.MODES, Action.OPEN, Action.STOP_CAMERA, Action.HANG_UP, Action.UNMUTE), controls);
+        assertTrue(body.getWidth() >= primary.getWidth());
+        assertEquals(startLeft, primarySlot.getLeft());
+        assertEquals(context.getString(R.string.voice_overlay_bar_hang_up), stop.getContentDescription());
+        assertEquals(context.getString(R.string.voice_overlay_bar_stop_camera), secondary.getContentDescription());
+        assertEquals(context.getString(R.string.voice_overlay_bar_unmute), primary.getContentDescription());
+        int hangup = stop.getLeft();
+        controls.clear();
+        NativeVoiceWidgetState ready = new NativeVoiceWidgetState("Realtime", "Ready", false, false,
+            false, false, Leading.NONE, Action.CALL_GPT, null, Action.CALL_THREAD, Action.OPEN, false);
+        NativeVoiceWidgetViews.render(context, frame(ready), compact, intent).reapply(context, bar);
+        layout(bar, compact);
+        assertEquals(EnumSet.of(Action.MODES, Action.OPEN, Action.CALL_GPT, Action.CALL_THREAD), controls);
+        assertEquals(hangup, stop.getLeft());
+        assertEquals(context.getString(R.string.voice_overlay_bar_call_gpt), stop.getContentDescription());
+        assertEquals(context.getString(R.string.voice_overlay_bar_call_thread), primary.getContentDescription());
         controls.clear();
         NativeVoiceWidgetState off = NativeVoiceWidgetState.open("Open Sedes");
         NativeVoiceWidgetViews.render(context, null, compact, intent).reapply(context, bar);

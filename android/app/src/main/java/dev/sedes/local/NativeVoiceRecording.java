@@ -224,6 +224,8 @@ final class NativeVoiceRecording {
         });
     }
 
+    // An explicit Send interrupted by a mode switch becomes saved dictation, even if not held.
+    void retainOnInterrupt() { adoptionIntent = true; }
     void interrupt(String reason) { requestFailure(reason == null ? "dictation_interrupted" : reason); }
 
     /** Runtime-owned Discard durably tombstones both stores before removing their files. */

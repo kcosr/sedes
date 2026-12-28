@@ -409,7 +409,7 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
                 return;
             }
             disposeMenu();
-            if (!option.equals(active) && current(opened, state)) runtime.overlayMode(opened, state, option, feedback);
+            if (current(opened, state)) runtime.overlayMode(opened, state, option, feedback);
             refresh();
         }, this::back);
         bar.cancelPresses();

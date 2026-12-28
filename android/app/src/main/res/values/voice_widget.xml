@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="voice_widget_name">Sedes Voice</string>
-    <string name="voice_widget_description">Choose a thread, dictate a message and control spoken replies.</string>
+    <string name="voice_widget_description">Choose a thread, dictate a message, control playback and make Realtime calls.</string>
     <string name="voice_widget_prompt">Choose a thread</string>
     <string name="voice_widget_pick">Choose target thread. %1$s</string>
     <string name="voice_widget_home">Target default thread</string>
@@ -40,7 +40,6 @@
     <!-- Launcher RemoteViews use framework ImageViews, including in the static widget preview. -->
     <style name="VoiceWidgetPrimary" parent="VoiceWidgetButton">
         <item name="android:background">?android:attr/selectableItemBackgroundBorderless</item>
-        <item name="android:tint">@color/voice_bar_background</item>
     </style>
     <style name="VoiceWidgetBadge">
         <item name="android:layout_width">22dp</item>

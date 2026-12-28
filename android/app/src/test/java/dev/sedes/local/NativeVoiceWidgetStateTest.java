@@ -48,7 +48,9 @@ public class NativeVoiceWidgetStateTest {
         Frame active = Frame.from(idle, state, null, null, false);
         assertFalse(active.ownsMenu(idle.menu().key()));
         assertEquals(R.color.voice_overlay_call, active.indicator().accentColor());
-        assertEquals(OPEN, active.view().primary());
+        assertEquals(MUTE, active.view().primary());
+        assertTrue(active.acceptsCall(active.menu().key(), HANG_UP));
+        assertFalse(active.acceptsCall(idle.menu().key(), HANG_UP));
         call.put("muted", true).put("standby", true);
         Frame muted = Frame.from(active, state, null, null, false);
         assertTrue(muted.ownsMenu(active.menu().key()));
@@ -97,6 +99,47 @@ public class NativeVoiceWidgetStateTest {
         assertFalse(frame().view().allows(HOME));
         assertEquals(Leading.AUDIO, frame().view().leading());
         assertFalse(frame().view().allows(START));
+    }
+
+    @Test public void launcherChecksAvailabilityOnTapAndScopesAllControlsToTheCurrentLocalCall() throws Exception {
+        JSONObject call = object("phase", "idle", "generation", 2, "availability", "unknown");
+        state.put("identity", "bound").put("realtime", call).put("clientConnectionToken", "client");
+        settings.put("audioMode", "realtime");
+        Frame idle = Frame.from(null, state, null, null, false);
+        String key = idle.menu().key();
+        assertTrue(idle.acceptsCall(key, CALL_THREAD));
+        assertTrue(idle.acceptsCall(key, CALL_GPT));
+        assertFalse(idle.accepts(key, CALL_GPT));
+        assertFalse(idle.acceptsCall(idle.token(), CALL_GPT));
+        settings.put("voiceThreadId", JSONObject.NULL);
+        assertNull(frame().view().primary());
+        assertEquals(CALL_GPT, frame().view().secondary());
+        state.put("clientConnectionToken", JSONObject.NULL);
+        assertEquals(OPEN, frame().view().primary());
+        state.put("clientConnectionToken", "client");
+        call.put("otherCall", object("phase", "active", "deviceName", "Laptop"));
+        assertEquals("Call active on Laptop", frame().view().status());
+        assertFalse(frame().view().allows(CALL_GPT));
+        call.remove("otherCall");
+        call.put("phase", "connecting").put("generation", 3).put("target", object("kind", "responses"));
+        Frame connecting = Frame.from(idle, state, null, null, false);
+        assertFalse(connecting.acceptsCall(key, CALL_GPT));
+        assertTrue(connecting.acceptsCall(connecting.menu().key(), HANG_UP));
+        assertFalse(connecting.view().allows(MUTE));
+        call.put("phase", "active").put("videoAvailable", true);
+        Frame live = Frame.from(connecting, state, null, null, false);
+        String liveKey = live.menu().key();
+        assertTrue(live.acceptsCall(liveKey, CAMERA));
+        assertTrue(live.acceptsCall(liveKey, MUTE));
+        call.put("videoSharing", true).put("muted", true);
+        Frame changed = Frame.from(live, state, null, null, false);
+        assertTrue(changed.acceptsCall(liveKey, STOP_CAMERA));
+        assertTrue(changed.acceptsCall(liveKey, UNMUTE));
+        assertFalse(changed.acceptsCall(liveKey, CAMERA));
+        call.put("generation", 4);
+        assertFalse(Frame.from(changed, state, null, null, false).acceptsCall(liveKey, HANG_UP));
+        call.put("phase", "ending");
+        assertFalse(frame().view().allows(HANG_UP));
     }
 
     @Test public void clearsTheLauncherWhenSessionEndsAndDefersSetupAndRecoveryToSedes() throws Exception {
@@ -243,6 +286,18 @@ public class NativeVoiceWidgetStateTest {
         slot.bind(SKIP, 9000);
         slot.bind(CANCEL, 9700);
         assertFalse(slot.accept(9780));
+
+        NativeVoiceControls.Tap call = new NativeVoiceControls.Tap();
+        call.bind(CALL_GPT, 0);
+        assertTrue(call.accept(50));
+        call.bind(HANG_UP, 3000);
+        assertFalse(call.accept(3450));
+        call.bind(HANG_UP, 3460);
+        assertTrue(call.accept(3500));
+        call.bind(CAMERA, 5000);
+        call.bind(STOP_CAMERA, 7000);
+        assertFalse(call.accept(7499));
+        assertTrue(call.accept(7500));
     }
 
     @Test public void recordingCommandsExpireOnRetargetFinishAndRecordingReplacement() throws Exception {

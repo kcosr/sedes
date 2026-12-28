@@ -497,6 +497,21 @@ of them.
 
 The quick sheet and Voice settings both offer **Off**, **Input**, **Speak**, and **Realtime**. In Speak, **Announce events** reads the event and thread description. **Read aloud** chooses None, Messages, or Summaries. Select None with announcements on to hear just event announcements. Changes apply to queued and future speech. Switching to Input stops automatic speech.
 
+On Android you can change modes in the app, on the home screen widget or
+on the floating bar. Selecting a mode alone never starts a recording or call.
+
+- **Input ↔ Speak** keeps the current recording and Hands-free session.
+  Selecting Input also stops playback and clears queued manual replays.
+- **Off** or **Realtime** stops speech and Hands-free and cancels an unsent
+  ordinary recording. Keep listening audio remains available as saved
+  dictation. If you tapped **Send** and transcription is still running, look
+  in saved dictation to finish sending it later. A message already submitted
+  can still arrive, even if it was waiting for the device to reconnect.
+- Leaving **Realtime** ends the call and any camera sharing. To switch to
+  Input or Speak, Sedes checks speech setup and microphone permission before
+  ending the call. If Android then refuses to start the microphone service,
+  the mode stays Realtime and the call remains ended.
+
 For background summaries, select **Summaries**, enable voice for **Summary published**, and route **Turn completed** to a thread instructed to publish summaries. With announcements on, the device may announce both events. With announcements off, it reads the text the summarizer selects. If the summarizer explicitly chooses the original, the device reads up to 16 KiB of UTF-8 from the source reply. Replies with many escaped characters can reach the 32 KiB JSON-string limit sooner. A shortened reading ends in an ellipsis. The transcript keeps the original without adding a Summary toggle. A completed source turn never waits for its recipient. An unanswered notification produces no fallback speech. A summary can also play for the latest settled failed turn. Newer activity or an unavailable source prevents automatic playback. When a summary is spoken and the source is still current, **Speak then listen** and **Auto-listen** can open the microphone after playback.
 
 The thread playback menus appear on Android and Electron in Input or Speak mode. To hear regular replies from your summarizer while using Summaries elsewhere, open **Voice playback** from the summarizer’s thread header or sidebar menu. Choose **Override for thread → Full replies** and turn **Announce events** off. With notifications enabled and the device in Speak mode, completed answers play even when the global **Turn completed → Voice** action is Off. A full reply uses the final answer, falling back to unclassified text. **Summaries** can likewise speak published summaries for the source thread. An override that enables speech on an otherwise disabled event never starts the microphone. Other event types retain their configured Voice actions. The recipient’s own notification-triggered work still honors **Allow voice for the recipient’s reply**.
@@ -780,8 +795,10 @@ Tapping again while that
 turn's speech is queued or playing adds nothing. Once speech finishes, you can
 queue it again behind the reply recording. A replay counts against the queue limits; when it does not fit, the
 button reports a full queue. Off and connection changes clear pending replays
-with the rest of the queue; losing the notification stream, a policy change, or
-switching between Input and Speak does not.
+with the rest of the queue. Losing the notification stream or changing a
+notification policy keeps them. On Android, selecting Input while in Speak
+stops playback and clears pending replays. You can still start a new replay
+in Input.
 
 An agent can queue the same replay; see [Agent controls](#agent-controls).
 
@@ -1025,14 +1042,18 @@ session. The widget works without **Display over other apps** access.
 
 - Tap the Sedes icon to choose **Off**, **Input**, **Speak** or **Realtime**.
   A check marks the current mode. Tap outside or press Back to dismiss.
-  Finish a recording or end a call before switching. Selecting a mode alone
-  starts no recording or call. Input and Speak need speech setup and may
-  prompt for microphone access. A canceled or failed start keeps the previous mode.
+  Input and Speak need speech setup and may prompt for microphone access.
+  A canceled or failed start keeps the previous mode.
 - The bar shows the current voice thread title on your home screen. Widen
   it to see longer titles. The badge turns red for recording, mint for
   playback and gold during a Realtime call. Purple marks Hands-free.
-  On a narrow widget, the house sits beside the microphone while idle and
-  replaces the Sedes icon while recording.
+  On a narrow widget, the house sits beside the microphone while idle.
+  During recording the mode menu stays available. Tap the title to find
+  the default thread if the house does not fit.
+- In **Realtime**, tap **Call GPT** or call your saved default thread.
+  The widget checks availability when you tap. During a call you can mute
+  or unmute, hang up, and share or stop the camera when available. These
+  controls work with the floating bar hidden or disabled.
 - Tap the status line or the space beside the title to open the displayed
   thread in Chat. With no target, this opens Sedes.
 - Tap the title or its chevron to choose a thread or search. The widget
@@ -1054,8 +1075,7 @@ Recordings started from the widget, including **Record reply** and **Listen
 now**, send speech alone. Even if you open the destination Chat and use the
 voice card's Send button, its draft and attachments stay in the composer.
 
-**Open Sedes** opens the app for setup, recovery, Realtime call controls or resuming a
-stopped session. If Android kills the process, the launcher may keep an old
+**Open Sedes** opens the app for setup, recovery or resuming a stopped session. If Android kills the process, the launcher may keep an old
 title and buttons until the next tap, refresh or app launch. A stale control
 refreshes the bar without starting the microphone or sending anything.
 
@@ -1087,8 +1107,7 @@ its mode menu and any thread titles or search results shown in its picker.
   in the matching live Chat still uses its composer.
 - Tap the Sedes icon on the expanded bar to switch between **Off**,
   **Input**, **Speak** and **Realtime**, or choose **Collapse bar**.
-  Finish a recording or end a call before switching modes. **Off** stops
-  voice and keeps a gray power icon. Tap it to open the menu again.
+  **Off** stops voice and keeps a gray power icon. Tap it to open the menu again.
   When starting voice, Android may ask for microphone access. Press
   **Back** to cancel a pending start.
 - By default, tapping the collapsed icon expands the controls. Turn on
