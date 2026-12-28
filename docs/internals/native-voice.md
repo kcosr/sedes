@@ -86,13 +86,13 @@ section, platform and model before session creation. Only a matching
 receive-only answer enables the camera protocol. Audio-only calls use the
 selected delegation mode without camera instructions or video signaling.
 
-Both Android bars open the non-exported `NativeCameraLaunchActivity`
-dialog. It requests camera access while focused and passes a single-use
-launch token to `NativeRealtimeCameraActivity`. Only the latter can enter
-picture-in-picture (PiP). On Android 13+ the dialog requests direct PiP
-and finishes, returning focus to the previous app. PiP may start paused
-and its first lifecycle callback may precede the mode change. On earlier
-versions the full-screen activity requests PiP after sharing begins.
+Both Android bars open the non-exported `NativeRealtimeCameraActivity`
+in its own task with a single-use launch token. The window starts
+transparent. It requests camera access while focused and enters
+picture-in-picture (PiP) itself, so expanding returns to the same camera.
+Capture waits for confirmed PiP entry or a focused full-screen window
+when PiP is unavailable. The permission prompt and PiP transition have
+separate time limits. Locking during either step cancels startup.
 The renderer and all frame transport remain native. Closing PiP or using
 **Stop camera** releases the camera without ending the call.
 

@@ -133,10 +133,9 @@ the next call. Electron continues to use audio only.
 1. Tap **Share camera** in Sedes or on the floating bar. Allow camera
    access if prompted. Video starts as soon as the camera is ready.
    That tap authorizes sharing, including before you speak or during standby.
-2. On Android 13 and later with picture-in-picture enabled, a small
-   camera window opens over your current app. Older devices open the
-   camera first and try to float it once sharing starts. If Android
-   disables picture-in-picture, the camera stays full screen.
+2. With picture-in-picture enabled, a small camera window opens over
+   your current app. If picture-in-picture is unavailable, the camera
+   opens full screen.
 3. Tap the window to mute, unmute, stop video or expand. Mute leaves
    the camera on. Expand to switch lenses. **Back** or the top-right
    picture-in-picture button returns a live share to the small window.

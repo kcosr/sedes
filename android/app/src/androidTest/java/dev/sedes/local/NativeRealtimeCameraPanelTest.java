@@ -7,7 +7,6 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -261,6 +260,15 @@ public final class NativeRealtimeCameraPanelTest {
         requirePictureInPicture();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             Call call = popOut(scenario);
+            scenario.onActivity(main -> {
+                // Repeating the handoff must neither replace the pinned task nor reopen a lens.
+                main.openRealtimeCamera(call, null);
+                Call duplicate = new Call(true);
+                main.openRealtimeCamera(duplicate, null);
+                assertTrue(duplicate.closed);
+                assertEquals(0, duplicate.previews);
+                call.assertPinned();
+            });
             // Navigate inside the existing WebView without needing a paired server.
             String page = "location.hash === '#while-sharing' && window.pipMarker === 1";
             checkPage(scenario, "history.pushState(history.state, '', '#while-sharing'); window.pipMarker = 1; " + page);
@@ -383,8 +391,8 @@ public final class NativeRealtimeCameraPanelTest {
     private static Call popOut(ActivityScenario<MainActivity> scenario, Promotion service) {
         Call call = launch(scenario, service, true);
         call.onCamera(activity -> {
-            assertEquals("Direct PiP on supported Android versions", Build.VERSION.SDK_INT >= 33,
-                activity.isInPictureInPictureMode());
+            assertTrue("The camera must enter PiP before capture", activity.isInPictureInPictureMode());
+            assertNotEquals("The camera owns a separate task", call.callerTask, activity.getTaskId());
             assertFalse("An unconfirmed sender must not survive navigation", call.pictureInPicture);
             call.confirm();
         });
@@ -566,7 +574,10 @@ public final class NativeRealtimeCameraPanelTest {
         // Main-frame navigation dismisses the panel. Wait for the initial
         // WebView load separately from the native camera lifecycle checks.
         await(scenario, 90_000, activity -> activity.cameraVisible() && activity.getBridge().getWebView().getProgress() == 100);
-        scenario.onActivity(activity -> activity.openRealtimeCamera(call, service));
+        scenario.onActivity(activity -> {
+            call.callerTask = activity.getTaskId();
+            activity.openRealtimeCamera(call, service);
+        });
         // Android can launch a pinned activity in PAUSED, so use the actual preview's host.
         await(scenario, main -> call.previews == 1 && call.camera.cameraVisible() && call.renderer.isShown() &&
             call.renderer.getHolder().getSurface().isValid());
@@ -602,7 +613,7 @@ public final class NativeRealtimeCameraPanelTest {
         NativeRealtimeCameraActivity camera;
         final boolean ready;
         boolean muted, ended, closed, front, pictureInPicture;
-        int previews, shares, stops;
+        int previews, shares, stops, callerTask;
         Listener listener;
         BooleanSupplier visible;
         SurfaceViewRenderer renderer;

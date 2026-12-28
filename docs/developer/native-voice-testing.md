@@ -546,11 +546,13 @@ already in flight at Stop. Confirm audio can continue and the camera never
 restarts on its own. Compare readability, uplink, battery, heat and audio
 quality with an audio-only call.
 
-With PiP allowed on Android 13+, share from the in-app bar and the floating
-bar over another app. Check for direct PiP entry without a full-screen
-flash and verify that focus returns to the app underneath. Try both the
-PiP icon and Android **Back** after expanding. Check that older Android
-versions minimize a confirmed share when possible. On a speech-wake call,
+With PiP allowed, share from the in-app bar and the floating bar over
+another app. Test Android 16 and 17 separately. Check for PiP entry
+without a full-screen flash and verify that focus returns to the app
+underneath. Check that frames keep advancing after ten seconds. Expand,
+switch lenses and return to PiP with Android **Back**. Repeat using the
+PiP icon. With PiP blocked, verify that the full-screen controls work.
+On a speech-wake call,
 share before speaking, stop before wake and repeat through wake. Confirm
 the receiver gets no frames after Stop and the model gets the latest
 camera state on wake. Repeat with a fresh Share during standby.

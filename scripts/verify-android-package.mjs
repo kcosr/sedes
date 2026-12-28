@@ -308,10 +308,6 @@ function assertVoiceNativeContract(manifest) {
   assert(call && /android:exported=["']false["']/u.test(call) && /android:taskAffinity=["']["']/u.test(call) &&
     /android:launchMode=["']singleTask["']/u.test(call) && /android:excludeFromRecents=["']true["']/u.test(call),
     "voice_call_task_invalid");
-  const cameraLaunch = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeCameraLaunchActivity["']/u.test(activity));
-  assert(cameraLaunch && /android:exported=["']false["']/u.test(cameraLaunch) && /android:taskAffinity=["']["']/u.test(cameraLaunch) &&
-    /android:launchMode=["']singleTask["']/u.test(cameraLaunch) && /android:excludeFromRecents=["']true["']/u.test(cameraLaunch),
-    "camera_launch_task_invalid");
   const picker = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetPickerActivity["']/u.test(activity));
   assert(picker && /android:exported=["']false["']/u.test(picker) && /android:taskAffinity=["']["']/u.test(picker) &&
     /android:launchMode=["']singleInstance["']/u.test(picker) && /android:excludeFromRecents=["']true["']/u.test(picker),
@@ -321,7 +317,9 @@ function assertVoiceNativeContract(manifest) {
   assert(widget && /android:exported=["']false["']/u.test(widget), "voice_widget_receiver_invalid");
   const pip = activities.filter(activity => /android:supportsPictureInPicture=["']true["']/u.test(activity));
   assert(pip.length === 1 && /android:name=["'](?:dev\.sedes\.local)?\.NativeRealtimeCameraActivity["']/u.test(pip[0]) &&
-    /android:exported=["']false["']/u.test(pip[0]), "camera_pip_activity_invalid");
+    /android:exported=["']false["']/u.test(pip[0]) && /android:taskAffinity=["']["']/u.test(pip[0]) &&
+    /android:launchMode=["']singleTask["']/u.test(pip[0]) && /android:excludeFromRecents=["']true["']/u.test(pip[0]),
+    "camera_pip_activity_invalid");
   const features = [...manifest.matchAll(/<uses-feature\b[^>]*>/giu)].map(match => match[0]);
   for (const name of ["android.hardware.camera", "android.hardware.camera.any", "android.hardware.camera.autofocus"]) {
     const matches = features.filter(feature => feature.match(/android:name=["']([^"']+)["']/u)?.[1] === name);

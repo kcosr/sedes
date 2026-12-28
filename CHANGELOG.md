@@ -286,8 +286,8 @@ User-facing changes are collected here before release. See the
 
 - Turn on **Video support** in Android [Voice settings](docs/user/settings.md#voice).
   On a new GPT or default thread call, tap **Share camera** in either bar
-  to send video immediately, even before speaking. Supported Android 13+
-  devices open the camera directly in picture-in-picture. Closing the
+  to send video immediately, even before speaking. The camera opens
+  in picture-in-picture where supported. Closing the
   window stops video and leaves audio connected. Thread agents receive
   text only. To share while locked, enable **Keep sharing with screen off**
   before calling.

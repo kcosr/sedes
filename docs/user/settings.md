@@ -764,7 +764,7 @@ app does not wait for voice.
   From the first Share through hangup, sending a message requires
   recent speech without a detected reply. **All speech since last delegation**
   can still include earlier remarks. See [camera and delegation details](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
-- On supported Android 13+ devices, **Share camera** opens picture-in-picture
+- On supported Android devices, **Share camera** opens picture-in-picture
   over your current app. Tap the window to mute, stop sharing or expand.
   Expand to switch lenses. Use **Back** to return a live share to the
   floating window. Without picture-in-picture, **Back** closes the camera.

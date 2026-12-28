@@ -27,17 +27,11 @@
         </activity>
 
         <activity
-            android:name=".NativeCameraLaunchActivity"
+            android:name=".NativeRealtimeCameraActivity"
             android:exported="false"
             android:taskAffinity=""
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
-            android:theme="@style/CameraLaunchTheme" />
-
-        <activity
-            android:name=".NativeRealtimeCameraActivity"
-            android:exported="false"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
             android:supportsPictureInPicture="true"
             android:theme="@style/AppTheme.Camera" />
