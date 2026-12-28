@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -13,8 +12,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.TextView;
 import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
@@ -25,7 +24,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
-/** One visible, user-initiated handoff from Floating voice to the microphone service or camera sharing. */
+/** The floating bar owns the UI. This short-lived activity owns focus and system permission requests. */
 public final class NativeVoiceCallActivity extends AppCompatActivity {
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static Request current;
@@ -42,7 +41,8 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
         next.timeout(5_000);
         try {
             from.startActivity(new Intent(from, NativeVoiceCallActivity.class).setIdentifier(next.id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS));
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS |
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION));
             return true;
         } catch (RuntimeException unavailable) {
             next.close(null);
@@ -109,7 +109,14 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        // Retain keyboard focus for Back and microphone startup without covering the app under the bar.
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE |
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+        getWindow().setLayout(1, 1);
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0);
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
+        }
         Intent intent = getIntent();
         if (state != null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0 ||
                 current == null || current.window != null || !current.id.equals(intent.getIdentifier())) {
@@ -119,12 +126,9 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
         intent.setIdentifier(null);
         request = current;
         request.window = new WeakReference<>(this);
-        setContentView(R.layout.voice_call);
-        ((TextView) findViewById(R.id.voice_call_progress)).setText(
-            request.action.speechMode() != null ? R.string.voice_speech_starting :
-            request.action == Action.CAMERA ? R.string.voice_call_camera : R.string.voice_call_starting);
-        findViewById(R.id.voice_call_cancel).setOnClickListener(view -> finish());
-        resize();
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() { finish(); }
+        });
     }
 
     private boolean visible() {
@@ -205,15 +209,8 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
         Request old = request;
         request = null;
         if (old != null) old.authorized = false;
-        super.finish(); // The transferred camera window can live above this Activity in the same task.
+        super.finish();
+        if (Build.VERSION.SDK_INT < 34) overridePendingTransition(0, 0);
         if (old != null) old.close(null);
-    }
-    @Override public void onConfigurationChanged(Configuration configuration) {
-        super.onConfigurationChanged(configuration);
-        resize();
-    }
-    private void resize() {
-        int width = Math.min(360, getResources().getConfiguration().screenWidthDp - 32);
-        getWindow().setLayout(Math.round(width * getResources().getDisplayMetrics().density), WindowManager.LayoutParams.WRAP_CONTENT);
     }
 }

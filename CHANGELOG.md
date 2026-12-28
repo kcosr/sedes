@@ -159,7 +159,8 @@ User-facing changes are collected here before release. See the
   on Android 11 or later for a compact bar. Only the bar needs **Display over other apps**.
   Hold the mic for Hands-free. Both controls collapse after a successful send.
   The bar can switch voice modes, target the visible Chat and control
-  Realtime calls. A gold ring marks live calls. Voice settings include
+  Realtime calls. Startup stays on the floating bar, and a gold ring
+  marks live calls. Voice settings include
   **Tap floating icon to record** and **Hide when floating**.
   Tap **Remove floating icon**, or hold still for two seconds and release.
   ([#277](https://github.com/kcosr/sedes/pull/277))

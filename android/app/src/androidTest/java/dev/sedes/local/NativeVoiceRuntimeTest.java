@@ -3629,8 +3629,10 @@ public class NativeVoiceRuntimeTest {
                     if (result.equals("cancel")) {
                         assertTrue(onOverlayMain(() -> {
                             for (android.app.Activity activity : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED))
-                                if (activity instanceof NativeVoiceCallActivity)
-                                    return activity.findViewById(R.id.voice_call_cancel).performClick();
+                                if (activity instanceof NativeVoiceCallActivity handoff) {
+                                    handoff.getOnBackPressedDispatcher().onBackPressed();
+                                    return handoff.isFinishing();
+                                }
                             return false;
                         }));
                         assertFalse(onOverlayMain(() -> f.runtime.acceptsSessionStart(generation, id)));
@@ -3689,6 +3691,19 @@ public class NativeVoiceRuntimeTest {
                 assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).performClick()));
                 NativeVoiceHttp.Result lookup = f.deliveryPreferences.poll(10, TimeUnit.SECONDS);
                 assertNotNull("The visible handoff must verify the default thread first", lookup);
+                assertTrue(onOverlayMain(() -> {
+                    for (android.app.Activity activity : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)) {
+                        if (!(activity instanceof NativeVoiceCallActivity handoff)) continue;
+                        android.view.Window window = handoff.getWindow();
+                        int flags = window.getAttributes().flags;
+                        assertTrue(handoff.hasWindowFocus());
+                        assertEquals(0, flags & android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                        assertTrue((flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+                        assertEquals(0, window.getAttributes().windowAnimations);
+                        return true;
+                    }
+                    return false;
+                }));
                 assertTrue(starts.isEmpty());
                 lookup.done(200, NativeVoiceJson.object("id", f.target, "title", NativeVoiceJson.object("text", "Target"),
                     "inventoryState", "parked", "available", true, "backingState", "bound"), null);

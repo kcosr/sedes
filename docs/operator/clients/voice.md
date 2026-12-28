@@ -1116,8 +1116,8 @@ bar steps aside even when the floating controls are collapsed to an icon.
   **Input**, **Speak** and **Realtime**, or choose **Collapse bar**.
   Finish a recording or end a call before switching modes. **Off** stops
   voice and keeps a gray power icon. Tap it to open the menu again.
-  Switching from Off or Realtime to Input or Speak opens a short-lived
-  window for microphone permission and voice startup.
+  When starting voice, Android may ask for microphone access. Press
+  **Back** to cancel a pending start.
 - By default, tapping the collapsed icon expands the controls. Turn on
   **Settings → Voice → Tap floating icon to record** to also start recording
   when Input or Speak is idle with a ready destination. During recording,
@@ -1141,8 +1141,8 @@ bar steps aside even when the floating controls are collapsed to an icon.
   On narrow screens, use the picker for the default if the house is hidden.
 - During playback, **Next** skips ahead when more speech is queued or
   Auto-listen is enabled. In Hands-free, **Listen now** resumes listening.
-- In **Realtime**, call GPT or the default thread. A small Sedes window
-  stays visible while Android checks microphone access and the call starts.
+- In **Realtime**, call GPT or the default thread directly from the bar.
+  Android may prompt for permissions the first time.
   The destination is fixed for the call. Use the bar to mute, unmute,
   share the camera on video-enabled calls, stop sharing, or hang up.
   A gold ring and handset mark a live call even when collapsed. The badge
