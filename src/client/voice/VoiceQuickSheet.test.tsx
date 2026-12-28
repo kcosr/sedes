@@ -68,6 +68,7 @@ afterEach(() => {
 
 const callPreferences: ApplicationPreferences = {
   revision: 7, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeSpeechEagerness: "medium",
+  realtimeCallStartup: "speech",
   realtimeCallVoice: "marin",
   realtimeConversationalTone: "direct",
   realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, realtimeInactivityMinutes: 9,
@@ -184,6 +185,30 @@ describe("voice quick sheet", () => {
     expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({
       expectedRevision: 11, realtimeStandbySeconds: 45, realtimeSpeechEagerness: "high",
     }));
+    store.dispose();
+  });
+
+  it("keeps the standby preference when changing call startup and restores the confirmed mode on conflict", async () => {
+    const account = accountFixture();
+    account.read.mockResolvedValueOnce({ ...callPreferences, realtimeCallStartup: "quiet" });
+    const { store, sheet } = await renderSheet(ready({ audioMode: "realtime" }), account.sheet);
+    const startup = await within(sheet).findByRole("combobox", { name: "Call startup" });
+    expect(startup).toHaveAccessibleDescription(/immediately without a greeting/);
+    expect(within(sheet).queryByRole("switch", { name: "Standby" })).toBeNull();
+    await act(async () => fireEvent.change(startup, { target: { value: "greet" } }));
+    expect(startup).toHaveAccessibleDescription(/greet you briefly/);
+    expect(within(sheet).queryByRole("switch", { name: "Standby" })).toBeNull();
+    await act(async () => fireEvent.change(startup, { target: { value: "speech" } }));
+    expect(within(sheet).getByRole("switch", { name: "Standby" })).toBeChecked();
+    expect(account.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      realtimeCallStartup: "speech", realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, expectedRevision: 8,
+    }));
+    account.update.mockRejectedValueOnce(new Error("Conflict"));
+    fireEvent.change(startup, { target: { value: "quiet" } });
+    expect(startup).toHaveAttribute("aria-disabled", "true");
+    await within(sheet).findByRole("alert");
+    expect(startup).toHaveValue("speech");
+    expect(within(sheet).getByRole("switch", { name: "Standby" })).toBeChecked();
     store.dispose();
   });
 

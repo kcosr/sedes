@@ -168,7 +168,7 @@ final class NativeRealtimeVoice {
         return NativeVoiceJson.object("availability", availability, "phase", current == null ? "idle" : current.phase,
             "generation", generation, "muted", current != null && current.muted,
             "standby", current != null && current.phase.equals("active") && current.standby,
-            "videoAvailable", videoAvailable, "videoSharing", videoAvailable && !current.standby && current.videoSharing,
+            "videoAvailable", videoAvailable, "videoSharing", videoAvailable && current.videoSharing,
             "target", current == null ? null : current.target.snapshot(),
             "otherCall", otherCall, "error", error, "endedForInactivity", endedForInactivity);
     }
@@ -598,8 +598,6 @@ final class NativeRealtimeVoice {
         boolean standby = NativeVoiceJson.bool(value, "standby");
         NativeRealtimeCameraControl.Readiness camera = value.has("camera") ?
             NativeRealtimeCameraControl.Readiness.parse(NativeVoiceJson.requiredObject(value, "camera")) : null;
-        if (standby && camera != null && camera.ready())
-            camera = new NativeRealtimeCameraControl.Readiness(false, camera.pauseRevision());
         return new HeartbeatLease(leaseMilliseconds(value), standby, camera);
     }
 

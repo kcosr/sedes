@@ -375,8 +375,8 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         popup.setFitInsetsTypes(params.getFitInsetsTypes());
         popup.setTitle("Sedes Voice modes");
         int gap = dp(6);
-        popup.width = Math.min(dp(208), width - gutter * 2);
-        popup.height = Math.max(1, Math.min(dp(260), height - gutter * 2 - params.height - gap));
+        popup.width = Math.min(dp(NativeVoiceModeMenu.WIDTH_DP), width - gutter * 2);
+        popup.height = Math.max(1, Math.min(dp(NativeVoiceModeMenu.HEIGHT_DP), height - gutter * 2 - params.height - gap));
         int x = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? params.x + params.width - popup.width : params.x;
         popup.x = Math.max(gutter, Math.min(x, width - gutter - popup.width));
         if (params.y * 2 + params.height <= height) {
@@ -393,12 +393,18 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         Frame opened = displayed;
         JSONObject state = shown;
         String active = state.optJSONObject("settings").optString("audioMode");
-        menu = new NativeVoiceModeMenu(bar.getContext(), active, mode -> {
-            if (menu == null || !unlocked() || moving()) return;
+        menu = new NativeVoiceModeMenu(bar.getContext(), active, expanded, (source, option) -> {
+            if (menu != source || !unlocked() || moving()) return;
+            if ("remove".equals(option)) { close(); return; }
+            if ("collapse".equals(option)) {
+                if (expanded) collapse();
+                else back();
+                return;
+            }
             disposeMenu();
-            if (!mode.equals(active) && current(opened, state)) runtime.overlayMode(opened, state, mode, feedback);
+            if (!option.equals(active) && current(opened, state)) runtime.overlayMode(opened, state, option, feedback);
             refresh();
-        }, () -> { if (menu != null && !moving()) collapse(); }, this::back);
+        }, this::back);
         bar.cancelPresses();
         refresh();
     }

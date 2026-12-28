@@ -1,11 +1,13 @@
 import type Database from "better-sqlite3";
 import {
+  defaultRealtimeCallStartup,
   defaultRealtimeCallVoice,
   defaultRealtimeConversationalTone,
   defaultRealtimeResponsesModel,
   realtimeInactivityMinutes,
   realtimeStandbySeconds,
   type ApplicationPreferences,
+  type RealtimeCallStartup,
   type RealtimeCallVoice,
   type RealtimeConversationalTone,
   type RealtimeDelegationSpeech,
@@ -33,6 +35,7 @@ type PreferenceRow = {
   readonly realtimeResponsesModel: RealtimeResponsesModel;
   readonly realtimeResponsesReasoningEffort: RealtimeResponsesReasoningEffort | null;
   readonly realtimeSpeechEagerness: RealtimeSpeechEagerness;
+  readonly realtimeCallStartup: RealtimeCallStartup;
   readonly realtimeCallVoice: RealtimeCallVoice;
   readonly realtimeConversationalTone: RealtimeConversationalTone;
   readonly realtimeInactivityMinutes: number;
@@ -52,6 +55,7 @@ export const DEFAULT_APPLICATION_PREFERENCES: ApplicationPreferences =
     realtimeResponsesModel: defaultRealtimeResponsesModel,
     realtimeResponsesReasoningEffort: null,
     realtimeSpeechEagerness: "medium",
+    realtimeCallStartup: defaultRealtimeCallStartup,
     realtimeCallVoice: defaultRealtimeCallVoice,
     realtimeConversationalTone: defaultRealtimeConversationalTone,
     realtimeInactivityMinutes: realtimeInactivityMinutes.default,
@@ -115,6 +119,7 @@ export class PrincipalApplicationPreferenceRepository {
             realtime_responses_model AS realtimeResponsesModel,
             realtime_responses_reasoning_effort AS realtimeResponsesReasoningEffort,
             realtime_speech_eagerness AS realtimeSpeechEagerness,
+            realtime_call_startup AS realtimeCallStartup,
             realtime_call_voice AS realtimeCallVoice,
             realtime_conversational_tone AS realtimeConversationalTone,
             realtime_inactivity_minutes AS realtimeInactivityMinutes,
@@ -137,6 +142,7 @@ export class PrincipalApplicationPreferenceRepository {
           realtimeResponsesModel: row.realtimeResponsesModel,
           realtimeResponsesReasoningEffort: row.realtimeResponsesReasoningEffort,
           realtimeSpeechEagerness: row.realtimeSpeechEagerness,
+          realtimeCallStartup: row.realtimeCallStartup,
           realtimeCallVoice: row.realtimeCallVoice,
           realtimeConversationalTone: row.realtimeConversationalTone,
           realtimeInactivityMinutes: row.realtimeInactivityMinutes,
@@ -172,11 +178,11 @@ export class PrincipalApplicationPreferenceRepository {
                   realtime_delegation_speech, realtime_answer_casual_questions,
                   realtime_reply_mode, realtime_handoff_acknowledgment,
                   realtime_responses_model, realtime_responses_reasoning_effort,
-                  realtime_speech_eagerness, realtime_call_voice, realtime_conversational_tone,
+                  realtime_speech_eagerness, realtime_call_startup, realtime_call_voice, realtime_conversational_tone,
                   realtime_inactivity_minutes, realtime_standby_enabled, realtime_standby_seconds,
                   revision, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
               `,
             )
             .run(
@@ -191,6 +197,7 @@ export class PrincipalApplicationPreferenceRepository {
               input.realtimeResponsesModel,
               input.realtimeResponsesReasoningEffort,
               input.realtimeSpeechEagerness,
+              input.realtimeCallStartup,
               input.realtimeCallVoice,
               input.realtimeConversationalTone,
               input.realtimeInactivityMinutes,
@@ -224,6 +231,7 @@ export class PrincipalApplicationPreferenceRepository {
                   realtime_responses_model = ?,
                   realtime_responses_reasoning_effort = ?,
                   realtime_speech_eagerness = ?,
+                  realtime_call_startup = ?,
                   realtime_call_voice = ?,
                   realtime_conversational_tone = ?,
                   realtime_inactivity_minutes = ?,
@@ -245,6 +253,7 @@ export class PrincipalApplicationPreferenceRepository {
             input.realtimeResponsesModel,
             input.realtimeResponsesReasoningEffort,
             input.realtimeSpeechEagerness,
+            input.realtimeCallStartup,
             input.realtimeCallVoice,
             input.realtimeConversationalTone,
             input.realtimeInactivityMinutes,

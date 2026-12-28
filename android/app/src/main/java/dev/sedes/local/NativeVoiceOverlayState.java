@@ -88,8 +88,11 @@ record NativeVoiceOverlayState(NativeVoiceWidgetState view, Action targetAction,
             if (!phase.equals("ending")) stop = HANG_UP;
             if (phase.equals("active")) {
                 primary = call.optBoolean("muted") ? UNMUTE : MUTE;
+                // Keep the live camera visible when a narrow status row also shows cost.
+                if (call.optBoolean("videoSharing")) status = "Sharing camera" +
+                    (call.optBoolean("standby") ? " · Standby" : "") + (call.optBoolean("muted") ? " · Muted" : "");
                 if (call.optBoolean("videoAvailable"))
-                    secondary = call.optBoolean("videoSharing") && !call.optBoolean("standby") ? STOP_CAMERA : CAMERA;
+                    secondary = call.optBoolean("videoSharing") ? STOP_CAMERA : CAMERA;
             }
         } else {
             status = "Open Sedes";

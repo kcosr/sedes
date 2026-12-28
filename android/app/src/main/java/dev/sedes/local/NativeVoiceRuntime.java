@@ -1095,7 +1095,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     void openRealtimeCamera(JSONObject args,
             BiConsumer<NativeRealtimeCameraSession, NativeRealtimeCameraSession.ScreenOff> show, Reply reply) {
-        openRealtimeCamera(args, () -> nativeVisible, show, reply);
+        openRealtimeCamera(args, () -> nativeVisible && NativeVoiceControls.unlocked(context), show, reply);
     }
     private void openRealtimeCamera(JSONObject args, BooleanSupplier visible,
             BiConsumer<NativeRealtimeCameraSession, NativeRealtimeCameraSession.ScreenOff> show, Reply reply) {
@@ -5389,7 +5389,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 34, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 35, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready, "realtime", realtime.state(),
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,

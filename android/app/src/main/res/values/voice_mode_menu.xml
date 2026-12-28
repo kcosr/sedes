@@ -6,6 +6,7 @@
     <string name="voice_mode_menu_speak">Speak</string>
     <string name="voice_mode_menu_realtime">Realtime</string>
     <string name="voice_mode_menu_collapse">Collapse bar</string>
+    <string name="voice_mode_menu_close">Close menu</string>
 
     <style name="VoiceModeMenuRow">
         <item name="android:layout_width">match_parent</item>

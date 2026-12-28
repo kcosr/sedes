@@ -313,6 +313,23 @@ public class NativeVoiceOverlayViewTest {
             assertEquals(s.status.getCurrentTextColor(), s.cost.getCurrentTextColor());
             assertEquals(HANG_UP, s.stop.getTag());
 
+            NativeVoiceJson.put(active, "videoAvailable", true);
+            NativeVoiceJson.put(active, "videoSharing", true);
+            JSONObject snapshot = NativeVoiceJson.object("connectionGeneration", 1, "realtime", active,
+                "settings", NativeVoiceJson.object("audioMode", "realtime"));
+            NativeVoiceWidgetState.Frame frame = NativeVoiceWidgetState.Frame.from(null, snapshot, null, null, 0, false);
+            NativeVoiceWidgetState sharing = NativeVoiceOverlayState.from(frame, snapshot).view();
+            s.bar.render(sharing, false, false, null, active, true);
+            assertBadge(s, R.color.voice_overlay_standby, R.drawable.camera_mic_off);
+            NativeVoiceJson.put(active, "muted", false);
+            sharing = NativeVoiceOverlayState.from(frame, snapshot).view();
+            s.bar.render(sharing, false, false, null, active, true);
+            assertBadge(s, R.color.voice_overlay_standby, R.drawable.voice_overlay_bar_camera);
+            s.bar.render(sharing, true, false, null, active, true);
+            assertEquals("Sharing camera · Standby", s.status.getText().toString());
+            assertEquals(STOP_CAMERA, s.secondary.getTag());
+            assertEquals(HANG_UP, s.stop.getTag());
+
             NativeVoiceWidgetState off = new NativeVoiceWidgetState("Sedes Voice", "Voice off", false, false, false,
                 false, Leading.OFF, null, null, null, null, false);
             s.speech(off, false, false);

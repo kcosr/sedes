@@ -1,20 +1,16 @@
 package dev.sedes.local;
 
-import android.content.ActivityNotFoundException;
-import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Rect;
-import android.net.Uri;
-import android.provider.Settings;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.View;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -27,8 +23,8 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 /** Each preview owns its renderer for the lifetime of the attempt, including PiP. */
 final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Listener {
-    private enum State { PERMISSION, DENIED, SETTINGS, OPENING, PRIVATE, STARTING, SHARING, STOPPED, UNAVAILABLE }
-    private static final long PREVIEW_LIMIT_MS = 90_000;
+    private enum State { OPENING, READY, STARTING, SHARING }
+    private static final long START_LIMIT_MS = 30_000;
     private final NativeRealtimeCameraActivity activity;
     private final NativeRealtimeCameraSession session;
     private final NativeRealtimeCameraSession.ScreenOff screenOff;
@@ -40,12 +36,11 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     private final ImageButton flip, exit, mute, stop;
     private final TextView status, info;
     private final ScrollView controls;
-    private final Button action;
-    private State state = State.PERMISSION;
+    private State state = State.OPENING;
     private boolean dismissed;
-    private int message = R.string.camera_permission_info;
+    private int availableWidth;
     private Preview preview;
-    private final Runnable timeout = () -> stop(R.string.camera_timeout);
+    private final Runnable timeout = () -> fail(R.string.camera_timeout);
     private final OnBackPressedCallback back = new OnBackPressedCallback(true) {
         @Override public void handleOnBackPressed() { activity.leaveFullScreen(); }
     };
@@ -66,17 +61,16 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         info = panel.findViewById(R.id.camera_info);
         controls = panel.findViewById(R.id.camera_controls);
         buttons = panel.findViewById(R.id.camera_buttons);
-        action = panel.findViewById(R.id.camera_action);
         mute = panel.findViewById(R.id.camera_mute);
         stop = panel.findViewById(R.id.camera_stop);
         exit.setOnClickListener(view -> activity.leaveFullScreen());
+        flip.setFilterTouchesWhenObscured(true);
         flip.setOnClickListener(view -> {
-            if (state == State.PRIVATE && bothLenses && preview != null) open(!preview.front);
+            if (!compact && bothLenses && canPopOut() && activity.canStartCamera()) open(!preview.front);
         });
         panel.findViewById(R.id.camera_hang_up).setOnClickListener(view -> { session.end(); closed(); });
         mute.setOnClickListener(view -> session.mute(!session.muted()));
-        action.setOnClickListener(view -> perform());
-        stop.setOnClickListener(view -> stop(0));
+        stop.setOnClickListener(view -> closed());
     }
 
     void show() {
@@ -116,31 +110,20 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         boolean wide = !compact && width > height;
         int direction = wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
         int available = Math.max(0, width - panel.getPaddingLeft() - panel.getPaddingRight());
-        boolean iconsOnly = stop.getVisibility() == View.VISIBLE && info.getVisibility() == View.GONE;
-        int rail = Math.min(Math.round((iconsOnly ? 92 : 176) * density), available / 2);
-        int labelWidth = wide ? MATCH_PARENT : Math.min(Math.round(176 * density),
-            Math.max(0, available - Math.round(156 * density)));
-        if (content.getOrientation() == direction && action.getLayoutParams().width == labelWidth &&
+        int rail = Math.min(Math.round((info.getVisibility() == View.GONE ? 92 : 176) * density), available / 2);
+        if (content.getOrientation() == direction && availableWidth == available &&
                 (!wide || controls.getLayoutParams().width == rail)) return;
+        availableWidth = available;
         content.setOrientation(direction);
         stage.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : MATCH_PARENT, wide ? MATCH_PARENT : 0, 1));
         controls.setLayoutParams(new LinearLayout.LayoutParams(
             wide ? rail : MATCH_PARENT, wide ? MATCH_PARENT : WRAP_CONTENT));
         buttons.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams label = new LinearLayout.LayoutParams(labelWidth, WRAP_CONTENT);
         int gap = Math.round(12 * density);
-        label.setMargins(wide ? 0 : gap, wide ? gap : 0, wide ? 0 : gap, wide ? gap : 0);
-        action.setLayoutParams(label);
         LinearLayout.LayoutParams icon = (LinearLayout.LayoutParams) stop.getLayoutParams();
         int space = wide ? gap : Math.min(2 * gap, Math.max(0, (available - Math.round(192 * density)) / 2));
         icon.setMargins(wide ? 0 : space, wide ? space : 0, wide ? 0 : space, wide ? space : 0);
         stop.setLayoutParams(icon);
-    }
-
-    void denied(boolean canRetry) {
-        state = canRetry ? State.DENIED : State.SETTINGS;
-        message = canRetry ? R.string.camera_denied : R.string.camera_settings_info;
-        render();
     }
 
     void preview() {
@@ -155,44 +138,26 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         if (!current()) return;
         revoke();
         state = State.OPENING;
-        message = 0;
         preview = new Preview(useFront);
         panel.setKeepScreenOn(true);
-        panel.postDelayed(timeout, PREVIEW_LIMIT_MS);
+        panel.postDelayed(timeout, START_LIMIT_MS);
         render();
         stage.addView(preview, new FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER));
     }
 
-    private void perform() {
-        switch (state) {
-            case DENIED, STOPPED -> {
-                state = State.PERMISSION;
-                message = R.string.camera_permission_info;
-                render();
-                activity.requestCameraPreview();
-            }
-            case SETTINGS -> {
-                try {
-                    activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", activity.getPackageName(), null)));
-                    closed();
-                } catch (ActivityNotFoundException | SecurityException unavailable) {
-                    // The visible instructions also describe how to enable access manually.
-                    action.setEnabled(false);
-                }
-            }
-            case PRIVATE -> {
-                if (!current() || !session.awake() || preview == null || !preview.active) return;
-                panel.removeCallbacks(timeout);
-                // Promote while Android still grants foreground camera access. An
-                // unavailable service leaves this share restricted to the visible panel.
-                promoted = screenOff != null && screenOff.enable();
-                state = State.STARTING;
-                render(); // Make Stop available before asking for server authorization.
-                session.share();
-            }
-            case UNAVAILABLE -> closed();
-            default -> { }
+    // The original Share tap authorizes both steps. A transition can interrupt
+    // either one, so resume only on this same visible surface.
+    void resumeStart() {
+        if (preview == null || preview.revoked || dismissed || !activity.canStartCamera() || !previewVisible()) return;
+        if (state == State.OPENING && !preview.active && current()) {
+            Preview lens = preview;
+            lens.active = true;
+            session.preview(lens, lens.front, () -> lens.active);
+        } else if (state == State.READY && preview.active && current()) {
+            state = State.STARTING;
+            promoted = screenOff != null && screenOff.enable();
+            render();
+            session.share();
         }
     }
 
@@ -241,20 +206,14 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         stage.removeView(old);
     }
 
-    private void stop(int reason) {
-        if (dismissed) return;
-        revoke();
-        state = reason == R.string.camera_unavailable ? State.UNAVAILABLE : State.STOPPED;
-        message = reason;
-        render();
-    }
-
     @Override public void changed() {
         if (!dismissed && (preview == null || current())) render();
     }
 
     @Override public void ready() {
-        if (state == State.OPENING && current()) { state = State.PRIVATE; render(); }
+        if (state != State.OPENING || !current()) return;
+        state = State.READY;
+        resumeStart();
     }
 
     @Override public void attached() {
@@ -264,18 +223,27 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     @Override public void sharing() {
         if (state != State.STARTING || !current()) return;
         state = State.SHARING;
+        panel.removeCallbacks(timeout);
         if (promoted) panel.setKeepScreenOn(false);
+        else if (compact && screenOff != null)
+            Toast.makeText(activity, R.string.camera_screen_off_unavailable, Toast.LENGTH_SHORT).show();
         render();
     }
 
     @Override public void failed(String code) {
-        stop(switch (code) {
+        fail(switch (code) {
             case "realtime_camera_standby" -> R.string.camera_standby;
             case "realtime_camera_start_failed" -> R.string.camera_busy;
             case "realtime_camera_share_failed" -> R.string.camera_failed;
             case "realtime_camera_unavailable" -> R.string.camera_unavailable;
             default -> 0;
         });
+    }
+
+    private void fail(int reason) {
+        if (dismissed) return;
+        if (reason != 0 && activity.cameraVisible()) Toast.makeText(activity, reason, Toast.LENGTH_SHORT).show();
+        closed();
     }
 
     @Override public void closed() { if (!dismissed) activity.closeRealtimeCamera(); }
@@ -295,50 +263,26 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
 
     private void render() {
         boolean muted = session.muted();
-        boolean live = state == State.STARTING || state == State.SHARING;
-        boolean local = state == State.OPENING || state == State.PRIVATE;
-        boolean wake = local && !session.awake();
         status.setCompoundDrawablesRelativeWithIntrinsicBounds(state == State.SHARING ? R.drawable.camera_live_dot : 0, 0, 0, 0);
         int heading = switch (state) {
-            case PERMISSION, SETTINGS, DENIED -> R.string.camera_permission;
-            case OPENING -> R.string.camera_opening;
-            case PRIVATE -> R.string.camera_private;
+            case OPENING, READY -> R.string.camera_opening;
             case STARTING -> R.string.camera_starting;
             case SHARING -> R.string.camera_sharing;
-            default -> R.string.camera_off;
         };
         String title = activity.getString(heading);
         if (!title.contentEquals(status.getText())) status.setText(title);
         stage.findViewById(R.id.camera_placeholder).setVisibility(preview == null ? View.VISIBLE : View.GONE);
-        flip.setVisibility(local && bothLenses ? View.VISIBLE : View.GONE);
-        flip.setEnabled(state == State.PRIVATE);
+        flip.setVisibility(bothLenses ? View.VISIBLE : View.GONE);
+        flip.setEnabled(state == State.SHARING);
         flip.setAlpha(flip.isEnabled() ? 1f : 0.55f);
         describe(flip, preview != null && preview.front ? R.string.camera_rear : R.string.camera_front);
         boolean minimize = canPopOut() && activity.supportsPopOut();
         exit.setFilterTouchesWhenObscured(minimize);
         exit.setImageResource(minimize ? R.drawable.camera_pop_out : R.drawable.camera_exit_close);
         describe(exit, minimize ? R.string.camera_pop_out : R.string.camera_close);
-        int notice = message;
-        if (wake) notice = muted ? R.string.camera_muted_wake : R.string.camera_wake;
-        if (live && screenOff != null && !promoted) notice = R.string.camera_screen_off_unavailable;
-        info.setVisibility(notice == 0 ? View.GONE : View.VISIBLE);
-        String body = notice == 0 ? "" : activity.getString(notice);
-        if (!body.contentEquals(info.getText())) {
-            info.setText(body);
-            controls.scrollTo(0, 0);
-        }
-        stop.setVisibility(live ? View.VISIBLE : View.GONE);
-        action.setVisibility(live ? View.GONE : View.VISIBLE);
-        action.setText(switch (state) {
-            case DENIED -> R.string.camera_allow;
-            case SETTINGS -> R.string.camera_settings;
-            case STOPPED -> R.string.camera_again;
-            case UNAVAILABLE -> R.string.camera_close;
-            default -> R.string.camera_share;
-        });
-        action.setEnabled(!live && state != State.PERMISSION && state != State.OPENING && !wake);
-        action.setFilterTouchesWhenObscured(state != State.UNAVAILABLE);
-        action.setAlpha(action.isEnabled() ? 1f : 0.55f);
+        boolean unavailable = screenOff != null && !promoted && (state == State.STARTING || state == State.SHARING);
+        info.setVisibility(unavailable ? View.VISIBLE : View.GONE);
+        if (unavailable) info.setText(R.string.camera_screen_off_unavailable);
         mute.setImageResource(muted ? R.drawable.camera_mic_off : R.drawable.camera_mic);
         mute.setBackgroundTintList(ColorStateList.valueOf(activity.getColor(muted ? R.color.camera_accent : R.color.camera_control)));
         mute.setImageTintList(ColorStateList.valueOf(activity.getColor(muted ? R.color.camera_background : R.color.camera_foreground)));
@@ -352,7 +296,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         // Screen sleep may destroy just the display surface. Keep the existing
         // sender and skip preview rendering until the panel is visible again.
         volatile boolean active, suspended, hasSurface;
-        private boolean started, destroyed;
+        boolean revoked;
 
         Preview(boolean front) {
             super(activity);
@@ -369,20 +313,15 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         @Override public void surfaceCreated(SurfaceHolder holder) {
             super.surfaceCreated(holder);
             hasSurface = true;
-            if (preview == this) activity.checkCameraVisibility();
-            if (started || destroyed || preview != this) return;
-            started = true;
-            post(() -> {
-                if (destroyed || preview != this || !current()) return;
-                if (!holder.getSurface().isValid() || !isShown()) { stop(0); return; }
-                active = true;
-                session.preview(this, front, () -> active);
+            if (preview == this) post(() -> {
+                if (preview == this && hasSurface) activity.checkCameraVisibility();
             });
         }
 
         // Surface loss can precede onStop. Fence frames immediately, even if
         // panel removal and service demotion have to wait for the next UI turn.
         void stopCapture() {
+            revoked = true;
             if (!active) return;
             active = false;
             session.stop();
@@ -394,11 +333,10 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
                 super.surfaceDestroyed(holder);
                 return;
             }
-            destroyed = true;
             if (preview == this) {
                 stopCapture();
                 // Let SurfaceView finish its own teardown before removing it from the stage.
-                panel.post(() -> { if (preview == this) stop(0); });
+                panel.post(() -> { if (preview == this) closed(); });
             }
             super.surfaceDestroyed(holder);
         }

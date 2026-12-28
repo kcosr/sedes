@@ -22,4 +22,8 @@
         android:tag="collapse" android:text="@string/voice_mode_menu_collapse"
         android:stateListAnimator="@null" android:drawableStart="@drawable/voice_widget_chevron"
         android:paddingStart="17dp" android:drawablePadding="17dp" android:textColor="#C6CEDA" />
+    <Button style="@style/VoiceModeMenuRow"
+        android:tag="remove" android:text="@string/voice_overlay_bar_remove"
+        android:stateListAnimator="@null" android:drawableStart="@drawable/camera_exit_close"
+        android:singleLine="false" android:textColor="#C6CEDA" />
 </LinearLayout>

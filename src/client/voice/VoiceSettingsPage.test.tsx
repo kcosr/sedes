@@ -362,7 +362,7 @@ describe("voice settings page", () => {
       expect(video).toBeChecked();
       expect(localStorage.getItem("sedes-device-realtime-video")).toBe("true");
       expect(screenOff()).not.toBeChecked();
-      expect(screenOff()).toHaveAccessibleDescription(/new calls.*camera sharing continues.*screen turns off or locks.*picture-in-picture enabled.*press Back before switching apps/u);
+      expect(screenOff()).toHaveAccessibleDescription(/new calls.*camera sharing continues.*screen turns off or locks/u);
       fireEvent.click(screenOff()!);
       expect(screenOff()).toBeChecked();
       expect(localStorage.getItem("sedes-device-keep-sharing-with-screen-off")).toBe("true");
@@ -414,6 +414,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 7,
@@ -470,6 +471,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 7,
@@ -489,6 +491,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 8,
@@ -510,6 +513,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, expectedRevision: 9,
@@ -529,6 +533,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 10,
@@ -550,6 +555,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 11,
@@ -584,6 +590,7 @@ describe("voice settings page", () => {
       realtimeAnswerCasualQuestions: true, realtimeReplyMode: nextReply, realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: nextModel, realtimeResponsesReasoningEffort: nextEffort, realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 14,
@@ -622,6 +629,25 @@ describe("voice settings page", () => {
       realtimeConversationalTone: "upbeat", realtimeCallVoice: "luciernaga", realtimeSpeechEagerness: timing,
       realtimeDelegationSpeech: "intelligent", expectedRevision: 19,
     }));
+    const startup = screen.getByRole("combobox", { name: "Call startup" });
+    expect(startup).toHaveValue("speech");
+    expect(within(startup).getAllByRole("option").map(option => option.textContent))
+      .toEqual(["Start quietly", "Greet me", "Wait for my voice"]);
+    for (const mode of ["quiet", "greet"]) {
+      fireEvent.change(startup, { target: { value: mode } });
+      await waitFor(() => expect(startup).not.toHaveAttribute("aria-disabled"));
+      expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+        realtimeCallStartup: mode, realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, realtimeInactivityMinutes: 12,
+      }));
+      expect(screen.queryByRole("switch", { name: "Standby" })).toBeNull();
+      expect(screen.queryByRole("spinbutton", { name: "Standby after (seconds)" })).toBeNull();
+      expect(timeout).toBeEnabled();
+    }
+    fireEvent.change(startup, { target: { value: "speech" } });
+    await waitFor(() => expect(startup).not.toHaveAttribute("aria-disabled"));
+    expect(screen.getByRole("switch", { name: "Standby" })).not.toBeChecked();
+    expect(screen.getByRole("spinbutton", { name: "Standby after (seconds)" })).toHaveValue(20);
+    expect(startup).toHaveAccessibleDescription(platform.electron ? "GPT-Live waits until you speak." : /share your camera right away/);
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));
     expect(screen.queryByRole("combobox", { name: "Speech sent to thread" })).toBeNull();
@@ -630,6 +656,7 @@ describe("voice settings page", () => {
     expect(screen.queryByRole("combobox", { name: "Speech eagerness" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Call voice" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Conversational tone" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Call startup" })).toBeNull();
     store.dispose();
   });
   it("keeps a save from the previous server from replacing the current speech preference", async () => {
@@ -643,6 +670,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 8,
@@ -667,6 +695,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "quiet",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 4,
@@ -698,6 +727,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "quiet",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 4,

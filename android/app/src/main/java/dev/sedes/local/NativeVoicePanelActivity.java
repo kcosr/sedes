@@ -10,7 +10,6 @@ import android.view.View;
 import android.view.WindowManager;
 import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import dev.sedes.local.NativeVoiceWidgetState.Action;
 import dev.sedes.local.NativeVoiceWidgetState.Frame;
@@ -53,7 +52,8 @@ public final class NativeVoicePanelActivity extends AppCompatActivity implements
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_USER_PRESENT);
-        ContextCompat.registerReceiver(this, screen, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+        // All three broadcasts are protected. System UI can send USER_PRESENT from its own UID.
+        registerReceiver(screen, filter);
         refresh();
     }
     @Override protected void onResume() {

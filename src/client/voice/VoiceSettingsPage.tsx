@@ -10,6 +10,7 @@ import { SettingsPage } from "../components/settings/SettingsPage.js";
 import { SettingsSection } from "../components/settings/SettingsSection.js";
 import { SettingsField, SwitchField } from "../components/settings/SettingsField.js";
 import {
+  callStartupHelp, CallStartupOptions,
   CallVoiceOptions, ConversationalToneOptions, delegationSpeechLabels, intelligentDelegationHelp, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
   ReasoningEffortSelect, RealtimePreferenceError, useRealtimePreferences,
 } from "./RealtimePreferenceFields.js";
@@ -35,7 +36,6 @@ import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceRe
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
 import { useRealtimeVideoSettings, useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
-import { voiceRates } from "./realtime-voice-cost.js";
 
 const earlyReplyOptions = [
   ["off", "Off", "Wait for the progress update or turn to finish."],
@@ -132,8 +132,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
         {defaultThreadField}
         <SwitchField label="Show call cost" checked={showCallCost} onCheckedChange={setShowCallCost}
           description="Show estimated voice cost on this device’s Voice bar. Excludes model and tool charges." />
-        {video && <SwitchField {...video.support}
-          description={`Offer Camera on new calls when this device supports video. Preview stays private until you tap Share camera. Sharing adds ${voiceRates.video}¢/min. Image charges may apply.`} />}
+        {video && <SwitchField {...video.support} />}
         {video?.screenOff && <SwitchField {...video.screenOff} />}
         {applicationPreferences ? <RealtimeAccountSettings controls={applicationPreferences} /> : null}
       </> : resetOverrides}
@@ -300,15 +299,26 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         disabled={account.saving}
         onCheckedChange={realtimeHandoffAcknowledgment => void account.update({ realtimeHandoffAcknowledgment })} />
     )}
-    <SwitchField label="Standby" checked={account.preferences?.realtimeStandbyEnabled ?? false}
-      description="Pause GPT-Live during quiet periods. Speak to resume the same call. Applies to new calls on this server."
-      disabled={!account.preferences || account.saving}
-      onCheckedChange={realtimeStandbyEnabled => void account.update({ realtimeStandbyEnabled })} />
-    <VoiceTextSetting label="Standby after (seconds)"
-      value={account.preferences ? String(account.preferences.realtimeStandbySeconds) : ""}
-      disabled={!account.preferences?.realtimeStandbyEnabled || account.saving}
-      min={realtimeStandbySeconds.minimum} max={realtimeStandbySeconds.maximum}
-      onSave={value => account.update({ realtimeStandbySeconds: Number(value) })} />
+    <SettingsField label="Call startup" description={account.preferences && callStartupHelp(account.preferences.realtimeCallStartup)}>
+      <NativeSelect value={account.preferences?.realtimeCallStartup ?? ""} disabled={!account.preferences}
+        className={account.preferences && account.saving ? "pointer-events-none opacity-(--disabled-opacity)" : undefined}
+        {...pendingPickerProps(account.saving)}
+        onChange={event => { if (!account.saving) account.selectCallStartup(event.currentTarget.value); }}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <CallStartupOptions />
+      </NativeSelect>
+    </SettingsField>
+    {account.preferences?.realtimeCallStartup === "speech" && <>
+      <SwitchField label="Standby" checked={account.preferences.realtimeStandbyEnabled}
+        description="Pause GPT-Live during quiet periods. Speak to resume the same call. Applies to new calls on this server."
+        disabled={account.saving}
+        onCheckedChange={realtimeStandbyEnabled => void account.update({ realtimeStandbyEnabled })} />
+      <VoiceTextSetting label="Standby after (seconds)"
+        value={String(account.preferences.realtimeStandbySeconds)}
+        disabled={!account.preferences.realtimeStandbyEnabled || account.saving}
+        min={realtimeStandbySeconds.minimum} max={realtimeStandbySeconds.maximum}
+        onSave={value => account.update({ realtimeStandbySeconds: Number(value) })} />
+    </>}
     <VoiceTextSetting label="Disconnect after inactivity (minutes)"
       description="Time without new transcription from you or GPT-Live. Applies to new calls on this server."
       value={account.preferences ? String(account.preferences.realtimeInactivityMinutes) : ""}

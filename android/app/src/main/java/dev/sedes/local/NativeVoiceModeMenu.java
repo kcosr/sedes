@@ -7,13 +7,16 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckedTextView;
 import android.widget.ScrollView;
-import java.util.function.Consumer;
+import android.widget.TextView;
+import java.util.function.BiConsumer;
 
 /** A compact voice mode chooser for the floating controls. */
 final class NativeVoiceModeMenu extends ScrollView {
+    static final int WIDTH_DP = 244, HEIGHT_DP = 308;
     private final Runnable back;
 
-    NativeVoiceModeMenu(Context context, String current, Consumer<String> choose, Runnable collapse, Runnable back) {
+    NativeVoiceModeMenu(Context context, String current, boolean expanded,
+            BiConsumer<NativeVoiceModeMenu, String> choose, Runnable back) {
         super(context);
         this.back = back;
         setFilterTouchesWhenObscured(true);
@@ -25,9 +28,10 @@ final class NativeVoiceModeMenu extends ScrollView {
         inflate(context, R.layout.voice_mode_menu, this);
         ViewGroup rows = (ViewGroup) getChildAt(0);
         for (int i = 0; i < rows.getChildCount(); i++) {
-            if (!(rows.getChildAt(i) instanceof CheckedTextView row)) continue;
-            String mode = (String) row.getTag();
-            if (mode.equals(current)) {
+            if (!(rows.getChildAt(i) instanceof TextView item)) continue;
+            String option = (String) item.getTag();
+            if (!expanded && "collapse".equals(option)) item.setText(R.string.voice_mode_menu_close);
+            if (item instanceof CheckedTextView row && option.equals(current)) {
                 int accent = context.getColor(R.color.voice_shortcut_accent);
                 row.setChecked(true);
                 row.setActivated(true);
@@ -38,15 +42,14 @@ final class NativeVoiceModeMenu extends ScrollView {
                 row.setCheckMarkDrawable(R.drawable.voice_picker_check);
                 row.setMinHeight(targetHeight);
             }
-            row.setOnClickListener(view -> choose.accept(mode));
+            item.setOnClickListener(view -> choose.accept(this, option));
         }
-        option("collapse").setOnClickListener(view -> collapse.run());
     }
 
     View option(String mode) { return findViewWithTag(mode); }
 
     @Override protected void onMeasure(int width, int height) {
-        super.onMeasure(capped(width, 208), capped(height, 260));
+        super.onMeasure(capped(width, WIDTH_DP), capped(height, HEIGHT_DP));
     }
 
     private int capped(int spec, int dp) {

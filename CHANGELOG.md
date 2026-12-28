@@ -19,7 +19,7 @@ User-facing changes are collected here before release. See the
   [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
-- Upgrade server and clients together for client protocol **225**, native voice bridge **34** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **226**, native voice bridge **35** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231), [#255](https://github.com/kcosr/sedes/pull/255), [#256](https://github.com/kcosr/sedes/pull/256))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -161,7 +161,7 @@ User-facing changes are collected here before release. See the
   The bar can switch voice modes, target the visible Chat and control
   Realtime calls. A gold ring marks live calls. Voice settings include
   **Tap floating icon to record** and **Hide when floating**.
-  To remove the icon, hold still for two seconds and release.
+  Tap **Remove floating icon**, or hold still for two seconds and release.
   ([#277](https://github.com/kcosr/sedes/pull/277))
 
 - Add the [Sedes Voice home screen widget](docs/operator/clients/voice.md#android-home-screen-widget)
@@ -284,15 +284,14 @@ User-facing changes are collected here before release. See the
   [Search all threads](docs/user/organize-work.md#search-all-threads).
   ([#215](https://github.com/kcosr/sedes/pull/215))
 
-- Turn on **Video support** in Android [Voice settings](docs/user/settings.md#voice)
-  to preview and share the camera on new GPT and default thread calls. GPT-Live
-  can answer questions about the view directly. Thread agents receive text
-  only. During a share, press **Back** or tap the picture-in-picture icon
-  to keep sharing over other apps. If picture-in-picture is unavailable,
-  **Back** closes the camera. Closing the floating window stops video and
-  keeps the call connected. The estimate includes video time. To share
-  while locked, enable **Keep sharing with screen off** before calling.
-  ([#256](https://github.com/kcosr/sedes/pull/256), [#257](https://github.com/kcosr/sedes/pull/257))
+- Turn on **Video support** in Android [Voice settings](docs/user/settings.md#voice).
+  On a new GPT or default thread call, tap **Share camera** in either bar
+  to send video immediately, even before speaking. Supported Android 13+
+  devices open the camera directly in picture-in-picture. Closing the
+  window stops video and leaves audio connected. Thread agents receive
+  text only. To share while locked, enable **Keep sharing with screen off**
+  before calling.
+  ([#256](https://github.com/kcosr/sedes/pull/256), [#257](https://github.com/kcosr/sedes/pull/257), [#277](https://github.com/kcosr/sedes/pull/277))
 
 - Choose **Intelligent delegation** under **Speech sent to thread** on
   Android or Electron to let the selected GPT model write a request using
@@ -302,7 +301,10 @@ User-facing changes are collected here before release. See the
 
 - **Realtime** calls on Android and Electron use GPT-Live-1.2. Open the
   [Voice sheet](docs/user/settings.md#voice) or **Settings → Voice** to choose
-  a **Call voice** for new GPT and default thread calls across devices.
+  **Call startup** and a **Call voice** for new GPT and default thread
+  calls across devices. **Start quietly** is the new default. Choose
+  **Greet me** for a brief hello or **Wait for my voice** for speech
+  wake and optional standby. ([#277](https://github.com/kcosr/sedes/pull/277))
   Marin remains the default. Choose **Direct** (default), **Warm** or **Upbeat**
   under **Conversational tone**. All three keep replies brief.
   You can also change **Speech eagerness**,

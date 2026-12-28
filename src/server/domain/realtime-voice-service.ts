@@ -1,5 +1,5 @@
 import type {
-  ApplicationPreferences, RealtimeCallVoice, RealtimeConversationalTone, RealtimeDelegationSpeech, RealtimeReplyMode,
+  ApplicationPreferences, RealtimeCallStartup, RealtimeCallVoice, RealtimeConversationalTone, RealtimeDelegationSpeech, RealtimeReplyMode,
   RealtimeResponsesModel, RealtimeResponsesReasoningEffort, RealtimeSpeechEagerness,
 } from "../../shared/protocol/application-preferences.js";
 import type {
@@ -64,6 +64,7 @@ type Call = {
   readonly id: string;
   readonly target: ThreadTarget | ResponsesTarget;
   readonly speechEagerness: RealtimeSpeechEagerness;
+  readonly callStartup: RealtimeCallStartup;
   readonly callVoice: RealtimeCallVoice;
   readonly conversationalTone: RealtimeConversationalTone;
   readonly standbySeconds: number | null;
@@ -127,7 +128,8 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     readonly readPreferences: (scope: RequestScope) => Pick<ApplicationPreferences,
       "realtimeDelegationSpeech" | "realtimeReplyMode" | "realtimeAnswerCasualQuestions" | "realtimeHandoffAcknowledgment" |
       "realtimeResponsesModel" | "realtimeResponsesReasoningEffort" | "realtimeInactivityMinutes" |
-      "realtimeSpeechEagerness" | "realtimeCallVoice" | "realtimeConversationalTone" | "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
+      "realtimeSpeechEagerness" | "realtimeCallStartup" | "realtimeCallVoice" | "realtimeConversationalTone" |
+      "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
     readonly trackOwner?: (clientId: string, onRevoked: () => void) => () => void;
   }) {}
 
@@ -153,6 +155,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     }
     // Reserve synchronously before thread validation or the first upstream request.
     const preferences = this.input.readPreferences(scope);
+    const waitForSpeech = preferences.realtimeCallStartup === "speech";
     const responses = { model: preferences.realtimeResponsesModel, reasoningEffort: preferences.realtimeResponsesReasoningEffort };
     const call: Call = {
       key, scope: { ...scope }, id: request.callId, clientId: request.clientId,
@@ -166,11 +169,13 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
         acknowledgeHandoffs: preferences.realtimeReplyMode === "agent_tool" && preferences.realtimeHandoffAcknowledgment,
       } : { kind: "responses", ...responses },
       speechEagerness: preferences.realtimeSpeechEagerness,
+      callStartup: preferences.realtimeCallStartup,
       callVoice: preferences.realtimeCallVoice,
       conversationalTone: preferences.realtimeConversationalTone,
-      standbySeconds: preferences.realtimeStandbyEnabled ? preferences.realtimeStandbySeconds : null,
+      standbySeconds: waitForSpeech && preferences.realtimeStandbyEnabled ? preferences.realtimeStandbySeconds : null,
       inactivityMilliseconds: preferences.realtimeInactivityMinutes * 60_000, transcriptEnds: {},
-      phase: "connecting", standby: false, inference: "waiting_for_speech", deadline: performance.now() + SETUP_MILLISECONDS,
+      phase: "connecting", standby: false, inference: waitForSpeech ? "waiting_for_speech" : "active",
+      deadline: performance.now() + SETUP_MILLISECONDS,
       lastLeaseDeadline: 0, lifetime: new AbortController(),
     };
     const priorEnd = this.#callEnds.get(key);
@@ -334,17 +339,20 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
         acknowledgeHandoffs: target.acknowledgeHandoffs,
       } : { type: "responses", model: target.model, reasoningEffort: target.reasoningEffort },
       speechEagerness: call.speechEagerness,
+      callStartup: call.callStartup,
       callVoice: call.callVoice,
       conversationalTone: call.conversationalTone,
       standbySeconds: call.standbySeconds, signal,
       onEvent: event => {
         if (this.#expire(call)) return;
         if (event.type === "session.paused" || event.type === "session.resumed") {
-          call.standby = event.type === "session.paused";
-          call.relay?.setPaused(call.standby);
-          if (call.standby) call.camera?.pause();
-          else if (call.inference === "paused") call.camera?.resume();
-          call.inference = call.standby ? "paused" : "active";
+          const paused = event.type === "session.paused";
+          call.relay?.setPaused(paused);
+          if (paused) {
+            if (!call.standby) call.camera?.pause();
+            call.inference = "paused";
+          } else this.#wake(call);
+          call.standby = paused;
           return;
         }
         if (call.phase !== "active") return;
@@ -362,7 +370,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     call.provider = upstream;
     if (this.#expire(call)) throw ended();
     signal.throwIfAborted();
-    if (video && cameraAccepted(video, upstream.answerSdp)) call.camera = new RealtimeVoiceCamera(upstream);
+    if (video && cameraAccepted(video, upstream.answerSdp)) call.camera = new RealtimeVoiceCamera(upstream, signal);
     if (target.kind === "thread") this.#attachThreadConversation(call, target, upstream, replyTools);
     return { answerSdp: upstream.answerSdp, ...this.#grantLease(call) };
   }
@@ -417,19 +425,25 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     }
   }
 
+  #wake(call: Call): void {
+    if (call.inference === "active") return;
+    call.inference = "active";
+    call.camera?.resume();
+  }
+
   #observeTranscript(call: Call, event: Record<string, unknown>): void {
     const { type, delta, start_ms: startMs, end_ms: endMs } = event;
     if ((type !== "session.input_transcript.delta" && type !== "session.output_transcript.delta") ||
       typeof delta !== "string" || !delta.trim()) return;
-    // Transcription also confirms activity if a resume event was missed.
-    call.standby = false;
     if (typeof startMs !== "number" || !Number.isSafeInteger(startMs) || startMs < 0 ||
       typeof endMs !== "number" || !Number.isSafeInteger(endMs) || endMs <= startMs ||
       endMs <= (call.transcriptEnds[type] ?? 0)) return;
     call.transcriptEnds[type] = endMs;
+    // Transcription also confirms activity if a resume event was missed.
+    call.standby = false;
     // A validated first transcript can confirm the initial wake. After an
     // explicit pause, late transcript fragments can't confirm a new wake.
-    if (call.inference === "waiting_for_speech") call.inference = "active";
+    if (call.inference === "waiting_for_speech") this.#wake(call);
     call.conversation?.observeFreshTranscript();
     call.inactivityDeadline = performance.now() + call.inactivityMilliseconds;
     call.inactivityGraceUsed = false;

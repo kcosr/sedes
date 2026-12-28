@@ -28,13 +28,26 @@ bar** starts a **GPT call**. The handset starts a call with this device's
 While connected, the bar identifies the destination and offers a microphone
 button and a red hangup handset. End the call to choose another destination.
 
-Open the caret on the Voice bar to change **Speech eagerness**, **Call voice**,
-**Conversational tone**, **Standby**, GPT **Model & reasoning**, and default thread call settings, including
+Open the caret on the Voice bar to change **Call startup**, **Speech eagerness**,
+**Call voice**, **Conversational tone**, GPT **Model & reasoning**, and default thread call settings, including
 **Spoken replies**. These choices apply to new calls on all of your devices
 connected to this server. The **This device** section includes the default
 thread and either Android call tones or the Electron microphone. **All voice
 settings** opens the [full Voice page](../../user/settings.md#voice), including
 the standby delay and inactivity timeout.
+
+**Call startup** applies to both GPT and default thread calls.
+
+- **Start quietly** (default) starts GPT-Live immediately and asks it to
+  skip the greeting. You can show it something before asking a question.
+- **Greet me** starts immediately and asks GPT-Live for a brief hello.
+  The model can vary or skip the [greeting](https://developers.openai.com/api/docs/guides/live-conversations#greet-before-the-caller-speaks).
+- **Wait for my voice** keeps GPT-Live asleep until it detects microphone
+  speech. This choice also offers **Standby** for later pauses. Switching
+  startup modes preserves the saved standby preference and delay.
+
+Starting a call or showing the camera sends no message to a thread.
+**Disconnect after inactivity** applies to all three choices.
 
 Choose **Call voice** in either place to select a
 [built-in GPT-Live voice](https://developers.openai.com/api/docs/guides/live-conversations#voice-options).
@@ -113,42 +126,44 @@ or active call on this server across its devices.
 On Android, **Video support** under **This device** in the Voice sheet or
 **Settings → Voice** is off by default. Turning it on allows a new GPT or
 default thread call to negotiate a [WebRTC camera track](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live#share-video).
-It leaves the camera closed. The **Camera** button requires a connected call
+It leaves the camera closed. **Share camera** requires a connected call
 and a compatible H.264 sender. Changing the setting during a call affects
 the next call. Electron continues to use audio only.
 
-1. Tap **Camera** and grant permission for a private preview. Use the camera
-   switch icon to change lenses if both are available. Speak to wake the
-   call if needed.
-2. Tap **Share camera** to send video to GPT-Live. Keep the subject in view
-   as you speak. Muting the microphone leaves the video running.
-3. Once you see **Sharing camera**, press Android **Back** or tap the
-   picture-in-picture icon at the top right. The camera floats above your
-   current Sedes screen. You can browse threads, move the window or switch
-   apps while sharing. Tap the window to mute, unmute, stop sharing or
-   expand. **Back** after expanding returns to the floating window.
+1. Tap **Share camera** in Sedes or on the floating bar. Allow camera
+   access if prompted. Video starts as soon as the camera is ready.
+   That tap authorizes sharing, including before you speak or during standby.
+2. On Android 13 and later with picture-in-picture enabled, a small
+   camera window opens over your current app. Older devices open the
+   camera first and try to float it once sharing starts. If Android
+   disables picture-in-picture, the camera stays full screen.
+3. Tap the window to mute, unmute, stop video or expand. Mute leaves
+   the camera on. Expand to switch lenses. **Back** or the top-right
+   picture-in-picture button returns a live share to the small window.
+   **Back** during startup or with picture-in-picture disabled stops video.
 
-The top-right button shows an **X** during preview and startup or when
-Android does not allow picture-in-picture. In those cases **Back** and
-the **X** close the camera and return to Sedes. If Android declines the
-request to float, video stops too. The voice call stays connected.
+With **Wait for my voice**, GPT-Live can receive video while waiting for
+speech. [Only microphone speech wakes the model](https://developers.openai.com/api/docs/guides/live-conversations#configure-standby).
+It may see the last frame from before wake. Keep the subject in view while
+asking about it.
 
 Closing the floating window, stopping video there or using **Stop camera**
 in the call notification keeps you on your current screen with the call
 connected. In full screen, tap the crossed-out video camera to stop
-sharing immediately and leave the panel open. The microphone button
+sharing immediately. The microphone button
 controls mute. The red phone button ends the entire call.
 
-A private preview times out after 90 seconds. Switching apps from full screen
-stops video. Call standby stops sharing in either view on the next heartbeat.
-Returning to the app or waking the call never restarts video.
+Switching apps from full screen stops video. Entering standby stops any
+existing share at the next heartbeat. Tap **Share camera** again to
+start a new share, even while in standby. Returning to the app or
+waking the call never restarts a stopped share.
 
 Locking the screen normally stops video, even in picture-in-picture.
 To keep an existing share running, enable **Keep sharing with screen off**
 below **Video support** before the call. It starts off on each Android device.
 Allow call notifications, share the camera and wait for **Sharing camera**
 before locking. The panel tells you to keep the screen on if Android
-cannot enable this option. Private preview and startup always require
+cannot enable this option. Camera startup always requires
 the screen to stay on. If Android reports
 that call notifications were blocked during a screen-off share, or if the
 preview cannot return after unlock, sharing stops. Time with the screen off
@@ -171,8 +186,8 @@ It cannot tell what triggered the handoff. A change in the scene just after
 you speak could still cause a message. **All speech since last delegation**
 can include earlier remarks and visual questions in a qualifying handoff.
 
-The Voice bar shows **Call active** when the call connects. GPT-Live waits for
-the first speech to begin inference. The bar shows **Call standby** when
+The Voice bar shows **Call active** when the call connects. It shows
+**Sharing camera** while sending video. The bar shows **Call standby** when
 GPT-Live reports a pause after the standby interval without an input or output
 transcript.
 Speak to resume in the same call. A resume event or a new transcript returns
@@ -187,8 +202,8 @@ The calling device shows an estimated US dollar amount while connected.
 updates. Turning it back on shows the estimate for the entire call.
 Tap the amount to see active and standby time at the [GPT-Live-1.2 rates](https://developers.openai.com/api/docs/pricing#live-session-duration)
 of 5¢ and 2¢ per minute respectively. Sharing adds 2¢ per active minute,
-for 7¢ per minute in full screen or picture-in-picture. The estimate counts
-private preview as audio only.
+for 7¢ per minute in full screen or picture-in-picture. The estimate
+counts standby separately, even while a camera is attached.
 Muting alone keeps the active rate.
 The device uses local connected time and switches rates when a heartbeat
 reports a change. Billing can differ, especially for short calls. OpenAI
@@ -196,7 +211,8 @@ reports a change. Billing can differ, especially for short calls. OpenAI
 The estimate excludes initialization and separate model, image input and tool charges,
 including the model and frames used by Intelligent delegation.
 
-In **Settings → Voice → Voice session**, use **Standby** to allow GPT-Live to
+In **Settings → Voice → Voice session**, select **Wait for my voice** and
+use **Standby** to allow GPT-Live to
 pause in the same call. **Standby after** accepts 5–60 whole seconds and defaults
 to 60. Turning Standby off keeps the saved interval and GPT-Live continues
 inference after the first speech until the call ends. The account setting is
@@ -1128,8 +1144,8 @@ bar steps aside even when the floating controls are collapsed to an icon.
   Auto-listen is enabled. In Hands-free, **Listen now** resumes listening.
 - In **Realtime**, call GPT or the default thread. A small Sedes window
   stays visible while Android checks microphone access and the call starts.
-  The destination is fixed for the call. Use the bar to mute, unmute, open
-  the camera preview for video-enabled calls, stop sharing, or hang up.
+  The destination is fixed for the call. Use the bar to mute, unmute,
+  share the camera on video-enabled calls, stop sharing, or hang up.
   A gold ring and handset mark a live call even when collapsed. The badge
   becomes a crossed-out microphone on mute and the ring dims on standby.
   The handset is blue between calls. **Show call cost** controls the
@@ -1138,7 +1154,8 @@ bar steps aside even when the floating controls are collapsed to an icon.
 - Drag the leading icon to move the bar. Tapping outside the bar, menu
   or picker returns control to the app
   underneath and collapses the bar. It also collapses after a successful
-  send. To remove it, hold the icon still for two seconds and release.
+  send. To remove it, tap the leading icon and choose **Remove floating
+  icon**. You can also hold the icon still for two seconds and release.
   Dragging before you lift your finger cancels removal, even after the
   vibration. Removing the bar leaves voice running. Use **Cancel**, **Stop**
   or **End call** to end the interaction.

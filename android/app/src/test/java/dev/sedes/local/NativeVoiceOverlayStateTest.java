@@ -180,9 +180,15 @@ public class NativeVoiceOverlayStateTest {
         assertTrue(realtime().allows(CAMERA));
         call.put("videoSharing", true);
         assertEquals(STOP_CAMERA, realtime().view().secondary());
+        assertEquals("Sharing camera · Muted", realtime().view().status());
         call.put("standby", true);
-        assertEquals("Call standby · Muted", realtime().view().status());
+        assertEquals("Sharing camera · Standby · Muted", realtime().view().status());
+        assertTrue(realtime().allows(STOP_CAMERA));
+        assertFalse(realtime().allows(CAMERA));
+        call.put("videoSharing", false);
         assertFalse(realtime().allows(STOP_CAMERA));
+        assertTrue(realtime().allows(CAMERA));
+        assertEquals("Call standby · Muted", realtime().view().status());
         call.put("phase", "ending");
         assertFalse(realtime().allows(HANG_UP));
         assertFalse(realtime().allows(CAMERA));

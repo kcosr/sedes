@@ -60,6 +60,7 @@ describe("principal application preferences", () => {
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
         realtimeSpeechEagerness: "medium",
+        realtimeCallStartup: "quiet",
         realtimeCallVoice: "marin",
         realtimeConversationalTone: "direct",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
@@ -93,6 +94,7 @@ describe("principal application preferences", () => {
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
         realtimeSpeechEagerness: "medium",
+        realtimeCallStartup: "quiet",
         realtimeCallVoice: "marin",
         realtimeConversationalTone: "direct",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
@@ -128,6 +130,7 @@ describe("principal application preferences", () => {
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
         realtimeSpeechEagerness: "medium",
+        realtimeCallStartup: "quiet",
         realtimeCallVoice: "marin",
         realtimeConversationalTone: "direct",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
@@ -143,6 +146,7 @@ describe("principal application preferences", () => {
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 12,
         realtimeSpeechEagerness: "low",
+        realtimeCallStartup: "greet",
         realtimeCallVoice: "cedar",
         realtimeConversationalTone: "warm",
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
@@ -169,6 +173,7 @@ describe("principal application preferences", () => {
         ...selected,
         autoRetryModelFailures: true,
         realtimeSpeechEagerness: "high",
+        realtimeCallStartup: "speech",
         realtimeCallVoice: "halo",
         realtimeConversationalTone: "upbeat",
         realtimeStandbyEnabled: true,
@@ -203,6 +208,7 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeSpeechEagerness: "medium",
+        realtimeCallStartup: "quiet",
         realtimeCallVoice: "marin",
         realtimeConversationalTone: "direct",
         realtimeInactivityMinutes: 12, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
@@ -234,6 +240,7 @@ describe("principal application preferences", () => {
         realtimeResponsesReasoningEffort: null,
         realtimeReplyMode: "automatic", realtimeHandoffAcknowledgment: false, realtimeInactivityMinutes: 12,
         realtimeSpeechEagerness: "medium",
+        realtimeCallStartup: "quiet",
         realtimeCallVoice: "marin",
         realtimeConversationalTone: "direct",
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25, revision: 3,
@@ -381,7 +388,7 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(database, backendNormalizedMigrations.filter(migration => migration.version <= 205));
       expect(rows()).toEqual(before);
       applyDatabaseMigrations(database, backendNormalizedMigrations);
-      expect(rows()).toEqual(before.map(row => ({ ...row, realtime_conversational_tone: "direct" })));
+      expect(rows()).toEqual(before.map(row => ({ ...row, realtime_conversational_tone: "direct", realtime_call_startup: "quiet" })));
 
       const repository = new PrincipalApplicationPreferenceRepository(database);
       const { revision, ...preferences } = repository.read(scope);
@@ -414,6 +421,32 @@ describe("principal application preferences", () => {
       const setTone = database.prepare("UPDATE principal_application_preferences SET realtime_conversational_tone = ?");
       expect(() => setTone.run("invalid")).toThrow(/CHECK constraint failed/);
       expect(() => setTone.run(null)).toThrow(/NOT NULL constraint failed/);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("starts existing accounts quietly and retains their standby and inactivity settings", () => {
+    const { database, scope } = savedAgentDatabase(213);
+    try {
+      database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills, realtime_standby_enabled,
+          realtime_standby_seconds, realtime_inactivity_minutes, revision, created_at, updated_at
+        ) VALUES (?, ?, 0, 1, 25, 12, 8, 100, 120)
+      `).run(scope.tenantId, scope.principalId);
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      const repository = new PrincipalApplicationPreferenceRepository(database);
+      const { revision, ...preferences } = repository.read(scope);
+      expect(revision).toBe(8);
+      expect(preferences).toMatchObject({
+        realtimeCallStartup: "quiet", realtimeStandbyEnabled: true, realtimeStandbySeconds: 25, realtimeInactivityMinutes: 12,
+      });
+      expect(repository.update(scope, { ...preferences, realtimeCallStartup: "speech", expectedRevision: revision, now: 130 }))
+        .toEqual({ ...preferences, realtimeCallStartup: "speech", revision: 9 });
+      const setStartup = database.prepare("UPDATE principal_application_preferences SET realtime_call_startup = ?");
+      expect(() => setStartup.run("invalid")).toThrow(/CHECK constraint failed/);
+      expect(() => setStartup.run(null)).toThrow(/NOT NULL constraint failed/);
     } finally {
       database.close();
     }

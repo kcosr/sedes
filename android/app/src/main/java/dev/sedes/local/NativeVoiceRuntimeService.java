@@ -150,7 +150,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
         if (sessionStartId == null || !runtime.canPromoteCamera(this) || !controlsAvailable()) return false;
         JSONObject state = runtime.snapshot(), call = realtimeCall(state);
         if (state.optLong("connectionGeneration", -1) != connectionGeneration || call == null ||
-            !call.optString("phase").equals("active") || !call.optBoolean("videoAvailable") || call.optBoolean("standby")) return false;
+            !call.optString("phase").equals("active") || !call.optBoolean("videoAvailable")) return false;
         try {
             // Android 10 has no distinct microphone or camera foreground service type.
             if (Build.VERSION.SDK_INT < 30) return true;
@@ -390,7 +390,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
         return realtime != null && !realtime.optString("phase", "idle").equals("idle") ? realtime : null;
     }
     private static boolean sharingCamera(JSONObject call) {
-        return call.optString("phase").equals("active") && !call.optBoolean("standby") && call.optBoolean("videoSharing");
+        return call.optString("phase").equals("active") && call.optBoolean("videoSharing");
     }
     static String realtimeLabel(JSONObject call) {
         return switch (call.optString("phase")) {

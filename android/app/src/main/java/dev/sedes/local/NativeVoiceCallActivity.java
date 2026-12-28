@@ -25,7 +25,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
-/** One visible, user-initiated handoff from Floating voice to the microphone service or camera preview. */
+/** One visible, user-initiated handoff from Floating voice to the microphone service or camera sharing. */
 public final class NativeVoiceCallActivity extends AppCompatActivity {
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static Request current;
@@ -143,7 +143,7 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
     private void advance() {
         if (request == null || asking || request != current) return;
         if (!visible()) {
-            if (request.authorized) finish();
+            if (request.authorized || request.action == Action.CAMERA && !NativeVoiceControls.unlocked(this)) finish();
             return;
         }
         if (request.authorized) return;
@@ -152,7 +152,7 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
             request.close(getString(R.string.voice_overlay_setup_changed));
             return;
         }
-        // The dedicated preview Activity owns camera permission and explicit sharing.
+        // The dedicated camera window owns the camera permission prompt.
         if (request.action != Action.CAMERA) {
             boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
             if (!asked) {
@@ -205,7 +205,7 @@ public final class NativeVoiceCallActivity extends AppCompatActivity {
         Request old = request;
         request = null;
         if (old != null) old.authorized = false;
-        super.finish(); // A transferred camera preview can live above this Activity in the same task.
+        super.finish(); // The transferred camera window can live above this Activity in the same task.
         if (old != null) old.close(null);
     }
     @Override public void onConfigurationChanged(Configuration configuration) {

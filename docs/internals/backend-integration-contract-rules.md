@@ -985,6 +985,13 @@ Pi SDK, native Pi, Codex, Claude, Grok, OpenCode v2 and Antigravity all use
 the same existing thread input, tools and result paths. The tone stays out
 of thread prompts, Responses backend instructions and relay messages.
 
+Client protocol 226 adds the principal's Realtime call startup choice.
+The server snapshots it at reservation. Only GPT-Live receives the greeting
+instruction. Starting the session, waking it or sharing the camera cannot
+create a thread turn. The speech guard applies from the first Share,
+including before wake. Pi SDK, native Pi, Codex, Claude, Grok, OpenCode v2
+and Antigravity retain their normal text admission and reply paths.
+
 Client protocol 220 adds principal-owned text highlights. Protocol 221 adds
 per-rule bold. Pi SDK, native Pi, Codex, Claude, Grok, OpenCode v2 and Antigravity
 share the same completed reply and summary renderer. Apply each matching

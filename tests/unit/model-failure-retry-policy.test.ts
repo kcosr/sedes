@@ -133,6 +133,7 @@ describe("durable model-failure retry allowance", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeSpeechEagerness: "medium",
+        realtimeCallStartup: "quiet",
         realtimeCallVoice: "marin",
         realtimeConversationalTone: "direct",
         realtimeInactivityMinutes: 5, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60 } as const;

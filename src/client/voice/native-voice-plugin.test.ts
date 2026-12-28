@@ -35,10 +35,10 @@ describe("native voice bridge helpers", () => {
       { type: 11, address: null, name: "USB microphone", platform: "electron" },
     ]) expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, inputDevice } }).success).toBe(false);
   });
-  it("requires whole Realtime gain percentages and validates the Android call route on bridge 34", () => {
+  it("requires whole Realtime gain percentages and validates the Android call route on bridge 35", () => {
     const state = voiceSnapshot();
-    expect(state.version).toBe(34);
-    expect(nativeVoiceStateSchema.safeParse({ ...state, version: 33 }).success).toBe(false);
+    expect(state.version).toBe(35);
+    expect(nativeVoiceStateSchema.safeParse({ ...state, version: 34 }).success).toBe(false);
     const accepts = (patch: Record<string, unknown>) =>
       nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, ...patch } }).success;
     expect(accepts({ realtimeGain: 0, realtimeAudioRouting: "automatic" })).toBe(true);
@@ -62,8 +62,10 @@ describe("native voice bridge helpers", () => {
     const state = voiceSnapshot({ realtime: { phase: "active", target: { kind: "responses" },
       videoAvailable: true, videoSharing: true, timing: { activeMilliseconds: 200, standbyMilliseconds: 50, videoMilliseconds: 200 } } });
     expect(nativeVoiceStateSchema.parse(state)).toEqual(state);
+    const asleep = { ...state, realtime: { ...state.realtime, standby: true } };
+    expect(nativeVoiceStateSchema.parse(asleep)).toEqual(asleep);
     for (const patch of [{ videoAvailable: undefined }, { videoSharing: undefined }, { videoAvailable: false },
-      { standby: true }, { phase: "idle", timing: null }, { target: null },
+      { phase: "idle", timing: null }, { target: null },
       { otherCall: { phase: "active", standby: false, deviceName: "Another phone" } }])
       expect(nativeVoiceStateSchema.safeParse({ ...state, realtime: { ...state.realtime, ...patch } }).success).toBe(false);
   });

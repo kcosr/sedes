@@ -94,8 +94,8 @@ export const nativeRealtimeVoiceStateSchema = z.strictObject({
 }).refine(state => (state.phase === "active") === (state.timing !== null), {
   message: "Only a connected local call carries elapsed time.",
 }).refine(state => !state.videoAvailable || (state.phase === "active" && state.target !== null && state.otherCall === null), {
-  message: "Camera preview requires a connected local call.",
-}).refine(state => !state.videoSharing || (state.videoAvailable && !state.standby), {
+  message: "Camera access requires a connected local call.",
+}).refine(state => !state.videoSharing || state.videoAvailable, {
   message: "Sharing requires an active local call with video.",
 });
 export type NativeRealtimeVoiceState = z.infer<typeof nativeRealtimeVoiceStateSchema>;
@@ -108,7 +108,7 @@ export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
 }
 const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
 export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
-export const NATIVE_VOICE_BRIDGE_VERSION = 34;
+export const NATIVE_VOICE_BRIDGE_VERSION = 35;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
@@ -184,7 +184,7 @@ export interface NativeVoicePlugin {
     | { video?: never; keepSharingWithScreenOff?: never }
     | { video: true; keepSharingWithScreenOff?: true }
   )): Promise<NativeVoiceState>;
-  /** Android opens a private preview. Permission and sharing stay in the native panel. */
+  /** Explicit Android Share camera action. Native code owns permission and the camera window. */
   openRealtimeCamera(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;
   setRealtimeMuted(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number; muted: boolean }): Promise<NativeVoiceState>;
   endRealtimeCall(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;

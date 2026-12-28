@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.view.SurfaceHolder;
 import android.view.ViewGroup;
+import android.widget.TextView;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.util.ArrayList;
@@ -148,24 +149,24 @@ public final class NativeRealtimeVideoDeviceTest {
         try {
             awaitUi("Sedes", 90_000, () -> main.cameraVisible() && main.getBridge().getWebView().getProgress() == 100);
             instrumentation.runOnMainSync(() -> {
-                control.heartbeat(new NativeRealtimeCameraControl.Readiness(true, 0), SystemClock.elapsedRealtime() + 60_000);
+                // A negotiated camera is available even before the call has heard speech.
+                control.heartbeat(new NativeRealtimeCameraControl.Readiness(false, 0), SystemClock.elapsedRealtime() + 60_000);
                 main.openRealtimeCamera(control.open((renderer, front, visible, listener) -> {
                     preview.set(renderer);
                     return camera.preview(renderer, front, visible, listener);
                 }), null);
             });
-            awaitUi("private preview", 15_000, () -> preview.get() != null && preview.get().isShown() &&
-                preview.get().getRootView().findViewById(R.id.camera_action).isEnabled());
+            awaitUi("automatic camera attachment", 20_000, () -> preview.get() != null && transitions.equals(List.of(true)));
             SurfaceViewRenderer renderer = preview.get();
             NativeRealtimeCameraActivity activity = (NativeRealtimeCameraActivity) renderer.getContext();
-            instrumentation.runOnMainSync(() -> activity.findViewById(R.id.camera_action).performClick());
-            awaitUi("confirmed share", 15_000, () -> activity.getString(R.string.camera_pop_out)
-                .contentEquals(activity.findViewById(R.id.camera_exit).getContentDescription()));
-            shell("input keyevent KEYCODE_BACK");
             awaitUi("PiP over Sedes", 15_000, () -> main.cameraVisible() && activity.isInPictureInPictureMode() &&
+                activity.getString(R.string.camera_sharing).contentEquals(((TextView) activity.findViewById(R.id.camera_status)).getText()) &&
                 !activity.findViewById(R.id.camera_controls).isShown() && renderer.isShown() &&
                 renderer.getHolder().getSurface().isValid());
-            instrumentation.runOnMainSync(control::closePanelOnNavigation);
+            instrumentation.runOnMainSync(() -> {
+                control.heartbeat(new NativeRealtimeCameraControl.Readiness(true, 0), SystemClock.elapsedRealtime() + 60_000);
+                control.closePanelOnNavigation();
+            });
             assertSending(peer, sender);
 
             // No camera foreground service. Only the floating camera remains visible

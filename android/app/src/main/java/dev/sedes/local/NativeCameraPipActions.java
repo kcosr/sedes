@@ -41,7 +41,8 @@ final class NativeCameraPipActions extends BroadcastReceiver {
     }
 
     @Override public void onReceive(Context context, Intent intent) {
-        if (closed || !action.equals(intent.getAction()) || !session.valid()) return;
+        if (closed || !action.equals(intent.getAction())) return;
+        if (!session.valid()) { activity.closeRealtimeCamera(); return; }
         switch (intent.getIntExtra("command", -1)) {
             case 0 -> activity.closeRealtimeCamera();
             case 1 -> session.mute(true);
@@ -65,7 +66,7 @@ final class NativeCameraPipActions extends BroadcastReceiver {
     void refreshMute() {
         if (muted == session.muted()) return;
         try { activity.setPictureInPictureParams(params(null)); }
-        catch (IllegalStateException ignored) { /* Android has already dismissed the window. */ }
+        catch (IllegalStateException | SecurityException ignored) { /* Android has already dismissed the window. */ }
     }
 
     void close() {

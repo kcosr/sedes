@@ -526,8 +526,8 @@ H.264-capable device for the full capture check.
 
 On a disposable emulator without a screen PIN, run
 `NativeRealtimeCameraPanelTest` with `-e sedesScreenOff true` to exercise
-sleep and wake with fake media. Check that locking closes a private preview,
-a pending Share and a default share. With **Keep sharing with screen off**
+sleep and wake with fake media. Check that locking cancels camera startup
+and stops a default share. With **Keep sharing with screen off**
 enabled, verify that a confirmed share survives without reopening the lens
 and that a missing preview surface after unlock stops the share.
 From full screen, unlock into a different app and lock again within two
@@ -535,9 +535,10 @@ seconds, before the preview returns. Verify sharing stops. Repeat with
 another share, waiting for the preview to return before the second lock.
 That share should continue.
 
-On a physical device, check the permission prompt on opening Camera, denial
-and a grant returned after hangup. Verify private preview of both lenses
-before Share. Check H.264 negotiation, repeated toggles on one peer, headset
+On a physical device, check the permission prompt on **Share camera**, denial
+and a grant returned after hangup. Confirm that the first tap plus permission
+starts sharing and that switching lenses works. Check H.264 negotiation,
+repeated toggles on one peer, headset
 audio, mute, hangup, screen lock, Back, split-screen, WebView recreation,
 foreground return, loss of connection and standby during startup and sharing.
 Inspect outbound video counters relative to each Share. Allow for frames
@@ -545,10 +546,14 @@ already in flight at Stop. Confirm audio can continue and the camera never
 restarts on its own. Compare readability, uplink, battery, heat and audio
 quality with an audio-only call.
 
-Check that **Back** and the top-right **X** dismiss preview and startup.
-With PiP allowed, the **X** changes to a PiP icon at **Sharing camera**.
-Try both the icon and Android **Back**, including a Back gesture after
-expanding. Verify the previous Sedes screen is immediately usable.
+With PiP allowed on Android 13+, share from the in-app bar and the floating
+bar over another app. Check for direct PiP entry without a full-screen
+flash and verify that focus returns to the app underneath. Try both the
+PiP icon and Android **Back** after expanding. Check that older Android
+versions minimize a confirmed share when possible. On a speech-wake call,
+share before speaking, stop before wake and repeat through wake. Confirm
+the receiver gets no frames after Stop and the model gets the latest
+camera state on wake. Repeat with a fresh Share during standby.
 Move the window, open another thread and switch apps. Confirm the
 same share continues at the same rate. Tap the window to test mute, unmute
 and full-screen expansion. Switching apps from full screen should stop video.
@@ -556,7 +561,7 @@ On separate shares, use Android's PiP close control, the window's stop
 action and **Stop camera** in the notification. Each should stop only
 video, leaving the current screen in place without reopening the panel.
 Verify standby and screen lock stop a default share in PiP. With PiP
-disabled for Sedes, repeat `backAndHeaderRespectThePictureInPictureGrantDuringSharing`.
+disabled for Sedes, repeat the full-screen checks.
 Check that both **Back** and the **X** stop a confirmed share, return to
 Sedes and leave audio connected. Check that the crossed-out camera control
 stops video immediately without entering PiP regardless of the PiP grant.
@@ -568,7 +573,7 @@ the call notification, standby and hangup while locked.
 Block call notifications and verify the screen-on warning and stop on lock.
 
 Only with explicit live-provider approval, use a non-sensitive test scene
-and a test thread. Check first speech wake, silent camera-state updates,
+and a test thread. Check quiet startup, a short greeting, speech wake, silent camera-state updates,
 provider standby while streaming, and costs before Share and after Stop.
 Check sideband event types and sizes without logging content. Verify that
 the 512 KiB message limit is respected and the call stays connected.

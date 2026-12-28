@@ -193,8 +193,7 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
             <VoiceSheetHeading>This device</VoiceSheetHeading>
             <SwitchRow icon={<CircleDollarSign aria-hidden="true" />} label="Show call cost"
               description="Estimated voice cost on the Voice bar" wrap checked={showCallCost} onCheckedChange={setShowCallCost} />
-            {video && <SwitchRow icon={<Video aria-hidden="true" />} {...video.support} wrap
-              description="Offer Camera on new calls. Tap Share camera to start sharing." />}
+            {video && <SwitchRow icon={<Video aria-hidden="true" />} {...video.support} wrap />}
             {video?.screenOff && <SwitchRow icon={<Lock aria-hidden="true" />} {...video.screenOff} wrap />}
           </>}
           <VoiceSheetButton icon={<MessageSquare aria-hidden="true" />} label="Default thread" choice={defaultThread} locked={locked}

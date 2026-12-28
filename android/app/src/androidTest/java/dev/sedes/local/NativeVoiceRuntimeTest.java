@@ -2588,6 +2588,8 @@ public class NativeVoiceRuntimeTest {
             android.app.Notification preview = (android.app.Notification) build.invoke(service, state);
             NativeVoiceJson.put(call, "videoSharing", true);
             android.app.Notification sharing = (android.app.Notification) build.invoke(service, state);
+            NativeVoiceJson.put(call, "standby", true);
+            android.app.Notification standby = (android.app.Notification) build.invoke(service, state);
             NativeVoiceJson.put(call, "generation", 2);
             android.app.Notification replacement = (android.app.Notification) build.invoke(service, state);
             try {
@@ -2596,6 +2598,10 @@ public class NativeVoiceRuntimeTest {
                 assertEquals("Stop camera", sharing.actions[0].title.toString());
                 assertEquals("Mute", sharing.actions[1].title.toString());
                 assertEquals("End call", sharing.actions[2].title.toString());
+                assertEquals("Call standby · Sharing camera", standby.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString());
+                assertEquals("Stop camera", standby.actions[0].title.toString());
+                assertEquals(sharing.actions[0].actionIntent, standby.actions[0].actionIntent);
+                assertEquals(standby.actions[0].actionIntent, standby.publicVersion.actions[0].actionIntent);
                 assertNotEquals(sharing.actions[0].actionIntent, replacement.actions[0].actionIntent);
                 assertEquals("Private thread", sharing.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString());
                 android.app.Notification redacted = sharing.publicVersion;
@@ -2605,7 +2611,7 @@ public class NativeVoiceRuntimeTest {
                 assertEquals(1, redacted.actions.length);
                 assertEquals(sharing.actions[0].actionIntent, redacted.actions[0].actionIntent);
             } finally {
-                for (android.app.Notification notification : new android.app.Notification[] { preview, sharing, replacement }) {
+                for (android.app.Notification notification : new android.app.Notification[] { preview, sharing, standby, replacement }) {
                     notification.contentIntent.cancel();
                     for (android.app.Notification.Action action : notification.actions) action.actionIntent.cancel();
                 }
@@ -3478,6 +3484,7 @@ public class NativeVoiceRuntimeTest {
                     set(overlay, "movedAt", SystemClock.elapsedRealtime());
                     menu.option("off").performClick();
                     menu.option("collapse").performClick();
+                    menu.option("remove").performClick();
                     return overlay.menu() == menu;
                 }));
                 chooseOverlayOption(overlay, "collapse");
@@ -3518,6 +3525,50 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void overlayMenuRemovalLeavesRecordingAndRealtimeCallRunning() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        for (boolean call : new boolean[]{false, true}) try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.runtime.nativeVisibility(false);
+            if (call) f.settings(NativeVoiceJson.object("audioMode", "realtime"));
+            f.flushEvents();
+            String session = f.runtime.overlaySession(); assertNotNull(session);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(session)));
+                f.flushEvents();
+                String capture = call ? null : f.startPanelRecording(new Feedback(error -> fail(error)));
+                if (call) f.onOwner(() -> activeOverlayCall(f));
+                f.flushEvents();
+                long generation = f.runtime.snapshot().getJSONObject("realtime").getLong("generation");
+                tapOverlayHandle(overlay);
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceModeMenu menu = onOverlayMain(overlay::menu);
+                assertNotNull(menu);
+                assertTrue(onOverlayMain(() -> {
+                    android.widget.Button remove = (android.widget.Button) menu.option("remove");
+                    assertEquals(app.getString(R.string.voice_overlay_bar_remove), remove.getText().toString());
+                    assertTrue(remove.getHeight() >= app.getResources().getDimensionPixelSize(R.dimen.voice_widget_touch_target));
+                    return remove.isFocusable() && remove.getTop() >= menu.option("collapse").getBottom();
+                }));
+                chooseOverlayOption(overlay, "remove"); f.flushEvents();
+                assertNull(onOverlayMain(overlay::menu)); assertNull(onOverlayMain(overlay::view));
+                assertFalse(f.runtime.floatingVisible());
+                assertEquals(session, f.runtime.overlaySession());
+                if (call) {
+                    JSONObject live = f.runtime.snapshot().getJSONObject("realtime");
+                    assertEquals("active", live.getString("phase"));
+                    assertEquals(generation, live.getLong("generation"));
+                } else {
+                    assertEquals(capture, field(field(f.runtime, "active"), "captureId"));
+                    assertEquals("listening", f.runtime.snapshot().getString("phase"));
+                    assertEquals(0, f.inputAttempts.get());
+                }
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
     @Test public void overlayModeMenuStartsInputFromOffWithoutResumingChat() throws Exception {
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
@@ -3541,6 +3592,8 @@ public class NativeVoiceRuntimeTest {
                 assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
                 tapOverlayHandle(overlay);
                 assertNotNull("One tap on the Off icon must open the menu", onOverlayMain(overlay::menu));
+                assertEquals(app.getString(R.string.voice_mode_menu_close),
+                    onOverlayMain(() -> ((android.widget.Button) overlay.menu().option("collapse")).getText().toString()));
                 assertTrue(starts.isEmpty()); assertTrue(f.contexts.isEmpty());
                 chooseOverlayOption(overlay, "collapse");
                 assertNull(onOverlayMain(overlay::menu));
@@ -9792,7 +9845,7 @@ public class NativeVoiceRuntimeTest {
                 SpeechJob announcement = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(announcement);
                 assertEquals("Replying to Current destination.", announcement.text);
                 JSONObject state = f.runtime.snapshot(), actions = state.getJSONObject("actions");
-                assertEquals("announcing", state.getString("phase")); assertEquals(34, state.getInt("version"));
+                assertEquals("announcing", state.getString("phase")); assertEquals(35, state.getInt("version"));
                 assertEquals("Current destination", state.getJSONObject("active").getString("recognitionThreadTitle"));
                 assertFalse(actions.getBoolean("canSkip")); assertFalse(actions.getBoolean("canRecordDuringPlayback")); assertTrue(actions.getBoolean("canStop"));
                 assertNull(field(field(f.runtime, "active"), "recordingId"));

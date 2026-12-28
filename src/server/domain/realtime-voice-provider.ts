@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import type {
-  RealtimeCallVoice, RealtimeConversationalTone, RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort, RealtimeSpeechEagerness,
+  RealtimeCallStartup, RealtimeCallVoice, RealtimeConversationalTone, RealtimeReplyMode, RealtimeResponsesModel,
+  RealtimeResponsesReasoningEffort, RealtimeSpeechEagerness,
 } from "../../shared/protocol/application-preferences.js";
 import { MAX_VOICE_REQUEST_TEXT_LENGTH } from "./realtime-voice-reply-tools-port.js";
 
@@ -47,6 +48,7 @@ export interface RealtimeVoiceProvider {
     video?: boolean;
     delegation: RealtimeVoiceProviderDelegation;
     speechEagerness: RealtimeSpeechEagerness;
+    callStartup: RealtimeCallStartup;
     callVoice: RealtimeCallVoice;
     conversationalTone: RealtimeConversationalTone;
     standbySeconds: number | null;
@@ -170,6 +172,26 @@ function liveInstructions(delegation: RealtimeVoiceProviderDelegation, video: bo
     "Apply this style only to spoken delivery. Follow the existing rules for when to speak, stay silent, acknowledge handoffs and delegate.",
     "Keep replies brief. When relaying a result or update, preserve facts, names, numbers, uncertainty and any delivery status meant to be spoken.",
   ].join(" ");
+}
+
+function sessionStartup(startup: RealtimeCallStartup, standbySeconds: number | null, instructions: string) {
+  switch (startup) {
+    case "quiet": return {
+      instructions: `${instructions} Skip the greeting. Stay silent until the caller speaks or the application explicitly asks you to speak.`,
+    };
+    case "greet": return {
+      instructions,
+      input: [{
+        type: "message", role: "developer",
+        content: [{ type: "input_text", text: 'Immediately say "Hello" once in English, then pause and listen. Do not delegate the greeting.' }],
+      }],
+    };
+    case "speech": return {
+      instructions,
+      wake_policy: { type: "speech" },
+      ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),
+    };
+  }
 }
 
 function callInstructions(delegation: RealtimeVoiceProviderDelegation, video: boolean): string {
@@ -483,7 +505,10 @@ async function finishSession(apiKey: string, sessionId: string, existing?: OpenA
 
 export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider {
   return {
-    async start({ offerSdp, video = false, delegation, speechEagerness, callVoice, conversationalTone, standbySeconds, signal, onEvent, onDisconnect }) {
+    async start({
+      offerSdp, video = false, delegation, speechEagerness, callStartup, callVoice, conversationalTone,
+      standbySeconds, signal, onEvent, onDisconnect,
+    }) {
       signal.throwIfAborted();
       // Once the POST is sent, collect a bounded late response even if End races setup.
       // A known provider session can then be closed without giving the device its answer.
@@ -495,10 +520,8 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
           session: {
             model: "gpt-live-1.2",
             speech_eagerness: speechEagerness,
-            instructions: liveInstructions(delegation, video, conversationalTone),
+            ...sessionStartup(callStartup, standbySeconds, liveInstructions(delegation, video, conversationalTone)),
             audio: { output: { voice: callVoice } },
-            wake_policy: { type: "speech" },
-            ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),
             delegation: sessionDelegation(delegation, video),
             client: { data_channel: { allowed_client_events: [], allowed_server_events: [] } },
             store: false,

@@ -253,7 +253,8 @@ final class NativeVoiceOverlayView extends FrameLayout {
         if (realtime != null) {
             boolean active = "active".equals(realtime.optString("phase"));
             int color = active ? getContext().getColor(realtime.optBoolean("standby") ? R.color.voice_overlay_standby : R.color.voice_overlay_call) : blue;
-            int icon = active && realtime.optBoolean("muted") ? R.drawable.camera_mic_off : R.drawable.voice_overlay_bar_call;
+            int icon = active && realtime.optBoolean("muted") ? R.drawable.camera_mic_off
+                : active && realtime.optBoolean("videoSharing") ? R.drawable.voice_overlay_bar_camera : R.drawable.voice_overlay_bar_call;
             return new Indicator(color, color, icon, active);
         }
         // Preserve the purple Hands-free outline while the badge reports actual playback.

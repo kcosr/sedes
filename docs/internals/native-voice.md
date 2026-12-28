@@ -5,7 +5,11 @@ This reference describes the Android service and shared voice contracts. The
 application session, with its own audio and speech transport and no durable
 recording recovery.
 
-Native voice bridge v34 carries device-local `realtimeGain` (integer percent,
+Native voice bridge v35 allows a connected Android sender to report
+`videoSharing` during standby. The camera command authorizes immediate
+sharing. Electron remains audio-only.
+
+The bridge carries device-local `realtimeGain` (integer percent,
 0–200, default 100) and Android's `realtimeAudioRouting` (`automatic` or
 `media_phone_mic`). The selected route and cue volume are fixed at reservation.
 Saving gain updates incoming audio for either call target, including during
@@ -58,9 +62,12 @@ the device's Voice bar preferences across connections. Hiding the amount
 removes the display timer. The call controller retains elapsed time in
 memory until the call ends. Cost display adds no network requests.
 
-Client protocol 202 adds the account's Standby switch and delay to application
-preferences. The server snapshots both at call reservation and omits
-`idle_timeout_s` when Standby is off. Speech remains the initial wake policy.
+Client protocol 226 includes `realtimeCallStartup` in the principal's
+application preferences. At reservation the server snapshots startup,
+standby and inactivity settings. The default `quiet` starts immediately
+with an instruction to skip the greeting. `greet` supplies a developer
+message in the initial Live session input. Only `speech` sets a speech
+wake policy, and only that mode with Standby enabled sets `idle_timeout_s`.
 Audio mode persists as a device preference. The initiating client supplies a
 target at call start. For a thread call, it reads the default thread from the
 authenticated connection's preferences. The server-side lease binds either
@@ -79,20 +86,21 @@ section, platform and model before session creation. Only a matching
 receive-only answer enables the camera protocol. Audio-only calls use the
 selected delegation mode without camera instructions or video signaling.
 
-Android opens a non-exported `NativeRealtimeCameraActivity` above
-`MainActivity`. It owns the preview and never forwards pixels to the WebView.
-Only the camera activity supports picture-in-picture (PiP). Android **Back**
-and the header button take the same path. A confirmed share enters PiP
-and reveals the existing Sedes screen. An unconfirmed share, a preview
-or a denied PiP request closes the camera. Only a floating share can
-survive thread navigation or app switching. Expanding restores the
-full-screen rules. Closing PiP or
-using **Stop camera** releases the camera without navigating or ending
-the call. PiP uses the existing permissions, bridge and video clock.
+Both Android bars open the non-exported `NativeCameraLaunchActivity`
+dialog. It requests camera access while focused and passes a single-use
+launch token to `NativeRealtimeCameraActivity`. Only the latter can enter
+picture-in-picture (PiP). On Android 13+ the dialog requests direct PiP
+and finishes, returning focus to the previous app. PiP may start paused
+and its first lifecycle callback may precede the mode change. On earlier
+versions the full-screen activity requests PiP after sharing begins.
+The renderer and all frame transport remain native. Closing PiP or using
+**Stop camera** releases the camera without ending the call.
 
-The first validated transcript or provider resume establishes readiness.
-After a pause only a resume can restore it. Each provider pause increments
-a counter so a wake between heartbeats cannot preserve a previous Share.
+The heartbeat's camera readiness describes inference. Media authorization
+is independent. On speech wake the first validated transcript or provider
+resume establishes readiness. After a pause only a resume can restore it.
+Each pause increments a counter so a wake between heartbeats cannot
+preserve a previous Share. A fresh Share can start before speech or during standby.
 Camera changes also carry a per-call revision. A higher Stop supersedes an
 outstanding Share. Camera requests cannot renew a lease.
 
@@ -106,9 +114,13 @@ Stop checks.
 The call notification offers a generation-bound Stop camera action.
 Stopping video releases the camera service type and waking never opens a lens.
 
-Share waits for the server to enable the speech guard and acknowledge the
-silent camera instruction on the provider timeline. That receipt does not
-prove which frame the model sees. Stop revokes forwarding locally before
+Before any frame, the server checks the local call owner, enables the
+speech guard and authorizes the sender. During active inference, Share
+also waits for acknowledgement of a silent camera instruction. When
+asleep the server defers only the instruction. On wake it synchronizes
+the current state. Failure to confirm a deferred Share increments the
+counter to revoke that sender. Receipts cannot establish which frame the
+model sees. Stop revokes forwarding locally before
 waiting for resource cleanup. If the provider does not acknowledge the
 camera-off update, the server retries once on the next active heartbeat.
 It sends a deferred update on wake only if the camera state is still pending.

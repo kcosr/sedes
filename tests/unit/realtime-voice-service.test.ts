@@ -6,7 +6,8 @@ import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../
 import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
 import type { RealtimeVoiceThread, RealtimeVoiceToolThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
 import {
-  defaultRealtimeCallVoice, defaultRealtimeConversationalTone, defaultRealtimeResponsesModel, realtimeInactivityMinutes, realtimeStandbySeconds,
+  defaultRealtimeCallStartup, defaultRealtimeCallVoice, defaultRealtimeConversationalTone, defaultRealtimeResponsesModel,
+  realtimeInactivityMinutes, realtimeStandbySeconds,
   type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesReasoningEffort, type RealtimeSpeechEagerness,
 } from "../../src/shared/protocol/application-preferences.js";
 
@@ -27,10 +28,12 @@ const preferences = (minutes: number = realtimeInactivityMinutes.default, speech
   realtimeResponsesModel: defaultRealtimeResponsesModel,
   realtimeResponsesReasoningEffort: null as RealtimeResponsesReasoningEffort | null,
   realtimeSpeechEagerness: "medium" as RealtimeSpeechEagerness,
+  realtimeCallStartup: defaultRealtimeCallStartup,
   realtimeCallVoice: defaultRealtimeCallVoice,
   realtimeConversationalTone: defaultRealtimeConversationalTone,
   realtimeStandbyEnabled: true, realtimeStandbySeconds: realtimeStandbySeconds.default,
 });
+const speechStartup = () => ({ ...preferences(), realtimeCallStartup: "speech" as const });
 function deferred<Value>() {
   let resolve!: (value: Value) => void;
   const promise = new Promise<Value>(done => { resolve = done; });
@@ -88,7 +91,7 @@ describe("Android Realtime camera authority", () => {
     f.connection.answerSdp = answer;
     await f.service.start(scope, { ...request, offerSdp, target });
     expect(f.start).toHaveBeenCalledWith(expect.objectContaining({ video: true }));
-    expect(beat(f).camera).toEqual({ ready: false, pauseRevision: 0 });
+    return beat(f).camera;
   }
 
   it("keeps audio calls unmodified and never accepts camera controls on them", async () => {
@@ -150,11 +153,15 @@ describe("Android Realtime camera authority", () => {
       await f.service.close();
     });
 
-  it.each([request.target, responsesRequest.target])("authorizes only the active owner of a negotiated $kind call", async target => {
-    const f = fixture();
-    await connect(f, target);
+  it.each([
+    { target: request.target, startup: "quiet" }, { target: responsesRequest.target, startup: "quiet" },
+    { target: request.target, startup: "greet" }, { target: responsesRequest.target, startup: "greet" },
+  ] as const)("authorizes only the active owner immediately in a $startup $target.kind call", async ({ target, startup }) => {
+    const f = fixture({ readPreferences: () => ({ ...preferences(), realtimeCallStartup: startup }) });
+    f.connection.answerSdp = answer;
+    await f.service.start(scope, { ...request, offerSdp, target });
+    expect(f.start.mock.calls[0]![0]).toMatchObject({ callStartup: startup, standbySeconds: null, video: true });
     await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
-    f.event(transcript("wake", "Hi", 0, 80));
     expect(beat(f).camera).toEqual({ ready: true, pauseRevision: 0 });
     await expect(f.service.camera(scope, "other", request.callId, share)).rejects.toMatchObject({ code: "not_found" });
     await expect(f.service.camera(scope, request.clientId, "old", share)).rejects.toMatchObject({ code: "not_found" });
@@ -209,8 +216,59 @@ describe("Android Realtime camera authority", () => {
     await f.service.close();
   });
 
-  it("keeps the camera off until speech wakes the call and only resends deferred changes", async () => {
-    const f = fixture();
+  it.each([request.target, responsesRequest.target])("allows pre-wake Share and syncs $kind once on initial wake", async target => {
+    const f = fixture({ readPreferences: speechStartup });
+    expect(await connect(f, target)).toEqual({ ready: false, pauseRevision: 0 });
+    await change(f);
+    await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
+    f.event(transcript("invalid", "Hello", 20, 10));
+    expect(beat(f).camera).toEqual({ ready: false, pauseRevision: 0 });
+    expect(f.connection.setCameraSharing).not.toHaveBeenCalled();
+    f.event(target.kind === "thread" ? transcript("valid", "Hello", 20, 100) : { type: "session.resumed" });
+    expect(beat(f).camera).toEqual({ ready: true, pauseRevision: 0 });
+    f.event({ type: "session.resumed" });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[true]]);
+    expect(f.submit).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("syncs only the latest sharing choice, including Stop before wake and a new Share in standby", async () => {
+    const f = fixture({ readPreferences: speechStartup });
+    await connect(f);
+    await change(f);
+    await change(f, stop);
+    expect(f.connection.setCameraSharing).not.toHaveBeenCalled();
+    f.event({ type: "session.resumed" });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[false]]);
+    await change(f, { ...share, revision: 3 });
+    f.event({ type: "session.paused" });
+    await expect(change(f, { ...share, revision: 4 })).rejects.toMatchObject({ code: "conflict" });
+    await change(f, { ...share, revision: 4, pauseRevision: 1 });
+    f.event({ type: "session.paused" });
+    f.event(transcript("late", "Hi", 20, 100));
+    expect(beat(f).camera).toEqual({ ready: false, pauseRevision: 1 });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[false], [true]]);
+    f.event({ type: "session.resumed" });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[false], [true], [true]]);
+    await f.service.close();
+  });
+
+  it("revokes a new standby Share on a later pause even if the intervening resume event was missed", async () => {
+    const f = fixture({ readPreferences: speechStartup });
+    await connect(f);
+    f.event({ type: "session.paused" });
+    await change(f, { ...share, pauseRevision: 1 });
+    f.event(transcript("speech", "Hello", 50, 100));
+    expect(beat(f)).toMatchObject({ standby: false, camera: { ready: false, pauseRevision: 1 } });
+    f.event({ type: "session.paused" });
+    expect(beat(f)).toMatchObject({ standby: true, camera: { ready: false, pauseRevision: 2 } });
+    f.event({ type: "session.resumed" });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[false]]);
+    await f.service.close();
+  });
+
+  it("revokes a previous Share on standby and never restarts it automatically", async () => {
+    const f = fixture({ readPreferences: speechStartup });
     await connect(f);
     f.event({ type: "session.paused" });
     f.event(transcript("late", "Hi", 20, 100));
@@ -226,6 +284,40 @@ describe("Android Realtime camera authority", () => {
     f.event({ type: "session.paused" });
     f.event({ type: "session.resumed" });
     expect(f.connection.setCameraSharing.mock.calls).toEqual([[true], [false]]);
+    await f.service.close();
+  });
+
+  it.each(["rejected", "uncertain", "unavailable"] as const)("revokes a deferred Share on %s without ending voice", async receipt => {
+    const f = fixture({ readPreferences: speechStartup });
+    await connect(f);
+    f.connection.setCameraSharing.mockResolvedValueOnce(receipt);
+    await change(f);
+    f.event({ type: "session.resumed" });
+    await settle();
+    expect(beat(f).camera).toEqual({ ready: true, pauseRevision: 1 });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[true], [false]]);
+    await expect(change(f, { ...share, revision: 2 })).rejects.toMatchObject({ code: "conflict" });
+    await change(f, { ...share, revision: 2, pauseRevision: 1 });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[true], [false], [true]]);
+    await f.service.close();
+  });
+
+  it.each(["stop", "share", "pause", "end"])("ignores a deferred Share failure after %s", async action => {
+    const f = fixture({ readPreferences: speechStartup });
+    await connect(f);
+    const late = deferred<"rejected">();
+    f.connection.setCameraSharing.mockImplementationOnce(() => late.promise);
+    await change(f);
+    f.event({ type: "session.resumed" });
+    if (action === "stop") await change(f, stop);
+    if (action === "share") await change(f, { ...share, revision: 3 });
+    if (action === "pause") f.event({ type: "session.paused" });
+    if (action === "end") f.service.end(scope, request.clientId, request.callId);
+    const sends = f.connection.setCameraSharing.mock.calls.length;
+    late.resolve("rejected");
+    await settle();
+    if (action !== "end") expect(beat(f).camera?.pauseRevision).toBe(action === "pause" ? 1 : 0);
+    expect(f.connection.setCameraSharing).toHaveBeenCalledTimes(sends);
     await f.service.close();
   });
 
@@ -266,19 +358,22 @@ describe("Android Realtime camera authority", () => {
     await f.service.close();
   });
 
-  it("keeps All speech until Share and guards the remainder of the call, including after Stop", async () => {
-    const f = fixture({ readPreferences: () => preferences(5, "all_since_last_delegation") });
+  it("guards All speech immediately on standby Share, including after Stop", async () => {
+    const f = fixture({ readPreferences: () => ({ ...speechStartup(), realtimeDelegationSpeech: "all_since_last_delegation" }) });
     await connect(f);
     f.event(transcript("old", "The first part.", 20, 100));
     f.event(delegate("ordinary", 4_000));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(f.submit).toHaveBeenCalledWith(expect.objectContaining({ text: "The first part." }));
-    await change(f);
-    await change(f, stop);
+    f.event({ type: "session.paused" });
+    await change(f, { ...share, pauseRevision: 1 });
+    await change(f, { ...stop, pauseRevision: 1 });
+    expect(f.connection.setCameraSharing).not.toHaveBeenCalled();
     f.event(transcript("silent", "Earlier aside.", 5_000, 5_500));
     f.event(delegate("unrelated", 9_000));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(f.submit).toHaveBeenCalledTimes(1);
+    f.event({ type: "session.resumed" });
     f.event(transcript("start", "Check", 10_000, 10_500));
     f.event(transcript("end", " the build.", 12_000, 12_500));
     f.event(delegate("work", 12_600));
@@ -578,14 +673,16 @@ describe("Realtime voice updates", () => {
   const notice = "The build passed.";
   const signal = () => new AbortController().signal;
 
-  it.each(["automatic", "agent_tool"] as const)("sends an update with zero pending requests in %s reply mode", async replyMode => {
+  it.each([
+    { replyMode: "automatic", startup: "quiet" },
+    { replyMode: "agent_tool", startup: "greet" },
+  ] as const)("accepts an update before first speech in $startup mode with $replyMode replies", async ({ replyMode, startup }) => {
     const admit = vi.fn<RealtimeVoiceToolThread["admit"]>();
     const f = fixture({
-      readPreferences: () => preferences(5, "latest_utterance", replyMode),
+      readPreferences: () => ({ ...preferences(5, "latest_utterance", replyMode), realtimeCallStartup: startup }),
       agentReplies: { unavailableReason: () => null, thread: { admit, readDelivery: () => "pending" } },
     });
     await f.service.start(scope, request);
-    f.event({ type: "session.resumed" });
     await expect(f.service.sendVoiceUpdate(scope, notice, signal())).resolves.toEqual({ status: "noop", reason: "not_ready" });
     f.service.heartbeat(scope, request.clientId, request.callId, true);
 
@@ -614,7 +711,7 @@ describe("Realtime voice updates", () => {
   });
 
   it("requires first speech and renewed inference after a provider pause", async () => {
-    const f = fixture();
+    const f = fixture({ readPreferences: speechStartup });
     await f.service.start(scope, request);
     f.service.heartbeat(scope, request.clientId, request.callId, true);
     const update = () => f.service.sendVoiceUpdate(scope, notice, signal());
@@ -885,21 +982,26 @@ describe("Realtime voice inactivity", () => {
     expect(f.service.end(scope, "phone", responsesRequest.callId)).toEqual({ reason: "inactivity" });
   });
 
-  it("snapshots call voice, tone, speech eagerness and standby at reservation and keeps the separate disconnect timeout", async () => {
+  it.each([true, false])("snapshots startup and speech settings with standby %s independently of disconnect timeout", async standby => {
     const target = deferred<void>();
-    let saved = { ...preferences(1), realtimeStandbySeconds: 20 };
+    let saved = { ...preferences(1), realtimeStandbyEnabled: standby, realtimeStandbySeconds: 20 };
+    saved.realtimeCallStartup = "speech";
     const f = fixture({ readPreferences: () => saved, validate: () => target.promise });
     const starting = f.service.start(scope, request);
-    saved = { ...saved, realtimeStandbyEnabled: false, realtimeSpeechEagerness: "high", realtimeCallVoice: "aabha", realtimeConversationalTone: "warm" };
+    saved = { ...saved, realtimeCallStartup: "greet", realtimeSpeechEagerness: "high", realtimeCallVoice: "aabha", realtimeConversationalTone: "warm" };
     target.resolve();
     await starting;
-    expect(f.start.mock.calls[0]![0]).toMatchObject({ speechEagerness: "medium", callVoice: "marin", conversationalTone: "direct", standbySeconds: 20 });
+    expect(f.start.mock.calls[0]![0]).toMatchObject({
+      callStartup: "speech", speechEagerness: "medium", callVoice: "marin", conversationalTone: "direct", standbySeconds: standby ? 20 : null,
+    });
     expect(f.service.end(scope, request.clientId, request.callId)).toEqual({ reason: null });
     await settle();
 
     const next = { ...request, callId: "next" };
     await f.service.start(scope, next);
-    expect(f.start.mock.calls[1]![0]).toMatchObject({ speechEagerness: "high", callVoice: "aabha", conversationalTone: "warm", standbySeconds: null });
+    expect(f.start.mock.calls[1]![0]).toMatchObject({
+      callStartup: "greet", speechEagerness: "high", callVoice: "aabha", conversationalTone: "warm", standbySeconds: null,
+    });
     await f.elapseConnected(60_000, next);
     expect(f.service.end(scope, next.clientId, next.callId)).toEqual({ reason: "inactivity" });
     await f.service.close();

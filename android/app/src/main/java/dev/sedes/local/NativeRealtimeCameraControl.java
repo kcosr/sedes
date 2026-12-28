@@ -8,7 +8,7 @@ import java.util.function.LongSupplier;
 import org.json.JSONObject;
 import org.webrtc.SurfaceViewRenderer;
 
-/** Call-scoped authorization on the voice handler. Only an explicit native Share can attach a track. */
+/** Call-scoped authorization on the voice handler. Only a server-confirmed Share can attach a track. */
 final class NativeRealtimeCameraControl {
     interface Owner {
         boolean current();
@@ -73,18 +73,18 @@ final class NativeRealtimeCameraControl {
             unavailable();
             return;
         }
-        boolean paused = next.pauseRevision() != pauseRevision;
-        boolean changed = !next.equals(readiness);
+        boolean revoked = next.pauseRevision() != pauseRevision;
         pauseRevision = next.pauseRevision();
-        // A pause also revokes the server grant, even if the call woke again between heartbeats.
-        if (paused) clearPendingStop();
+        // A newer revision retires the grant even if a pause and wake occurred between heartbeats.
+        if (revoked) clearPendingStop();
         // Retiring a failed local sender need not retire the call. Still reconcile a lost Stop.
         if (pendingStop != null && !sendingStop) sendStop();
         if (!owner.current()) { unavailable(); return; }
+        // The panel represents one Share gesture, including permission, local startup and lens changes.
+        // The provider can wake during any of those steps. Only a revision change revokes that gesture.
+        if (revoked) closePanel("realtime_camera_standby");
         deadline = leaseDeadline;
         readiness = next;
-        if (requested != null && (paused || !next.ready())) revoke("realtime_camera_standby");
-        if (panel != null && changed) panel.changed();
     }
 
     void unavailable() {
@@ -97,8 +97,10 @@ final class NativeRealtimeCameraControl {
         closePanel();
     }
 
-    void closePanel() {
-        if (panel != null) panel.close();
+    void closePanel() { closePanel(null); }
+
+    private void closePanel(String reason) {
+        if (panel != null) panel.close(reason);
         if (requested != null) revoke(null);
     }
 
@@ -114,22 +116,20 @@ final class NativeRealtimeCameraControl {
         return panel;
     }
 
-    private void begin(Attempt attempt, Readiness expected) {
+    private void begin(Attempt attempt) {
         if (!owner.current() || !attempt.current()) {
             attempt.cancel("realtime_camera_stopped");
-            return;
-        }
-        if (expected == null || !expected.ready() || !expected.equals(readiness)) {
-            attempt.cancel("realtime_camera_standby");
             return;
         }
         if (requested != null) revoke(null);
         clearPendingStop();
         requested = attempt;
+        // "ready" reports whether inference is awake. The exact /camera acknowledgement
+        // authorizes this sender, including when a call starts or remains in standby.
         Change change = new Change(++revision, pauseRevision, true);
         owner.signal(change, accepted -> {
             if (requested != attempt || attempt.authorized) return;
-            if (!accepted || !owner.current() || !attempt.current() || !expected.equals(readiness)) {
+            if (!accepted || !owner.current() || !attempt.current() || change.pauseRevision() != pauseRevision) {
                 revoke("realtime_camera_share_failed");
                 return;
             }
@@ -195,7 +195,6 @@ final class NativeRealtimeCameraControl {
         Panel(PreviewFactory factory) { this.factory = factory; }
 
         @Override public boolean valid() { return !closed.get() && available(); }
-        @Override public boolean awake() { Readiness state = readiness; return state != null && state.ready(); }
         @Override public boolean muted() { return muted; }
         @Override public void listen(Listener listener) { this.listener = listener; }
 
@@ -213,12 +212,16 @@ final class NativeRealtimeCameraControl {
             handler.execute(owner::end);
         }
 
-        @Override public void close() {
+        @Override public void close() { close(null); }
+
+        private void close(String reason) {
             if (!closed.compareAndSet(false, true)) return;
             stop();
             handler.execute(() -> { if (panel == this) panel = null; });
             main.execute(() -> {
-                if (listener != null) listener.closed();
+                if (listener == null) return;
+                if (reason == null) listener.closed();
+                else listener.failed(reason);
                 listener = null;
             });
         }
@@ -243,8 +246,7 @@ final class NativeRealtimeCameraControl {
             Attempt current = attempt;
             if (current == null || !current.ready || current.started) return;
             current.started = true;
-            Readiness expected = readiness;
-            handler.execute(() -> begin(current, expected));
+            handler.execute(() -> begin(current));
         }
 
         @Override public void setPictureInPicture(boolean enabled) {

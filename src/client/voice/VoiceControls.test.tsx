@@ -613,7 +613,7 @@ describe("voice controls card", () => {
       realtime: { availability: "available", otherCall: { phase: "active", standby: true, deviceName: "Pixel" } } })));
     expect(lines()).toEqual(["Release review", "Call standby on Pixel"]);
     expect(within(bar).queryByRole("button", { name: /^Estimated voice cost/ })).toBeNull();
-    expect(within(bar).queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Share camera" })).toBeNull();
     expect(start).toBeDisabled();
     expect(startGpt).toBeDisabled();
     act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 3, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
@@ -650,7 +650,7 @@ describe("voice controls card", () => {
     expect(lines()).toEqual(["GPT call", "Connecting call…"]);
     act(() => voice.fake.emit("stateChanged", active));
     expect(lines()).toEqual(["GPT call", "Call active"]);
-    expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(bar.queryByRole("button", { name: "Share camera" })).toBeNull();
     expect(bar.getByRole("status")).toHaveTextContent("GPT call. Call active");
     fireEvent.click(bar.getByRole("button", { name: "Mute microphone" }));
     await bar.findByRole("button", { name: "Unmute microphone" });
@@ -659,7 +659,7 @@ describe("voice controls card", () => {
     await waitFor(() => expect(bar.getByRole("button", { name: "Start GPT call" })).toBeEnabled());
     expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 2 });
   });
-  it.each(["thread", "responses"] as const)("opts into video for a new Android %s call and opens a private preview only on tap", async kind => {
+  it.each(["thread", "responses"] as const)("opts into video for a new Android %s call and starts sharing on tap even in standby", async kind => {
     const settings = voiceSettings({ audioMode: "realtime", voiceThreadId: "named" });
     const idle = voiceSnapshot({ settings, settingsRevision: 4, realtime: { availability: "available" } });
     const target = kind === "responses" ? { kind } : { kind, threadId: "named", threadTitle: "Release review" };
@@ -689,9 +689,9 @@ describe("voice controls card", () => {
     expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({
       expectedConnectionGeneration: 1, expectedSettingsRevision: 4, target: kind, video: true,
     });
-    expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(bar.queryByRole("button", { name: "Share camera" })).toBeNull();
     act(() => voice.fake.emit("stateChanged", active));
-    const camera = bar.getByRole("button", { name: "Camera" });
+    const camera = bar.getByRole("button", { name: "Share camera" });
     expect(camera).toBeEnabled();
     expect(voice.fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(camera); });
@@ -702,8 +702,12 @@ describe("voice controls card", () => {
     expect(lines()[1]).toBe("Call standby");
     await toggleVideo(false);
     expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
-    expect(bar.getByRole("button", { name: "Camera" })).toBe(camera);
+    expect(bar.getByRole("button", { name: "Share camera" })).toBe(camera);
     act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 4,
+      realtime: { ...active.realtime, videoSharing: true } }));
+    expect(lines()[1]).toBe("Sharing camera · Standby");
+    expect(bar.getByRole("button", { name: "Sharing camera" })).toBe(camera);
+    act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 5,
       realtime: { ...active.realtime, standby: false, videoSharing: true, muted: true } }));
     expect(lines()[1]).toBe("Sharing camera · Muted");
     expect(bar.queryByRole("button", { name: /^Estimated voice cost/ })).toBeNull();
@@ -713,9 +717,9 @@ describe("voice controls card", () => {
     expect(voice.fake.plugin.openRealtimeCamera).toHaveBeenCalledOnce();
     expect(bar.getByRole("button", { name: "Unmute microphone" })).toBeEnabled();
     expect(bar.getByRole("button", { name: "Hang up" })).toBeEnabled();
-    act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 5,
+    act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 6,
       realtime: { ...active.realtime, videoAvailable: false } }));
-    expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(bar.queryByRole("button", { name: "Share camera" })).toBeNull();
     expect(bar.getByRole("button", { name: "Mute microphone" })).toBeEnabled();
   });
   it.each(["responses", "thread"] as const)("applies screen-off sharing to new Android %s video calls only", async kind => {
@@ -749,14 +753,14 @@ describe("voice controls card", () => {
     const start = { name: kind === "responses" ? "Start GPT call" : "Start default thread call" };
     const command = { expectedConnectionGeneration: 1, expectedSettingsRevision: 0, target: kind };
     fireEvent.click(bar.getByRole("button", start));
-    await bar.findByRole("button", { name: "Camera" });
+    await bar.findByRole("button", { name: "Share camera" });
     expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({ ...command, video: true, keepSharingWithScreenOff: true });
     const duringCall = await open();
     expect(duringCall.getByRole("switch", keepSharing)).toBeChecked();
     fireEvent.click(duringCall.getByRole("switch", video));
     expect(duringCall.queryByRole("switch", keepSharing)).toBeNull();
     await close();
-    expect(bar.getByRole("button", { name: "Camera" })).toBeEnabled();
+    expect(bar.getByRole("button", { name: "Share camera" })).toBeEnabled();
     expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
     expect(voice.fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
     expect(voice.fake.plugin.endRealtimeCall).not.toHaveBeenCalled();
