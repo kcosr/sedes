@@ -3,11 +3,13 @@ package dev.sedes.local;
 import static dev.sedes.local.NativeVoiceWidgetState.Action.*;
 import static org.junit.Assert.*;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
+import android.util.TypedValue;
 import android.view.ContextThemeWrapper;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
@@ -125,6 +127,48 @@ public class NativeVoiceOverlayViewTest {
             assertEquals(View.GONE, s.bar.pickerHost().getVisibility());
             s.bar.stop();
         });
+    }
+
+    @Test public void modeMenuFitsItsLabelsAndScrollsOnlyWhenHeightRunsOut() throws Exception {
+        onMain(() -> {
+            Configuration config = new Configuration();
+            config.densityDpi = 420;
+            config.fontScale = 1f;
+            Context context = new ContextThemeWrapper(InstrumentationRegistry.getInstrumentation().getTargetContext()
+                .createConfigurationContext(config), R.style.VoicePanelTheme);
+            NativeVoiceModeMenu menu = new NativeVoiceModeMenu(context, "input", true, (source, mode) -> {}, () -> {});
+            menu.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            Button hide = (Button) menu.option("remove");
+            float density = context.getResources().getDisplayMetrics().density;
+            int wide = Math.round(360 * density), tall = Math.round(620 * density);
+            layoutMenu(menu, wide, tall);
+            assertEquals(1, hide.getLineCount());
+            assertFalse(menu.canScrollVertically(1));
+            int normalWidth = menu.getWidth();
+
+            hide.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28);
+            layoutMenu(menu, wide, tall);
+            assertTrue(menu.getWidth() > normalWidth);
+            assertEquals(1, hide.getLineCount());
+            assertFalse(menu.canScrollVertically(1));
+
+            int narrow = Math.round(224 * density);
+            layoutMenu(menu, narrow, tall);
+            assertTrue(menu.getWidth() <= narrow);
+            assertTrue(hide.getLineCount() > 1);
+            assertTrue(hide.getBottom() <= menu.getHeight());
+            assertFalse(menu.canScrollVertically(1));
+
+            layoutMenu(menu, narrow, Math.round(180 * density));
+            assertTrue(menu.canScrollVertically(1));
+            menu.scrollTo(0, menu.getChildAt(0).getHeight());
+            assertTrue(hide.getBottom() <= menu.getScrollY() + menu.getHeight());
+        });
+    }
+
+    private static void layoutMenu(NativeVoiceModeMenu menu, int width, int height) {
+        menu.measureWithin(width, height);
+        menu.layout(0, 0, menu.getMeasuredWidth(), menu.getMeasuredHeight());
     }
 
     @Test public void landscapeKeyboardKeepsTheQueryAndResultsBesideTheRecording() throws Exception {

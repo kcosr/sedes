@@ -12,7 +12,6 @@ import java.util.function.BiConsumer;
 
 /** A compact voice mode chooser for the floating controls. */
 final class NativeVoiceModeMenu extends ScrollView {
-    static final int WIDTH_DP = 244, HEIGHT_DP = 308;
     private final Runnable back;
 
     NativeVoiceModeMenu(Context context, String current, boolean expanded,
@@ -22,6 +21,7 @@ final class NativeVoiceModeMenu extends ScrollView {
         setFilterTouchesWhenObscured(true);
         setSaveFromParentEnabled(false);
         setMotionEventSplittingEnabled(false);
+        setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
         setAccessibilityPaneTitle(context.getString(R.string.voice_mode_menu_title));
         setBackgroundResource(R.drawable.voice_overlay_bar_picker);
         setClipToOutline(true);
@@ -48,15 +48,10 @@ final class NativeVoiceModeMenu extends ScrollView {
 
     View option(String mode) { return findViewWithTag(mode); }
 
-    @Override protected void onMeasure(int width, int height) {
-        super.onMeasure(capped(width, WIDTH_DP), capped(height, HEIGHT_DP));
-    }
-
-    private int capped(int spec, int dp) {
-        int limit = Math.round(dp * getResources().getDisplayMetrics().density);
-        int mode = MeasureSpec.getMode(spec);
-        if (mode != MeasureSpec.UNSPECIFIED) limit = Math.min(limit, MeasureSpec.getSize(spec));
-        return MeasureSpec.makeMeasureSpec(limit, MeasureSpec.EXACTLY);
+    // Let the labels widen the menu before wrapping. Only scroll if the rows outgrow the screen.
+    void measureWithin(int width, int height) {
+        measure(MeasureSpec.makeMeasureSpec(Math.max(1, width), MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(Math.max(1, height), MeasureSpec.AT_MOST));
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {

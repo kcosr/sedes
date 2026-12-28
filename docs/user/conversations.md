@@ -162,8 +162,8 @@ that can reopen the Voice sheet, choose **Settings → Voice → In-app voice ba
 **Hide when floating** makes room below the composer while the
 [floating bar or icon](../operator/clients/voice.md#android-floating-voice-bar)
 is on screen. Tap the Sedes icon on the expanded bar to change voice modes,
-collapse the bar or choose **Remove floating icon**. Removal leaves voice
-running. You can also hold the icon still for two seconds and release.
+collapse the bar or choose **Hide floating bar**. Hiding the bar leaves
+voice running. You can also hold the icon still for two seconds and release.
 To bring it back, hold the Sedes app icon and tap **Floating voice**.
 A gold ring around the collapsed icon means a Realtime call is live.
 Sending from the floating bar leaves the Chat draft and attachments in place.

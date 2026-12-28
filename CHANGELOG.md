@@ -162,7 +162,7 @@ User-facing changes are collected here before release. See the
   Realtime calls. Startup stays on the floating bar, and a gold ring
   marks live calls. Voice settings include
   **Tap floating icon to record** and **Hide when floating**.
-  Tap **Remove floating icon**, or hold still for two seconds and release.
+  Tap **Hide floating bar**, or hold still for two seconds and release.
   ([#277](https://github.com/kcosr/sedes/pull/277))
 
 - Add the [Sedes Voice home screen widget](docs/operator/clients/voice.md#android-home-screen-widget)

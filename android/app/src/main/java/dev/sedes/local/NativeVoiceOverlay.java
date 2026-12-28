@@ -375,8 +375,9 @@ final class NativeVoiceOverlay implements NativeVoiceOverlayView.Listener, Compo
         popup.setFitInsetsTypes(params.getFitInsetsTypes());
         popup.setTitle("Sedes Voice modes");
         int gap = dp(6);
-        popup.width = Math.min(dp(NativeVoiceModeMenu.WIDTH_DP), width - gutter * 2);
-        popup.height = Math.max(1, Math.min(dp(NativeVoiceModeMenu.HEIGHT_DP), height - gutter * 2 - params.height - gap));
+        menu.measureWithin(width - gutter * 2, height - gutter * 2 - params.height - gap);
+        popup.width = menu.getMeasuredWidth();
+        popup.height = menu.getMeasuredHeight();
         int x = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? params.x + params.width - popup.width : params.x;
         popup.x = Math.max(gutter, Math.min(x, width - gutter - popup.width));
         if (params.y * 2 + params.height <= height) {

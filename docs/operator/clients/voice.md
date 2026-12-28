@@ -1153,10 +1153,10 @@ bar steps aside even when the floating controls are collapsed to an icon.
 - Drag the leading icon to move the bar. Tapping outside the bar, menu
   or picker returns control to the app
   underneath and collapses the bar. It also collapses after a successful
-  send. To remove it, tap the leading icon and choose **Remove floating
-  icon**. You can also hold the icon still for two seconds and release.
-  Dragging before you lift your finger cancels removal, even after the
-  vibration. Removing the bar leaves voice running. Use **Cancel**, **Stop**
+  send. To hide the bar and icon, tap the leading icon and choose **Hide
+  floating bar**. You can also hold the icon still for two seconds and release.
+  Dragging before you lift your finger keeps the icon on screen, even after
+  the vibration. Hiding the bar leaves voice running. Use **Cancel**, **Stop**
   or **End call** to end the interaction.
 - The bar hides when the screen locks and returns as an icon on unlock.
   Some apps and system screens can hide overlays. If Sedes disconnects

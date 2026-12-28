@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="wrap_content"
     android:orientation="vertical" android:splitMotionEvents="false"
-    android:padding="6dp">
+    android:minWidth="244dp" android:padding="6dp">
     <CheckedTextView style="@style/VoiceModeMenuRow"
         android:tag="off" android:text="@string/voice_mode_menu_off"
         android:drawableStart="@drawable/voice_overlay_bar_power" />
