@@ -138,8 +138,10 @@ to the surface or mode require an idle thread.
 
 On Android, enable [Client controls > Open link](../operator/clients/voice.md#open-links-on-android)
 in a trusted thread to let the agent open an HTTPS link when you ask. Keep
-Sedes in the foreground and the device unlocked. Ask “Show me the link” if
-you only want a link in the reply.
+the device unlocked. With **Display over other apps** access, Sedes can open
+links while you use another app even if the floating bar is closed. Otherwise
+keep Sedes in front and focused. Ask “Show me the link” if you only want a
+link in the reply.
 
 Presentation has two controls:
 

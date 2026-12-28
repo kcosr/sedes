@@ -192,6 +192,34 @@ public class NativeVoiceStartupTest {
             "sourceThreadId", "source", "sourceTurnId", "turn", "expiresAt", System.currentTimeMillis() + 120000);
     }
 
+    @Test public void backgroundLinkUsesAndroidAccessEvenWithVoiceAndFloatingBarOff() throws Exception {
+        try (Fixture f = new Fixture("off", false, false)) {
+            f.runtime.nativeVisibility(true);
+            f.connect();
+            f.runtime.nativeVisibility(false);
+            f.flush();
+            assertFalse(f.runtime.floatingEnabled());
+            boolean allowed = android.provider.Settings.canDrawOverlays(f.context) && NativeVoiceControls.unlocked(f.context);
+            JSONObject link = openLink();
+            f.take(f.polls).done(200, NativeVoiceJson.object("commands", new JSONArray().put(link)), null);
+            f.take(f.polls);
+            JSONObject result = f.pollBody.getJSONArray("acknowledgements").getJSONObject(0).getJSONObject("result");
+            assertFalse(result.getJSONObject("state").getJSONObject("runtime").getBoolean("foreground"));
+            assertEquals(allowed ? "applied" : "noop", result.getString("status"));
+            assertEquals(allowed ? "handed_to_android" : "client_in_background", result.getString("reason"));
+            if (allowed) {
+                Intent intent = f.linkIntents.remove();
+                assertEquals(link.getString("url"), intent.getDataString());
+                assertEquals(java.util.Set.of(Intent.CATEGORY_BROWSABLE), intent.getCategories());
+                assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, intent.getFlags());
+                assertNull(intent.getPackage()); assertNull(intent.getComponent());
+                assertNull(intent.getExtras()); assertNull(intent.getSelector());
+            }
+            assertTrue(f.linkIntents.isEmpty());
+            assertTrue(f.starts.isEmpty());
+        }
+    }
+
     @Test public void linkHandoffAcknowledgesAfterPauseWithAudioOffAndSkipsSecondLink() throws Exception {
         try (Fixture f = new Fixture("off", false, false)) {
             f.runtime.nativeVisibility(true); f.connect();
@@ -546,8 +574,14 @@ public class NativeVoiceStartupTest {
         final String origin = "http://127.0.0.1:65124";
         volatile boolean permissionGranted;
         final NativeVoiceTestContext installation = new NativeVoiceTestContext();
+        final BlockingQueue<Intent> linkIntents = new LinkedBlockingQueue<>();
         final Context context = new ContextWrapper(installation) {
             @Override public Context getApplicationContext() { return this; }
+            @Override public void startActivity(Intent intent) {
+                assertSame(Looper.getMainLooper(), Looper.myLooper());
+                assertEquals(Intent.ACTION_VIEW, intent.getAction());
+                linkIntents.add(intent);
+            }
             @Override public int checkPermission(String permission, int pid, int uid) {
                 return Manifest.permission.RECORD_AUDIO.equals(permission) ? microphonePermission() : super.checkPermission(permission, pid, uid);
             }

@@ -47,6 +47,7 @@ public class ClientLinkActivityTest {
                     if (!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
                     assertEquals(URL, intent.getDataString());
                     assertEquals(Set.of(Intent.CATEGORY_BROWSABLE), intent.getCategories());
+                    assertEquals(0, intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK);
                     assertNull(intent.getPackage()); assertNull(intent.getComponent());
                     assertNull(intent.getExtras()); assertNull(intent.getSelector());
                     int attempt = attempts.incrementAndGet();

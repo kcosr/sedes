@@ -21,7 +21,8 @@ comparison, compatibility policy, and security boundary.
 - Multiple named HTTP or HTTPS Sedes connections, with pairing per connection.
 - Android Back and keyboard behavior integrated with the mobile shell.
 - Optional [Open link](voice.md#open-links-on-android) agent control for
-  foreground HTTPS handoff to Android’s browser or associated app.
+  HTTPS handoff to Android’s browser or associated app. Background handoff
+  requires **Display over other apps** access.
 - The system file chooser for composer uploads, with no storage or media
   permission.
 - System document-picker downloads that stream workspace files and saved HTML
@@ -107,9 +108,10 @@ Share. This requires call notifications.
 On Android 11 or later, choose **Show floating bar** in the Voice sheet or
 **Settings → Voice**. You can also hold the app icon and tap
 [Floating voice](voice.md#android-floating-voice-bar) without pinning a
-shortcut. The manifest declares `SYSTEM_ALERT_WINDOW` for this opt-in feature.
-Android’s **Display over other apps** access applies to this installation
-until revoked. The home screen widget works without it.
+shortcut. The manifest declares `SYSTEM_ALERT_WINDOW`. Android’s **Display
+over other apps** access applies to this installation until revoked. It
+also lets threads with **Open link** open HTTPS links in the background
+even if the bar is closed. The home screen widget works without this access.
 The icon can stay on screen while voice is Off or Realtime is idle.
 Neither state needs a microphone service. Off also stops Realtime polling.
 Starting a call or switching from Off or Realtime to Input or Speak opens

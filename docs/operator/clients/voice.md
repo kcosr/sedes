@@ -376,12 +376,22 @@ Android uses your usual browser, an app associated with that site, or a chooser.
 Ask “Show me the link” for a clickable reply instead.
 
 Only the device that started the turn can open the link. A later Steer from
-another device keeps that original target. Keep Sedes in front, focused and
-unlocked while the agent searches. If the phone locks or Sedes loses focus,
-the request can be skipped. The full-screen camera panel also prevents a
-launch. The request never waits for you to return. If the agent sends several
-links at once, Android tries only the first, even if it fails. Browser and
-Electron clients report this action as unsupported. Use the link in chat
+another device keeps that original target. Keep the phone unlocked. With
+Sedes in front, its main window must have focus.
+
+To open links while using another app, grant Sedes **Display over other
+apps** in Android settings. This is the same access used by the
+[floating voice bar](#android-floating-voice-bar). It stays in effect even
+if you hide or remove the bar. Existing **Open link** grants work in the
+background with this access. Revoke the Android access to limit links to
+the foreground, or disable **Open link** for the thread to stop both.
+
+Sedes must still be connected. If Android suspends Sedes, a request may
+be missed. The request never waits for you to return. If the agent sends
+several links at once, Android tries only the first, even if it fails. After
+a successful handoff, a new turn can open another link in the background
+without a visit to Sedes. Browser and Electron clients report this action
+as unsupported. Use the link in chat
 if the handoff is skipped or unconfirmed. A successful handoff confirms
 Android received the request. The agent cannot see whether the page loaded.
 

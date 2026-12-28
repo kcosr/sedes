@@ -418,6 +418,22 @@ checks with **Sedes Voice** on the home screen.
    verify the call stays live. On success check that call teardown precedes
    speech service attachment. Exercise cancellation and a late attachment.
 
+## Android Open link checks
+
+Run `ClientLinkActivityTest` and the link cases in `NativeVoiceStartupTest`
+with **Display over other apps** denied, then granted. The tests intercept
+the outgoing intent. On an unlocked phone, enable **Open link** for a test
+thread and start each request on that phone.
+
+1. Without overlay access, check a focused Sedes window can open an HTTPS
+   link. Switch to another app before a second request completes. The link
+   should be skipped and stay skipped when you return.
+2. Grant access and close the floating bar. With another app in front,
+   request a browser link and then a verified app link on separate turns.
+   Confirm both open without returning to Sedes. Repeat with the icon visible.
+3. Lock the phone while a request is pending. Confirm nothing opens on
+   unlock. Revoke access and confirm background handoff is disabled again.
+
 ## Android floating voice checks
 
 On a disposable Android 11 or later device, run `NativeVoiceShortcutTest`,

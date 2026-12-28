@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import androidx.core.content.ContextCompat;
 import dev.sedes.local.NativeVoiceControls.Feedback;
 import dev.sedes.local.NativeVoiceDiagnostics.Headset;
@@ -346,7 +347,9 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         composerSubmissionScheduler = (callback, delayMs) -> handler.postDelayed(callback, delayMs);
         audio = new NativeVoiceAudio(context, this, diagnostics);
         clientControls = new NativeClientControls(http, handler::post, handler::postDelayed, this);
-        links = new NativeClientLinks(main::post, handler::post, handler::postDelayed);
+        links = new NativeClientLinks(main::post, handler::post, handler::postDelayed,
+            url -> NativeClientLinks.launch(context, url),
+            () -> !nativeVisible && NativeVoiceControls.unlocked(context) && Settings.canDrawOverlays(context));
         realtime = new NativeRealtimeVoice(context, handler, main, new NativeRealtimeVoice.Owner() {
             @Override public boolean registered(long generation, String clientId) {
                 return generation == connectionGeneration && binding != null && csrf != null && clientConnectionToken != null &&
@@ -513,6 +516,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         // Also gate the main-thread service launch immediately when Android pauses the activity.
         nativeVisible = visible;
+        if (changed) links.activityVisibility(visible);
         // Switching apps can leave the voice snapshot unchanged, especially in Off or idle Realtime.
         if (changed && floatingOptions.hideInApp()) updateFloating();
         handler.post(() -> {
@@ -714,7 +718,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         return result;
     }
     public void openLink(JSONObject command, Consumer<JSONObject> reply) {
-        if (clientConnectionToken == null || !nativeVisible) {
+        if (clientConnectionToken == null) {
             reply.accept(clientResult("noop", "client_in_background"));
             return;
         }

@@ -759,15 +759,23 @@ is unavailable. Browser and Electron have `openUrl: false` and return
 The server requires an absolute HTTPS URL without user information, backslashes,
 control characters or whitespace, bounded to 2,048 characters before and after
 URL normalization. The server sends the canonical URL without fetching it.
-Native code validates the destination again. Android issues a browsable
-`ACTION_VIEW` from the focused, unlocked activity. Audio readiness is irrelevant.
-The command uses the immediate expiry and acknowledgement limits used for
-replay. The UI has three seconds to claim the launch. Losing the connection or
-the foreground window invalidates a pending launch. Only the first link in a
-poll can launch. Later links in that poll return `noop/link_batch_limit`.
-A successful launch blocks another until Sedes regains focus.
+Native code validates the destination again. On an unlocked phone, the
+focused, top-resumed main activity sends a browsable `ACTION_VIEW`. While
+the activity is paused, the application context can send the same intent
+with `FLAG_ACTIVITY_NEW_TASK` if Android grants `SYSTEM_ALERT_WINDOW`.
+Check access and unlock at admission and again on the UI thread. A resumed
+activity without focus cannot use the background path. Audio readiness
+and floating bar visibility are irrelevant.
 
-An `applied/handed_to_android` result confirms dispatch only. Background,
+The command uses the immediate expiry and acknowledgement limits used for
+replay. The UI has three seconds to claim the launch. Disconnecting, losing
+focus or changing between foreground and background invalidates a pending
+launch. Only the first link in a poll can launch. Later links in that poll
+return `noop/link_batch_limit`. A foreground launch blocks another until
+focus changes. In the background, consecutive handoffs from the same
+source thread and turn are suppressed. A new turn can open another link.
+
+An `applied/handed_to_android` result confirms dispatch only. Missing access,
 expiry, an outstanding launch or an unclaimed UI timeout return `noop`. Missing
 or blocked handlers fail. Treat a lost acknowledgement as uncertain and
 supply the link in chat. See [Open links on Android](../operator/clients/voice.md#open-links-on-android)

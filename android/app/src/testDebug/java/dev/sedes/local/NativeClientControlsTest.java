@@ -18,8 +18,9 @@ public class NativeClientControlsTest implements NativeClientControls.Owner, Nat
     private final ArrayDeque<Runnable> owner = new ArrayDeque<>(), ui = new ArrayDeque<>(), timers = new ArrayDeque<>();
     private final NativeClientControls controls = new NativeClientControls(new NativeVoiceHttp(), owner::add,
         (task, delay) -> fail("Unexpected registration retry"), this);
-    private final NativeClientLinks links = new NativeClientLinks(ui::add, owner::add, (task, delay) -> timers.add(task));
     private final List<String> opened = new ArrayList<>();
+    private final NativeClientLinks links = new NativeClientLinks(ui::add, owner::add, (task, delay) -> timers.add(task),
+        url -> { opened.add(url); return NativeClientLinks.Result.OPENED; }, () -> true);
     private final NativeClientLinks.Host host = url -> { opened.add(url); return NativeClientLinks.Result.OPENED; };
     private NativeVoiceHttp.Result poll;
     private JSONArray acknowledgements;
@@ -61,6 +62,20 @@ public class NativeClientControlsTest implements NativeClientControls.Owner, Nat
         ui.remove().run();
         owner.remove().run();
         expect("handed_to_android", "link_batch_limit", "applied");
+        assertEquals(List.of(URL), opened);
+    }
+
+    @Test public void backgroundHandoffAcknowledgesOnceAndContinuesPolling() {
+        links.activityVisibility(false);
+        send(LINK, GET, LINK);
+        assertNull(poll);
+        ui.remove().run();
+        owner.remove().run();
+        expect("handed_to_android", "applied", "link_batch_limit");
+        send(LINK);
+        ui.remove().run();
+        owner.remove().run();
+        expect("link_already_opening");
         assertEquals(List.of(URL), opened);
     }
 
