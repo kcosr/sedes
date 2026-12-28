@@ -105,6 +105,15 @@ export function useComposerSettingsFit() {
       }
     };
 
+    // Skip keyboard height changes. Viewport width can still cross a CSS
+    // breakpoint while the footer is capped at its maximum width.
+    let viewportWidth = window.innerWidth;
+    const onWindowResize = () => {
+      const width = window.innerWidth;
+      if (width === viewportWidth) return;
+      viewportWidth = width;
+      measure();
+    };
     const resize = new ResizeObserver(measure);
     resize.observe(footer);
     resize.observe(tools);
@@ -154,7 +163,7 @@ export function useComposerSettingsFit() {
     window.addEventListener("pointerup", releasePointer, true);
     window.addEventListener("pointercancel", releasePointer, true);
     window.addEventListener("blur", releasePress);
-    window.addEventListener("resize", measure);
+    window.addEventListener("resize", onWindowResize);
     void document.fonts?.ready.then(measure);
     document.fonts?.addEventListener("loadingdone", measure);
     measureRef.current = measure;
@@ -171,7 +180,7 @@ export function useComposerSettingsFit() {
       window.removeEventListener("pointerup", releasePointer, true);
       window.removeEventListener("pointercancel", releasePointer, true);
       window.removeEventListener("blur", releasePress);
-      window.removeEventListener("resize", measure);
+      window.removeEventListener("resize", onWindowResize);
       document.fonts?.removeEventListener("loadingdone", measure);
       footer.removeAttribute("data-settings-measuring");
       footer.removeAttribute("data-settings-layout");

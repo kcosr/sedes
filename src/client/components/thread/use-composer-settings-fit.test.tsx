@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useComposerSettingsFit } from "./use-composer-settings-fit.js";
 
 beforeEach(() => {
+  vi.stubGlobal("innerWidth", 820);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 360, height: 48 } as DOMRect);
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function(this: HTMLElement) {
@@ -28,6 +29,12 @@ beforeEach(() => {
 });
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function resizeWindow(width: number, height = window.innerHeight) {
+  vi.stubGlobal("innerWidth", width);
+  vi.stubGlobal("innerHeight", height);
+  fireEvent(window, new Event("resize"));
+}
 
 function Composer({ width, toolAccess = false, skillDisabled = false }: {
   width: number;
@@ -58,6 +65,21 @@ function Composer({ width, toolAccess = false, skillDisabled = false }: {
   );
 }
 
+it("skips height-only resizes but remeasures a fixed-width footer when the viewport width changes", () => {
+  render(<Composer width={270} />);
+  const bounds = vi.mocked(screen.getByTestId("footer").getBoundingClientRect);
+  bounds.mockClear();
+  resizeWindow(820, 420);
+  resizeWindow(820, 844);
+  expect(bounds).not.toHaveBeenCalled();
+
+  resizeWindow(819, 844);
+  expect(bounds).toHaveBeenCalled();
+  bounds.mockClear();
+  resizeWindow(819, 420);
+  expect(bounds).not.toHaveBeenCalled();
+});
+
 it("drops reasoning text, reasoning, and model in order and restores them as space returns", () => {
   const view = render(<Composer width={270} />);
   const footer = screen.getByTestId("footer");
@@ -67,30 +89,33 @@ it("drops reasoning text, reasoning, and model in order and restores them as spa
     [170, "model"], [220, "bars"], [270, "full"],
   ] as const) {
     view.rerender(<Composer width={width} />);
-    fireEvent(window, new Event("resize"));
+    resizeWindow(width);
     expect(footer).toHaveAttribute("data-settings-layout", layout);
   }
   expect(footer).not.toHaveAttribute("data-settings-measuring");
 });
 
-it("reveals compact options after resizing an active control and resets when the row fits again", () => {
+it("reveals compact options after resizing an active control and resets when the row fits again", async () => {
   const view = render(<Composer width={410} />);
   const footer = screen.getByTestId("footer");
   expect(footer).toHaveAttribute("data-options-layout", "inline");
   const skill = screen.getByRole("button", { name: "Choose skill" });
   skill.focus();
   view.rerender(<Composer width={270} />);
-  fireEvent(window, new Event("resize"));
+  resizeWindow(270);
   expect(footer).toHaveAttribute("data-options-layout", "compact-revealed");
   expect(skill).toHaveFocus();
-  screen.getByRole("button", { name: "Send" }).focus();
-  fireEvent(window, new Event("resize"));
+  const send = screen.getByRole("button", { name: "Send" });
+  const bounds = vi.mocked(footer.getBoundingClientRect);
+  bounds.mockClear();
+  send.focus();
+  await waitFor(() => expect(bounds).toHaveBeenCalled());
   expect(footer).toHaveAttribute("data-options-layout", "compact-revealed");
   view.rerender(<Composer width={410} />);
-  fireEvent(window, new Event("resize"));
+  resizeWindow(410);
   expect(footer).toHaveAttribute("data-options-layout", "inline");
   view.rerender(<Composer width={270} />);
-  fireEvent(window, new Event("resize"));
+  resizeWindow(270);
   expect(footer).toHaveAttribute("data-options-layout", "compact");
 });
 
@@ -100,7 +125,7 @@ it("hands disclosure focus to an enabled control when Skills is unavailable", ()
   vi.spyOn(model, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
   screen.getByRole("button", { name: "Composer options" }).focus();
   view.rerender(<Composer width={410} skillDisabled />);
-  fireEvent(window, new Event("resize"));
+  resizeWindow(410);
   expect(model).toHaveFocus();
 });
 
@@ -118,26 +143,22 @@ it("drops tool access before compacting primary settings", () => {
   const footer = screen.getByTestId("footer");
   expect(footer).toHaveAttribute("data-settings-layout", "full");
   view.rerender(<Composer width={270} toolAccess />);
-  fireEvent(window, new Event("resize"));
+  resizeWindow(270);
   expect(footer).toHaveAttribute("data-settings-layout", "model-reasoning");
   view.rerender(<Composer width={220} toolAccess />);
-  fireEvent(window, new Event("resize"));
+  resizeWindow(220);
   expect(footer).toHaveAttribute("data-settings-layout", "bars");
 });
 
-it("retains the focused setting until focus moves", () => {
+it("retains the focused setting until focus moves", async () => {
   const view = render(<Composer width={270} />);
   const footer = screen.getByTestId("footer");
   screen.getByRole("button", { name: "Reasoning" }).focus();
   view.rerender(<Composer width={40} />);
-  fireEvent(window, new Event("resize"));
+  resizeWindow(40);
   expect(footer).toHaveAttribute("data-settings-layout", "bars");
   screen.getByRole("button", { name: "Model" }).focus();
-  view.rerender(<Composer width={40} />);
-  fireEvent(window, new Event("resize"));
-  expect(footer).toHaveAttribute("data-settings-layout", "model");
+  await waitFor(() => expect(footer).toHaveAttribute("data-settings-layout", "model"));
   screen.getByRole("button", { name: "Send" }).focus();
-  view.rerender(<Composer width={40} />);
-  fireEvent(window, new Event("resize"));
-  expect(footer).toHaveAttribute("data-settings-layout", "actions");
+  await waitFor(() => expect(footer).toHaveAttribute("data-settings-layout", "actions"));
 });

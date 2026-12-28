@@ -843,6 +843,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- The composer and voice bar move into place faster when the Android keyboard
+  opens or closes in long conversations.
+
 - Selecting text across message boundaries no longer makes the chat go
   blank or stop responding to swipes.
   ([#275](https://github.com/kcosr/sedes/pull/275))
