@@ -301,7 +301,6 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         Preview(boolean front) {
             super(activity);
             this.front = front;
-            setSecure(true);
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }

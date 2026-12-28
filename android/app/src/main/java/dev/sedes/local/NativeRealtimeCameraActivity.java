@@ -19,7 +19,6 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.View;
-import android.view.WindowManager;
 import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -131,7 +130,6 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
         }
         current = new WeakReference<>(this);
         try {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
             IntentFilter display = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             display.addAction(Intent.ACTION_SCREEN_ON);

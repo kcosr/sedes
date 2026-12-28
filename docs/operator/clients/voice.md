@@ -135,7 +135,8 @@ the next call. Electron continues to use audio only.
    That tap authorizes sharing, including before you speak or during standby.
 2. With picture-in-picture enabled, a small camera window opens over
    your current app. If picture-in-picture is unavailable, the camera
-   opens full screen.
+   opens full screen. Android screenshots, whole-screen recordings and
+   screen shares can include the camera preview in either view.
 3. Tap the window to mute, unmute, stop video or expand. Mute leaves
    the camera on. Expand to switch lenses. **Back** or the top-right
    picture-in-picture button returns a live share to the small window.

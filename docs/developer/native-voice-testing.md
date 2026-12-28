@@ -583,6 +583,9 @@ without a full-screen flash and verify that focus returns to the app
 underneath. Check that frames keep advancing after ten seconds. Expand,
 switch lenses and return to PiP with Android **Back**. Repeat using the
 PiP icon. With PiP blocked, verify that the full-screen controls work.
+On an emulator with a synthetic lens, record the whole display through
+PiP, expansion and return to PiP. Check the recording for visible camera
+frames in both sizes, including after switching lenses.
 On a speech-wake call,
 share before speaking, stop before wake and repeat through wake. Confirm
 the receiver gets no frames after Stop and the model gets the latest
