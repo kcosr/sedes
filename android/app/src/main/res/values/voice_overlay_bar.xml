@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The launcher and floating voice bars always use this dark palette. -->
+    <color name="voice_bar_muted">#4B3920</color>
+    <color name="voice_bar_background">#1A1C20</color>
+    <color name="voice_bar_outline">#484C54</color>
+    <color name="voice_bar_handle">#23262D</color>
+    <color name="voice_bar_handle_outline">#535965</color>
+    <color name="voice_bar_content">#ECEEF1</color>
+    <color name="voice_bar_status">#B8BEC9</color>
+    <color name="voice_bar_button">#34373D</color>
+    <color name="voice_bar_selected">#25476E</color>
+    <color name="voice_bar_selected_outline">#91BEFF</color>
+    <color name="voice_bar_selected_ink">#D5E9FF</color>
+    <color name="voice_bar_recording">#FF999D</color>
+    <color name="voice_overlay_playback">#77e0bd</color>
+    <color name="voice_overlay_call">#ffca69</color>
+    <color name="voice_overlay_standby">#c5a469</color>
+    <color name="voice_overlay_idle">#acd0ff</color>
+    <color name="voice_overlay_off">#a5acb7</color>
+    <string name="voice_overlay_bar_expand">Expand Sedes Voice</string>
+    <string name="voice_overlay_bar_modes">Voice modes</string>
+    <string name="voice_overlay_bar_remove">Hide bar</string>
+    <string name="voice_overlay_bar_close">Close thread picker</string>
+    <string name="voice_overlay_bar_detail">%1$s. %2$s</string>
+    <string name="voice_overlay_bar_settings">Open voice settings</string>
+    <string name="voice_overlay_bar_target">Target the thread open in Sedes</string>
+    <string name="voice_overlay_bar_release">Release voice target</string>
+    <string name="voice_overlay_bar_call_gpt">Start GPT call</string>
+    <string name="voice_overlay_bar_call_thread">Call default thread</string>
+    <string name="voice_overlay_bar_mute">Mute microphone</string>
+    <string name="voice_overlay_bar_unmute">Unmute microphone</string>
+    <string name="voice_overlay_bar_hang_up">End call</string>
+    <string name="voice_overlay_bar_camera">Share camera</string>
+    <string name="voice_overlay_bar_stop_camera">Stop sharing camera</string>
+    <string name="voice_overlay_bar_cost">Estimated voice cost %1$s</string>
+
+    <string name="voice_overlay_bar_hands_free_status">%1$s. Hands-free</string>
+    <string name="voice_overlay_bar_start_hands_free">Start Hands-free</string>
+    <string name="voice_overlay_bar_enable_hands_free">Turn on Hands-free</string>
+    <string name="voice_overlay_bar_disable_hands_free">Turn off Hands-free</string>
+    <color name="voice_overlay_bar_hands_free">#D6AFFF</color>
+
+    <style name="VoiceOverlayTheme" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/voice_shortcut_background</item>
+        <item name="colorAccent">@color/voice_shortcut_accent</item>
+    </style>
+
+    <style name="VoiceOverlayBarLabel">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:saveEnabled">false</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:textColor">@color/voice_bar_content</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <style name="VoiceOverlayBarButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:padding">0dp</item>
+        <item name="android:scaleType">center</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="android:tint">@color/voice_bar_content</item>
+    </style>
+
+    <style name="VoiceOverlayBarDetail" parent="VoiceOverlayBarLabel">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:gravity">start|top</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">10sp</item>
+        <item name="android:autoSizeMaxTextSize">13sp</item>
+        <item name="android:autoSizeStepGranularity">1sp</item>
+    </style>
+</resources>

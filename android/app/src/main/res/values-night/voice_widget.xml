@@ -1,12 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="voice_widget_panel">#1A1C20</color>
-    <color name="voice_widget_outline">#41444B</color>
     <color name="voice_widget_content">#ECEEF1</color>
-    <color name="voice_widget_status">#B2B7BF</color>
-    <color name="voice_widget_recording">#FF8185</color>
-    <color name="voice_widget_button">#32353A</color>
-    <color name="voice_widget_hold_fill">#1F4065</color>
     <color name="voice_widget_hold_outline">#7DBCF9</color>
-    <color name="voice_widget_ripple">#33FFFFFF</color>
 </resources>

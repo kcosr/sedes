@@ -156,11 +156,13 @@ public final class NativeRealtimeVoiceTest {
             () -> NativeRealtimeVoice.heartbeatLease(NativeVoiceJson.object("leaseMilliseconds", 15000)));
     }
 
-    @Test public void cameraHeartbeatsRequireExplicitWakeAndStrictPauseEvidence() {
+    @Test public void cameraHeartbeatsKeepInferenceReadinessSeparateFromStandbyAndRequirePauseEvidence() {
         JSONObject camera = NativeVoiceJson.object("ready", true, "pauseRevision", 2);
         JSONObject heartbeat = NativeVoiceJson.object("leaseMilliseconds", 15000, "standby", false, "camera", camera);
         assertEquals(new NativeRealtimeCameraControl.Readiness(true, 2), NativeRealtimeVoice.heartbeatLease(heartbeat).camera());
         NativeVoiceJson.put(heartbeat, "standby", true);
+        assertEquals(new NativeRealtimeCameraControl.Readiness(true, 2), NativeRealtimeVoice.heartbeatLease(heartbeat).camera());
+        NativeVoiceJson.put(camera, "ready", false);
         assertEquals(new NativeRealtimeCameraControl.Readiness(false, 2), NativeRealtimeVoice.heartbeatLease(heartbeat).camera());
         for (Object invalid : new Object[] { null, false, NativeVoiceJson.object("pauseRevision", 1),
             NativeVoiceJson.object("ready", true, "pauseRevision", -1), NativeVoiceJson.object("ready", false),
@@ -302,7 +304,7 @@ public final class NativeRealtimeVoiceTest {
         NativeVoiceJson.put(call, "videoSharing", true);
         assertEquals("Call active · Sharing camera · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
         NativeVoiceJson.put(call, "standby", true);
-        assertEquals("Call standby · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
+        assertEquals("Call standby · Sharing camera · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
         NativeVoiceJson.put(call, "phase", "connecting");
         assertEquals("Connecting Realtime call", NativeVoiceRuntimeService.realtimeLabel(call));
         NativeVoiceJson.put(call, "phase", "ending");

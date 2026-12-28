@@ -1,54 +1,82 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="match_parent">
-    <LinearLayout
-        android:id="@android:id/background"
+    <FrameLayout android:id="@android:id/background"
         android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:minHeight="60dp" android:layout_gravity="center"
-        android:orientation="horizontal" android:gravity="center_vertical"
-        android:paddingHorizontal="8dp" android:background="@drawable/voice_widget_panel">
-        <ImageButton
-            android:id="@+id/voice_widget_home" style="@style/VoiceWidgetButton"
-            android:src="@drawable/voice_widget_home" android:contentDescription="@string/voice_widget_home" />
-        <!-- A passive indicator takes Home's place without inheriting its tap action. -->
-        <ImageView
-            android:id="@+id/voice_widget_indicator"
-            android:layout_width="@dimen/voice_widget_touch_target"
-            android:layout_height="@dimen/voice_widget_touch_target"
-            android:scaleType="center" android:tint="@color/voice_widget_content"
-            android:importantForAccessibility="no" android:visibility="gone" />
+        android:layout_gravity="center" android:background="@drawable/voice_widget_panel">
+        <ImageView android:id="@+id/voice_widget_outline"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:scaleType="fitXY" android:importantForAccessibility="no" />
+        <LinearLayout android:id="@+id/voice_widget_row"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical"
+            android:paddingHorizontal="6dp">
+            <FrameLayout android:id="@+id/voice_widget_modes"
+                android:layout_width="@dimen/voice_widget_touch_target"
+                android:layout_height="@dimen/voice_widget_touch_target"
+                android:background="@drawable/voice_widget_handle" android:focusable="true"
+                android:foreground="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/voice_overlay_bar_modes">
+                <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:importantForAccessibility="no" android:src="@mipmap/ic_launcher_foreground" />
+                <ImageView android:id="@+id/voice_widget_badge_fill" style="@style/VoiceWidgetBadge"
+                    android:contentDescription="@null" android:scaleType="fitXY" android:src="@drawable/voice_widget_circle" />
+                <ImageView android:id="@+id/voice_widget_badge" style="@style/VoiceWidgetBadgeIcon"
+                    android:contentDescription="@null" android:src="@drawable/voice_widget_speaking" />
+            </FrameLayout>
+            <ImageButton android:id="@+id/voice_widget_home" style="@style/VoiceWidgetButton"
+                android:visibility="gone" android:contentDescription="@string/voice_widget_home" />
+            <!-- A passive indicator takes Home's place without inheriting its tap action. -->
+            <ImageView android:id="@+id/voice_widget_indicator"
+                android:layout_width="@dimen/voice_widget_touch_target"
+                android:layout_height="@dimen/voice_widget_touch_target"
+                android:scaleType="center" android:importantForAccessibility="no" android:visibility="gone" />
 
-        <!-- Only the measured title and chevron pick a target. The rest opens the displayed thread. -->
-        <LinearLayout
-            android:id="@+id/voice_widget_thread"
-            android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
-            android:orientation="vertical" android:gravity="center_vertical"
-            android:background="?android:attr/selectableItemBackground">
-            <TextView
-                android:id="@+id/voice_widget_title"
-                android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:minWidth="@dimen/voice_widget_touch_target" android:minHeight="24dp"
-                android:paddingHorizontal="4dp" android:paddingTop="3dp" android:gravity="center_vertical"
-                android:background="?android:attr/selectableItemBackground"
-                android:singleLine="true" android:ellipsize="end"
-                android:fontFamily="sans-serif-medium" android:textSize="15sp"
-                android:includeFontPadding="false" android:textColor="@color/voice_widget_content"
-                android:drawableEnd="@drawable/voice_widget_chevron" android:drawablePadding="2dp"
-                android:text="@string/voice_widget_name" />
-            <TextView
-                android:id="@+id/voice_widget_status"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:paddingHorizontal="4dp" android:paddingBottom="3dp"
-                android:layout_marginTop="2dp" android:singleLine="true" android:ellipsize="end"
-                android:includeFontPadding="false" android:textColor="@color/voice_widget_status"
-                android:textSize="13sp" android:text="@string/voice_widget_prompt" />
+            <!-- Only the measured title and chevron pick a target. The rest opens the displayed thread. -->
+            <LinearLayout
+                android:id="@+id/voice_widget_thread"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
+                android:orientation="vertical" android:gravity="center_vertical"
+                android:background="?android:attr/selectableItemBackground">
+                <TextView android:id="@+id/voice_widget_title"
+                    android:layout_width="wrap_content" android:layout_height="24dp"
+                    android:minWidth="@dimen/voice_widget_touch_target"
+                    android:paddingHorizontal="4dp" android:gravity="center_vertical"
+                    android:background="?android:attr/selectableItemBackground"
+                    android:singleLine="true" android:ellipsize="end" android:letterSpacing="-0.015"
+                    android:fontFamily="sans-serif-medium" android:textSize="16sp"
+                    android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp"
+                    android:autoSizeMaxTextSize="16sp" android:autoSizeStepGranularity="1sp"
+                    android:includeFontPadding="false" android:textColor="@color/voice_bar_content"
+                    android:drawableEnd="@drawable/voice_widget_chevron" android:drawablePadding="2dp"
+                    android:text="@string/voice_widget_name" />
+                <TextView android:id="@+id/voice_widget_status"
+                    android:layout_width="match_parent" android:layout_height="22dp"
+                    android:paddingHorizontal="4dp" android:gravity="center_vertical"
+                    android:singleLine="true" android:ellipsize="end"
+                    android:includeFontPadding="false" android:textColor="@color/voice_bar_status"
+                    android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10sp"
+                    android:autoSizeMaxTextSize="13sp" android:autoSizeStepGranularity="1sp"
+                    android:textSize="13sp" android:text="@string/voice_widget_prompt" />
+            </LinearLayout>
+
+            <ImageButton android:id="@+id/voice_widget_compact_home" style="@style/VoiceWidgetButton"
+                android:visibility="gone" android:contentDescription="@string/voice_widget_home" />
+            <ImageButton android:id="@+id/voice_widget_secondary" style="@style/VoiceWidgetButton"
+                android:contentDescription="@string/voice_widget_hold" android:visibility="gone" />
+            <ImageButton android:id="@+id/voice_widget_stop" style="@style/VoiceWidgetButton"
+                android:contentDescription="@string/voice_widget_stop" android:visibility="gone" />
+            <FrameLayout android:id="@+id/voice_widget_primary_slot"
+                android:layout_width="@dimen/voice_widget_touch_target"
+                android:layout_height="@dimen/voice_widget_touch_target">
+                <ImageView android:id="@+id/voice_widget_primary_fill"
+                    android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:padding="2dp" android:scaleType="fitXY" android:src="@drawable/voice_widget_circle"
+                    android:importantForAccessibility="no" />
+                <ImageButton android:id="@+id/voice_widget_primary" style="@style/VoiceWidgetPrimary"
+                    android:src="@drawable/camera_mic"
+                    android:contentDescription="@string/voice_widget_start" />
+            </FrameLayout>
         </LinearLayout>
-
-        <ImageButton android:id="@+id/voice_widget_secondary" style="@style/VoiceWidgetButton"
-            android:visibility="gone" />
-        <ImageButton android:id="@+id/voice_widget_stop" style="@style/VoiceWidgetButton"
-            android:visibility="gone" />
-        <ImageButton android:id="@+id/voice_widget_primary" style="@style/VoiceWidgetButton"
-            android:src="@drawable/camera_mic" android:contentDescription="@string/voice_widget_start" />
-    </LinearLayout>
+    </FrameLayout>
 </FrameLayout>

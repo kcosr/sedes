@@ -78,6 +78,7 @@ async function setAutomaticModelRetry(
       realtimeInactivityMinutes: current.realtimeInactivityMinutes,
       realtimeStandbyEnabled: current.realtimeStandbyEnabled,
       realtimeSpeechEagerness: current.realtimeSpeechEagerness,
+      realtimeCallStartup: current.realtimeCallStartup,
       realtimeCallVoice: current.realtimeCallVoice,
       realtimeConversationalTone: current.realtimeConversationalTone,
       realtimeStandbySeconds: current.realtimeStandbySeconds,

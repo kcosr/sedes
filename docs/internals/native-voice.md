@@ -5,7 +5,11 @@ This reference describes the Android service and shared voice contracts. The
 application session, with its own audio and speech transport and no durable
 recording recovery.
 
-Native voice bridge v34 carries device-local `realtimeGain` (integer percent,
+Native voice bridge v35 allows a connected Android sender to report
+`videoSharing` during standby. The camera command authorizes immediate
+sharing. Electron remains audio-only.
+
+The bridge carries device-local `realtimeGain` (integer percent,
 0–200, default 100) and Android's `realtimeAudioRouting` (`automatic` or
 `media_phone_mic`). The selected route and cue volume are fixed at reservation.
 Saving gain updates incoming audio for either call target, including during
@@ -58,9 +62,12 @@ the device's Voice bar preferences across connections. Hiding the amount
 removes the display timer. The call controller retains elapsed time in
 memory until the call ends. Cost display adds no network requests.
 
-Client protocol 202 adds the account's Standby switch and delay to application
-preferences. The server snapshots both at call reservation and omits
-`idle_timeout_s` when Standby is off. Speech remains the initial wake policy.
+Client protocol 226 includes `realtimeCallStartup` in the principal's
+application preferences. At reservation the server snapshots startup,
+standby and inactivity settings. The default `quiet` starts immediately
+with an instruction to skip the greeting. `greet` supplies a developer
+message in the initial Live session input. Only `speech` sets a speech
+wake policy, and only that mode with Standby enabled sets `idle_timeout_s`.
 Audio mode persists as a device preference. The initiating client supplies a
 target at call start. For a thread call, it reads the default thread from the
 authenticated connection's preferences. The server-side lease binds either
@@ -79,20 +86,21 @@ section, platform and model before session creation. Only a matching
 receive-only answer enables the camera protocol. Audio-only calls use the
 selected delegation mode without camera instructions or video signaling.
 
-Android opens a non-exported `NativeRealtimeCameraActivity` above
-`MainActivity`. It owns the preview and never forwards pixels to the WebView.
-Only the camera activity supports picture-in-picture (PiP). Android **Back**
-and the header button take the same path. A confirmed share enters PiP
-and reveals the existing Sedes screen. An unconfirmed share, a preview
-or a denied PiP request closes the camera. Only a floating share can
-survive thread navigation or app switching. Expanding restores the
-full-screen rules. Closing PiP or
-using **Stop camera** releases the camera without navigating or ending
-the call. PiP uses the existing permissions, bridge and video clock.
+Both Android bars open the non-exported `NativeRealtimeCameraActivity`
+in its own task with a single-use launch token. The window starts
+transparent. It requests camera access while focused and enters
+picture-in-picture (PiP) itself, so expanding returns to the same camera.
+Capture waits for confirmed PiP entry or a focused full-screen window
+when PiP is unavailable. The permission prompt and PiP transition have
+separate time limits. Locking during either step cancels startup.
+The renderer and all frame transport remain native. Closing PiP or using
+**Stop camera** releases the camera without ending the call.
 
-The first validated transcript or provider resume establishes readiness.
-After a pause only a resume can restore it. Each provider pause increments
-a counter so a wake between heartbeats cannot preserve a previous Share.
+The heartbeat's camera readiness describes inference. Media authorization
+is independent. On speech wake the first validated transcript or provider
+resume establishes readiness. After a pause only a resume can restore it.
+Each pause increments a counter so a wake between heartbeats cannot
+preserve a previous Share. A fresh Share can start before speech or during standby.
 Camera changes also carry a per-call revision. A higher Stop supersedes an
 outstanding Share. Camera requests cannot renew a lease.
 
@@ -106,9 +114,13 @@ Stop checks.
 The call notification offers a generation-bound Stop camera action.
 Stopping video releases the camera service type and waking never opens a lens.
 
-Share waits for the server to enable the speech guard and acknowledge the
-silent camera instruction on the provider timeline. That receipt does not
-prove which frame the model sees. Stop revokes forwarding locally before
+Before any frame, the server checks the local call owner, enables the
+speech guard and authorizes the sender. During active inference, Share
+also waits for acknowledgement of a silent camera instruction. When
+asleep the server defers only the instruction. On wake it synchronizes
+the current state. Failure to confirm a deferred Share increments the
+counter to revoke that sender. Receipts cannot establish which frame the
+model sees. Stop revokes forwarding locally before
 waiting for resource cleanup. If the provider does not acknowledge the
 camera-off update, the server retries once on the next active heartbeat.
 It sends a deferred update on wake only if the camera state is still pending.
@@ -974,10 +986,11 @@ drop counts report automatic items only.
 A replay joins the queue behind current speech, recording, or saved-recording
 recovery, and plays in Input and Speak mode. Drain skips notification
 eligibility for it, so `onlyVoiceThread`, `ignoreOtherDevices`, notification
-enablement, silence, and policy generation do not apply. Stream loss, a policy
-change, and Input/Speak switches keep pending and active replays, and a pending
-replay starts once a cancelled automatic item has left; Off and connection changes
-clear them with the rest of the queue. When the foreground
+enablement, silence, and policy generation do not apply. Stream loss and a
+policy change keep pending and active replays. A pending replay starts once
+a cancelled automatic item has left. Locally switching Speak to Input stops
+playback and clears pending replays. Off and connection changes clear them
+with the rest of the queue. When the foreground
 service stops, for example when Android destroys it while the process survives,
 native cancels the active item and clears pending replays without counting
 them as drops. Drain would not filter a replay later, so it would otherwise play
@@ -1281,6 +1294,35 @@ pending intents. Each control carries an opaque process-local key scoped to
 the connection, service session, idle destination, default, interaction and
 recording. Explicit broadcasts only reach the existing runtime. A cold
 receiver refreshes the bar with **Open Sedes**.
+
+The widget and floating bar share the indicator colors, checked mode menu
+and mode switch rules. The launcher opens the four mode rows in a separate
+non-exported task. Its opaque key also tracks the settings revision, mode and
+local call generation, independently of recording and picker actions.
+Off and Realtime can show this menu without an attached speech service.
+When switching to Input or Speak requires a service start, the focused,
+unlocked menu owns permission and startup through attachment. Only then
+does the runtime save the mode. The menu never reports Chat or floating
+bar visibility. When leaving a call, the runtime checks speech setup and
+permission before requesting shutdown. It waits for the call's service to
+detach, then rechecks the visible requester, connection, settings, call and
+permission before starting speech and again at attachment.
+
+`NativeVoiceCallControls` projects call actions for both bars. A widget call
+or camera start opens `NativeVoiceCallActivity` directly with an immutable
+intent. Its key must still match the widget mode and the current action.
+The activity owns the foreground handoff independently of the overlay.
+Call starts check availability once, then validate the default thread if
+needed. No additional Realtime polling runs for the widget. Mute, hang up
+and stop camera use broadcasts scoped to the current call generation.
+
+Device mode changes preserve capture across Input and Speak. Leaving
+speech ends the Hands-free loop, retains held audio and saves an explicit
+Send interrupted during recognition. Once a request is journaled, changing
+modes locally allows it to settle without reopening the microphone. Even
+in Off or Realtime, registration and CSRF retries keep the same mutation
+ID. An uncertain outcome still requires read-only reconciliation. Remote
+settings commands keep the existing pending-recording guard.
 
 The native picker runs in a separate task and never reports WebView visibility.
 It pages through all-scope mention candidates, supplementing the omitted anchor

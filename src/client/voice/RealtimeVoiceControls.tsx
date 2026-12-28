@@ -13,10 +13,14 @@ export function useRealtimeVideoSettings() {
   const [keepSharing, setKeepSharing] = useKeepSharingWithScreenOff();
   if (!isAndroidClient()) return null;
   return {
-    support: { label: "Video support", checked: video, onCheckedChange: setVideo },
+    support: {
+      label: "Video support",
+      description: "On new calls, tap Share camera to start sending video to GPT-Live immediately.",
+      checked: video, onCheckedChange: setVideo,
+    },
     screenOff: video && {
       label: "Keep sharing with screen off",
-      description: "On new calls, camera sharing continues when the screen turns off or locks. With picture-in-picture enabled, press Back before switching apps.",
+      description: "On new calls, camera sharing continues when the screen turns off or locks.",
       checked: keepSharing, onCheckedChange: setKeepSharing,
     },
   };
@@ -44,7 +48,9 @@ export function useRealtimeVoiceView(
     const thread = threadTarget && threads.find(thread => thread.id === threadTarget.threadId);
     const title = thread ? thread.title.text.trim() || "Untitled thread"
       : threadTarget ? threadTarget.threadTitle ?? "Untitled thread" : target?.kind === "responses" ? "GPT call" : null;
-    const connectedStatus = realtime.standby ? "Call standby" : realtime.videoSharing ? "Sharing camera" : "Call active";
+    const connectedStatus = realtime.videoSharing
+      ? realtime.standby ? "Sharing camera · Standby" : "Sharing camera"
+      : realtime.standby ? "Call standby" : "Call active";
     return {
       threadId: threadTarget?.threadId ?? null,
       title,
@@ -131,8 +137,9 @@ export function RealtimeVoiceActions({ store, native, pending, view }: {
   };
   return <>
     {android && phase === "active" && videoAvailable && <button type="button" className="voice-card-button"
-      aria-label="Camera" title={videoSharing ? "Use the floating camera window to control sharing" : "Camera"}
-      aria-haspopup="dialog" data-sharing={videoSharing || undefined}
+      aria-label={videoSharing ? "Sharing camera" : "Share camera"}
+      title={videoSharing ? "Use the camera window to stop sharing" : "Share camera"}
+      data-sharing={videoSharing || undefined}
       aria-disabled={pending || videoSharing || undefined} onClick={event => {
         // The same native window owns the camera until the caller dismisses it.
         if (pending || videoSharing) return;

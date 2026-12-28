@@ -3,6 +3,7 @@ package dev.sedes.local;
 import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.PowerManager;
@@ -18,7 +19,7 @@ import static dev.sedes.local.StartupDiagnosticsLog.Mark;
 
 public class MainActivity extends BridgeActivity {
     StartupDiagnostics startup;
-    private volatile long cameraGeneration;
+    private volatile long presentationGeneration;
     private final Object cameraOwner = new Object();
     private boolean resumed, topResumed, focused;
     private final NativeClientLinks.Host linkHost = this::openLink;
@@ -33,6 +34,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OutputImageActionsPlugin.class);
         registerPlugin(WorkspaceFileDownloadPlugin.class);
         registerPlugin(NativeVoicePlugin.class);
+        registerPlugin(FloatingVoicePlugin.class);
         if (BuildConfig.DEBUG) registerPlugin(VoiceInputCapturePlugin.class);
         registerPlugin(PageSafetyPlugin.class);
         super.onCreate(savedInstanceState);
@@ -96,24 +98,29 @@ public class MainActivity extends BridgeActivity {
         resumed = true;
         updateLinkVisibility();
         startup.resumed(getWindow().getDecorView());
+        NativeVoiceShortcut.publish(getApplicationContext());
+    }
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        NativeVoiceShortcut.publish(getApplicationContext());
     }
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
         topResumed = top;
         updateLinkVisibility();
-        if (!top) cameraGeneration++;
+        if (!top) presentationGeneration++;
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         focused = hasFocus;
         updateLinkVisibility();
-        if (!hasFocus) cameraGeneration++;
+        if (!hasFocus) presentationGeneration++;
         if (hasFocus) startup.mark(Mark.windowFocus);
     }
     @Override public void onPause() {
         resumed = false;
         updateLinkVisibility();
-        cameraGeneration++;
+        presentationGeneration++;
         startup.pause();
         NativeVoiceRuntime.get(this).nativeVisibility(false);
         super.onPause();
@@ -124,7 +131,7 @@ public class MainActivity extends BridgeActivity {
     }
     @Override public void onDestroy() { closeRealtimeCamera(); super.onDestroy(); }
     @Override protected void onNewIntent(Intent intent) {
-        cameraGeneration++;
+        presentationGeneration++;
         NativeRealtimeCameraActivity.closeForOwner(cameraOwner, true);
         super.onNewIntent(intent);
         setIntent(intent);
@@ -132,6 +139,8 @@ public class MainActivity extends BridgeActivity {
     }
     private void openVoiceThread(Intent intent) {
         if (intent == null) return;
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
+            FloatingVoicePlugin.handle(intent);
         if (NativeVoiceWidgetProvider.OPEN_THREAD.equals(intent.getAction())) {
             String token = intent.getIdentifier();
             intent.setIdentifier(null);
@@ -143,8 +152,9 @@ public class MainActivity extends BridgeActivity {
     }
 
     // A bridge request queued before navigation or a foreground transition cannot
-    // reopen the panel for a later page. Only the main thread advances this value.
-    long realtimeCameraGeneration() { return cameraGeneration; }
+    // open native controls for a later page. Only the main thread advances this value.
+    long presentationGeneration() { return presentationGeneration; }
+    boolean canPresent(long page) { return page == presentationGeneration && cameraVisible(); }
 
     private boolean unlocked() {
         return !isFinishing() && !isDestroyed() && getSystemService(PowerManager.class).isInteractive()
@@ -173,7 +183,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     void closeRealtimeCamera() {
-        cameraGeneration++;
+        presentationGeneration++;
         NativeRealtimeCameraActivity.closeForOwner(cameraOwner, false);
     }
 }

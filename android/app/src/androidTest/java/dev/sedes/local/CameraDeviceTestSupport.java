@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.Settings;
 import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.Closeable;
 import java.io.IOException;
 import org.junit.Assume;
 
@@ -27,6 +28,25 @@ final class CameraDeviceTestSupport {
 
     static void requirePictureInPicture() {
         Assume.assumeTrue("Allow picture-in-picture for Sedes", pictureInPictureAllowed());
+    }
+
+    /** Exercise the real full-screen fallback on the same disposable device as the direct PiP tests. */
+    static Closeable withoutPictureInPicture() throws IOException {
+        if (!pictureInPictureAllowed()) return () -> {};
+        String pkg = InstrumentationRegistry.getInstrumentation().getTargetContext().getPackageName();
+        String command = "appops set " + pkg + " PICTURE_IN_PICTURE ";
+        Closeable restore = () -> {
+            shell(command + "allow");
+            assertTrue("Could not restore PiP access", pictureInPictureAllowed());
+        };
+        try {
+            shell(command + "ignore");
+            assertFalse("Could not disable PiP for the fallback test", pictureInPictureAllowed());
+            return restore;
+        } catch (IOException | RuntimeException | AssertionError error) {
+            restore.close();
+            throw error;
+        }
     }
 
     static String openSettings() {

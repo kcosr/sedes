@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#28FFFFFF">
+    <item android:drawable="@drawable/voice_picker_highlight" />
+    <item android:id="@android:id/mask">
+        <shape>
+            <solid android:color="#FFFFFF" />
+            <corners android:radius="17dp" />
+        </shape>
+    </item>
+</ripple>

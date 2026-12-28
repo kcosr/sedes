@@ -28,13 +28,26 @@ bar** starts a **GPT call**. The handset starts a call with this device's
 While connected, the bar identifies the destination and offers a microphone
 button and a red hangup handset. End the call to choose another destination.
 
-Open the caret on the Voice bar to change **Speech eagerness**, **Call voice**,
-**Conversational tone**, **Standby**, GPT **Model & reasoning**, and default thread call settings, including
+Open the caret on the Voice bar to change **Call startup**, **Speech eagerness**,
+**Call voice**, **Conversational tone**, GPT **Model & reasoning**, and default thread call settings, including
 **Spoken replies**. These choices apply to new calls on all of your devices
 connected to this server. The **This device** section includes the default
 thread and either Android call tones or the Electron microphone. **All voice
 settings** opens the [full Voice page](../../user/settings.md#voice), including
 the standby delay and inactivity timeout.
+
+**Call startup** applies to both GPT and default thread calls.
+
+- **Start quietly** (default) starts GPT-Live immediately and asks it to
+  skip the greeting. You can show it something before asking a question.
+- **Greet me** starts immediately and asks GPT-Live for a brief hello.
+  The model can vary or skip the [greeting](https://developers.openai.com/api/docs/guides/live-conversations#greet-before-the-caller-speaks).
+- **Wait for my voice** keeps GPT-Live asleep until it detects microphone
+  speech. This choice also offers **Standby** for later pauses. Switching
+  startup modes preserves the saved standby preference and delay.
+
+Starting a call or showing the camera sends no message to a thread.
+**Disconnect after inactivity** applies to all three choices.
 
 Choose **Call voice** in either place to select a
 [built-in GPT-Live voice](https://developers.openai.com/api/docs/guides/live-conversations#voice-options).
@@ -113,42 +126,44 @@ or active call on this server across its devices.
 On Android, **Video support** under **This device** in the Voice sheet or
 **Settings → Voice** is off by default. Turning it on allows a new GPT or
 default thread call to negotiate a [WebRTC camera track](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live#share-video).
-It leaves the camera closed. The **Camera** button requires a connected call
+It leaves the camera closed. **Share camera** requires a connected call
 and a compatible H.264 sender. Changing the setting during a call affects
 the next call. Electron continues to use audio only.
 
-1. Tap **Camera** and grant permission for a private preview. Use the camera
-   switch icon to change lenses if both are available. Speak to wake the
-   call if needed.
-2. Tap **Share camera** to send video to GPT-Live. Keep the subject in view
-   as you speak. Muting the microphone leaves the video running.
-3. Once you see **Sharing camera**, press Android **Back** or tap the
-   picture-in-picture icon at the top right. The camera floats above your
-   current Sedes screen. You can browse threads, move the window or switch
-   apps while sharing. Tap the window to mute, unmute, stop sharing or
-   expand. **Back** after expanding returns to the floating window.
+1. Tap **Share camera** in Sedes or on the floating bar. Allow camera
+   access if prompted. Video starts as soon as the camera is ready.
+   That tap authorizes sharing, including before you speak or during standby.
+2. With picture-in-picture enabled, a small camera window opens over
+   your current app. If picture-in-picture is unavailable, the camera
+   opens full screen. Android screenshots, whole-screen recordings and
+   screen shares can include the camera preview in either view.
+3. Tap the window to mute, unmute, stop video or expand. Mute leaves
+   the camera on. Expand to switch lenses. **Back** or the top-right
+   picture-in-picture button returns a live share to the small window.
+   **Back** during startup or with picture-in-picture disabled stops video.
 
-The top-right button shows an **X** during preview and startup or when
-Android does not allow picture-in-picture. In those cases **Back** and
-the **X** close the camera and return to Sedes. If Android declines the
-request to float, video stops too. The voice call stays connected.
+With **Wait for my voice**, GPT-Live can receive video while waiting for
+speech. [Only microphone speech wakes the model](https://developers.openai.com/api/docs/guides/live-conversations#configure-standby).
+It may see the last frame from before wake. Keep the subject in view while
+asking about it.
 
 Closing the floating window, stopping video there or using **Stop camera**
 in the call notification keeps you on your current screen with the call
 connected. In full screen, tap the crossed-out video camera to stop
-sharing immediately and leave the panel open. The microphone button
+sharing immediately. The microphone button
 controls mute. The red phone button ends the entire call.
 
-A private preview times out after 90 seconds. Switching apps from full screen
-stops video. Call standby stops sharing in either view on the next heartbeat.
-Returning to the app or waking the call never restarts video.
+Switching apps from full screen stops video. Entering standby stops any
+existing share at the next heartbeat. Tap **Share camera** again to
+start a new share, even while in standby. Returning to the app or
+waking the call never restarts a stopped share.
 
 Locking the screen normally stops video, even in picture-in-picture.
 To keep an existing share running, enable **Keep sharing with screen off**
 below **Video support** before the call. It starts off on each Android device.
 Allow call notifications, share the camera and wait for **Sharing camera**
 before locking. The panel tells you to keep the screen on if Android
-cannot enable this option. Private preview and startup always require
+cannot enable this option. Camera startup always requires
 the screen to stay on. If Android reports
 that call notifications were blocked during a screen-off share, or if the
 preview cannot return after unlock, sharing stops. Time with the screen off
@@ -171,8 +186,8 @@ It cannot tell what triggered the handoff. A change in the scene just after
 you speak could still cause a message. **All speech since last delegation**
 can include earlier remarks and visual questions in a qualifying handoff.
 
-The Voice bar shows **Call active** when the call connects. GPT-Live waits for
-the first speech to begin inference. The bar shows **Call standby** when
+The Voice bar shows **Call active** when the call connects. It shows
+**Sharing camera** while sending video. The bar shows **Call standby** when
 GPT-Live reports a pause after the standby interval without an input or output
 transcript.
 Speak to resume in the same call. A resume event or a new transcript returns
@@ -187,8 +202,8 @@ The calling device shows an estimated US dollar amount while connected.
 updates. Turning it back on shows the estimate for the entire call.
 Tap the amount to see active and standby time at the [GPT-Live-1.2 rates](https://developers.openai.com/api/docs/pricing#live-session-duration)
 of 5¢ and 2¢ per minute respectively. Sharing adds 2¢ per active minute,
-for 7¢ per minute in full screen or picture-in-picture. The estimate counts
-private preview as audio only.
+for 7¢ per minute in full screen or picture-in-picture. The estimate
+counts standby separately, even while a camera is attached.
 Muting alone keeps the active rate.
 The device uses local connected time and switches rates when a heartbeat
 reports a change. Billing can differ, especially for short calls. OpenAI
@@ -196,7 +211,8 @@ reports a change. Billing can differ, especially for short calls. OpenAI
 The estimate excludes initialization and separate model, image input and tool charges,
 including the model and frames used by Intelligent delegation.
 
-In **Settings → Voice → Voice session**, use **Standby** to allow GPT-Live to
+In **Settings → Voice → Voice session**, select **Wait for my voice** and
+use **Standby** to allow GPT-Live to
 pause in the same call. **Standby after** accepts 5–60 whole seconds and defaults
 to 60. Turning Standby off keeps the saved interval and GPT-Live continues
 inference after the first speech until the call ends. The account setting is
@@ -481,6 +497,21 @@ of them.
 
 The quick sheet and Voice settings both offer **Off**, **Input**, **Speak**, and **Realtime**. In Speak, **Announce events** reads the event and thread description. **Read aloud** chooses None, Messages, or Summaries. Select None with announcements on to hear just event announcements. Changes apply to queued and future speech. Switching to Input stops automatic speech.
 
+On Android you can change modes in the app, on the home screen widget or
+on the floating bar. Selecting a mode alone never starts a recording or call.
+
+- **Input ↔ Speak** keeps the current recording and Hands-free session.
+  Selecting Input also stops playback and clears queued manual replays.
+- **Off** or **Realtime** stops speech and Hands-free and cancels an unsent
+  ordinary recording. Keep listening audio remains available as saved
+  dictation. If you tapped **Send** and transcription is still running, look
+  in saved dictation to finish sending it later. A message already submitted
+  can still arrive, even if it was waiting for the device to reconnect.
+- Leaving **Realtime** ends the call and any camera sharing. To switch to
+  Input or Speak, Sedes checks speech setup and microphone permission before
+  ending the call. If Android then refuses to start the microphone service,
+  the mode stays Realtime and the call remains ended.
+
 For background summaries, select **Summaries**, enable voice for **Summary published**, and route **Turn completed** to a thread instructed to publish summaries. With announcements on, the device may announce both events. With announcements off, it reads the text the summarizer selects. If the summarizer explicitly chooses the original, the device reads up to 16 KiB of UTF-8 from the source reply. Replies with many escaped characters can reach the 32 KiB JSON-string limit sooner. A shortened reading ends in an ellipsis. The transcript keeps the original without adding a Summary toggle. A completed source turn never waits for its recipient. An unanswered notification produces no fallback speech. A summary can also play for the latest settled failed turn. Newer activity or an unavailable source prevents automatic playback. When a summary is spoken and the source is still current, **Speak then listen** and **Auto-listen** can open the microphone after playback.
 
 The thread playback menus appear on Android and Electron in Input or Speak mode. To hear regular replies from your summarizer while using Summaries elsewhere, open **Voice playback** from the summarizer’s thread header or sidebar menu. Choose **Override for thread → Full replies** and turn **Announce events** off. With notifications enabled and the device in Speak mode, completed answers play even when the global **Turn completed → Voice** action is Off. A full reply uses the final answer, falling back to unclassified text. **Summaries** can likewise speak published summaries for the source thread. An override that enables speech on an otherwise disabled event never starts the microphone. Other event types retain their configured Voice actions. The recipient’s own notification-triggered work still honors **Allow voice for the recipient’s reply**.
@@ -764,8 +795,10 @@ Tapping again while that
 turn's speech is queued or playing adds nothing. Once speech finishes, you can
 queue it again behind the reply recording. A replay counts against the queue limits; when it does not fit, the
 button reports a full queue. Off and connection changes clear pending replays
-with the rest of the queue; losing the notification stream, a policy change, or
-switching between Input and Speak does not.
+with the rest of the queue. Losing the notification stream or changing a
+notification policy keeps them. On Android, selecting Input while in Speak
+stops playback and clears pending replays. You can still start a new replay
+in Input.
 
 An agent can queue the same replay; see [Agent controls](#agent-controls).
 
@@ -1003,11 +1036,24 @@ can start recording on its own thread again.
 
 ### Android home screen widget
 
-In Sedes, configure **Input** or **Speak** and allow microphone access.
-Add **Sedes Voice** from your launcher's widget picker. The bar shows the
-current voice thread title on your home screen. Widen it to see longer titles.
-The widget, voice card, and notification all control the same session.
+Connect in Sedes and add **Sedes Voice** from your launcher's widget picker.
+The widget, floating bar, voice card and notification control the same
+session. The widget works without **Display over other apps** access.
 
+- Tap the Sedes icon to choose **Off**, **Input**, **Speak** or **Realtime**.
+  A check marks the current mode. Tap outside or press Back to dismiss.
+  Input and Speak need speech setup and may prompt for microphone access.
+  A canceled or failed start keeps the previous mode.
+- The bar shows the current voice thread title on your home screen. Widen
+  it to see longer titles. The badge turns red for recording, mint for
+  playback and gold during a Realtime call. Purple marks Hands-free.
+  On a narrow widget, the house sits beside the microphone while idle.
+  During recording the mode menu stays available. Tap the title to find
+  the default thread if the house does not fit.
+- In **Realtime**, tap **Call GPT** or call your saved default thread.
+  The widget checks availability when you tap. During a call you can mute
+  or unmute, hang up, and share or stop the camera when available. These
+  controls work with the floating bar hidden or disabled.
 - Tap the status line or the space beside the title to open the displayed
   thread in Chat. With no target, this opens Sedes.
 - Tap the title or its chevron to choose a thread or search. The widget
@@ -1029,10 +1075,87 @@ Recordings started from the widget, including **Record reply** and **Listen
 now**, send speech alone. Even if you open the destination Chat and use the
 voice card's Send button, its draft and attachments stay in the composer.
 
-**Open Sedes** opens the app for setup, recovery, Realtime or resuming a
-stopped session. If Android kills the process, the launcher may keep an old
+**Open Sedes** opens the app for setup, recovery or resuming a stopped session. If Android kills the process, the launcher may keep an old
 title and buttons until the next tap, refresh or app launch. A stale control
 refreshes the bar without starting the microphone or sending anything.
+
+### Android floating voice bar
+
+On Android 11 or later, connect to your server and tap **Show floating bar**
+in the Voice sheet or **Settings → Voice**. You can also hold the Sedes app
+icon and tap **Floating voice**. You don’t need to pin a shortcut. The first
+time, choose **Open Settings**, select **Sedes**, allow **Display over
+other apps** and return. The home screen widget works without this access.
+
+Showing the bar doesn’t start a recording or call. The bar, home screen
+widget and notification use the same voice session. Hold the title to open
+the Voice sheet. By default, you can use the floating controls in Sedes
+even with **In-app voice bar → Always**. Turn on **Settings → Voice →
+Hide floating bar in Sedes** to hide the floating controls while Sedes is
+in front. Switch apps and the icon returns to its last position. With
+**In-app voice bar → Hide when floating**, the bar below the composer
+steps aside while the floating bar or icon is visible.
+
+Screenshots and whole-screen recordings can include the floating bar,
+its mode menu and any thread titles or search results shown in its picker.
+
+- Recordings started or sent from the floating bar send speech alone.
+  This includes **Record reply**, **Listen now**, messages that finish
+  while the bar is expanded and follow-ups in a [Hands-free](#hands-free)
+  session started there. The Chat draft and attachments stay in place.
+  With the bar collapsed, an ordinary app or headset recording that ends
+  in the matching live Chat still uses its composer.
+- Tap the Sedes icon on the expanded bar to switch between **Off**,
+  **Input**, **Speak** and **Realtime**, or choose **Collapse bar**.
+  **Off** stops voice and keeps a gray power icon. Tap it to open the menu again.
+  When starting voice, Android may ask for microphone access. Press
+  **Back** to cancel a pending start.
+- By default, tapping the collapsed icon expands the controls. Turn on
+  **Settings → Voice → Tap floating icon to record** to also start recording
+  when Input or Speak is idle with a ready destination. During recording,
+  playback and Realtime calls, a tap still just opens the controls.
+- Tap the microphone to record or hold it for Hands-free. Hold **Send** to
+  change Hands-free without sending. Blue means idle or working, red means recording
+  and mint green means speech is playing. In Hands-free the outline stays
+  purple and the badge turns mint during playback, even on the collapsed
+  icon. The blue ∞ holds this message open until you send.
+- Tap the house to target the default thread. Tap the thread name to
+  expand the picker below the bar. When a landscape keyboard leaves
+  little room, search and results move beside the controls if they fit.
+  Press Search on the keyboard to hide it for more room. Choose a thread
+  or tap the name again to close the picker. Tap the status below a
+  thread name to open that conversation.
+- When a different thread is visible in Sedes, tap the crosshair to
+  target it for the next recording, move a recording in progress, or
+  redirect a voice interruption during playback. For a retained target,
+  this releases the old target and follows the visible thread. The shortcut
+  disappears outside Sedes. Home and the picker work over other apps.
+  On narrow screens, use the picker for the default if the house is hidden.
+- During playback, **Next** skips ahead when more speech is queued or
+  Auto-listen is enabled. In Hands-free, **Listen now** resumes listening.
+- In **Realtime**, call GPT or the default thread directly from the bar.
+  Android may prompt for permissions the first time.
+  The destination is fixed for the call. Use the bar to mute, unmute,
+  share the camera on video-enabled calls, stop sharing, or hang up.
+  A gold ring and handset mark a live call even when collapsed. The badge
+  becomes a crossed-out microphone on mute and the ring dims on standby.
+  The handset is blue between calls. **Show call cost** controls the
+  estimate on both the expanded bar and the in-app bar. Tap the title
+  to open the Voice sheet.
+- Drag the leading icon to move the bar. Tapping outside the bar, menu
+  or picker returns control to the app underneath and collapses the bar.
+  The bar also collapses when the server accepts a message, including a
+  queued message. To hide both bar and icon until you choose to show them
+  again, tap the leading icon and choose **Hide bar** or use **Hide floating
+  bar** in Sedes.
+  You can also hold the icon still for two seconds and release.
+  Dragging before you lift your finger keeps the icon on screen, even after
+  the vibration. Hiding the bar leaves voice running. Use **Cancel**, **Stop**
+  or **End call** to end the interaction.
+- The bar hides when the screen locks and returns as an icon on unlock.
+  Some apps and system screens can hide overlays. If Sedes disconnects
+  or Android stops the process, reopen Sedes and tap **Show floating bar**
+  again. You can revoke access in Android’s **Display over other apps** settings.
 
 ### Hands-free
 
@@ -1211,10 +1334,10 @@ It offers **Resume voice** when a session needs it.
   recording unsent and preserves its voice destination and queued playback.
 - **Off** clears queued audio, stops voice, and hides the service notification.
   An adopted recording is saved when interrupted by Off. The voice card stays
-  visible for saved dictation; otherwise it hides unless **Show voice bar when off** is on in
-  **Settings → Voice**; then the card stays dimmed with its Start button disabled,
-  and its status icon still opens the Voice sheet. That choice is saved only on this
-  device.
+  visible for saved dictation. To keep a dimmed card while voice is off,
+  choose **In-app voice bar → Always** on Android or enable **Show voice bar
+  when off** on desktop in **Settings → Voice**. Start stays disabled and
+  the status icon opens the Voice sheet. This choice is local to the device.
   Select Input or Speak in the Voice sheet or **Settings → Voice** to
   enable voice again. Configure the speech provider and credential first.
 - Turning off **Quick settings → Notifications → Enabled** cancels automatic voice work

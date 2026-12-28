@@ -107,32 +107,33 @@ public final class NativeRealtimeCameraControlTest {
         }
     }
 
-    @Test public void sharingRequiresNegotiationWakeExplicitShareAndServerConfirmation() {
+    @Test public void standbyShareRequiresNegotiationExplicitShareAndServerConfirmation() {
         Call call = new Call();
         assertThrows(IllegalStateException.class, call::open);
         call.heartbeat(false, 0);
         call.open();
-        assertFalse(call.panel.awake());
         call.preview();
         assertEquals(List.of("preview"), call.events);
-        call.heartbeat(true, 0);
-        call.drain();
-        assertTrue(call.panel.awake());
         assertTrue(call.sent.isEmpty());
         call.panel.share();
         call.panel.share();
         call.drain();
         assertEquals(List.of(new NativeRealtimeCameraControl.Change(1, 0, true)), call.sent);
         assertEquals(0, call.preview.starts);
+        call.heartbeat(false, 0);
         call.replies.get(0).accept(true);
         assertEquals(1, call.preview.starts);
-        assertEquals(List.of("preview", "changed"), call.events);
+        assertEquals(List.of("preview"), call.events);
         call.now = 2_000;
         call.preview.listener.attached();
         call.preview.listener.sharing();
         call.now = 3_000;
         call.drain();
-        assertEquals(List.of("preview", "changed", "start@2000", "attached", "sharing"), call.events);
+        assertEquals(List.of("preview", "start@2000", "attached", "sharing"), call.events);
+        call.panel.setPictureInPicture(true);
+        call.heartbeat(false, 0);
+        call.control.closePanelOnNavigation();
+        assertTrue(call.panel.valid());
         call.panel.mute(true);
         call.drain();
         assertTrue(call.panel.muted());
@@ -243,20 +244,54 @@ public final class NativeRealtimeCameraControlTest {
         assertEquals(List.of("preview", "preview"), call.events);
     }
 
-    @Test public void aQueuedShareCannotCrossAPauseOrBorrowAFirstWake() {
-        for (boolean awakeWhenTapped : new boolean[] { false, true }) {
+    @Test public void firstWakeKeepsTheSameGrantBeforeDuringAndAfterAuthorization() {
+        for (String wake : List.of("queued", "authorizing", "attached")) {
             Call call = new Call();
-            call.heartbeat(awakeWhenTapped, 0);
+            call.heartbeat(false, 2);
             call.open();
             call.preview();
             call.panel.share();
-            // Heartbeat arrives on the voice handler before it processes the UI tap.
-            call.heartbeat(true, awakeWhenTapped ? 1 : 0);
+            if (wake.equals("queued")) call.heartbeat(true, 2);
+            call.drain();
+            assertEquals(List.of(new NativeRealtimeCameraControl.Change(1, 2, true)), call.sent);
+            if (wake.equals("authorizing")) call.heartbeat(true, 2);
+            assertEquals(0, call.preview.starts);
+            call.confirm();
+            if (wake.equals("attached")) call.heartbeat(true, 2);
+            call.drain();
+            assertTrue(call.panel.valid());
+            assertTrue(call.preview.visible.getAsBoolean());
+            assertEquals(1, call.preview.starts);
+            assertEquals(1, call.sent.size());
+            assertTrue(call.events.contains("sharing"));
+        }
+    }
+
+    @Test public void pauseInvalidatesEvenAnUnfinishedPermissionPromptOrQueuedShare() {
+        for (String step : List.of("permission", "preview", "queued")) {
+            Call call = new Call();
+            call.heartbeat(false, 0);
+            call.open();
+            if (!step.equals("permission")) call.panel.preview(null, false, () -> true);
+            if (step.equals("queued")) {
+                call.preview.listener.ready();
+                call.drain();
+                call.panel.share();
+            }
+            call.heartbeat(true, 1);
+            assertFalse(call.panel.valid());
+            if (call.preview != null) {
+                assertTrue(call.preview.stopped);
+                call.preview.listener.ready();
+            }
             call.drain();
             assertTrue(call.sent.isEmpty());
-            assertTrue(call.preview.stopped);
             assertTrue(call.events.contains("realtime_camera_standby"));
-            assertEquals(0, call.preview.starts);
+            call.open();
+            call.preview();
+            call.panel.share();
+            call.drain();
+            assertEquals(List.of(new NativeRealtimeCameraControl.Change(1, 1, true)), call.sent);
         }
     }
 
@@ -331,7 +366,7 @@ public final class NativeRealtimeCameraControlTest {
             assertTrue(call.preview.stopped);
             if (!attached) call.replies.get(0).accept(true);
             call.drain();
-            assertEquals(woke, call.panel.awake());
+            assertFalse(call.panel.valid());
             assertTrue(call.events.contains("realtime_camera_standby"));
             assertEquals(attached, call.events.contains("stop@1000"));
             assertEquals(new NativeRealtimeCameraControl.Change(2, 2, false), call.sent.get(1));

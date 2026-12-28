@@ -5,8 +5,19 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.system.Os;
+import android.view.ContextThemeWrapper;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ListView;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
+import androidx.test.runner.lifecycle.Stage;
+import dev.sedes.local.NativeVoiceControls.Feedback;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -21,7 +32,9 @@ import java.security.MessageDigest;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -2575,6 +2588,8 @@ public class NativeVoiceRuntimeTest {
             android.app.Notification preview = (android.app.Notification) build.invoke(service, state);
             NativeVoiceJson.put(call, "videoSharing", true);
             android.app.Notification sharing = (android.app.Notification) build.invoke(service, state);
+            NativeVoiceJson.put(call, "standby", true);
+            android.app.Notification standby = (android.app.Notification) build.invoke(service, state);
             NativeVoiceJson.put(call, "generation", 2);
             android.app.Notification replacement = (android.app.Notification) build.invoke(service, state);
             try {
@@ -2583,6 +2598,10 @@ public class NativeVoiceRuntimeTest {
                 assertEquals("Stop camera", sharing.actions[0].title.toString());
                 assertEquals("Mute", sharing.actions[1].title.toString());
                 assertEquals("End call", sharing.actions[2].title.toString());
+                assertEquals("Call standby · Sharing camera", standby.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString());
+                assertEquals("Stop camera", standby.actions[0].title.toString());
+                assertEquals(sharing.actions[0].actionIntent, standby.actions[0].actionIntent);
+                assertEquals(standby.actions[0].actionIntent, standby.publicVersion.actions[0].actionIntent);
                 assertNotEquals(sharing.actions[0].actionIntent, replacement.actions[0].actionIntent);
                 assertEquals("Private thread", sharing.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString());
                 android.app.Notification redacted = sharing.publicVersion;
@@ -2592,7 +2611,7 @@ public class NativeVoiceRuntimeTest {
                 assertEquals(1, redacted.actions.length);
                 assertEquals(sharing.actions[0].actionIntent, redacted.actions[0].actionIntent);
             } finally {
-                for (android.app.Notification notification : new android.app.Notification[] { preview, sharing, replacement }) {
+                for (android.app.Notification notification : new android.app.Notification[] { preview, sharing, standby, replacement }) {
                     notification.contentIntent.cancel();
                     for (android.app.Notification.Action action : notification.actions) action.actionIntent.cancel();
                 }
@@ -3036,6 +3055,39 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void widgetLookupLeavesConcurrentPickerReadsValidUntilTheDestinationChanges() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.holdDeliveryPreference = true;
+            String token = f.runtime.widgetFrame().token();
+            AtomicInteger refreshes = new AtomicInteger();
+            Runnable observer = refreshes::incrementAndGet;
+            f.runtime.observeWidgetLookup(observer);
+            try {
+                f.runtime.widgetAction(token, NativeVoiceWidgetState.Action.HOME);
+                f.flushEvents();
+                NativeVoiceHttp.Result home = f.deliveryPreferences.poll(5, TimeUnit.SECONDS);
+                assertNotNull(home);
+                assertEquals(1, refreshes.get());
+                assertNotNull(f.runtime.widgetPicker(token));
+                assertFalse(f.runtime.widgetFrame().accepts(token, NativeVoiceWidgetState.Action.PICK));
+                AtomicInteger status = new AtomicInteger();
+                f.runtime.widgetRequest(token, "/api/threads/" + f.target + "/summary", null,
+                    (code, value, error) -> status.set(code));
+                f.replyToWidgetSummary(true);
+                assertEquals(200, status.get());
+                home.done(404, null, null); f.flushEvents();
+                assertEquals(2, refreshes.get());
+                assertTrue(f.runtime.widgetFrame().accepts(token, NativeVoiceWidgetState.Action.PICK));
+                f.runtime.widgetAction(token, NativeVoiceWidgetState.Action.HOME);
+                f.replyToWidgetSummary(true);
+                assertNull(f.runtime.widgetPicker(token));
+            } finally {
+                f.runtime.unobserveWidgetLookup(observer);
+            }
+        }
+    }
+
     @Test public void widgetOpensOnlyTheDisplayedTargetWithoutConsumingTheNextRecordingChoice() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             f.readyClientVoice("speak");
@@ -3123,8 +3175,8 @@ public class NativeVoiceRuntimeTest {
     }
 
     @Test public void widgetRecoverySendPreservesTheDestinationComposer() throws Exception {
-        try (Fixture f = new Fixture(false, false)) {
-            NativeDictationStore.Recording saved = f.savedRecording(true, true, true, true);
+        for (boolean withIntent : new boolean[] { false, true }) try (Fixture f = new Fixture(false, false)) {
+            NativeDictationStore.Recording saved = f.savedRecording(true, true, withIntent, true);
             f.foregroundComposer(f.target, true, "queue");
             assertNull(f.command("sendRecoveredRecording", recoveryArgs(saved)));
             f.flushEvents();
@@ -3185,7 +3237,8 @@ public class NativeVoiceRuntimeTest {
     }
 
     @Test public void widgetRecordingBypassesResumedComposerWhileNotificationStartStillHandsOff() throws Exception {
-        for (String source : new String[] { "widget", "record", "listen", "notification" }) try (Fixture f = new Fixture(false, false)) {
+        for (String source : new String[] { "widget", "overlay", "record", "listen", "notification" }) try (Fixture f = new Fixture(false, false)) {
+            AtomicReference<String> overlayError = new AtomicReference<>();
             JSONObject current = Fixture.inputContext(f.target);
             if (source.equals("listen")) {
                 f.onOwner(() -> set(f.runtime, "attachedSessionId", UUID.randomUUID().toString()));
@@ -3199,6 +3252,8 @@ public class NativeVoiceRuntimeTest {
                     f.replay(false, f.target, "historical-turn", "Answer"); f.nextSpoken("Answer"); f.flush();
                     f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.RECORD);
                 } else if (source.equals("widget")) f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START);
+                else if (source.equals("overlay")) f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START,
+                    new NativeVoiceControls.Feedback(overlayError::set));
                 else f.runtime.notificationAction("start");
             }
             f.takeClientTarget(f.target).done(200, current, null);
@@ -3209,6 +3264,7 @@ public class NativeVoiceRuntimeTest {
             f.result(f.synthetic.captureId, true, "Speech only");
             if (source.equals("listen")) f.takeClientTarget(f.target).done(200, current, null);
             f.flushEvents();
+            assertNull(overlayError.get());
             if (source.equals("notification")) {
                 assertEquals("Speech only", f.handoffs.remove().getString("text"));
                 assertEquals(0, f.inputAttempts.get());
@@ -3217,6 +3273,1390 @@ public class NativeVoiceRuntimeTest {
                 assertEquals(1, f.inputAttempts.get());
                 assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
                 assertEquals("Speech only", f.lastRequest.get().getString("text"));
+            }
+        }
+    }
+
+    private static <T> T onOverlayMain(Callable<T> check) throws Exception {
+        FutureTask<T> task = new FutureTask<>(check);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(task);
+        return task.get(10, TimeUnit.SECONDS);
+    }
+
+    private static void tapOverlayHandle(NativeVoiceOverlay overlay) throws Exception {
+        SystemClock.sleep(550); // Clear the 500 ms guard after a move or resize.
+        assertTrue(onOverlayMain(() -> {
+            View handle = overlay.view().handle();
+            assertTrue(handle.isShown());
+            return handle.performClick();
+        }));
+    }
+
+    private static void chooseOverlayOption(NativeVoiceOverlay overlay, String option) throws Exception {
+        SystemClock.sleep(550);
+        assertTrue(onOverlayMain(() -> {
+            NativeVoiceModeMenu menu = overlay.menu();
+            assertNotNull("Expected the mode menu for " + option, menu);
+            View row = menu.option(option);
+            assertTrue(row.isShown());
+            return row.performClick();
+        }));
+    }
+
+    @Test public void overlayTargetsOnlyTheStillVisibleThread() throws Exception {
+        for (boolean listening : new boolean[] { false, true }) try (Fixture f = new Fixture(false, false)) {
+            String pinned = UUID.randomUUID().toString();
+            f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("voiceThreadId", pinned));
+            f.foreground(f.target);
+            if (listening) {
+                assertNull(f.command("startManualListen", new JSONObject()));
+                RecognitionJob job = f.completeClientTarget(pinned);
+                f.runtime.captureStarted(job.captureId); f.flush();
+            }
+            f.holdDeliveryPreference = true;
+            NativeVoiceWidgetState.Action target = NativeVoiceWidgetState.Action.TARGET;
+            Feedback callbacks = new Feedback(error -> {});
+            NativeVoiceWidgetState.Frame original = f.runtime.widgetFrame();
+            JSONObject shown = f.runtime.snapshot();
+            assertEquals(pinned, original.scope().target());
+            assertEquals(target, NativeVoiceOverlayState.from(original, shown).targetAction());
+            f.runtime.overlayAction(original, shown, target, callbacks);
+            f.replyToWidgetSummary(false);
+            assertEquals(pinned, f.runtime.widgetFrame().scope().target());
+
+            // Even during capture, when the recording ID stays the same, navigation invalidates the lookup.
+            f.runtime.overlayAction(original, shown, target, callbacks); f.flush();
+            assertEquals(1, f.deliveryPreferences.size());
+            f.foreground(UUID.randomUUID().toString());
+            f.replyToWidgetSummary(true);
+            assertEquals(pinned, f.runtime.widgetFrame().scope().target());
+            assertTrue(f.runtime.snapshot().isNull("nextRecordingTarget"));
+
+            f.foreground(f.target);
+            f.runtime.overlayAction(f.runtime.widgetFrame(), f.runtime.snapshot(), target, callbacks);
+            f.replyToWidgetSummary(true);
+            JSONObject applied = f.runtime.snapshot();
+            assertNull(NativeVoiceOverlayState.from(f.runtime.widgetFrame(), applied).targetAction());
+            assertEquals(pinned, applied.getJSONObject("settings").getString("voiceThreadId"));
+            if (listening) {
+                JSONObject active = applied.getJSONObject("active");
+                assertEquals(original.scope().recording(), active.getJSONObject("recording").getString("id"));
+                assertEquals(f.target, active.getString("recognitionThreadId"));
+                assertEquals("Verified title", active.getString("recognitionThreadTitle"));
+                assertTrue(applied.isNull("nextRecordingTarget"));
+            } else {
+                assertEquals(f.target, applied.getJSONObject("nextRecordingTarget").getString("threadId"));
+                assertEquals("Verified title", applied.getJSONObject("nextRecordingTarget").getString("threadTitle"));
+            }
+            assertTrue(f.openThreads.isEmpty()); assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
+    @Test public void overlayReleasesOnlyTheShownRetainedTarget() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("pinDefaultVoiceThread", false));
+            String viewed = UUID.randomUUID().toString();
+            f.foreground(viewed); f.idleReplay(f.target, "first-turn");
+            NativeVoiceWidgetState.Frame first = f.runtime.widgetFrame();
+            JSONObject shown = f.runtime.snapshot();
+            f.idleReplay(f.target, "second-turn");
+            assertTrue(retainedRevision(f.runtime.snapshot()) > retainedRevision(shown));
+            NativeVoiceWidgetState.Action release = NativeVoiceWidgetState.Action.RELEASE_TARGET;
+            assertEquals(release, NativeVoiceOverlayState.from(first, shown).targetAction());
+            Feedback callbacks = new Feedback(error -> {});
+            f.runtime.overlayAction(first, shown, release, callbacks); f.flushEvents();
+            assertEquals(f.target, f.runtime.widgetFrame().scope().target());
+            f.runtime.overlayAction(f.runtime.widgetFrame(), f.runtime.snapshot(), release, callbacks); f.flushEvents();
+            assertEquals(viewed, f.runtime.widgetFrame().scope().target());
+            assertTrue(f.runtime.snapshot().isNull("nextRecordingTarget"));
+            assertTrue(f.runtime.snapshot().isNull("active")); assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
+    private static NativeRealtimeMedia activeOverlayCall(Fixture f) throws Exception {
+        return activeOverlayCall(f, null);
+    }
+
+    private static NativeRealtimeMedia activeOverlayCall(Fixture f, NativeRealtimeCamera camera) throws Exception {
+        // Real coordinator, no microphone or provider. Only the opt-in local peer test lends a camera.
+        NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
+        NativeRealtimeAudio audio = new NativeRealtimeAudio(0, 100, false);
+        realtime.prepare(f.runtime.snapshot().getLong("connectionGeneration"), f.request.getJSONObject("origin").getString("clientId"),
+            NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), f.runtime.snapshot().getJSONObject("settings")),
+            audio, camera == null ? NativeRealtimeVoice.CameraMode.OFF : NativeRealtimeVoice.CameraMode.VISIBLE_ONLY);
+        Object call = field(realtime, "session");
+        NativeRealtimeMedia media = new NativeRealtimeMedia(f.context, audio, camera != null, null);
+        set(call, "media", media);
+        set(call, "phase", "active");
+        set(call, "timing", new NativeRealtimeVoice.CallTime(0, 0, 0, SystemClock.elapsedRealtime()));
+        set(call, "leaseDeadline", SystemClock.elapsedRealtime() + 60_000L);
+        if (camera != null) {
+            f.owner.removeCallbacks((Runnable) field(call, "setupTimeout"));
+            set(media, "camera", camera);
+            set(call, "mediaConnected", true);
+            set(call, "standby", true);
+            NativeRealtimeCameraControl control = (NativeRealtimeCameraControl) field(call, "camera");
+            control.heartbeat(new NativeRealtimeCameraControl.Readiness(false, 0), SystemClock.elapsedRealtime() + 60_000);
+            f.cameraHeartbeat = NativeVoiceJson.object("leaseMilliseconds", 15_000, "standby", true,
+                "camera", NativeVoiceJson.object("ready", false, "pauseRevision", 0));
+        }
+        f.invoke("publish", new Class<?>[0]);
+        return media;
+    }
+
+    @Test public void overlayFollowsAudioModeChangesUntilOff() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        for (boolean midCall : new boolean[]{false, true}) try (Fixture f = new Fixture(false, false)) {
+            AtomicReference<String> switchResult = new AtomicReference<>("pending");
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(true);
+            CountDownLatch start = new CountDownLatch(1), release = new CountDownLatch(1);
+            f.runtime.setTestSessionStarter(intent -> start.countDown());
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                String speech = f.runtime.overlaySession();
+                assertTrue(onOverlayMain(() -> overlay.show(speech)));
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                f.settings(NativeVoiceJson.object("audioMode", "realtime"));
+                f.flushEvents();
+                assertSame(bar, onOverlayMain(overlay::view));
+                assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_target).isShown()));
+                assertFalse(onOverlayMain(() -> overlay.show(speech)));
+                if (midCall) {
+                    // Hold call teardown to verify the speech mode is not saved or started early.
+                    f.onOwner(() -> {
+                        NativeRealtimeMedia media = activeOverlayCall(f);
+                        ((java.util.concurrent.Executor) field(media, "worker")).execute(() -> {
+                            try { release.await(10, TimeUnit.SECONDS); }
+                            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                        });
+                    });
+                    f.runtime.command("updateSettings", NativeVoiceJson.object("expectedRevision",
+                        f.runtime.snapshot().getLong("settingsRevision"), "patch", NativeVoiceJson.object("audioMode", "input")),
+                        true, new NativeVoiceRuntime.Reply() {
+                            public void done(JSONObject state) { switchResult.set(null); }
+                            public void failed(String code, String message) { switchResult.set(code); }
+                        });
+                    f.flushEvents();
+                    assertEquals("ending", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+                    assertEquals("realtime", f.store.settings(f.binding).mode());
+                    assertEquals(1, start.getCount());
+                } else {
+                    // A catalog refresh publishes this snapshot before requestSessionStart.
+                    f.onOwner(() -> {
+                        NativeVoiceSettings settings = (NativeVoiceSettings) field(f.runtime, "settings");
+                        set(f.runtime, "settings", settings.patch(settings.revision, NativeVoiceJson.object("audioMode", "input")));
+                        set(f.runtime, "catalogStatus", "loading");
+                        f.invoke("publish", new Class<?>[0]);
+                    });
+                }
+                f.flushEvents();
+                assertEquals("off", f.runtime.snapshot().getString("phase"));
+                assertSame(bar, onOverlayMain(overlay::view));
+                if (midCall) release.countDown();
+                else f.onOwner(() -> f.invoke("requestSessionStart", new Class<?>[0]));
+                assertTrue(start.await(10, TimeUnit.SECONDS));
+                f.flushEvents();
+                assertEquals("starting", f.runtime.snapshot().getString("phase"));
+                assertSame(bar, onOverlayMain(overlay::view));
+                NativeVoiceRuntimeService service = new NativeVoiceRuntimeService();
+                f.runtime.attached(service, f.runtime.snapshot().getLong("connectionGeneration"),
+                    (String) field(f.runtime, "sessionStartId"));
+                f.onOwner(() -> { f.invoke("closeEvents", new Class<?>[0]); set(f.runtime, "service", null); });
+                f.flushEvents();
+                if (midCall) assertNull(switchResult.get());
+                assertEquals("input", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                assertSame(bar, onOverlayMain(overlay::view));
+                assertTrue(f.runtime.floatingVisible());
+                f.settings(NativeVoiceJson.object("audioMode", "off")); f.flushEvents();
+                assertSame(bar, onOverlayMain(overlay::view));
+                assertTrue(onOverlayMain(() -> bar.isAttachedToWindow() && bar.handle().isShown()));
+                assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                assertNull(onOverlayMain(overlay::menu));
+                assertFalse((boolean) field(f.runtime, "sessionStarted"));
+                if (midCall) assertTrue(onOverlayMain(() -> bar.handle().performLongClick()));
+                else assertNull(f.command("disconnect", new JSONObject()));
+                f.flushEvents();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertNull(onOverlayMain(overlay::view)); assertFalse(onOverlayMain(bar::isAttachedToWindow));
+                assertFalse(f.runtime.floatingVisible());
+            } finally {
+                release.countDown();
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close);
+            }
+        }
+    }
+
+    @Test public void overlayAlwaysRestoresTheMovedIconOnlyWhileEnabled() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.runtime.nativeVisibility(true);
+            FloatingVoicePlugin.Options always = new FloatingVoicePlugin.Options(false, false, true, true, true);
+            f.runtime.configureFloating(always);
+            f.flushEvents();
+            String session = f.runtime.overlaySession();
+            try {
+                assertTrue(onOverlayMain(() -> f.runtime.showOverlay(session)));
+                NativeVoiceOverlay overlay = (NativeVoiceOverlay) field(f.runtime, "overlay");
+                assertTrue(f.runtime.floatingEnabled());
+                assertFalse(f.runtime.floatingVisible());
+                assertNull(onOverlayMain(overlay::view));
+                f.runtime.nativeVisibility(false); f.flushEvents();
+                assertTrue(f.runtime.floatingVisible());
+                android.graphics.Point position = onOverlayMain(() -> {
+                    NativeVoiceOverlayView bar = overlay.view();
+                    assertFalse(bar.findViewById(R.id.voice_overlay_primary).isShown());
+                    WindowManager.LayoutParams window = (WindowManager.LayoutParams) bar.getLayoutParams();
+                    int x = window.x, y = window.y;
+                    long down = SystemClock.uptimeMillis();
+                    for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}) {
+                        float delta = action == MotionEvent.ACTION_DOWN ? 0 : bar.getResources().getDisplayMetrics().density * 64;
+                        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 20 - delta, 20 + delta, 0);
+                        try { bar.handle().dispatchTouchEvent(event); } finally { event.recycle(); }
+                    }
+                    assertTrue(window.x < x && window.y > y);
+                    return new android.graphics.Point(window.x, window.y);
+                });
+                f.runtime.nativeVisibility(true); f.flushEvents();
+                assertNull(onOverlayMain(overlay::view));
+                assertTrue(f.runtime.floatingEnabled());
+                f.runtime.nativeVisibility(false); f.flushEvents();
+                assertEquals(position, onOverlayMain(() -> {
+                    WindowManager.LayoutParams window = (WindowManager.LayoutParams) overlay.view().getLayoutParams();
+                    return new android.graphics.Point(window.x, window.y);
+                }));
+                assertTrue("Automatic restoration cannot trigger tap-to-record", f.contexts.isEmpty());
+                f.runtime.nativeVisibility(true); f.flushEvents();
+                f.runtime.configureFloating(new FloatingVoicePlugin.Options(false, false, true, true, false));
+                f.flushEvents();
+                assertTrue(f.runtime.floatingVisible());
+                f.runtime.configureFloating(always); f.flushEvents();
+                assertFalse(f.runtime.floatingVisible());
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(f.runtime::dismissOverlay);
+                f.runtime.nativeVisibility(false); f.flushEvents();
+                assertFalse(f.runtime.floatingEnabled());
+                assertNull(onOverlayMain(overlay::view));
+                assertEquals(session, f.runtime.overlaySession());
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(f.runtime::dismissOverlay); }
+        }
+    }
+
+    @Test public void overlayCollapsedTapOnlyStartsOptedInSpeech() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.runtime.nativeVisibility(false); f.flushEvents();
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                tapOverlayHandle(overlay);
+                assertTrue(onOverlayMain(() -> {
+                    // A compact landscape layout may put a row under the handle's previous position.
+                    NativeVoiceModeMenu menu = overlay.menu();
+                    set(overlay, "movedAt", SystemClock.elapsedRealtime());
+                    menu.option("off").performClick();
+                    menu.option("collapse").performClick();
+                    menu.option("remove").performClick();
+                    return overlay.menu() == menu;
+                }));
+                chooseOverlayOption(overlay, "collapse");
+                assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                tapOverlayHandle(overlay);
+                f.flushEvents();
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                assertNull(onOverlayMain(overlay::menu));
+                assertTrue(f.runtime.snapshot().isNull("active")); assertTrue(f.contexts.isEmpty());
+
+                f.runtime.configureFloating(new FloatingVoicePlugin.Options(false, false, true, true, false));
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "speak"); f.flushEvents();
+                assertEquals("speak", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                assertTrue("Selecting a mode must not start recording", f.runtime.snapshot().isNull("active"));
+                assertTrue(f.contexts.isEmpty());
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "collapse");
+                tapOverlayHandle(overlay);
+                String capture = f.acceptOverlayRecording();
+                assertEquals("listening", f.runtime.snapshot().getString("phase"));
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "input"); f.flushEvents();
+                assertNull(onOverlayMain(overlay::menu));
+                assertEquals("input", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                assertEquals(capture, field(field(f.runtime, "active"), "captureId"));
+
+                // A matching foreground composer must stay untouched even after the overlay loses focus.
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "collapse");
+                f.foregroundComposer(f.target, true, "queue");
+                f.result(capture, true, "Floating speech"); f.flushEvents();
+                assertTrue(f.handoffs.isEmpty()); assertEquals(1, f.inputAttempts.get());
+                assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
+                assertEquals("Floating speech", f.lastRequest.get().getString("text"));
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
+    @Test public void overlayMenuRemovalLeavesRecordingAndRealtimeCallRunning() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        for (boolean call : new boolean[]{false, true}) try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.runtime.nativeVisibility(false);
+            if (call) f.settings(NativeVoiceJson.object("audioMode", "realtime"));
+            f.flushEvents();
+            String session = f.runtime.overlaySession(); assertNotNull(session);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(session)));
+                f.flushEvents();
+                String capture = call ? null : f.startOverlayRecording(new Feedback(error -> fail(error)));
+                if (call) f.onOwner(() -> activeOverlayCall(f));
+                f.flushEvents();
+                long generation = f.runtime.snapshot().getJSONObject("realtime").getLong("generation");
+                tapOverlayHandle(overlay);
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceModeMenu menu = onOverlayMain(overlay::menu);
+                assertNotNull(menu);
+                assertTrue(onOverlayMain(() -> {
+                    WindowManager.LayoutParams popup = (WindowManager.LayoutParams) menu.getRootView().getLayoutParams();
+                    assertEquals(0, popup.flags & WindowManager.LayoutParams.FLAG_SECURE);
+                    android.widget.Button remove = (android.widget.Button) menu.option("remove");
+                    assertEquals(app.getString(R.string.voice_overlay_bar_remove), remove.getText().toString());
+                    assertTrue(remove.getHeight() >= app.getResources().getDimensionPixelSize(R.dimen.voice_widget_touch_target));
+                    return remove.isFocusable() && remove.getTop() >= menu.option("collapse").getBottom();
+                }));
+                chooseOverlayOption(overlay, "remove"); f.flushEvents();
+                assertNull(onOverlayMain(overlay::menu)); assertNull(onOverlayMain(overlay::view));
+                assertFalse(f.runtime.floatingVisible());
+                assertEquals(session, f.runtime.overlaySession());
+                if (call) {
+                    JSONObject live = f.runtime.snapshot().getJSONObject("realtime");
+                    assertEquals("active", live.getString("phase"));
+                    assertEquals(generation, live.getLong("generation"));
+                } else {
+                    assertEquals(capture, field(field(f.runtime, "active"), "captureId"));
+                    assertEquals("listening", f.runtime.snapshot().getString("phase"));
+                    assertEquals(0, f.inputAttempts.get());
+                }
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
+    @Test public void widgetModesRejectStaleChoicesAndEndCallsAndOrdinaryRecordings() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.runtime.nativeVisibility(false);
+            f.flushEvents();
+            String original = f.runtime.widgetFrame().menu().key();
+            AtomicReference<String> result = new AtomicReference<>();
+            f.runtime.widgetMode(original, "speak", () -> true, null, result::set);
+            f.flushEvents();
+            assertNull(result.get());
+            assertEquals("speak", f.store.settings(f.binding).mode());
+            f.runtime.widgetMode(original, "off", () -> true, null, result::set);
+            f.flushEvents();
+            assertNotNull(result.get());
+            assertEquals("speak", f.store.settings(f.binding).mode());
+            result.set(null);
+            f.runtime.widgetMode(f.runtime.widgetFrame().menu().key(), "realtime", () -> true, null, result::set);
+            f.flushEvents();
+            assertEquals("realtime", f.store.settings(f.binding).mode());
+            assertEquals("idle", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            String idle = f.runtime.widgetFrame().menu().key();
+            f.onOwner(() -> activeOverlayCall(f));
+            assertFalse(f.runtime.widgetFrame().ownsMenu(idle));
+            f.runtime.widgetMode(f.runtime.widgetFrame().menu().key(), "off", () -> true, null, result::set);
+            f.flushEvents();
+            assertNull(result.get());
+            assertEquals("off", f.store.settings(f.binding).mode());
+            assertNotEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            assertFalse(f.runtime.mainActivityVisible());
+            assertFalse(f.runtime.floatingEnabled());
+        }
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.START);
+            f.flushEvents();
+            assertNotNull(f.runtime.snapshot().getJSONObject("active"));
+            AtomicReference<String> result = new AtomicReference<>("pending");
+            f.runtime.widgetMode(f.runtime.widgetFrame().menu().key(), "off", () -> true, null, result::set);
+            f.flushEvents();
+            assertNull(result.get());
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertEquals("off", f.store.settings(f.binding).mode());
+            assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
+    @Test public void modeSwitchSavesHeldAndExplicitlySentAudioAndCancelsOrdinaryCapture() throws Exception {
+        for (String mode : List.of("off", "realtime")) for (String kind : List.of("ordinary", "held", "send")) {
+            try (Fixture f = new Fixture(false, false)) {
+                String capture = f.recognizing(false, kind.equals("held"));
+                f.onOwner(() -> {
+                    Object item = field(f.runtime, "active");
+                    assertTrue(((NativeVoiceRecording) field(item, "recording")).accept(captureFrame(1000)));
+                    set(f.runtime, "phase", "listening");
+                    set(f.runtime, "captureOwner", item);
+                    f.invoke("publish", new Class<?>[0]);
+                });
+                String id = f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id");
+                if (kind.equals("send")) {
+                    assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id)));
+                    f.runtime.captureEnded(capture);
+                    f.flush();
+                }
+                f.settings(NativeVoiceJson.object("audioMode", mode));
+                f.runtime.captureEnded(capture);
+                f.flushEvents();
+                assertTrue(f.runtime.snapshot().isNull("active"));
+                assertEquals(mode, f.store.settings(f.binding).mode());
+                assertEquals(kind, kind.equals("ordinary"), f.runtime.snapshot().isNull("recordingRecovery"));
+                assertEquals(0, f.inputAttempts.get());
+                assertTrue(f.handoffs.isEmpty());
+                assertTrue(f.cues.isEmpty());
+            }
+        }
+    }
+
+    @Test public void modeSwitchToSpeakKeepsAnExplicitSendFromAutoListen() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            String capture = f.automaticRecognizing(false);
+            f.onOwner(() -> {
+                Object item = field(f.runtime, "active");
+                assertTrue((boolean) field(item, "automatic"));
+                assertTrue(((NativeVoiceRecording) field(item, "recording")).accept(captureFrame(1000)));
+                set(f.runtime, "phase", "listening");
+                set(f.runtime, "captureOwner", item);
+                f.invoke("publish", new Class<?>[0]);
+            });
+            String id = f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id");
+            assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id)));
+            f.runtime.captureEnded(capture);
+            f.synthetic.ready();
+            awaitCommit(f, f.synthetic);
+            assertEquals("recognizing", f.runtime.snapshot().getString("phase"));
+            f.settings(NativeVoiceJson.object("audioMode", "speak"));
+            assertEquals(id, f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id"));
+            // captureEnded has already released captureId. Complete the outstanding transcription.
+            f.synthetic.complete("Keep my message");
+            f.flushEvents();
+            assertNotNull(f.inputs.poll(10, TimeUnit.SECONDS));
+            assertEquals(1, f.inputAttempts.get());
+            assertEquals("Keep my message", f.lastRequest.get().getString("text"));
+        }
+    }
+
+    @Test public void modeSwitchPreservesTheSameSendThroughRegistrationAndCsrfRetries() throws Exception {
+        for (String mode : List.of("off", "realtime")) for (String failure : List.of("waiting", "registration", "csrf")) try (Fixture f = new Fixture(false, false)) {
+            f.result(f.recognizing(false), true, "One message");
+            NativeVoiceHttp.Result input = f.inputs.poll(10, TimeUnit.SECONDS);
+            assertNotNull(input);
+            JSONObject original = f.lastRequest.get();
+            boolean csrf = failure.equals("csrf");
+            if (!failure.equals("waiting")) f.settings(NativeVoiceJson.object("audioMode", mode));
+            input.done(csrf ? 403 : 409, csrf ? csrfError() :
+                NativeVoiceJson.object("error", NativeVoiceJson.object("code", "client_registration_required")), null);
+            NativeVoiceHttp.Result session = f.sessions.poll(10, TimeUnit.SECONDS);
+            assertNotNull(failure, session);
+            if (failure.equals("waiting")) f.settings(NativeVoiceJson.object("audioMode", mode));
+            String id = original.getString("mutationId");
+            assertFalse(f.store.entry(f.binding, id).optBoolean("cancelled"));
+            f.refreshed(session);
+            NativeVoiceHttp.Result retry = f.inputs.poll(10, TimeUnit.SECONDS);
+            assertNotNull(failure, retry);
+            assertEquals(original.toString(), f.lastRequest.get().toString());
+            retry.done(200, f.receipt("queued").put("mutationId", id), null);
+            f.flushEvents();
+            assertNull(f.store.entry(f.binding, id));
+            assertEquals(2, f.inputAttempts.get());
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertEquals(mode, f.store.settings(f.binding).mode());
+        }
+    }
+
+    @Test public void modeSwitchKeepsHandsFreeAcrossSpeechModesButEndsItOnRealtime() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.beginBackgroundHandsFree(false);
+            JSONObject original = f.runtime.snapshot().getJSONObject("active");
+            for (String mode : List.of("input", "speak")) {
+                AtomicReference<String> result = new AtomicReference<>("pending");
+                f.runtime.widgetMode(f.runtime.widgetFrame().menu().key(), mode, () -> true, null, result::set);
+                f.flushEvents();
+                assertNull(result.get());
+                assertEquals(mode, f.store.settings(f.binding).mode());
+                JSONObject current = f.runtime.snapshot().getJSONObject("active");
+                assertEquals(original.getString("id"), current.getString("id"));
+                assertTrue(current.getBoolean("continuous"));
+            }
+            f.settings(NativeVoiceJson.object("audioMode", "realtime"));
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
+    @Test public void modeSwitchDuringSubmissionAcceptsOneReceiptWithoutReopeningTheMic() throws Exception {
+        for (String mode : List.of("off", "realtime")) try (Fixture f = new Fixture(false, false)) {
+            f.result(f.recognizing(false), true, "A single submission");
+            NativeVoiceHttp.Result input = f.inputs.poll(10, TimeUnit.SECONDS);
+            assertNotNull(input);
+            JSONObject receipt = f.submissionReceipt("queue", "accepted");
+            receipt.put("mutationId", f.lastRequest.get().getString("mutationId"));
+            assertNotNull(f.store.entry(f.binding, receipt.getString("mutationId")));
+            f.settings(NativeVoiceJson.object("audioMode", mode));
+            assertFalse(f.store.entry(f.binding, receipt.getString("mutationId")).optBoolean("cancelled"));
+            input.done(200, receipt, null);
+            f.flushEvents();
+            assertEquals(1, f.inputAttempts.get());
+            assertNull(f.store.entry(f.binding, receipt.getString("mutationId")));
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertEquals(mode, f.store.settings(f.binding).mode());
+        }
+    }
+
+    @Test public void widgetModeWaitsForCallShutdownBeforeStartingSpeechOrKeepsTheCallIfSetupFails() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            f.settings(NativeVoiceJson.object("audioMode", "realtime"));
+            f.onOwner(() -> { activeOverlayCall(f); set(f.runtime, "speechCredential", null); });
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            AtomicReference<String> result = new AtomicReference<>("pending");
+            String key = f.runtime.widgetFrame().menu().key();
+            f.runtime.widgetMode(key, "input", () -> true, null, result::set);
+            f.flushEvents();
+            assertEquals(NativeVoiceRuntime.message("speech_configuration_required"), result.get());
+            assertTrue(starts.isEmpty());
+            assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            f.onOwner(() -> set(f.runtime, "speechCredential", "fixture-speech-token"));
+            f.runtime.widgetMode(key, "input", () -> true, null, result::set);
+            android.content.Intent launch = starts.poll(10, TimeUnit.SECONDS);
+            assertNotNull(launch);
+            assertEquals("idle", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            assertEquals("realtime", f.store.settings(f.binding).mode());
+            NativeVoiceRuntimeService service = new NativeVoiceRuntimeService();
+            try {
+                f.runtime.attached(service, launch.getLongExtra("voiceGeneration", -1), launch.getStringExtra("voiceStartId"));
+                f.onOwner(() -> f.invoke("closeEvents", new Class<?>[0]));
+                f.flushEvents();
+                assertNull(result.get());
+                assertEquals("input", f.store.settings(f.binding).mode());
+                assertTrue(f.runtime.snapshot().isNull("active"));
+                assertFalse(f.runtime.mainActivityVisible());
+                assertFalse(f.runtime.floatingEnabled());
+            } finally { f.runtime.detached(service); f.flushEvents(); }
+        }
+    }
+
+    @Test public void widgetModeDialogChecksTheShownModeAndBackRevokesServiceStartup() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        if (android.os.Build.VERSION.SDK_INT >= 33) NativeVoiceAudioTest.grant(app, android.Manifest.permission.POST_NOTIFICATIONS);
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            f.settings(NativeVoiceJson.object("audioMode", "off"));
+            f.flushEvents();
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            Field instance = NativeVoiceRuntime.class.getDeclaredField("instance");
+            instance.setAccessible(true);
+            NativeVoiceRuntime previous = NativeVoiceRuntime.current();
+            String key = f.runtime.widgetFrame().menu().key();
+            android.content.Intent open = new android.content.Intent(app, NativeVoiceWidgetModeActivity.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).setData(Uri.parse("sedes-voice://widget/MODES/" + key));
+            synchronized (NativeVoiceRuntime.class) { instance.set(null, f.runtime); }
+            try (var scenario = androidx.test.core.app.ActivityScenario.<NativeVoiceWidgetModeActivity>launch(open)) {
+                AtomicReference<NativeVoiceWidgetModeActivity> dialog = new AtomicReference<>();
+                scenario.onActivity(dialog::set);
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                onOverlayMain(() -> {
+                    NativeVoiceWidgetModeActivity activity = dialog.get();
+                    NativeVoiceModeMenu menu = (NativeVoiceModeMenu) field(activity, "menu");
+                    assertTrue(((android.widget.CheckedTextView) menu.option("off")).isChecked());
+                    for (String mode : List.of("off", "input", "speak", "realtime")) assertTrue(menu.option(mode).isShown());
+                    assertFalse(menu.option("collapse").isShown());
+                    assertFalse(menu.option("remove").isShown());
+                    assertTrue(activity.hasWindowFocus());
+                    set(activity, "acceptAfter", Long.MAX_VALUE);
+                    menu.option("speak").performClick();
+                    assertNull(field(activity, "choice"));
+                    set(activity, "acceptAfter", 0L);
+                    menu.option("input").performClick();
+                    return null;
+                });
+                android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                assertNotNull(start);
+                long generation = start.getLongExtra("voiceGeneration", -1);
+                String id = start.getStringExtra("voiceStartId");
+                assertTrue(f.runtime.acceptsSessionStart(generation, id));
+                onOverlayMain(() -> { dialog.get().getOnBackPressedDispatcher().onBackPressed(); return null; });
+                assertFalse(f.runtime.acceptsSessionStart(generation, id));
+                f.runtime.deferSessionStart(generation, id);
+                f.flushEvents();
+                assertEquals("off", f.store.settings(f.binding).mode());
+                assertFalse(f.runtime.mainActivityVisible());
+                assertFalse(f.runtime.floatingEnabled());
+            } finally {
+                synchronized (NativeVoiceRuntime.class) { instance.set(null, previous); }
+                NativeVoiceWidgetProvider.refresh(app);
+            }
+        }
+    }
+
+    @Test public void widgetModeChoosingOffAgainCancelsPendingSpeechStartup() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            f.settings(NativeVoiceJson.object("audioMode", "off"));
+            String key = f.runtime.widgetFrame().menu().key();
+            AtomicReference<String> first = new AtomicReference<>("pending"), second = new AtomicReference<>("pending");
+            f.runtime.widgetMode(key, "speak", () -> true, null, first::set);
+            android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+            assertNotNull(start);
+            f.runtime.widgetMode(key, "off", () -> true, null, second::set);
+            f.flushEvents();
+            assertNull(first.get()); assertNull(second.get());
+            assertFalse(f.runtime.acceptsSessionStart(start.getLongExtra("voiceGeneration", -1), start.getStringExtra("voiceStartId")));
+            assertEquals("off", f.runtime.snapshot().getString("phase"));
+            assertEquals("off", f.store.settings(f.binding).mode());
+            assertTrue(starts.isEmpty());
+        }
+    }
+
+    @Test public void widgetModeStartRequiresTheMenuUntilAttachmentAndNeverEnablesTheOverlay() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            f.settings(NativeVoiceJson.object("audioMode", "off"));
+            f.flushEvents();
+            for (String outcome : List.of("cancel", "failure", "attach")) {
+                String key = f.runtime.widgetFrame().menu().key();
+                CountDownLatch prompt = new CountDownLatch(1);
+                AtomicReference<String> result = new AtomicReference<>("pending");
+                java.util.concurrent.atomic.AtomicBoolean visible = new java.util.concurrent.atomic.AtomicBoolean(true);
+                f.runtime.widgetMode(key, "input", visible::get, prompt::countDown, result::set);
+                assertTrue(prompt.await(10, TimeUnit.SECONDS));
+                assertTrue(starts.isEmpty());
+                f.runtime.widgetMode(key, "input", visible::get, null, result::set);
+                android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                assertNotNull(start);
+                long generation = start.getLongExtra("voiceGeneration", -1);
+                String id = start.getStringExtra("voiceStartId");
+                assertTrue(f.runtime.acceptsSessionStart(generation, id));
+                f.flushEvents();
+                assertEquals("off", f.store.settings(f.binding).mode());
+                assertTrue(starts.isEmpty());
+                assertEquals("pending", result.get());
+                if ("cancel".equals(outcome)) {
+                    visible.set(false);
+                    assertFalse(f.runtime.acceptsSessionStart(generation, id));
+                    f.runtime.deferSessionStart(generation, id);
+                } else if ("failure".equals(outcome)) {
+                    f.runtime.startFailed(generation, id);
+                } else {
+                    NativeVoiceRuntimeService service = new NativeVoiceRuntimeService();
+                    try {
+                        f.runtime.attached(service, generation, id);
+                        f.onOwner(() -> f.invoke("closeEvents", new Class<?>[0]));
+                        f.flushEvents();
+                        assertNull(result.get());
+                        assertEquals("input", f.store.settings(f.binding).mode());
+                        assertFalse(f.runtime.mainActivityVisible());
+                        assertFalse(f.runtime.floatingEnabled());
+                        assertTrue(f.runtime.snapshot().isNull("active"));
+                        assertTrue(f.contexts.isEmpty());
+                    } finally { f.runtime.detached(service); f.flushEvents(); }
+                    break;
+                }
+                f.flushEvents();
+                assertNotEquals("pending", result.get());
+                assertNotNull(result.get());
+                assertEquals("off", f.store.settings(f.binding).mode());
+                assertFalse(f.runtime.acceptsSessionStart(generation, id));
+            }
+        }
+    }
+
+    @Test public void overlayModeMenuStartsInputFromOffWithoutResumingChat() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        if (android.os.Build.VERSION.SDK_INT >= 33) NativeVoiceAudioTest.grant(app, android.Manifest.permission.POST_NOTIFICATIONS);
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            f.runtime.configureFloating(new FloatingVoicePlugin.Options(false, false, true, true, false));
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                assertNull(onOverlayMain(overlay::menu));
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "off"); f.flushEvents();
+                assertEquals("off", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                assertSame(bar, onOverlayMain(overlay::view)); assertNull(onOverlayMain(overlay::menu));
+                assertTrue(onOverlayMain(() -> bar.handle().isShown()));
+                assertFalse(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).isShown()));
+                tapOverlayHandle(overlay);
+                assertNotNull("One tap on the Off icon must open the menu", onOverlayMain(overlay::menu));
+                assertEquals(app.getString(R.string.voice_mode_menu_close),
+                    onOverlayMain(() -> ((android.widget.Button) overlay.menu().option("collapse")).getText().toString()));
+                assertTrue(starts.isEmpty()); assertTrue(f.contexts.isEmpty());
+                chooseOverlayOption(overlay, "collapse");
+                assertNull(onOverlayMain(overlay::menu));
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                assertNotNull("Launching the shortcut while Off must open the menu", onOverlayMain(overlay::menu));
+
+                // Use a focused Activity and intercept service startup. No real media or provider.
+                for (String result : List.of("cancel", "failure", "attach")) {
+                    if (onOverlayMain(overlay::menu) == null) tapOverlayHandle(overlay);
+                    chooseOverlayOption(overlay, "input");
+                    android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                    assertNotNull("No service handoff for Input", start);
+                    long generation = start.getLongExtra("voiceGeneration", -1);
+                    String id = start.getStringExtra("voiceStartId");
+                    assertTrue(onOverlayMain(() -> f.runtime.acceptsSessionStart(generation, id)));
+                    assertFalse(f.runtime.mainActivityVisible());
+                    assertEquals("off", f.store.settings(f.binding).mode());
+                    assertEquals("starting", f.runtime.snapshot().getString("phase"));
+                    if (result.equals("cancel")) {
+                        assertTrue(onOverlayMain(() -> {
+                            for (android.app.Activity activity : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED))
+                                if (activity instanceof NativeVoiceCallActivity handoff) {
+                                    handoff.getOnBackPressedDispatcher().onBackPressed();
+                                    return handoff.isFinishing();
+                                }
+                            return false;
+                        }));
+                        assertFalse(onOverlayMain(() -> f.runtime.acceptsSessionStart(generation, id)));
+                        f.runtime.deferSessionStart(generation, id);
+                    } else if (result.equals("failure")) {
+                        f.runtime.startFailed(generation, id);
+                    } else {
+                        NativeVoiceRuntimeService service = new NativeVoiceRuntimeService();
+                        try {
+                            f.runtime.attached(service, generation, id);
+                            f.onOwner(() -> f.invoke("closeEvents", new Class<?>[0]));
+                            f.flushEvents();
+                            assertTrue((boolean) field(f.runtime, "sessionStarted"));
+                            assertEquals("input", f.store.settings(f.binding).mode());
+                            assertSame(bar, onOverlayMain(overlay::view));
+                            assertFalse(f.runtime.mainActivityVisible());
+                            assertTrue(f.runtime.snapshot().isNull("active")); assertTrue(f.contexts.isEmpty());
+                        } finally { f.runtime.detached(service); f.flushEvents(); }
+                        break;
+                    }
+                    f.flushEvents();
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                    assertEquals("off", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                    assertEquals("off", f.store.settings(f.binding).mode());
+                    assertSame(bar, onOverlayMain(overlay::view));
+                    assertFalse(f.runtime.acceptsSessionStart(generation, id));
+                    assertFalse(f.runtime.mainActivityVisible()); assertTrue(starts.isEmpty());
+                }
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
+    @Test public void widgetRealtimeDirectStartChecksOnceAndKeepsBothOtherSurfacesHidden() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NativeVoiceAudioTest.grant(app, android.Manifest.permission.RECORD_AUDIO);
+        if (android.os.Build.VERSION.SDK_INT >= 33) NativeVoiceAudioTest.grant(app, android.Manifest.permission.POST_NOTIFICATIONS);
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            f.settings(NativeVoiceJson.object("audioMode", "realtime"));
+            f.flushEvents();
+            assertEquals("unknown", f.runtime.snapshot().getJSONObject("realtime").getString("availability"));
+            int initial = f.callChecks.get();
+            String key = f.runtime.widgetFrame().menu().key();
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            Field instance = NativeVoiceRuntime.class.getDeclaredField("instance");
+            instance.setAccessible(true);
+            NativeVoiceRuntime previous = NativeVoiceRuntime.current();
+            synchronized (NativeVoiceRuntime.class) { instance.set(null, f.runtime); }
+            try {
+                f.otherDeviceCall = NativeVoiceJson.object("phase", "active", "deviceName", "Laptop",
+                    "standby", false, "ownedByClient", false);
+                AtomicReference<String> failure = new AtomicReference<>();
+                f.onOwner(() -> ((NativeRealtimeVoice) field(f.runtime, "realtime")).checkStart(
+                    f.runtime.snapshot().getLong("connectionGeneration"), failure::set));
+                f.flushEvents();
+                assertEquals("realtime_call_in_progress", failure.get());
+                assertTrue(starts.isEmpty());
+                f.otherDeviceCall = null;
+                f.holdCallCheck = true;
+                android.content.Intent open = new android.content.Intent(app, NativeVoiceCallActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    .setData(Uri.parse("sedes-voice://widget/CALL_GPT/" + key));
+                // The Activity consumes its URI immediately. ActivityScenario cannot match the cleared intent.
+                SystemClock.sleep(550);
+                app.startActivity(open);
+                NativeVoiceHttp.Result check = f.callCheckResults.poll(10, TimeUnit.SECONDS);
+                assertNotNull("First tap should start a single status check", check);
+                android.app.PendingIntent repeat = NativeVoiceWidgetProvider.pending(app, NativeVoiceWidgetState.Action.CALL_GPT, key);
+                try {
+                    repeat.send();
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                    f.flushEvents();
+                    assertTrue(f.callCheckResults.isEmpty());
+                    check.done(200, NativeVoiceJson.object("available", true, "call", null), null);
+                    android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                    assertNotNull(start);
+                    assertFalse(f.runtime.floatingEnabled());
+                    assertFalse(f.runtime.mainActivityVisible());
+                    assertEquals("responses", f.runtime.snapshot().getJSONObject("realtime").getJSONObject("target").getString("kind"));
+                    assertFalse(f.runtime.widgetFrame().ownsMenu(key));
+                    assertEquals(initial + 2, f.callChecks.get());
+                    assertFalse((boolean) field(field(f.runtime, "realtime"), "observing"));
+                    f.runtime.startFailed(start.getLongExtra("voiceGeneration", -1), start.getStringExtra("voiceStartId"));
+                    f.flushEvents();
+                    assertEquals("idle", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+                    assertTrue(starts.isEmpty());
+                } finally {
+                    repeat.cancel();
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                        for (android.app.Activity activity : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED))
+                            if (activity instanceof NativeVoiceCallActivity) activity.finish();
+                    });
+                }
+            } finally {
+                synchronized (NativeVoiceRuntime.class) { instance.set(null, previous); }
+                NativeVoiceWidgetProvider.refresh(app);
+            }
+        }
+    }
+
+    @Test public void widgetRealtimeControlsRejectOldCallsAndOperateWithoutSpeechOrOverlay() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            f.runtime.nativeVisibility(false);
+            f.settings(NativeVoiceJson.object("audioMode", "realtime"));
+            String stale = f.runtime.widgetFrame().menu().key();
+            f.onOwner(() -> activeOverlayCall(f));
+            f.runtime.widgetCallAction(stale, NativeVoiceWidgetState.Action.HANG_UP);
+            f.runtime.widgetCallAction(stale, NativeVoiceWidgetState.Action.MUTE);
+            f.flushEvents();
+            assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            assertFalse(f.runtime.snapshot().getJSONObject("realtime").getBoolean("muted"));
+            String key = f.runtime.widgetFrame().menu().key();
+            f.runtime.widgetCallAction(key, NativeVoiceWidgetState.Action.MUTE);
+            f.flushEvents();
+            assertTrue(f.runtime.snapshot().getJSONObject("realtime").getBoolean("muted"));
+            f.runtime.widgetCallAction(key, NativeVoiceWidgetState.Action.UNMUTE);
+            f.flushEvents();
+            assertFalse(f.runtime.snapshot().getJSONObject("realtime").getBoolean("muted"));
+            f.runtime.widgetCallAction(key, NativeVoiceWidgetState.Action.HANG_UP);
+            f.flushEvents();
+            assertNotEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            assertFalse(f.runtime.floatingEnabled());
+            assertFalse(f.runtime.mainActivityVisible());
+        }
+    }
+
+    @Test public void overlayRealtimeStartUsesVisibleHandoffWithoutResumingChat() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        NativeVoiceAudioTest.grant(app, android.Manifest.permission.RECORD_AUDIO);
+        if (android.os.Build.VERSION.SDK_INT >= 33) NativeVoiceAudioTest.grant(app, android.Manifest.permission.POST_NOTIFICATIONS);
+        try (Fixture f = new Fixture(false, false)) {
+            f.onOwner(() -> { f.store.removeEntry(f.binding, f.mutation); set(f.runtime, "active", null); });
+            f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", f.target, "voiceThreadTitle", "Target"));
+            f.runtime.nativeVisibility(false);
+            f.holdDeliveryPreference = true;
+            // Intercept the service intent after Android has resumed and focused the real handoff Activity.
+            // No media session, microphone or provider is opened by this fixture.
+            BlockingQueue<android.content.Intent> starts = new LinkedBlockingQueue<>();
+            f.runtime.setTestSessionStarter(starts::add);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                f.flushEvents();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                assertFalse(f.runtime.mainActivityVisible());
+                // The original Open slot has become Call after the status lookup.
+                SystemClock.sleep(550);
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_primary).performClick()));
+                NativeVoiceHttp.Result lookup = f.deliveryPreferences.poll(10, TimeUnit.SECONDS);
+                assertNotNull("The visible handoff must verify the default thread first", lookup);
+                assertTrue(onOverlayMain(() -> {
+                    for (android.app.Activity activity : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)) {
+                        if (!(activity instanceof NativeVoiceCallActivity handoff)) continue;
+                        android.view.Window window = handoff.getWindow();
+                        int flags = window.getAttributes().flags;
+                        assertTrue(handoff.hasWindowFocus());
+                        assertEquals(0, flags & android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                        assertTrue((flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+                        assertEquals(0, window.getAttributes().windowAnimations);
+                        return true;
+                    }
+                    return false;
+                }));
+                assertTrue(starts.isEmpty());
+                lookup.done(200, NativeVoiceJson.object("id", f.target, "title", NativeVoiceJson.object("text", "Target"),
+                    "inventoryState", "parked", "available", true, "backingState", "bound"), null);
+                android.content.Intent start = starts.poll(10, TimeUnit.SECONDS);
+                assertNotNull("No service handoff", start);
+                long generation = start.getLongExtra("voiceGeneration", -1);
+                String id = start.getStringExtra("voiceStartId");
+                assertTrue(onOverlayMain(() -> f.runtime.acceptsSessionStart(generation, id)));
+                assertFalse(f.runtime.mainActivityVisible());
+                assertEquals(f.target, f.runtime.snapshot().getJSONObject("realtime").getJSONObject("target").getString("threadId"));
+                f.runtime.startFailed(generation, id);
+                f.flushEvents();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertFalse(f.runtime.acceptsSessionStart(generation, id));
+                assertEquals("idle", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+                assertTrue(starts.isEmpty());
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
+    @Test public void overlayRealtimeControlsFollowTheLiveConnectionAndCall() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        try (Fixture f = new Fixture(false, false)) {
+            f.onOwner(() -> {
+                f.store.removeEntry(f.binding, f.mutation);
+                set(f.runtime, "active", null);
+            });
+            f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", f.target, "voiceThreadTitle", "Target"));
+            assertFalse((boolean) field(f.runtime, "sessionStarted"));
+            String session = f.runtime.overlaySession(); assertNotNull(session);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(session)));
+                f.flushEvents();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                assertTrue(onOverlayMain(bar::isAttachedToWindow));
+                assertTrue(f.runtime.floatingVisible());
+                assertEquals("available", f.runtime.snapshot().getJSONObject("realtime").getString("availability"));
+                long connection = f.runtime.snapshot().getLong("connectionGeneration");
+                f.onOwner(() -> activeOverlayCall(f));
+                f.flushEvents();
+                assertEquals(session, f.runtime.overlaySession());
+                assertSame(bar, onOverlayMain(overlay::view));
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "realtime"); f.flushEvents();
+                assertNull(onOverlayMain(overlay::menu));
+                assertEquals("realtime", f.runtime.snapshot().getJSONObject("settings").getString("audioMode"));
+                assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+                Feedback callbacks = new Feedback(error -> {});
+                NativeVoiceWidgetState.Frame frame = f.runtime.widgetFrame();
+                long generation = f.runtime.snapshot().getJSONObject("realtime").getLong("generation");
+                for (boolean previousConnection : new boolean[] { false, true }) {
+                    JSONObject stale = f.runtime.snapshot();
+                    if (previousConnection) NativeVoiceJson.put(stale, "connectionGeneration", connection + 1);
+                    else NativeVoiceJson.put(stale.getJSONObject("realtime"), "generation", generation - 1);
+                    f.runtime.overlayAction(frame, stale, NativeVoiceWidgetState.Action.MUTE, callbacks);
+                    f.runtime.overlayAction(frame, stale, NativeVoiceWidgetState.Action.HANG_UP, callbacks);
+                    f.flushEvents();
+                    JSONObject live = f.runtime.snapshot().getJSONObject("realtime");
+                    assertEquals("active", live.getString("phase")); assertFalse(live.getBoolean("muted"));
+                }
+                f.runtime.overlayAction(frame, f.runtime.snapshot(), NativeVoiceWidgetState.Action.MUTE, callbacks);
+                f.flushEvents();
+                assertTrue(f.runtime.snapshot().getJSONObject("realtime").getBoolean("muted"));
+                f.runtime.overlayAction(f.runtime.widgetFrame(), f.runtime.snapshot(), NativeVoiceWidgetState.Action.UNMUTE, callbacks);
+                f.flushEvents();
+                assertFalse(f.runtime.snapshot().getJSONObject("realtime").getBoolean("muted"));
+                CountDownLatch ended = new CountDownLatch(1);
+                NativeVoiceRuntime.Observer observer = (name, state) -> {
+                    JSONObject call = state.optJSONObject("realtime");
+                    if (name.equals("stateChanged") && call != null && call.optLong("generation") == generation &&
+                        call.optString("phase").equals("idle")) ended.countDown();
+                };
+                f.runtime.observe(observer);
+                try {
+                    f.runtime.overlayAction(f.runtime.widgetFrame(), f.runtime.snapshot(), NativeVoiceWidgetState.Action.HANG_UP, callbacks);
+                    assertTrue("Hang up never returned to idle", ended.await(10, TimeUnit.SECONDS));
+                } finally { f.runtime.unobserve(observer); }
+                f.flushEvents();
+                assertEquals(session, f.runtime.overlaySession());
+                assertSame(bar, onOverlayMain(overlay::view)); assertTrue(onOverlayMain(bar::isAttachedToWindow));
+                assertTrue(f.runtime.floatingVisible());
+                // A second live call can also be ended directly by selecting Off.
+                f.onOwner(() -> activeOverlayCall(f));
+                f.flushEvents();
+                tapOverlayHandle(overlay);
+                chooseOverlayOption(overlay, "off"); f.flushEvents();
+                assertNull(onOverlayMain(overlay::menu));
+                assertEquals("off", f.store.settings(f.binding).mode());
+                assertNotEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+                assertNull(f.command("disconnect", new JSONObject())); f.flushEvents();
+                assertFalse(f.runtime.floatingVisible());
+                assertNull(f.runtime.overlaySession()); assertNull(onOverlayMain(overlay::view));
+                assertFalse(onOverlayMain(() -> overlay.show(session)));
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
+    @Test public void overlayCollapsesOnConfirmedSendAndRemovalLeavesHandsFreeRecording() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30 && android.provider.Settings.canDrawOverlays(app));
+        org.junit.Assume.assumeTrue(app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED);
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoiceWithPermission("input");
+            f.runtime.nativeVisibility(false); f.flushEvents();
+            String session = f.runtime.overlaySession(); assertNotNull(session);
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(session)));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(bar.isAttachedToWindow());
+                    WindowManager.LayoutParams window = (WindowManager.LayoutParams) bar.getRootView().getLayoutParams();
+                    assertEquals(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, window.type);
+                    assertEquals(0, window.flags & WindowManager.LayoutParams.FLAG_SECURE);
+                    assertTrue((window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+                    View mic = bar.findViewById(R.id.voice_overlay_primary);
+                    assertTrue(mic.isShown());
+                    assertTrue(bar.findViewById(R.id.voice_overlay_target).performClick());
+                    assertTrue(bar.pickerHost().isShown());
+                    assertTrue(mic.performClick());
+                    assertTrue("Ignore late taps as the picker moves up", bar.pickerHost().isShown());
+                    overlay.back();
+                    assertFalse(bar.pickerHost().isShown());
+                    return mic.performClick();
+                }));
+                f.flushEvents();
+                assertNull("A second tap after the picker closes must not record", field(f.runtime, "active"));
+                Thread.sleep(550);
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_target).performClick()));
+                Thread.sleep(550);
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(bar.pickerHost().isShown());
+                    View mic = bar.findViewById(R.id.voice_overlay_primary);
+                    assertTrue(mic.performLongClick());
+                    // Drop our picker synchronously, before the new recording invalidates its token.
+                    return bar.pickerHost().getChildCount() == 0;
+                }));
+                String capture = f.acceptOverlayRecording();
+                assertTrue(f.runtime.widgetFrame().view().handsFree());
+                f.result(capture, true, "Overlay speech"); f.flushEvents();
+                NativeVoiceHttp.Result post = f.inputs.poll(10, TimeUnit.SECONDS); assertNotNull(post);
+                assertTrue("Still expanded before admission", onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_target).isShown()));
+                JSONObject receipt = f.receipt("queued");
+                NativeVoiceJson.put(receipt, "mutationId", f.lastRequest.get().getString("mutationId"));
+                post.done(200, receipt, null); f.flushEvents();
+                String next = f.acceptOverlayRecording();
+                assertNotEquals(capture, next);
+                Thread.sleep(550); // Clear the shared tap guard after the handle moves.
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(bar.handle().isShown());
+                    assertFalse(bar.findViewById(R.id.voice_overlay_primary).isShown());
+                    return bar.handle().performClick();
+                }));
+                Thread.sleep(550);
+                assertTrue(onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_target).performClick()));
+                f.flushEvents();
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(bar.pickerHost().isShown());
+                    WindowManager.LayoutParams window = (WindowManager.LayoutParams) bar.getRootView().getLayoutParams();
+                    assertEquals(0, window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+                    assertTrue((window.flags & WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) != 0);
+                    long now = SystemClock.uptimeMillis();
+                    MotionEvent outside = MotionEvent.obtain(now, now, MotionEvent.ACTION_OUTSIDE, 0, 0, 0);
+                    try { assertTrue(bar.dispatchTouchEvent(outside)); }
+                    finally { outside.recycle(); }
+                    assertEquals(0, bar.pickerHost().getChildCount());
+                    assertFalse(bar.findViewById(R.id.voice_overlay_primary).isShown());
+                    assertTrue((window.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+                    return bar.handle().performLongClick();
+                }));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertNull(onOverlayMain(overlay::view)); assertFalse(onOverlayMain(bar::isAttachedToWindow));
+                assertTrue(onOverlayMain(() -> bar.pickerHost().getChildCount() == 0));
+                f.flushEvents();
+                assertEquals(session, f.runtime.overlaySession());
+                assertEquals(next, field(field(f.runtime, "active"), "captureId"));
+
+                assertTrue(onOverlayMain(() -> overlay.show(session)));
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                NativeVoiceOverlayView reopened = onOverlayMain(overlay::view);
+                assertTrue(onOverlayMain(reopened::isAttachedToWindow));
+                String replacement = UUID.randomUUID().toString();
+                f.onOwner(() -> { set(f.runtime, "attachedSessionId", replacement); f.invoke("publish", new Class<?>[0]); });
+                f.flushEvents(); InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                assertNull(onOverlayMain(overlay::view)); assertFalse(onOverlayMain(reopened::isAttachedToWindow));
+                assertFalse(onOverlayMain(() -> overlay.show(session)));
+                assertEquals(replacement, f.runtime.overlaySession());
+                assertEquals(next, field(field(f.runtime, "active"), "captureId"));
+                assertTrue(f.runtime.widgetFrame().view().handsFree());
+                assertEquals(1, f.inputAttempts.get());
+            } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close); }
+        }
+    }
+
+    @Test public void overlayPickerClearsPendingSelectionAsSoonAsRecordingEnds() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            var instrumentation = InstrumentationRegistry.getInstrumentation();
+            f.readyClientVoice("speak");
+            f.startOverlayRecording(new NativeVoiceControls.Feedback(error -> fail(error)));
+            f.holdDeliveryPreference = true;
+            String token = f.runtime.widgetFrame().token();
+            AtomicReference<NativeVoicePicker> picker = new AtomicReference<>();
+            AtomicReference<EditText> query = new AtomicReference<>();
+            AtomicReference<ListView> rows = new AtomicReference<>();
+            AtomicReference<String> closed = new AtomicReference<>();
+            instrumentation.runOnMainSync(() -> {
+                Context context = new ContextThemeWrapper(instrumentation.getTargetContext(), R.style.VoiceOverlayTheme);
+                FrameLayout host = new FrameLayout(context);
+                picker.set(new NativeVoicePicker(context, host, f.runtime, token, message -> {
+                    closed.set(message);
+                    picker.get().dispose();
+                }));
+                query.set(host.findViewById(R.id.voice_picker_search));
+                rows.set(host.findViewById(R.id.voice_picker_results));
+                query.get().setText("Verified");
+                picker.get().start();
+            });
+            f.flushEvents();
+            f.replyToWidgetSummary(true);
+            instrumentation.runOnMainSync(() -> {
+                ListView list = rows.get();
+                assertEquals(1, list.getCount());
+                list.performItemClick(list.getAdapter().getView(0, null, list), 0, 0);
+                assertTrue(picker.get().selecting());
+            });
+            f.flushEvents();
+            assertEquals(1, f.deliveryPreferences.size());
+            f.runtime.widgetAction(token, NativeVoiceWidgetState.Action.CANCEL);
+            f.flushEvents();
+            instrumentation.runOnMainSync(() -> {
+                assertEquals(instrumentation.getTargetContext().getString(R.string.voice_picker_finished), closed.get());
+                assertEquals(0, rows.get().getAdapter().getCount());
+                assertEquals("", query.get().getText().toString());
+            });
+            f.replyToWidgetSummary(true);
+            assertTrue(f.runtime.snapshot().isNull("nextRecordingTarget"));
+        }
+    }
+
+    @Test public void overlayReportsRecognitionFailureOnceAfterSendOrHome() throws Exception {
+        for (boolean send : new boolean[]{true, false}) try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak");
+            List<String> errors = new java.util.ArrayList<>();
+            NativeVoiceControls.Feedback callbacks = new NativeVoiceControls.Feedback(errors::add);
+            String capture = f.startOverlayRecording(callbacks);
+            if (send) {
+                f.runtime.captured(capture, captureFrame(1000));
+                f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.SEND, callbacks);
+                f.flushEvents();
+                assertEquals("recognizing", f.runtime.snapshot().getString("phase"));
+            } else {
+                f.holdDeliveryPreference = true;
+                f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.HOME, callbacks);
+                f.replyToWidgetSummary(true);
+                assertEquals("Verified title", f.runtime.widgetFrame().view().title());
+            }
+            f.speechFailure(capture, "recognition_failed"); f.flushEvents();
+            assertEquals(List.of(NativeVoiceRuntime.message("recognition_failed")), errors);
+        }
+    }
+
+    @Test public void overlayHandsFreeControlsKeepTheRecordingAndHoldIndependent() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input");
+            Feedback callbacks = new Feedback(error -> fail(error));
+            assertEquals(NativeVoiceWidgetState.Action.START_HANDS_FREE, f.runtime.widgetFrame().view().longPress());
+            String capture = f.startOverlayRecording(callbacks, NativeVoiceWidgetState.Action.START_HANDS_FREE);
+            String token = f.runtime.widgetFrame().token();
+            assertTrue(f.runtime.widgetFrame().view().handsFree());
+            assertFalse(f.runtime.widgetFrame().view().held());
+            try (WorkerBlock pending = new WorkerBlock(f)) {
+                f.runtime.widgetAction(token, NativeVoiceWidgetState.Action.HOLD, callbacks);
+                f.onOwner(() -> {});
+                NativeVoiceWidgetState.Frame busy = f.runtime.widgetFrame();
+                assertNull(busy.view().primary()); assertNull(busy.view().longPress());
+                f.runtime.widgetAction(busy.token(), NativeVoiceWidgetState.Action.DISABLE_HANDS_FREE, callbacks);
+                f.onOwner(() -> {});
+            }
+            f.flushEvents();
+            for (boolean enable : new boolean[] { false, true }) {
+                NativeVoiceWidgetState.Action action = enable ? NativeVoiceWidgetState.Action.ENABLE_HANDS_FREE
+                    : NativeVoiceWidgetState.Action.DISABLE_HANDS_FREE;
+                NativeVoiceWidgetState.Frame current = f.runtime.widgetFrame();
+                assertEquals(NativeVoiceWidgetState.Action.SEND, current.view().primary());
+                assertEquals(action, current.view().longPress());
+                f.runtime.widgetAction(current.token(), action, callbacks);
+                f.runtime.widgetAction(current.token(), action, callbacks);
+                f.flushEvents();
+                assertFalse(f.runtime.widgetFrame().view().allows(action));
+                JSONObject active = f.runtime.snapshot().getJSONObject("active");
+                assertEquals(enable, active.optBoolean("continuous"));
+                assertTrue(active.getJSONObject("recording").getBoolean("keepListening"));
+                assertEquals(capture, field(field(f.runtime, "active"), "captureId"));
+                assertEquals("listening", f.runtime.snapshot().getString("phase"));
+                assertEquals(0, f.synthetic.commits); assertEquals(0, f.inputAttempts.get());
+            }
+        }
+    }
+
+    @Test public void overlayHandsFreeKeepsTheSecondMessageSpeechOnlyAfterCollapseWhileChatStillOffersDrafts() throws Exception {
+        for (String path : new String[] { "immediate", "waiting", "progress", "playback", "chat" }) try (Fixture f = new Fixture(false, false)) {
+            boolean wait = path.equals("waiting") || path.equals("progress");
+            if (path.equals("chat")) f.settleContinuous(f.conversationalHandoff(), "submit");
+            else {
+                f.readyClientVoice("speak");
+                f.settings(NativeVoiceJson.object("waitForFirstUpdate", wait, "interruptByVoice", path.equals("playback"),
+                    "announceEvents", false, "readAloud", "messages"));
+                f.policy(true, false, "speak", new JSONArray().put("final"), "turn.progress");
+                f.foregroundComposer(f.target, true, "queue");
+                Feedback callbacks = new Feedback(error -> fail(error));
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> f.runtime.overlayExpanded(callbacks, true));
+                try {
+                    String capture = f.startOverlayRecording(callbacks, NativeVoiceWidgetState.Action.START_HANDS_FREE);
+                    f.result(capture, true, "First message");
+                    if (wait) f.takeClientTarget(f.target).done(200, Fixture.inputContext(f.target), null);
+                    NativeVoiceHttp.Result post = f.inputs.poll(10, TimeUnit.SECONDS); assertNotNull(path, post);
+                    JSONObject receipt = f.submissionReceipt("submit", "accepted");
+                    NativeVoiceJson.put(receipt, "mutationId", f.lastRequest.get().getString("mutationId"));
+                    post.done(200, receipt, null); f.flushEvents();
+                } finally {
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                        f.runtime.overlayExpanded(callbacks, false); callbacks.detach();
+                    });
+                }
+            }
+            JSONObject fresh = Fixture.inputContext(f.target);
+            NativeVoiceJson.put(fresh, "userInputRevision", 1);
+            if (wait) assertEquals("waiting_for_update", f.runtime.snapshot().getString("phase"));
+            if (path.equals("waiting")) f.expireFirstUpdate();
+            if (path.equals("playback") || path.equals("progress")) {
+                if (wait) f.itemNotice("turn.progress", UUID.randomUUID().toString(), "item", "Working.", 1);
+                else {
+                    f.takeClientTarget(f.target); // The incoming reply replaces this pending mic start.
+                    f.receiveReply("Working.", false);
+                }
+                SpeechJob reply = f.nextSpoken("Working.");
+                f.runtime.playbackSubmitted(reply.id); f.runtime.drained(reply.id); f.flush();
+            }
+            f.takeClientTarget(f.target).done(200, fresh, null);
+            f.takeClientTarget(f.target).done(200, fresh, null);
+            f.synthetic = f.nextRecognition();
+            f.runtime.captureStarted(f.synthetic.captureId); f.flush();
+            assertTrue(path, f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
+            JSONObject foreground = f.runtime.snapshot().getJSONObject("foreground");
+            assertEquals(path, f.target, foreground.getString("threadId"));
+            assertTrue(path, foreground.getBoolean("composerAvailable"));
+            f.result(f.synthetic.captureId, true, "Second message");
+            if (wait) f.takeClientTarget(f.target).done(200, fresh, null);
+            f.flushEvents();
+            if (path.equals("chat")) {
+                assertEquals("Second message", f.handoffs.remove().getString("text"));
+                assertEquals(0, f.inputAttempts.get());
+            } else {
+                assertTrue(path, f.handoffs.isEmpty());
+                assertEquals(path, 2, f.inputAttempts.get());
+                assertEquals("/api/threads/" + f.target + "/inputs", f.lastInputPath.get());
+                assertEquals("Second message", f.lastRequest.get().getString("text"));
+            }
+        }
+    }
+
+    @Test public void overlayCollapsesOnlyForAdmissionInTheSameExpansion() throws Exception {
+        for (String source : new String[] { "automatic", "manual", "held", "handsFree", "failed", "reopened", "session" }) {
+            List<Looper> sent = new java.util.ArrayList<>();
+            Feedback callbacks = new Feedback(error -> fail(error), () -> sent.add(Looper.myLooper()));
+            Feedback reopened = new Feedback(error -> fail(error), () -> sent.add(Looper.myLooper()));
+            try (Fixture f = new Fixture(false, false)) {
+                f.readyClientVoice("input");
+                f.settings(NativeVoiceJson.object("followComposerMode", false, "keepListeningByDefault", source.equals("held")));
+                f.runtime.nativeVisibility(false); f.flushEvents();
+                boolean handsFree = source.equals("handsFree");
+                String capture = f.startOverlayRecording(callbacks, handsFree ? NativeVoiceWidgetState.Action.START_HANDS_FREE
+                    : NativeVoiceWidgetState.Action.START);
+                assertEquals(source.equals("held"), f.runtime.widgetFrame().view().held());
+                if (handsFree || source.equals("automatic")) {
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> f.runtime.overlayExpanded(callbacks, true));
+                } else {
+                    f.onOwner(() -> assertTrue(((NativeVoiceRecording) field(field(f.runtime, "active"), "recording")).accept(captureFrame(1000))));
+                    f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.SEND, callbacks);
+                    f.flush(); assertEquals("recognizing", f.runtime.snapshot().getString("phase"));
+                }
+                f.result(capture, true, "My message"); f.flushEvents();
+                NativeVoiceHttp.Result post = f.inputs.poll(10, TimeUnit.SECONDS); assertNotNull(source, post);
+                assertTrue(source, sent.isEmpty());
+                if (source.equals("reopened")) InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                    callbacks.detach(); f.runtime.overlayExpanded(reopened, true);
+                });
+                if (source.equals("session")) f.onOwner(() -> {
+                    set(f.runtime, "attachedSessionId", UUID.randomUUID().toString()); f.invoke("publish", new Class<?>[0]);
+                });
+                JSONObject receipt = handsFree ? f.receipt("queued") : f.submissionReceipt("submit", source.equals("failed") ? "failed" : "accepted");
+                NativeVoiceJson.put(receipt, "mutationId", f.lastRequest.get().getString("mutationId"));
+                post.done(200, receipt, null); f.flushEvents();
+                post.done(200, receipt, null); f.flushEvents();
+                boolean successful = !List.of("failed", "reopened", "session").contains(source);
+                assertEquals(source, successful ? List.of(Looper.getMainLooper()) : List.of(), sent);
+                assertTrue(f.submissions.isEmpty());
+            }
+        }
+    }
+
+    @Test public void overlaySendOrExpansionAtFinishExcludesTheResumedChatAndPersistsTheDecision() throws Exception {
+        for (String source : new String[] { "overlay", "automatic", "headset", "notification", "collapsed", "widget" }) {
+            Feedback first = new Feedback(error -> fail(error)), second = new Feedback(error -> fail(error));
+            try (Fixture f = new Fixture(false, false)) {
+                f.foregroundComposer(f.target, true, "queue");
+                String capture = f.recognizing(false, source.equals("headset"));
+                Object active = field(f.runtime, "active");
+                String id = (String) field(active, "recordingId");
+                f.onOwner(() -> {
+                    set(f.runtime, "attachedSessionId", UUID.randomUUID().toString());
+                    set(f.runtime, "phase", "listening"); set(f.runtime, "captureOwner", active);
+                    if (source.equals("automatic"))
+                        set(active, "capturePolicy", new NativeVoiceCapturePolicy(100, 1000, 100, NativeVoiceEnvironment.Preset.QUIET));
+                    f.invoke("publish", new Class<?>[0]);
+                });
+                f.runtime.captured(capture, captureFrame(1000)); f.flush();
+                boolean focused = source.equals("automatic") || source.equals("headset") || source.equals("notification");
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                    f.runtime.overlayExpanded(first, true);
+                    if (focused) f.runtime.overlayExpanded(second, true);
+                    f.runtime.overlayExpanded(first, false);
+                });
+                AtomicReference<String> overlayError = new AtomicReference<>();
+                switch (source) {
+                    case "overlay" -> f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.SEND,
+                        new NativeVoiceControls.Feedback(overlayError::set));
+                    case "widget" -> f.runtime.widgetAction(f.runtime.widgetFrame().token(), NativeVoiceWidgetState.Action.SEND);
+                    case "automatic" -> f.runtime.captured(capture, captureFrame(0));
+                    case "headset" -> f.runtime.notificationAction("headset");
+                    default -> f.runtime.notificationAction("send");
+                }
+                f.flushEvents(); assertNull(overlayError.get()); assertTrue(source, (boolean) field(active, "captureStopping"));
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> f.runtime.overlayExpanded(second, false));
+                f.runtime.captureEnded(capture); f.synthetic.ready(); awaitCommit(f, f.synthetic);
+                boolean speechOnly = focused || source.equals("overlay");
+                f.onStore(() -> assertEquals(source, speechOnly, f.dictations.get(f.binding, id).widgetOrigin));
+                f.synthetic.complete("Spoken words"); f.flushEvents();
+                if (speechOnly) {
+                    assertTrue(source, f.handoffs.isEmpty());
+                    assertEquals(source, 1, f.inputAttempts.get());
+                    assertEquals("Spoken words", f.lastRequest.get().getString("text"));
+                } else {
+                    assertEquals(source, 0, f.inputAttempts.get());
+                    assertEquals("Spoken words", f.handoffs.remove().getString("text"));
+                }
             }
         }
     }
@@ -3495,7 +4935,7 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
-    @Test public void switchingToInputDropsUnseenFollowupsEvenWhileReplayOwnsTheQueue() throws Exception {
+    @Test public void switchingToInputStopsReplayAndDropsUnseenFollowups() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             f.readyClientVoice("speak"); f.foreground(null);
             f.settings(NativeVoiceJson.object("autoListen", true)); f.policy(true, false, "speakThenListen");
@@ -3504,7 +4944,7 @@ public class NativeVoiceRuntimeTest {
             f.receiveReply("Unseen answer", true); assertEquals(1, f.queued());
             f.settings(NativeVoiceJson.object("audioMode", "input"));
             f.foreground(f.target);
-            assertFalse(job.cancelled); assertEquals(0, f.queued()); assertTrue(f.contexts.isEmpty());
+            assertTrue(job.cancelled); assertEquals(0, f.queued()); assertTrue(f.contexts.isEmpty());
         }
     }
 
@@ -6879,6 +8319,7 @@ public class NativeVoiceRuntimeTest {
 
     @Test public void sendDuringAutomaticSpeechCompletionIsIdempotentBeforeAndAfterTheOwnerHandlesIt() throws Exception {
         for (boolean beforeOwner : new boolean[] { true, false }) try (Fixture f = new Fixture(false, false)) {
+            Feedback callbacks = new Feedback(error -> fail(error));
             NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
             String capture = f.recognizing(false);
             Object active = field(f.runtime, "active");
@@ -6896,6 +8337,8 @@ public class NativeVoiceRuntimeTest {
                 if (beforeOwner) {
                     f.invoke("setContinuousDictation", new Class<?>[] { JSONObject.class }, NativeVoiceJson.object("recordingId", id, "enabled", true));
                     f.invoke("sendRecording", new Class<?>[] { JSONObject.class }, NativeVoiceJson.object("recordingId", id));
+                    f.invoke("sendRecording", new Class<?>[] { JSONObject.class, Feedback.class }, NativeVoiceJson.object("recordingId", id), callbacks);
+                    assertFalse((boolean) field(active, "speechOnlyFinish"));
                 }
             });
             f.flush();
@@ -6903,6 +8346,8 @@ public class NativeVoiceRuntimeTest {
             assertEquals(beforeOwner, (boolean) field(active, "continuous"));
             assertNull(f.command("setContinuousDictation", NativeVoiceJson.object("recordingId", id, "enabled", true)));
             assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id)));
+            f.onOwner(() -> f.invoke("sendRecording", new Class<?>[] { JSONObject.class, Feedback.class }, NativeVoiceJson.object("recordingId", id), callbacks));
+            assertFalse((boolean) field(active, "speechOnlyFinish"));
             assertTrue((boolean) field(active, "continuous"));
             assertFalse(f.runtime.snapshot().getJSONObject("actions").getBoolean("canSend"));
             f.runtime.captureEnded(capture); f.synthetic.ready(); awaitCommit(f, f.synthetic); f.synthetic.complete("Automatically completed reply"); f.flush();
@@ -7243,6 +8688,58 @@ public class NativeVoiceRuntimeTest {
                     assertNull(f.command("endRealtimeCall", NativeVoiceJson.object("expectedRealtimeGeneration", updated.getLong("generation"))));
                     assertTrue(f.runtime.snapshot().getJSONObject("realtime").isNull("target"));
                 }
+            }
+        }
+    }
+
+    /** Only called by NativeRealtimeVideoDeviceTest after its explicit camera grant and opt-in checks. */
+    static void exerciseFloatingCamera(NativeRealtimeCamera camera, Callable<Void> checkVideo) throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        try (Fixture f = new Fixture(false, false)) {
+            f.onOwner(() -> { f.store.removeEntry(f.binding, f.mutation); set(f.runtime, "active", null); });
+            f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", f.target, "voiceThreadTitle", "Target"));
+            AtomicReference<NativeRealtimeMedia> media = new AtomicReference<>();
+            f.onOwner(() -> media.set(activeOverlayCall(f, camera)));
+            NativeVoiceOverlay overlay = onOverlayMain(() -> new NativeVoiceOverlay(app, f.runtime));
+            try {
+                assertTrue(onOverlayMain(() -> overlay.show(f.runtime.overlaySession())));
+                f.flushEvents();
+                NativeVoiceOverlayView bar = onOverlayMain(overlay::view);
+                View button = onOverlayMain(() -> bar.findViewById(R.id.voice_overlay_secondary));
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(button.isShown());
+                    assertEquals(NativeVoiceWidgetState.Action.CAMERA, button.getTag());
+                    return button.performClick();
+                }));
+                CameraRequest share = f.cameraRequests.poll(20, TimeUnit.SECONDS);
+                assertNotNull("No camera request from the floating bar", share);
+                assertTrue(share.body().getBoolean("sharing"));
+                assertEquals(0, share.body().getLong("pauseRevision"));
+                share.result().done(200, share.body(), null);
+                checkVideo.call();
+                assertFalse(f.runtime.mainActivityVisible());
+                JSONObject live = f.runtime.snapshot().getJSONObject("realtime");
+                assertTrue(live.getBoolean("standby")); assertTrue(live.getBoolean("videoSharing"));
+                tapOverlayHandle(overlay);
+                SystemClock.sleep(550);
+                assertTrue(onOverlayMain(() -> {
+                    assertTrue(button.isShown());
+                    assertEquals(NativeVoiceWidgetState.Action.STOP_CAMERA, button.getTag());
+                    return button.performClick();
+                }));
+                CameraRequest stop = f.cameraRequests.poll(10, TimeUnit.SECONDS);
+                assertNotNull("No Stop from the floating bar", stop);
+                assertFalse(stop.body().getBoolean("sharing"));
+                stop.result().done(200, stop.body(), null);
+                f.flushEvents();
+                JSONObject stopped = f.runtime.snapshot().getJSONObject("realtime");
+                assertEquals("active", stopped.getString("phase"));
+                assertFalse(stopped.getBoolean("videoSharing"));
+                assertTrue(f.cameraRequests.isEmpty());
+            } finally {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync(overlay::close);
+                // The local peer harness owns capture disposal and EGL, including on assertion failure.
+                f.onOwner(() -> set(media.get(), "camera", null));
             }
         }
     }
@@ -8069,6 +9566,14 @@ public class NativeVoiceRuntimeTest {
     }
 
     @Test public void receiptRefreshCannotStealTheFirstSendWhileDurableHandoffIsPending() throws Exception {
+        assertOneSendDuringHandoff(null);
+    }
+
+    @Test public void modeSwitchLetsHeldSendFinishDuringDurableHandoff() throws Exception {
+        for (String mode : List.of("off", "realtime")) assertOneSendDuringHandoff(mode);
+    }
+
+    private static void assertOneSendDuringHandoff(String mode) throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             NativeDictationStore.Recording saved = f.savedRecording(true, false);
             AtomicReference<WorkerBlock> blocked = new AtomicReference<>();
@@ -8088,8 +9593,21 @@ public class NativeVoiceRuntimeTest {
                 f.onOwner(() -> f.invoke("recoverOutstanding", new Class<?>[0]));
                 assertEquals(0, f.receiptReads.get()); assertEquals(0, f.inputAttempts.get());
                 assertFalse(f.runtime.snapshot().isNull("active"));
+                if (mode != null) {
+                    // Wait only for the owner, keeping the writer blocked inside the handoff.
+                    assertNull(f.beginCommand("updateSettings", NativeVoiceJson.object("expectedRevision",
+                        f.runtime.snapshot().getLong("settingsRevision"), "patch", NativeVoiceJson.object("audioMode", mode))).await());
+                    assertTrue(f.runtime.snapshot().isNull("active"));
+                    assertEquals(0, f.inputAttempts.get());
+                }
             }
-            f.flush(); assertNotNull(f.inputs.poll(10, TimeUnit.SECONDS)); assertEquals(1, f.inputAttempts.get());
+            f.flush();
+            NativeVoiceHttp.Result input = f.inputs.poll(10, TimeUnit.SECONDS);
+            assertNotNull(input); assertEquals(1, f.inputAttempts.get());
+            assertEquals(f.mutation, f.lastRequest.get().getString("mutationId"));
+            input.done(200, f.receipt("queued"), null);
+            f.flushEvents();
+            assertEquals(1, f.inputAttempts.get());
             assertEquals(0, f.errors("input_outcome_uncertain"));
         }
     }
@@ -8931,7 +10449,7 @@ public class NativeVoiceRuntimeTest {
                 SpeechJob announcement = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(announcement);
                 assertEquals("Replying to Current destination.", announcement.text);
                 JSONObject state = f.runtime.snapshot(), actions = state.getJSONObject("actions");
-                assertEquals("announcing", state.getString("phase")); assertEquals(34, state.getInt("version"));
+                assertEquals("announcing", state.getString("phase")); assertEquals(35, state.getInt("version"));
                 assertEquals("Current destination", state.getJSONObject("active").getString("recognitionThreadTitle"));
                 assertFalse(actions.getBoolean("canSkip")); assertFalse(actions.getBoolean("canRecordDuringPlayback")); assertTrue(actions.getBoolean("canStop"));
                 assertNull(field(field(f.runtime, "active"), "recordingId"));
@@ -9415,7 +10933,7 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
-    @Test public void streamLossPolicyChangeAndModeSwitchKeepReplaysButOffClearsThem() throws Exception {
+    @Test public void streamLossAndPolicyChangesKeepReplaysButSwitchingToInputOrOffStopsThem() throws Exception {
         for (boolean agent : new boolean[] { false, true }) for (String interruption : new String[] { "stream", "policy", "mode", "off", "connection" }) {
             try (Fixture f = new Fixture(false, false)) {
                 f.readyClientVoice("speak"); f.policy(true, false, "speak");
@@ -9433,7 +10951,7 @@ public class NativeVoiceRuntimeTest {
                     case "connection": assertNull(f.command("disconnect", new JSONObject())); break;
                     default: throw new AssertionError(interruption);
                 }
-                if (interruption.equals("off") || interruption.equals("connection")) {
+                if (interruption.equals("mode") || interruption.equals("off") || interruption.equals("connection")) {
                     assertTrue(f.runtime.snapshot().isNull("active")); assertEquals(0, f.queued()); assertTrue(first.cancelled);
                 } else {
                     assertEquals(interruption, playing, f.runtime.snapshot().getJSONObject("active").getString("id"));
@@ -9840,7 +11358,12 @@ public class NativeVoiceRuntimeTest {
         final AtomicReference<JSONObject> lastRequest = new AtomicReference<>();
         final AtomicReference<JSONObject> receiptResponse = new AtomicReference<>(NativeVoiceJson.object("status", "notObserved"));
         final AtomicReference<String> realtimeEndReason = new AtomicReference<>();
+        final AtomicInteger callChecks = new AtomicInteger();
+        volatile JSONObject otherDeviceCall;
+        volatile boolean holdCallCheck;
+        final BlockingQueue<NativeVoiceHttp.Result> callCheckResults = new LinkedBlockingQueue<>();
         final BlockingQueue<CameraRequest> cameraRequests = new LinkedBlockingQueue<>();
+        volatile JSONObject cameraHeartbeat;
         final BlockingQueue<NativeVoiceHttp.Result> inputs = new LinkedBlockingQueue<>(), sessions = new LinkedBlockingQueue<>(), contexts = new LinkedBlockingQueue<>();
         final BlockingQueue<NativeVoiceHttp.Result> deliveryPreferences = new LinkedBlockingQueue<>();
         boolean holdDeliveryPreference;
@@ -9894,15 +11417,22 @@ public class NativeVoiceRuntimeTest {
                     else if (path.equals("/api/client-registration")) result.done(200, NativeVoiceJson.object("clientId", request.optJSONObject("origin").optString("clientId"),
                         "connectionToken", "runtime-registered-connection-token", "resumeToken", "runtime-registered-resume-token-value"), null);
                     else if (path.equals("/api/client-controls/poll")) { /* Retain the idle control poll. */ }
-                    else if (method.equals("GET") && path.equals("/api/realtime-voice/status"))
-                        result.done(200, NativeVoiceJson.object("available", true, "call", null), null);
+                    else if (method.equals("GET") && path.equals("/api/realtime-voice/status")) {
+                        callChecks.incrementAndGet();
+                        if (holdCallCheck) callCheckResults.add(result);
+                        else result.done(200, NativeVoiceJson.object("available", true, "call", otherDeviceCall), null);
+                    }
                     else if (method.equals("POST") && path.startsWith("/api/realtime-voice/calls/") && path.endsWith("/end"))
                         result.done(200, NativeVoiceJson.object("reason", realtimeEndReason.get()), null);
                     else if (method.equals("POST") && path.startsWith("/api/realtime-voice/calls/") && path.endsWith("/camera"))
                         cameraRequests.add(new CameraRequest(path, NativeVoiceJson.copy(body), result));
+                    else if (cameraHeartbeat != null && method.equals("POST") && path.startsWith("/api/realtime-voice/calls/") && path.endsWith("/heartbeat"))
+                        result.done(200, cameraHeartbeat, null);
                     else if (method.equals("PUT") && path.endsWith("/early-reply")) {
                         interests.add(NativeVoiceJson.copy(body)); if (holdInterest) interestResults.add(result); else result.done(204, null, null);
                     }
+                    else if (path.startsWith("/api/threads/" + target + "/mention-candidates?"))
+                        result.done(200, NativeVoiceJson.object("threads", new JSONArray(), "nextCursor", null), null);
                     else if (path.equals("/api/threads/" + target + "/summary")) {
                         if (holdDeliveryPreference) deliveryPreferences.add(result);
                         else result.done(200, NativeVoiceJson.object("id", target, "deliveryPreference",
@@ -10005,12 +11535,27 @@ public class NativeVoiceRuntimeTest {
                 journal.adopt(true); journal.append(0, captureFrame(1000)); journal.checkpoint(); journal.seal(0, 0, 2400, 0);
                 if (complete) journal.complete(0, "Saved dictated text");
                 if (incomplete) journal.interrupt("recording_interrupted"); else journal.finish("timeout", 2400);
-                saved.set(withIntent ? dictations.finishIntent(binding, id, mutation, NativeVoiceJson.object("mode", "queue", "originClientId", request.getJSONObject("origin").getString("clientId"))) : journal.load());
+                saved.set(withIntent ? dictations.finishIntent(binding, id, mutation, NativeVoiceJson.object("mode", "queue",
+                    "originClientId", request.getJSONObject("origin").getString("clientId")), widget) : journal.load());
             });
             onOwner(() -> { set(runtime, "retainedDictation", saved.get()); set(runtime, "phase", "idle"); invoke("publish", new Class<?>[0]); });
             return saved.get();
         }
         JSONObject externalRequest() { JSONObject body = NativeVoiceJson.copy(request); body.remove("origin"); return body; }
+        String startOverlayRecording(Feedback callbacks) throws Exception {
+            return startOverlayRecording(callbacks, NativeVoiceWidgetState.Action.START);
+        }
+        String startOverlayRecording(Feedback callbacks, NativeVoiceWidgetState.Action action) throws Exception {
+            runtime.widgetAction(runtime.widgetFrame().token(), action, callbacks);
+            return acceptOverlayRecording();
+        }
+        String acceptOverlayRecording() throws Exception {
+            takeClientTarget(target).done(200, inputContext(target), null);
+            takeClientTarget(target).done(200, inputContext(target), null);
+            synthetic = nextRecognition();
+            runtime.captureStarted(synthetic.captureId); flushEvents();
+            return synthetic.captureId;
+        }
         void replyToWidgetSummary(boolean available) throws Exception {
             NativeVoiceHttp.Result lookup = deliveryPreferences.poll(10, TimeUnit.SECONDS); assertNotNull(lookup);
             lookup.done(200, NativeVoiceJson.object("id", target, "title", NativeVoiceJson.object("text", "Verified title"),
@@ -10019,6 +11564,9 @@ public class NativeVoiceRuntimeTest {
         }
         void readyClientVoice(String mode) throws Exception {
             NativeVoiceAudioTest.grant(context, "android.permission.RECORD_AUDIO");
+            readyClientVoiceWithPermission(mode);
+        }
+        void readyClientVoiceWithPermission(String mode) throws Exception {
             onOwner(() -> {
                 store.removeEntry(binding, mutation); set(runtime, "active", null); set(runtime, "sessionStarted", true);
                 set(runtime, "attachedSessionId", UUID.randomUUID().toString());

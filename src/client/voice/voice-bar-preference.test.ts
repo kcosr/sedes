@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useKeepSharingWithScreenOff, useLargeVoiceControls, useRealtimeVideo, useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useKeepSharingWithScreenOff, useLargeVoiceControls, useRealtimeVideo, useShowCallCost, useTapFloatingIconToRecord, useVoiceBarVisibility } from "./voice-bar-preference.js";
 
 const key = "sedes-device-voice-bar-when-off";
 afterEach(() => {
@@ -11,34 +11,34 @@ afterEach(() => {
   act(() => { window.dispatchEvent(new StorageEvent("storage", { key: null })); });
 });
 
-describe("show voice bar when off", () => {
-  it("defaults off, persists across mounts and updates every device reader at once", () => {
-    const settings = renderHook(() => useShowVoiceBarWhenOff());
-    const card = renderHook(() => useShowVoiceBarWhenOff());
-    expect(settings.result.current[0]).toBe(false);
-    act(() => settings.result.current[1](true));
-    expect(card.result.current[0]).toBe(true);
+describe("in-app voice bar", () => {
+  it("defaults to When enabled, persists across mounts and updates every device reader at once", () => {
+    const settings = renderHook(() => useVoiceBarVisibility());
+    const card = renderHook(() => useVoiceBarVisibility());
+    expect(settings.result.current[0]).toBe("enabled");
+    act(() => settings.result.current[1]("always"));
+    expect(card.result.current[0]).toBe("always");
     settings.unmount();
-    const reconnected = renderHook(() => useShowVoiceBarWhenOff());
-    expect(reconnected.result.current[0]).toBe(true);
+    const reconnected = renderHook(() => useVoiceBarVisibility());
+    expect(reconnected.result.current[0]).toBe("always");
     expect(localStorage.getItem(key)).toBe("true");
-    act(() => card.result.current[1](false));
-    expect(reconnected.result.current[0]).toBe(false);
+    act(() => card.result.current[1]("enabled"));
+    expect(reconnected.result.current[0]).toBe("enabled");
     expect(localStorage.getItem(key)).toBeNull();
   });
   it("follows a change made in another tab", () => {
-    const { result } = renderHook(() => useShowVoiceBarWhenOff());
+    const { result } = renderHook(() => useVoiceBarVisibility());
     localStorage.setItem(key, "true");
     act(() => { window.dispatchEvent(new StorageEvent("storage", { key, newValue: "true" })); });
-    expect(result.current[0]).toBe(true);
+    expect(result.current[0]).toBe("always");
   });
-  it("reads as off when storage is unavailable and keeps a refused write for this session", () => {
+  it("reads as When enabled when storage is unavailable and keeps a refused write for this session", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("SecurityError"); });
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("QuotaExceededError"); });
-    const { result } = renderHook(() => useShowVoiceBarWhenOff());
-    expect(result.current[0]).toBe(false);
-    act(() => result.current[1](true));
-    expect(result.current[0]).toBe(true);
+    const { result } = renderHook(() => useVoiceBarVisibility());
+    expect(result.current[0]).toBe("enabled");
+    act(() => result.current[1]("always"));
+    expect(result.current[0]).toBe("always");
   });
 });
 
@@ -58,32 +58,33 @@ it("shows cost by default and restores a saved opt-out across readers and reload
 });
 
 it.each([
+  ["sedes-device-tap-floating-icon-to-record", useTapFloatingIconToRecord],
   ["sedes-device-realtime-video", useRealtimeVideo],
   ["sedes-device-keep-sharing-with-screen-off", useKeepSharingWithScreenOff],
-] as const)("requires an explicit device opt-in for %s", (videoKey, usePreference) => {
-  localStorage.setItem(videoKey, "yes");
+] as const)("requires an explicit device opt-in for %s", (key, usePreference) => {
+  localStorage.setItem(key, "yes");
   const settings = renderHook(() => usePreference());
   expect(settings.result.current[0]).toBe(false);
   act(() => settings.result.current[1](true));
   settings.unmount();
-  act(() => window.dispatchEvent(new StorageEvent("storage", { key: videoKey })));
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key })));
   const bar = renderHook(() => usePreference());
   expect(bar.result.current[0]).toBe(true);
   act(() => bar.result.current[1](false));
-  expect(localStorage.getItem(videoKey)).toBeNull();
+  expect(localStorage.getItem(key)).toBeNull();
 });
 
 it("stores the large controls separately and refreshes only the changed preference", () => {
   const largeKey = "sedes-device-large-voice-controls";
   const large = renderHook(() => useLargeVoiceControls());
-  const show = renderHook(() => useShowVoiceBarWhenOff());
+  const show = renderHook(() => useVoiceBarVisibility());
   act(() => large.result.current[1](true));
   expect(localStorage.getItem(largeKey)).toBe("true");
   expect(localStorage.getItem(key)).toBeNull();
-  expect(show.result.current[0]).toBe(false);
-  act(() => show.result.current[1](true));
+  expect(show.result.current[0]).toBe("enabled");
+  act(() => show.result.current[1]("hidden"));
   localStorage.clear();
   act(() => window.dispatchEvent(new StorageEvent("storage", { key: largeKey })));
   expect(large.result.current[0]).toBe(false);
-  expect(show.result.current[0]).toBe(true);
+  expect(show.result.current[0]).toBe("hidden");
 });

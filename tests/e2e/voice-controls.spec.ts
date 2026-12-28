@@ -960,7 +960,7 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   const connecting = await page.evaluate(() => window.__voiceFixture.state.realtime);
   expect(connecting.target).toEqual({ kind: "responses" });
   const cost = toolbar.getByRole("button", { name: /^Estimated voice cost/ });
-  const camera = actions.getByRole("button", { name: "Camera", exact: true });
+  const camera = actions.getByRole("button", { name: "Share camera", exact: true });
   await expect(cost).toHaveCount(0);
   await publishVoiceState(page, { realtime: { ...connecting, phase: "active",
     timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000, videoMilliseconds: 0 } } });
@@ -1046,7 +1046,14 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await expect(camera).toBeFocused();
   expect(await cameraCalls()).toEqual([{ method: "openRealtimeCamera",
     args: { expectedConnectionGeneration: 1, expectedRealtimeGeneration: secondCall.generation } }]);
-  // The native panel owns sharing. On return, only elapsed sharing contributes to the estimate.
+  // The camera can send while GPT-Live waits for speech. The tile owns Stop.
+  await publishVoiceState(page, { realtime: { ...secondCall, phase: "active", videoAvailable: true, videoSharing: true, standby: true,
+    timing: { activeMilliseconds: 600_000, standbyMilliseconds: 0, videoMilliseconds: 120_000 } } });
+  await expect(cardStatus).toHaveText("Sharing camera · Standby");
+  await expect(actions.getByRole("button", { name: "Sharing camera", exact: true })).toBeDisabled();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-camera-sharing-standby-360.png");
+  // After Stop only previously accrued video time contributes to the estimate.
   await publishVoiceState(page, { realtime: { ...secondCall, phase: "active", videoAvailable: true, standby: true,
     timing: { activeMilliseconds: 600_000, standbyMilliseconds: 0, videoMilliseconds: 120_000 } } });
   await actions.getByRole("button", { name: "Mute microphone", exact: true }).click();
@@ -1158,8 +1165,17 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   expect(applicationPreferencesSchema.parse(await (await inactivitySaved).json())).toMatchObject({
     realtimeDelegationSpeech: "all_since_last_delegation", realtimeReplyMode: "agent_tool", realtimeInactivityMinutes: 12,
   });
+  const startup = voiceSettings.getByRole("combobox", { name: "Call startup", exact: true });
   const standby = voiceSettings.getByRole("switch", { name: "Standby", exact: true });
   const standbySeconds = voiceSettings.getByRole("spinbutton", { name: "Standby after (seconds)", exact: true });
+  await expect(startup).toHaveValue("quiet");
+  await expect(standby).toHaveCount(0);
+  await expect(standbySeconds).toHaveCount(0);
+  const startupSaved = waitForPreferencesSave();
+  await startup.selectOption("speech");
+  expect(applicationPreferencesSchema.parse(await (await startupSaved).json())).toMatchObject({
+    realtimeCallStartup: "speech", realtimeInactivityMinutes: 12, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
+  });
   await expect(standby).toBeChecked();
   await expect(standbySeconds).toHaveValue("60");
   await standbySeconds.fill("20");
@@ -1178,6 +1194,7 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await expect(replies).toHaveValue("agent_tool");
   await expect(acknowledgment).toBeChecked();
   await expect(inactivity).toHaveValue("12");
+  await expect(startup).toHaveValue("speech");
   await expect(standby).not.toBeChecked();
   await expect(standbySeconds).toHaveValue("20");
   await expect(standbySeconds).toBeDisabled();

@@ -101,6 +101,7 @@ async function verifySyncedAssets() {
     "OutputImageActions",
     "ClientCredentials",
     "NativeVoice",
+    "FloatingVoice",
     "StartupDiagnostics",
     "PageSafety",
   ]) {
@@ -144,6 +145,8 @@ async function verifySyncedAssets() {
   );
   assert(mainActivity.includes("registerPlugin(ClientCredentialsPlugin.class)"), "client_credentials_plugin_not_registered");
   assert(mainActivity.includes("registerPlugin(NativeVoicePlugin.class)"), "native_voice_plugin_not_registered");
+  assert(mainActivity.includes("registerPlugin(FloatingVoicePlugin.class)"), "floating_voice_plugin_not_registered");
+  assert(mainActivity.includes("NativeVoiceShortcut.publish("), "voice_shortcut_publication_missing");
   assert(mainActivity.includes("registerPlugin(StartupDiagnosticsPlugin.class)"), "startup_diagnostics_plugin_not_registered");
   assert(mainActivity.includes("registerPlugin(PageSafetyPlugin.class)"), "page_safety_plugin_not_registered");
   assert(mainActivity.includes("new SedesWebViewClient(getBridge())"), "page_native_client_guard_missing");
@@ -265,7 +268,7 @@ function assertRequestedPermissions(manifest, merged) {
   );
   const approved = ["INTERNET", "ACCESS_NETWORK_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
     "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_CAMERA", "POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS",
-    "MODIFY_AUDIO_SETTINGS", "RECORD_AUDIO", "CAMERA", "WAKE_LOCK"].map(name => `android.permission.${name}`);
+    "MODIFY_AUDIO_SETTINGS", "RECORD_AUDIO", "CAMERA", "WAKE_LOCK", "SYSTEM_ALERT_WINDOW"].map(name => `android.permission.${name}`);
   assert(
     platformPermissions.length === approved.length && approved.every(permission => platformPermissions.includes(permission)),
     `android_platform_permissions_changed:${platformPermissions.join(",")}`,
@@ -287,16 +290,34 @@ function assertRequestedPermissions(manifest, merged) {
 
 function assertVoiceNativeContract(manifest) {
   const activities = [...manifest.matchAll(/<activity\b[^>]*>/giu)].map(match => match[0]);
+  const main = manifest.match(/<activity\s[^>]*android:name=["'](?:dev\.sedes\.local)?\.MainActivity["'][^>]*>[\s\S]*?<\/activity>/u)?.[0];
+  assert(main && /android:launchMode=["']singleTask["']/u.test(main) && main.includes("android.intent.action.MAIN") &&
+    main.includes("android.intent.category.LAUNCHER") && manifest.match(/android\.intent\.category\.LAUNCHER\b/gu)?.length === 1,
+    "android_launcher_entry_changed");
+  const overlay = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceOverlayActivity["']/u.test(activity));
+  assert(overlay && /android:exported=["']false["']/u.test(overlay) && /android:launchMode=["']singleTask["']/u.test(overlay) &&
+    /android:taskAffinity=["'](?:\$\{applicationId\}|dev\.sedes\.local)\.voiceoverlay["']/u.test(overlay) &&
+    /android:excludeFromRecents=["']true["']/u.test(overlay), "voice_overlay_setup_task_invalid");
+  const call = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceCallActivity["']/u.test(activity));
+  assert(call && /android:exported=["']false["']/u.test(call) && /android:taskAffinity=["']["']/u.test(call) &&
+    /android:launchMode=["']singleTask["']/u.test(call) && /android:excludeFromRecents=["']true["']/u.test(call),
+    "voice_call_task_invalid");
   const picker = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetPickerActivity["']/u.test(activity));
   assert(picker && /android:exported=["']false["']/u.test(picker) && /android:taskAffinity=["']["']/u.test(picker) &&
     /android:launchMode=["']singleInstance["']/u.test(picker) && /android:excludeFromRecents=["']true["']/u.test(picker),
     "voice_widget_picker_task_invalid");
+  const modes = activities.find(activity => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetModeActivity["']/u.test(activity));
+  assert(modes && /android:exported=["']false["']/u.test(modes) && /android:taskAffinity=["']["']/u.test(modes) &&
+    /android:launchMode=["']singleTask["']/u.test(modes) && /android:excludeFromRecents=["']true["']/u.test(modes),
+    "voice_widget_mode_task_invalid");
   const receivers = [...manifest.matchAll(/<receiver\b[^>]*>/giu)].map(match => match[0]);
   const widget = receivers.find(receiver => /android:name=["'](?:dev\.sedes\.local)?\.NativeVoiceWidgetProvider["']/u.test(receiver));
   assert(widget && /android:exported=["']false["']/u.test(widget), "voice_widget_receiver_invalid");
   const pip = activities.filter(activity => /android:supportsPictureInPicture=["']true["']/u.test(activity));
   assert(pip.length === 1 && /android:name=["'](?:dev\.sedes\.local)?\.NativeRealtimeCameraActivity["']/u.test(pip[0]) &&
-    /android:exported=["']false["']/u.test(pip[0]), "camera_pip_activity_invalid");
+    /android:exported=["']false["']/u.test(pip[0]) && /android:taskAffinity=["']["']/u.test(pip[0]) &&
+    /android:launchMode=["']singleTask["']/u.test(pip[0]) && /android:excludeFromRecents=["']true["']/u.test(pip[0]),
+    "camera_pip_activity_invalid");
   const features = [...manifest.matchAll(/<uses-feature\b[^>]*>/giu)].map(match => match[0]);
   for (const name of ["android.hardware.camera", "android.hardware.camera.any", "android.hardware.camera.autofocus"]) {
     const matches = features.filter(feature => feature.match(/android:name=["']([^"']+)["']/u)?.[1] === name);

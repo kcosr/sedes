@@ -718,7 +718,14 @@ Migration 208 creates a per-user rule library. Migration 209 sets bold to off
 on existing rules, preserving their order and revisions. Question highlighting
 stays on each client.
 
-Upgrade the server and clients together for client protocol 225. It adds the
+Upgrade the server and clients together for client protocol 226 and native
+voice bridge 35. Migration 214 adds the account's
+[Call startup](clients/voice.md#gpt-live-calls-on-android-and-electron)
+choice. Existing and new accounts start quietly. Select **Wait for my voice**
+to use the saved standby preferences. Rebuild Android and Electron clients
+and reload browser tabs.
+
+Client protocol 225 adds the
 `openUrl` capability and [Open link](clients/voice.md#open-links-on-android)
 control on Android. Refresh tool discovery for the six existing `client.*`
 tools at version 4. Existing grants do not include `client.open_url@1`.

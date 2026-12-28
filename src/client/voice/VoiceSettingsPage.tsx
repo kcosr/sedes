@@ -10,6 +10,7 @@ import { SettingsPage } from "../components/settings/SettingsPage.js";
 import { SettingsSection } from "../components/settings/SettingsSection.js";
 import { SettingsField, SwitchField } from "../components/settings/SettingsField.js";
 import {
+  callStartupHelp, CallStartupOptions,
   CallVoiceOptions, ConversationalToneOptions, delegationSpeechLabels, intelligentDelegationHelp, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
   ReasoningEffortSelect, RealtimePreferenceError, useRealtimePreferences,
 } from "./RealtimePreferenceFields.js";
@@ -30,12 +31,12 @@ import { hasRecordingWork, VoiceMicrophone } from "./VoiceMicrophone.js";
 import { pendingPickerProps } from "./VoiceSheetRows.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
-import { useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useHideFloatingBarInSedes, useShowCallCost, useTapFloatingIconToRecord, useVoiceBarVisibility, type VoiceBarVisibility } from "./voice-bar-preference.js";
+import { FloatingVoiceButton } from "./FloatingVoiceButton.js";
 import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
 import { useRealtimeVideoSettings, useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
-import { voiceRates } from "./realtime-voice-cost.js";
 
 const earlyReplyOptions = [
   ["off", "Off", "Wait for the progress update or turn to finish."],
@@ -81,7 +82,9 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   const earlyReplyHelpId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const [picker, setPicker] = useState(false);
-  const [showBarWhenOff, setShowBarWhenOff] = useShowVoiceBarWhenOff();
+  const [barVisibility, setBarVisibility] = useVoiceBarVisibility();
+  const [hideInApp, setHideInApp] = useHideFloatingBarInSedes();
+  const [tapToRecord, setTapToRecord] = useTapFloatingIconToRecord();
   const [showCallCost, setShowCallCost] = useShowCallCost();
   const video = useRealtimeVideoSettings();
   const native = state.native;
@@ -131,8 +134,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
         {defaultThreadField}
         <SwitchField label="Show call cost" checked={showCallCost} onCheckedChange={setShowCallCost}
           description="Show estimated voice cost on this device’s Voice bar. Excludes model and tool charges." />
-        {video && <SwitchField {...video.support}
-          description={`Offer Camera on new calls when this device supports video. Preview stays private until you tap Share camera. Sharing adds ${voiceRates.video}¢/min. Image charges may apply.`} />}
+        {video && <SwitchField {...video.support} />}
         {video?.screenOff && <SwitchField {...video.screenOff} />}
         {applicationPreferences ? <RealtimeAccountSettings controls={applicationPreferences} /> : null}
       </> : resetOverrides}
@@ -149,8 +151,23 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
           </SelectContent>
         </Select>
       </SettingsField> : null}
-      <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
-        checked={showBarWhenOff} onCheckedChange={setShowBarWhenOff} />
+      {isAndroidClient() ? <SettingsField label="In-app voice bar"
+        description="Always keeps the bottom bar visible. Hide when floating hides it while the floating controls are visible. Floating voice sends speech alone and leaves your Chat draft intact. Recovery and required call controls stay available.">
+        <NativeSelect value={barVisibility} onChange={event => setBarVisibility(event.currentTarget.value as VoiceBarVisibility)}>
+          <option value="always">Always</option>
+          <option value="enabled">When enabled</option>
+          <option value="floating">Hide when floating</option>
+          <option value="hidden">Hidden</option>
+        </NativeSelect>
+      </SettingsField> : <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
+        checked={barVisibility === "always"} onCheckedChange={show => setBarVisibility(show ? "always" : "enabled")} />}
+      <FloatingVoiceButton store={store} connectionGeneration={native.connectionGeneration} />
+      {isAndroidClient() && <SwitchField label="Hide floating bar in Sedes"
+        description="Hide the floating controls while Sedes is open. The icon returns to the same spot when you switch apps."
+        checked={hideInApp} onCheckedChange={setHideInApp} />}
+      {isAndroidClient() && <SwitchField label="Tap floating icon to record"
+        description="When Input or Speak is idle, tapping the floating icon expands the bar and starts recording."
+        checked={tapToRecord} onCheckedChange={setTapToRecord} />}
       {isSpeechMode(settings.audioMode) && native.actions.canResume ? <Button disabled={state.pending} onClick={() => { void resumeVoice(store).catch(() => undefined); }}>Resume voice</Button> : null}
       <p role="status">{realtime ? <>{realtime.status}{native.realtime.phase !== "idle" && realtime.title ? ` · ${realtime.title}` : ""}</>
         : native.ready ? voiceThreadFilterWarning(settings) ?? voiceReadiness(native.readiness) : voiceReadiness(native.readiness)}</p>
@@ -288,15 +305,26 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         disabled={account.saving}
         onCheckedChange={realtimeHandoffAcknowledgment => void account.update({ realtimeHandoffAcknowledgment })} />
     )}
-    <SwitchField label="Standby" checked={account.preferences?.realtimeStandbyEnabled ?? false}
-      description="Pause GPT-Live during quiet periods. Speak to resume the same call. Applies to new calls on this server."
-      disabled={!account.preferences || account.saving}
-      onCheckedChange={realtimeStandbyEnabled => void account.update({ realtimeStandbyEnabled })} />
-    <VoiceTextSetting label="Standby after (seconds)"
-      value={account.preferences ? String(account.preferences.realtimeStandbySeconds) : ""}
-      disabled={!account.preferences?.realtimeStandbyEnabled || account.saving}
-      min={realtimeStandbySeconds.minimum} max={realtimeStandbySeconds.maximum}
-      onSave={value => account.update({ realtimeStandbySeconds: Number(value) })} />
+    <SettingsField label="Call startup" description={account.preferences && callStartupHelp(account.preferences.realtimeCallStartup)}>
+      <NativeSelect value={account.preferences?.realtimeCallStartup ?? ""} disabled={!account.preferences}
+        className={account.preferences && account.saving ? "pointer-events-none opacity-(--disabled-opacity)" : undefined}
+        {...pendingPickerProps(account.saving)}
+        onChange={event => { if (!account.saving) account.selectCallStartup(event.currentTarget.value); }}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <CallStartupOptions />
+      </NativeSelect>
+    </SettingsField>
+    {account.preferences?.realtimeCallStartup === "speech" && <>
+      <SwitchField label="Standby" checked={account.preferences.realtimeStandbyEnabled}
+        description="Pause GPT-Live during quiet periods. Speak to resume the same call. Applies to new calls on this server."
+        disabled={account.saving}
+        onCheckedChange={realtimeStandbyEnabled => void account.update({ realtimeStandbyEnabled })} />
+      <VoiceTextSetting label="Standby after (seconds)"
+        value={String(account.preferences.realtimeStandbySeconds)}
+        disabled={!account.preferences.realtimeStandbyEnabled || account.saving}
+        min={realtimeStandbySeconds.minimum} max={realtimeStandbySeconds.maximum}
+        onSave={value => account.update({ realtimeStandbySeconds: Number(value) })} />
+    </>}
     <VoiceTextSetting label="Disconnect after inactivity (minutes)"
       description="Time without new transcription from you or GPT-Live. Applies to new calls on this server."
       value={account.preferences ? String(account.preferences.realtimeInactivityMinutes) : ""}

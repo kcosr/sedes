@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="voice_widget_name">Sedes Voice</string>
-    <string name="voice_widget_description">Choose a thread, dictate a message and control spoken replies.</string>
+    <string name="voice_widget_description">Choose a thread, dictate a message, control playback and make Realtime calls.</string>
     <string name="voice_widget_prompt">Choose a thread</string>
     <string name="voice_widget_pick">Choose target thread. %1$s</string>
     <string name="voice_widget_home">Target default thread</string>
     <string name="voice_widget_open">Open Sedes</string>
+    <string name="voice_widget_mode_stale">Voice changed. Open the mode menu again.</string>
     <string name="voice_widget_open_status">Open Sedes. %1$s. %2$s</string>
     <string name="voice_widget_open_thread">Open %1$s in Sedes. %2$s</string>
     <string name="voice_widget_start">Start voice recording</string>
@@ -20,20 +21,12 @@
     <string name="voice_widget_end">Stop voice interaction</string>
     <string name="voice_widget_listen">Listen now</string>
 
-    <color name="voice_widget_panel">#FCFDFE</color>
-    <color name="voice_widget_outline">#D8DBDF</color>
     <color name="voice_widget_content">#1B1E23</color>
-    <color name="voice_widget_status">#50565F</color>
-    <color name="voice_widget_recording">#B5192A</color>
-    <color name="voice_widget_button">#EDEFF2</color>
-    <color name="voice_widget_hold_fill">#DCECFF</color>
     <color name="voice_widget_hold_outline">#2364A3</color>
-    <color name="voice_widget_ripple">#26000000</color>
 
     <dimen name="voice_widget_min_width">256dp</dimen>
     <dimen name="voice_widget_touch_target">48dp</dimen>
-    <!-- Text and button circles add another 4dp on each side. -->
-    <dimen name="voice_widget_open_inset">12dp</dimen>
+    <dimen name="voice_widget_full_width">304dp</dimen>
 
     <!-- The circle is inset 4dp inside a full 48dp button. -->
     <style name="VoiceWidgetButton">
@@ -41,7 +34,21 @@
         <item name="android:layout_height">@dimen/voice_widget_touch_target</item>
         <item name="android:padding">0dp</item>
         <item name="android:scaleType">center</item>
-        <item name="android:tint">@color/voice_widget_content</item>
         <item name="android:background">@drawable/voice_widget_button</item>
+    </style>
+
+    <!-- Launcher RemoteViews use framework ImageViews, including in the static widget preview. -->
+    <style name="VoiceWidgetPrimary" parent="VoiceWidgetButton">
+        <item name="android:background">?android:attr/selectableItemBackgroundBorderless</item>
+    </style>
+    <style name="VoiceWidgetBadge">
+        <item name="android:layout_width">22dp</item>
+        <item name="android:layout_height">22dp</item>
+        <item name="android:layout_gravity">bottom|end</item>
+        <item name="android:importantForAccessibility">no</item>
+    </style>
+    <style name="VoiceWidgetBadgeIcon" parent="VoiceWidgetBadge">
+        <item name="android:padding">4dp</item>
+        <item name="android:tint">@color/voice_bar_background</item>
     </style>
 </resources>

@@ -13,6 +13,10 @@ export type RealtimeReplyMode = z.infer<typeof realtimeReplyModeSchema>;
 export const realtimeSpeechEagernessSchema = z.enum(["low", "medium", "high"]);
 export type RealtimeSpeechEagerness = z.infer<typeof realtimeSpeechEagernessSchema>;
 
+export const realtimeCallStartupSchema = z.enum(["quiet", "greet", "speech"]);
+export type RealtimeCallStartup = z.infer<typeof realtimeCallStartupSchema>;
+export const defaultRealtimeCallStartup: RealtimeCallStartup = "quiet";
+
 // Built-in Live voices. The language and regional labels describe the voice,
 // not a restriction on which languages the caller can speak.
 export const realtimeCallVoiceGroups = [
@@ -71,6 +75,7 @@ const applicationPreferenceFieldsSchema = z.strictObject({
   realtimeResponsesModel: realtimeResponsesModelSchema,
   realtimeResponsesReasoningEffort: realtimeResponsesReasoningEffortSchema.nullable(),
   realtimeSpeechEagerness: realtimeSpeechEagernessSchema,
+  realtimeCallStartup: realtimeCallStartupSchema,
   realtimeCallVoice: realtimeCallVoiceSchema,
   realtimeConversationalTone: realtimeConversationalToneSchema,
   realtimeInactivityMinutes: z.number().int().min(realtimeInactivityMinutes.minimum).max(realtimeInactivityMinutes.maximum),

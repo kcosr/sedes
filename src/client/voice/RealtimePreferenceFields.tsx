@@ -1,9 +1,11 @@
 import {
+  realtimeCallStartupSchema, type RealtimeCallStartup,
   defaultRealtimeCallVoice, realtimeCallVoiceGroups, realtimeCallVoiceSchema, type RealtimeCallVoice,
   defaultRealtimeConversationalTone, realtimeConversationalToneSchema, type RealtimeConversationalTone,
   realtimeResponsesReasoningEfforts, type RealtimeResponsesModel, type RealtimeResponsesReasoningEffort,
   type RealtimeSpeechEagerness, type RealtimeDelegationSpeech, type RealtimeReplyMode,
 } from "../../shared/protocol/application-preferences.js";
+import { isAndroidClient } from "../app/client-platform.js";
 import { useAccountPreferences, type ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import { Button } from "../components/ui/button.js";
 import { Callout } from "../components/ui/callout.js";
@@ -28,6 +30,25 @@ export const realtimeSpeechEagernessLabels = {
   medium: "Medium",
   high: "High",
 } satisfies Record<RealtimeSpeechEagerness, string>;
+
+export const callStartupLabels = {
+  quiet: "Start quietly",
+  greet: "Greet me",
+  speech: "Wait for my voice",
+} satisfies Record<RealtimeCallStartup, string>;
+
+export function CallStartupOptions() {
+  return realtimeCallStartupSchema.options.map(value => <option key={value} value={value}>{callStartupLabels[value]}</option>);
+}
+
+export function callStartupHelp(startup: RealtimeCallStartup) {
+  if (startup === "speech") return isAndroidClient()
+    ? "GPT-Live waits until you speak. You can share your camera right away."
+    : "GPT-Live waits until you speak.";
+  const start = startup === "quiet" ? "New calls start immediately without a greeting."
+    : "Sedes starts new calls immediately and asks GPT-Live to greet you briefly.";
+  return `${start} Choose Wait for my voice to use Standby.`;
+}
 
 export function callVoiceLabel(voice: RealtimeCallVoice) {
   if (voice === "compas") return "Compás";
@@ -84,10 +105,13 @@ export function useRealtimePreferences(controls: ApplicationPreferenceControls) 
   const selectCallVoice = (value: string) => {
     void account.update({ realtimeCallVoice: realtimeCallVoiceSchema.parse(value) });
   };
+  const selectCallStartup = (value: string) => {
+    void account.update({ realtimeCallStartup: realtimeCallStartupSchema.parse(value) });
+  };
   const selectConversationalTone = (value: string) => {
     void account.update({ realtimeConversationalTone: realtimeConversationalToneSchema.parse(value) });
   };
-  return { ...account, selectModel, selectCallVoice, selectConversationalTone };
+  return { ...account, selectModel, selectCallVoice, selectCallStartup, selectConversationalTone };
 }
 
 type RealtimeAccount = ReturnType<typeof useRealtimePreferences>;

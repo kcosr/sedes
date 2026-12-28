@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:splitMotionEvents="false"
+    android:minWidth="244dp" android:padding="6dp">
+    <CheckedTextView style="@style/VoiceModeMenuRow"
+        android:tag="off" android:text="@string/voice_mode_menu_off"
+        android:drawableStart="@drawable/voice_overlay_bar_power" />
+    <CheckedTextView style="@style/VoiceModeMenuRow"
+        android:tag="input" android:text="@string/voice_mode_menu_input"
+        android:drawableStart="@drawable/camera_mic" />
+    <CheckedTextView style="@style/VoiceModeMenuRow"
+        android:tag="speak" android:text="@string/voice_mode_menu_speak"
+        android:drawableStart="@drawable/voice_widget_audio" />
+    <CheckedTextView style="@style/VoiceModeMenuRow"
+        android:tag="realtime" android:text="@string/voice_mode_menu_realtime"
+        android:drawableStart="@drawable/voice_overlay_bar_call" />
+    <!-- A plain View would claim the entire screen width during the first measurement. -->
+    <FrameLayout android:layout_width="match_parent" android:layout_height="1dp"
+        android:layout_marginHorizontal="12dp" android:layout_marginVertical="3dp"
+        android:importantForAccessibility="no" android:background="#33FFFFFF" />
+    <Button style="@style/VoiceModeMenuAction"
+        android:tag="collapse" android:text="@string/voice_mode_menu_collapse"
+        android:drawableStart="@drawable/voice_mode_menu_collapse" />
+    <Button style="@style/VoiceModeMenuAction"
+        android:tag="remove" android:text="@string/voice_overlay_bar_remove"
+        android:drawableStart="@drawable/camera_exit_close" />
+</LinearLayout>

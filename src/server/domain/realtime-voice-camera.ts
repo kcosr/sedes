@@ -57,7 +57,7 @@ export class RealtimeVoiceCamera {
   #needsOff = false;
   #retryOff = false;
 
-  constructor(private readonly provider: RealtimeVoiceProviderConnection) {}
+  constructor(private readonly provider: RealtimeVoiceProviderConnection, private readonly signal: AbortSignal) {}
 
   heartbeat(ready: boolean) {
     // Retry a lost Stop receipt once on the existing lease renewal. Don't
@@ -74,7 +74,9 @@ export class RealtimeVoiceCamera {
   }
 
   resume(): void {
-    if (this.#needsOff) this.#sendOff();
+    // A pause revokes the old sender. Only a new explicit Share can be on here.
+    if (this.#sharing) void this.#sendOn(true);
+    else if (this.#needsOff) this.#sendOff();
   }
 
   async change(change: RealtimeVoiceCameraChange, ready: boolean, enableGuard: () => void): Promise<void> {
@@ -86,7 +88,6 @@ export class RealtimeVoiceCamera {
     }
     // A new Share can overtake a cancelled Stop. The newest revision wins
     // even if the previous authorization is still waiting for its receipt.
-    if (sharing && !ready) throw unavailable();
     this.#revision = revision;
     this.#retryOff = false;
     if (!sharing) {
@@ -101,13 +102,25 @@ export class RealtimeVoiceCamera {
     enableGuard();
     this.#sharing = true;
     this.#needsOff = false;
+    // WebRTC can carry frames during standby. Only the latest timeline
+    // instruction waits for inference, never the frames or the speech guard.
+    if (!ready) return;
+    const accepted = await this.#sendOn(false);
+    if (!accepted && !this.signal.aborted) throw unavailable();
+  }
+
+  async #sendOn(deferred: boolean): Promise<boolean> {
+    const revision = this.#revision;
+    const pause = this.#pauseRevision;
     const receipt = await this.provider.setCameraSharing(true).catch(() => "uncertain");
-    if (revision !== this.#revision || pauseRevision !== this.#pauseRevision) throw unavailable();
-    if (receipt !== "accepted") {
-      this.#sharing = false;
-      this.#sendOff();
-      throw unavailable();
-    }
+    if (this.signal.aborted || revision !== this.#revision || pause !== this.#pauseRevision) return false;
+    if (receipt === "accepted") return true;
+    this.#sharing = false;
+    // An asleep Share already authorized the sender. Revoke it on the next
+    // heartbeat even if inference stayed awake throughout the failed update.
+    if (deferred) this.#pauseRevision++;
+    this.#sendOff();
+    return false;
   }
 
   #sendOff(retry = true): void {
@@ -118,7 +131,7 @@ export class RealtimeVoiceCamera {
     // Local capture is already revoked. Never hold Stop or lease renewal on the
     // model timeline, which can remain paused until the next speech wake.
     void this.provider.setCameraSharing(false).catch(() => "uncertain").then(receipt => {
-      if (revision !== this.#revision || pause !== this.#pauseRevision) return;
+      if (this.signal.aborted || revision !== this.#revision || pause !== this.#pauseRevision) return;
       this.#needsOff = receipt !== "accepted";
       this.#retryOff = retry && this.#needsOff;
     });

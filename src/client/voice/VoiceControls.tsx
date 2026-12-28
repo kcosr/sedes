@@ -15,7 +15,8 @@ import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js
 import { useVoiceDestinationThreads } from "./use-voice-destination-threads.js";
 import type { ThreadReferenceLocation } from "../app/thread-picker-locations.js";
 import { voiceDestinationChoices } from "./voice-destination-choices.js";
-import { useLargeVoiceControls, useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useLargeVoiceControls, useShowCallCost, useVoiceBarVisibility } from "./voice-bar-preference.js";
+import { useFloatingVoice } from "./floating-voice.js";
 import { isSpeechMode, resumeVoice, voicePhaseLabel, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { nativeThreadTitle, type NativeRecordingCommandContext, type NativeVoiceInteractionCommandContext, type NativeVoiceState } from "./native-voice-plugin.js";
 import { DiscardSavedDictationDialog, recordingRecoveryContext, recordingRecoveryLabel, recordingRecoveryStatus, recordingRecoveryTitle, savedRecording } from "./VoiceRecordingRecovery.js";
@@ -51,7 +52,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   const state = useVoiceState(store);
   const route = useRoute();
   const documentVisible = useSyncExternalStore(subscribeDocumentVisibility, () => document.visibilityState !== "hidden");
-  const [showWhenOff] = useShowVoiceBarWhenOff();
+  const [barVisibility] = useVoiceBarVisibility();
   const [showCallCost] = useShowCallCost();
   const [largeControls, setLargeControls] = useLargeVoiceControls();
   const [picker, setPicker] = useState<"start" | "retarget" | "next" | null>(null);
@@ -85,7 +86,8 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
         current.active.recognitionThreadId === command.threadId)
       keepButton.current?.focus({ preventScroll: true });
   }, [store]);
-  const [sheet, setSheet] = useState(false);
+  const [sheet, setSheet] = useState<boolean | "requested">(false);
+  const requestControls = useCallback(() => { setPicker(null); setSheet("requested"); }, []);
   const [discarding, setDiscarding] = useState<string | null>(null);
   const closeDiscard = useCallback(() => setDiscarding(null), []);
   const statusId = useId();
@@ -98,6 +100,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   }, [threadId, closeDrawer]);
   useLayoutEffect(() => store.registerNativeThreadOpener(revealThread), [store, revealThread]);
   const android = isAndroidClient();
+  const floating = useFloatingVoice(android, showCallCost, requestControls);
   const threads = useVoiceDestinationThreads(inventory, {
     applicationStore: state.native && isSpeechMode(state.native.settings.audioMode) ? applicationStore : undefined,
     authoritative: backgroundWorkCurrent, viewedId: threadId, nextId: state.native?.nextRecordingTarget?.threadId,
@@ -141,9 +144,11 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   }, [android, store, threadId, threadTitle, composerMode, composerAvailable, state.native?.connectionGeneration, state.native?.settingsRevision, state.native?.readiness]);
   const native = state.native;
   // A lost connection closes the sheet, picker and discard confirmation, so none reopens by itself when voice reconnects.
-  if (!native && (sheet || picker || discarding)) { setSheet(false); setPicker(null); setDiscarding(null); }
+  if (!native && (sheet === true || picker || discarding)) { setSheet(false); setPicker(null); setDiscarding(null); }
   // Unavailable voice is reported and retried in Settings → Voice; the card appears only for a connected session.
   if (!native) return null;
+  // A native tap can arrive while this connection's initial snapshot is loading.
+  if (sheet === "requested") setSheet(true);
   const { phase, active, settings } = native;
   const saved = savedRecording(native);
   const showingRecovery = !realtime && saved !== null && (active === null || saved.recordingId === active.recording?.id);
@@ -191,6 +196,11 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   const canTarget = native.actions.canRetarget;
   // Voice is on without a session (Android stopped or refused the service): only a user-initiated mode write resumes it.
   const resumable = !off && native.actions.canResume;
+  const hidden = android && (barVisibility === "hidden" || (barVisibility === "floating" && floating));
+  const needsAttention = savedElsewhere || missingRecovery || resumable ||
+    native.readiness === "permissionRequired" || native.readiness === "speechConfigurationRequired";
+  const showBar = barVisibility === "always" || showingRecovery || needsStorageRetry || !!state.uncertainInputWarning ||
+    (!off && (!hidden || needsAttention || (realtime !== null && !floating)));
   // Native Stop discards a recording that has not been sent yet.
   const cancels = ["validating", "announcing", "arming", "listening", "recognizing"].includes(phase);
   const showingInput = ["validating", "announcing", "arming", "listening", "recognizing", "submitting", "recovering"].includes(phase);
@@ -290,7 +300,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   const targetPicker = realtime ? null : retargets ? "retarget" : !off && active === null && !showingRecovery ? "next" : null;
   const targetLabel = targetPicker === "retarget" ? "Change recording thread" : "Choose target thread";
   // An open picker belongs to this connection and this recording or idle interval.
-  if (picker && (pickerGeneration.current !== native.connectionGeneration || off || realtime ||
+  if (picker && (!showBar || pickerGeneration.current !== native.connectionGeneration || off || realtime ||
       (picker === "retarget" ? !retargets || capture?.id !== pickerRecording.current?.recordingId : active !== null))) setPicker(null);
   const opens = cardThread != null && (realtime !== null || cardThread !== threadId || closeDrawer !== undefined);
   const keepBlocked = state.pending ? "A voice action is in progress" : keepListeningBlockedReason(native.actions.keepListeningBlockedReason);
@@ -416,7 +426,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
     {renderLine(line2, "voice-card-sub")}
   </span>;
   return <>
-    {!off || showWhenOff || showingRecovery || needsStorageRetry || state.uncertainInputWarning ? <div className="voice-dock" data-drawer-target={closeDrawer && opens ? "" : undefined}>
+    {showBar ? <div className="voice-dock" data-drawer-target={closeDrawer && opens ? "" : undefined}>
       {canExpand && largeControls && <LargeVoiceControls>{speechActions(true)}</LargeVoiceControls>}
       <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
         data-voice-thread-matches-route={voiceThreadMatchesRoute || undefined}
@@ -513,7 +523,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
         }
       }} />
     {/* Beside the card, so choosing Off in the sheet keeps it open even when Off hides the card. */}
-    <VoiceQuickSheet store={store} applicationPreferences={applicationPreferences} threads={threads} open={sheet} onOpenChange={setSheet} closeDrawer={closeDrawer} />
+    <VoiceQuickSheet store={store} applicationPreferences={applicationPreferences} threads={threads} open={sheet === true} onOpenChange={setSheet} closeDrawer={closeDrawer} />
     <DiscardSavedDictationDialog store={store} recordingId={discarding} onClose={closeDiscard} layer={closeDrawer ? "over-dialog" : "dialog"} />
   </>;
 }

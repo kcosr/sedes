@@ -296,8 +296,8 @@ final class NativeDictationStore implements AutoCloseable {
                 "prefixRevision", 0, "textBytes", 0, "completedOrdinal", -1, "completedSamples", 0,
                 "segments", new JSONArray(), "endSample", -1, "mutationId", null, "preference", null,
                 "request", null, "requestFingerprint", null, "handedOff", false);
-            // Only a widget launch carries this restriction. Keep it with the authenticated
-            // recording through retarget, interruption and explicit recovery Send.
+            // Widget and panel starts are speech-only through retargeting and recovery.
+            // A later panel finish can set the same authenticated bit in finishIntent.
             if (widgetOrigin) NativeVoiceJson.put(manifest, "widgetOrigin", true);
             Live item = new Live(binding, id, generation(profile(binding)), manifest, ""); reserveCapture(item);
             try {
@@ -455,16 +455,25 @@ final class NativeDictationStore implements AutoCloseable {
     }
 
     Recording finishIntent(String binding, String id, String mutationId, JSONObject preference) throws Exception {
+        return finishIntent(binding, id, mutationId, preference, false);
+    }
+
+    Recording finishIntent(String binding, String id, String mutationId, JSONObject preference, boolean speechOnly) throws Exception {
         synchronized (LOCK) {
             validId(mutationId); validatePreference(preference); Live item = require(binding, id);
             if (item.manifest.optLong("endSample", -1) < 0) throw new IllegalStateException("dictation_not_finished");
             String previous = nullable(item.manifest, "mutationId");
+            // A panel finish may add the restriction on an ordinary capture. Never relax it or revise a committed finish.
+            boolean restricted = item.manifest.has("widgetOrigin");
+            if (speechOnly != restricted && (restricted || previous != null))
+                throw new IllegalStateException("dictation_finalization_conflict");
             if (previous != null) {
                 if (!previous.equals(mutationId) || !sameJson(item.manifest.optJSONObject("preference"), preference))
                     throw new IllegalStateException("dictation_finalization_conflict");
                 return snapshot(item);
             }
             JSONObject next = NativeVoiceJson.copy(item.manifest);
+            if (speechOnly) NativeVoiceJson.put(next, "widgetOrigin", true);
             NativeVoiceJson.put(next, "mutationId", mutationId); NativeVoiceJson.put(next, "preference", NativeVoiceJson.copy(preference));
             persistManifest(item, next); return snapshot(item);
         }

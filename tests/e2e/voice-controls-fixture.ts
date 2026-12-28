@@ -25,7 +25,7 @@ export const realtimePreferencesTest = test.extend({
 const profileId = "c61b5d8b-4a77-43c6-bd72-12e23fe42e38";
 export function voiceFixtureState(): NativeVoiceState {
   return {
-    version: 34, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
+    version: 35, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
     originClientId: "34612c41-0bbb-455f-a5af-725bfc7ae768", clientConnectionToken: null, settingsRevision: 0,
     settings: { audioMode: "speak", autoListen: true, waitForFirstUpdate: false, interruptByVoice: false, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, announceEvents: true, readAloud: "messages", cleanSpeechText: true,
       speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts",
@@ -47,6 +47,10 @@ export function voiceFixtureState(): NativeVoiceState {
 
 type VoiceFixture = {
   state: NativeVoiceState;
+  floatingEnabled: boolean;
+  hideFloatingInApp: boolean;
+  floatingTapToRecord: boolean | null;
+  openVoiceControls(): void;
   calls: { method: string; args: Record<string, unknown> }[];
   recoveredText: string;
   publish(patch: Partial<NativeVoiceState>): void;
@@ -130,12 +134,16 @@ export async function installVoiceFixture(page: Page): Promise<void> {
     let retargetGate: { promise: Promise<void>; resolve(): void; reject(error: Error): void } | undefined;
     let composerClaimGate: { promise: Promise<void>; resolve(): void } | undefined;
     let foregroundContextGate: { threadId: string; promise: Promise<void>; resolve(): void } | undefined;
-    const emit = (event: string, value: unknown) => {
-      for (const listener of listeners.values()) if (listener.plugin === "NativeVoice" && listener.event === event) listener.callback(structuredClone(value));
+    const emit = (event: string, value: unknown, plugin = "NativeVoice") => {
+      for (const listener of listeners.values()) if (listener.plugin === plugin && listener.event === event) listener.callback(structuredClone(value));
     };
     const retained = sessionStorage.getItem(retainedKey);
     const fixture: VoiceFixture = window.__voiceFixture = {
       state: retained ? JSON.parse(retained) as NativeVoiceState : initial,
+      floatingEnabled: false,
+      hideFloatingInApp: false,
+      floatingTapToRecord: null,
+      openVoiceControls() { emit("openControls", {}, "FloatingVoice"); },
       calls: [],
       recoveredText: "Recovered dictation text.",
       holdComposerClaim() {
@@ -254,6 +262,8 @@ export async function installVoiceFixture(page: Page): Promise<void> {
       },
     };
     const snapshot = () => structuredClone(fixture.state);
+    const floatingState = () => ({ supported: true, enabled: fixture.floatingEnabled,
+      visible: fixture.floatingEnabled && !fixture.hideFloatingInApp });
     // Queued replay identities; the fake keeps only the queue count in state, and an emptied queue drops them.
     const queuedReplays = new Set<string>();
     const header = (name: string, methods: readonly string[], events = false) => ({ name,
@@ -264,6 +274,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
         PluginHeaders: [
           header("Preferences", ["get", "set", "remove"]), header("ClientCredentials", ["getCredential", "setCredential", "removeCredential", "removeProfileCredentials"]),
           header("App", ["exitApp"], true),
+          header("FloatingVoice", ["configure", "getState", "setEnabled"], true),
           header("NativeVoice", ["setDiagnosticsEnabled", "readDiagnostics", "clearDiagnostics", "setConnection", "getState", "disconnect", "setForegroundContext", "updateSettings", "startManualListen", "setNextRecordingTarget", "releaseRetainedVoiceTarget",
             "startRealtimeCall", "openRealtimeCamera", "setRealtimeMuted", "endRealtimeCall",
             "retargetActiveRecognition", "retargetInterruption", "setKeepListening", "setContinuousDictation", "sendRecording", "stopCurrentInteraction", "stopPlayback", "skipCurrentPlayback", "recordDuringPlayback", "retryRecordingRecognition",
@@ -284,6 +295,23 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             return;
           }
           if (plugin === "ClientCredentials") return method === "getCredential" ? { credential: null } : undefined;
+          if (plugin === "FloatingVoice") {
+            if (method === "getState") return floatingState();
+            if (method === "configure") {
+              if (typeof args.tapToRecord !== "boolean" || typeof args.hideInApp !== "boolean")
+                throw new Error("Missing floating voice preference.");
+              fixture.floatingTapToRecord = args.tapToRecord;
+              fixture.hideFloatingInApp = args.hideInApp;
+              emit("visibilityChanged", floatingState(), plugin);
+              return floatingState();
+            }
+            if (method !== "setEnabled" || typeof args.enabled !== "boolean" ||
+                args.expectedConnectionGeneration !== fixture.state.connectionGeneration)
+              throw new Error("Invalid floating bar request.");
+            fixture.floatingEnabled = args.enabled;
+            emit("visibilityChanged", floatingState(), plugin);
+            return;
+          }
           if (plugin !== "NativeVoice") return;
           if (method === "setDiagnosticsEnabled") { diagnosticsEnabled = args.enabled === true; return; }
           // Native diagnostic event production is covered by the Android tests.

@@ -4,18 +4,22 @@ import android.Manifest;
 import android.app.AppOpsManager;
 import android.app.KeyguardManager;
 import android.app.NotificationManager;
+import android.graphics.Rect;
+import android.graphics.drawable.ColorDrawable;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.view.WindowManager;
+import android.view.View;
+import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
@@ -27,98 +31,122 @@ import java.util.UUID;
 /** Only the camera goes into PiP. Android reveals the existing task underneath, and
  * finishing this activity never launches or navigates the WebView. */
 public final class NativeRealtimeCameraActivity extends AppCompatActivity {
-    // Main-thread, single-use transfer. An intent or a restored task cannot reopen a lens.
+    // Single-use transfer. An intent or an Android task restore cannot authorize a camera.
     private record Launch(Object owner, NativeRealtimeCameraSession session,
-            NativeRealtimeCameraSession.ScreenOff screenOff, String token) implements Runnable {
-        public void run() {
-            if (pending == this) {
-                pending = null;
-                main.removeCallbacks(this);
-                session.close();
-            }
+            NativeRealtimeCameraSession.ScreenOff screenOff, String token, long deadline) implements Runnable {
+        @Override public void run() {
+            if (pending != this) return;
+            pending = null;
+            main.removeCallbacks(this);
+            session.close();
         }
     }
     private static Launch pending;
     private static WeakReference<NativeRealtimeCameraActivity> current = new WeakReference<>(null);
     private static final Handler main = new Handler(Looper.getMainLooper());
 
-    static void open(MainActivity from, Object owner, NativeRealtimeCameraSession session,
+    static void open(android.app.Activity from, Object owner, NativeRealtimeCameraSession session,
             NativeRealtimeCameraSession.ScreenOff screenOff) {
-        if (pending != null || current.get() != null) { session.close(); return; }
-        Launch launch = new Launch(owner, session, screenOff, UUID.randomUUID().toString());
-        pending = launch;
-        main.postDelayed(launch, 5_000);
+        NativeRealtimeCameraActivity active = current.get();
+        if (active != null) {
+            if (active.launch.session != session) session.close();
+            return;
+        }
+        if (pending != null) {
+            if (pending.session != session) session.close();
+            return;
+        }
+        Launch next = new Launch(owner, session, screenOff, UUID.randomUUID().toString(), SystemClock.elapsedRealtime() + 5_000);
+        pending = next;
+        main.postDelayed(next, 5_000);
         try {
-            from.startActivity(new Intent(from, NativeRealtimeCameraActivity.class).putExtra("camera", launch.token()));
+            from.startActivity(new Intent(from, NativeRealtimeCameraActivity.class).setIdentifier(next.token)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS | Intent.FLAG_ACTIVITY_NO_ANIMATION));
         } catch (RuntimeException failure) {
-            launch.run();
+            next.run();
             throw failure;
         }
     }
 
     static void closeForOwner(Object owner, boolean keepFloating) {
-        if (pending != null && pending.owner() == owner) pending.run();
+        if (pending != null && pending.owner == owner) pending.run();
         NativeRealtimeCameraActivity active = current.get();
-        if (active != null && active.launch.owner() == owner && !(keepFloating && active.mode == Mode.FLOATING))
-            active.closeRealtimeCamera();
+        if (active == null || active.launch.owner != owner) return;
+        if (keepFloating && active.mode == Mode.FLOATING && active.camera != null && active.camera.canPopOut()) return;
+        active.closeRealtimeCamera();
     }
 
     static boolean canPromoteCamera(NativeVoiceRuntimeService service) {
         NativeRealtimeCameraActivity active = current.get();
-        return active != null && active.launch.screenOff() == service && active.launch.session().valid()
-            && active.mode == Mode.FULL && active.cameraVisible() && active.cameraGranted();
+        return active != null && active.launch.screenOff == service && active.launch.session.valid()
+            && active.canStartCamera() && active.camera != null && active.camera.previewVisible();
     }
 
-    private enum Mode { FULL, ENTERING, FLOATING, EXPANDING }
+    private enum Mode { OPENING, FULL, ENTERING, FLOATING, EXPANDING }
     private Launch launch;
     private NativeRealtimeCameraPanel camera;
     private NativeCameraPipActions actions;
-    private Mode mode = Mode.FULL;
+    private Mode mode = Mode.OPENING;
+    private final NativeCameraPermission permission = new NativeCameraPermission();
+    private ActivityResultLauncher<String> requestCamera;
     private boolean started, resumed, topResumed, focused, previewRequested;
     private final Runnable transitionTimeout = this::closeRealtimeCamera;
-    private final NativeCameraPermission cameraPermission = new NativeCameraPermission();
     private final Runnable cameraTimeout = this::closeRealtimeCamera;
     private final Runnable cameraWakeTimeout = () -> {
         // A second lock can beat its display broadcast to the timeout.
         if (camera != null && camera.suspended() && !resumeCameraPreview()) closeRealtimeCamera();
     };
-    private ActivityResultLauncher<String> requestCamera;
-    private boolean displayReceiverRegistered;
+    private boolean displayReceiverRegistered, notificationsRegistered;
     private final BroadcastReceiver displayReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
-            if (NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED.equals(action) ||
-                    NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED.equals(action)) {
-                checkCameraControls();
-            } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 if (!retainScreenOffCamera()) closeRealtimeCamera();
             } else checkCameraVisibility();
         }
     };
 
+    private final BroadcastReceiver notifications = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { checkCameraControls(); }
+    };
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // A new launch can race the previous singleTask instance's teardown.
+        if (pending != null && pending.token.equals(intent.getIdentifier())) pending.run();
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (pending == null || !pending.token().equals(getIntent().getStringExtra("camera"))) { finish(); return; }
+        if (pending == null || !pending.token.equals(getIntent().getIdentifier())) { finish(); return; }
+        getIntent().setIdentifier(null);
         launch = pending;
         pending = null;
         main.removeCallbacks(launch);
-        if (state != null || !launch.session().valid() || !unlocked()) { closeRealtimeCamera(); return; }
+        if (state != null || (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0 ||
+                SystemClock.elapsedRealtime() >= launch.deadline || !launch.session.valid() || !unlocked()) {
+            closeRealtimeCamera();
+            return;
+        }
         current = new WeakReference<>(this);
         try {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
             IntentFilter display = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             display.addAction(Intent.ACTION_SCREEN_ON);
             display.addAction(Intent.ACTION_USER_PRESENT);
-            if (launch.screenOff() != null) {
-                display.addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED);
-                display.addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED);
-            }
-            ContextCompat.registerReceiver(this, displayReceiver, display, ContextCompat.RECEIVER_NOT_EXPORTED);
+            // Protected system broadcasts only. System UI can send USER_PRESENT under its own UID.
+            registerReceiver(displayReceiver, display);
             displayReceiverRegistered = true;
-            camera = new NativeRealtimeCameraPanel(this, launch.session(), launch.screenOff());
+            if (launch.screenOff != null) {
+                IntentFilter controls = new IntentFilter(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED);
+                controls.addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED);
+                ContextCompat.registerReceiver(this, notifications, controls, ContextCompat.RECEIVER_NOT_EXPORTED);
+                notificationsRegistered = true;
+            }
+            // Keep the window transparent until Android commits the PiP transition.
+            camera = new NativeRealtimeCameraPanel(this, launch.session, launch.screenOff);
+            findViewById(R.id.camera_panel).setVisibility(View.INVISIBLE);
             camera.show();
-            // Wait for this window to have focus before asking for access.
             if (camera != null) main.postDelayed(cameraTimeout, 5_000);
         } catch (RuntimeException unavailable) {
             closeRealtimeCamera();
@@ -158,7 +186,8 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
         started = false;
         // A visible PiP window is paused. Stopping it is a dismissal unless the
         // same confirmed share has explicit permission to continue during sleep.
-        if (!retainScreenOffCamera()) closeRealtimeCamera();
+        // An opaque camera permission prompt can temporarily stop us.
+        if ((requestCamera == null || !unlocked()) && !retainScreenOffCamera()) closeRealtimeCamera();
         super.onStop();
     }
     @Override protected void onDestroy() { releaseCamera(); super.onDestroy(); }
@@ -174,36 +203,37 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
         }
     }
 
-    // Only Back and the header button minimize a share. All lifecycle, notification
-    // and PiP close paths go straight to teardown.
     void leaveFullScreen() {
-        if (mode != Mode.FULL || camera == null) return;
-        if (!camera.canPopOut() || camera.suspended() || !camera.previewVisible() ||
-                !cameraVisible() || !cameraGranted() || !supportsPopOut()) {
+        if (mode == Mode.OPENING || (mode == Mode.ENTERING && !previewRequested)) {
             closeRealtimeCamera();
-            return;
+        } else if (mode == Mode.FULL && camera != null && (!camera.canPopOut() || camera.suspended() ||
+                !camera.previewVisible() || !canStartCamera() || !supportsPopOut() || !enterTile(camera.previewBounds()))) {
+            closeRealtimeCamera();
         }
+    }
+
+    private boolean enterTile(Rect source) {
+        // Pin this task, so Expand returns to the existing camera controls.
         mode = Mode.ENTERING;
         main.postDelayed(transitionTimeout, 3_000);
         try {
-            actions = new NativeCameraPipActions(this, launch.session());
-            if (enterPictureInPictureMode(actions.params(camera.previewBounds()))) return;
+            actions = new NativeCameraPipActions(this, launch.session);
+            if (enterPictureInPictureMode(actions.params(source))) return true;
         } catch (RuntimeException unavailable) {
             // Device policy and the user's PiP grant can change while the panel is open.
         }
-        if (mode == Mode.ENTERING) closeRealtimeCamera();
+        if (mode == Mode.ENTERING && camera != null) fullScreen();
+        return mode == Mode.FLOATING;
     }
 
     @Override public void onPictureInPictureModeChanged(boolean floating, Configuration configuration) {
         super.onPictureInPictureModeChanged(floating, configuration);
         if (camera == null) return;
-        if (floating) {
-            if (actions == null || !camera.canPopOut()) { closeRealtimeCamera(); return; }
+        if (floating && mode == Mode.ENTERING) {
             mode = Mode.FLOATING;
-            launch.session().setPictureInPicture(true);
-            actions.refreshMute(); // A notification may have changed mute during entry.
             camera.setCompact(true);
-        } else if (mode == Mode.FLOATING) {
+            cameraChanged();
+        } else if (!floating && mode == Mode.FLOATING) {
             // An exit can be expansion or dismissal. Never expose the full panel
             // unless Android actually resumes and focuses this same window.
             mode = Mode.EXPANDING;
@@ -216,57 +246,43 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
     private void fullScreen() {
         main.removeCallbacks(transitionTimeout);
         mode = Mode.FULL;
-        launch.session().setPictureInPicture(false);
+        launch.session.setPictureInPicture(false);
         if (actions != null) actions.close();
         actions = null;
         camera.setCompact(false);
     }
 
     void cameraChanged() {
-        if (mode == Mode.FULL || camera == null) return;
-        if (!camera.canPopOut()) { closeRealtimeCamera(); return; }
-        if (mode == Mode.FLOATING && actions != null) actions.refreshMute();
+        if (camera == null) return;
+        if (mode == Mode.FLOATING) {
+            // Navigation can retain only a confirmed sender.
+            if (camera.canPopOut()) launch.session.setPictureInPicture(true);
+            actions.refreshMute();
+        }
     }
 
     boolean retainCameraSurface() {
         if (retainScreenOffCamera()) return true;
-        // SurfaceView may briefly replace the display surface during a resize.
-        // Bound this independently of the camera lease, including on dismissal.
-        if (mode == Mode.FULL || !cameraVisible() || !camera.canPopOut()) return false;
+        // SurfaceView may replace the display surface during a PiP transition.
+        // This window is bounded even if the preview is still starting.
+        if (mode == Mode.FULL || !cameraVisible() || !cameraGranted() || !launch.session.valid()) return false;
         if (!main.hasCallbacks(transitionTimeout)) main.postDelayed(transitionTimeout, 3_000);
         return true;
     }
 
     private boolean unlocked() {
-        return !isFinishing() && !isDestroyed() && getSystemService(PowerManager.class).isInteractive()
-            && !getSystemService(KeyguardManager.class).isKeyguardLocked();
+        return !isFinishing() && !isDestroyed() && NativeVoiceControls.unlocked(this);
     }
 
-    boolean cameraVisible() { return started && unlocked() && (mode != Mode.FULL || (resumed && topResumed && focused)); }
+    boolean cameraVisible() {
+        return started && unlocked() && switch (mode) {
+            case OPENING, FULL -> resumed && topResumed && focused;
+            case ENTERING, FLOATING, EXPANDING -> true;
+        };
+    }
     boolean cameraGranted() { return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
-
-    void requestCameraPreview() {
-        if (camera == null || !cameraVisible()) { closeRealtimeCamera(); return; }
-        if (cameraGranted()) { camera.preview(); return; }
-        String key = cameraPermission.request(SystemClock.elapsedRealtime());
-        if (key == null) { closeRealtimeCamera(); return; }
-        main.postDelayed(cameraTimeout, NativeCameraPermission.TIMEOUT_MS);
-        try {
-            requestCamera = getActivityResultRegistry().register(key, new ActivityResultContracts.RequestPermission(),
-                granted -> cameraPermissionResult(key, granted));
-            requestCamera.launch(Manifest.permission.CAMERA);
-        } catch (RuntimeException denied) { cameraPermissionResult(key, false); }
-    }
-
-    private void cameraPermissionResult(String key, boolean granted) {
-        if (!cameraPermission.answer(key, granted)) return;
-        releaseCameraLauncher();
-        checkCameraVisibility();
-    }
-
-    private void releaseCameraLauncher() {
-        if (requestCamera != null) requestCamera.unregister();
-        requestCamera = null;
+    boolean canStartCamera() {
+        return cameraVisible() && cameraGranted() && (mode == Mode.FULL || mode == Mode.FLOATING && isInPictureInPictureMode());
     }
 
     void checkCameraControls() {
@@ -310,35 +326,90 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
         return true;
     }
 
+    private boolean permissionGranted() {
+        if (requestCamera == null) {
+            if (cameraGranted()) return true;
+            String key = permission.request(SystemClock.elapsedRealtime());
+            main.removeCallbacks(cameraTimeout);
+            main.postDelayed(cameraTimeout, NativeCameraPermission.TIMEOUT_MS);
+            try {
+                requestCamera = getActivityResultRegistry().register(key, new ActivityResultContracts.RequestPermission(),
+                    allowed -> { if (permission.answer(key, allowed)) checkCameraVisibility(); });
+                requestCamera.launch(Manifest.permission.CAMERA);
+            } catch (RuntimeException unavailable) { deny(); }
+            return false;
+        }
+        switch (permission.check(SystemClock.elapsedRealtime(), unlocked(), resumed, topResumed, focused)) {
+            case WAIT -> { return false; }
+            case CLOSE -> { closeRealtimeCamera(); return false; }
+            case DENIED -> { deny(); return false; }
+            case PREVIEW -> {
+                if (!cameraGranted()) { deny(); return false; }
+                releasePermission();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void releasePermission() {
+        permission.cancel();
+        if (requestCamera != null) requestCamera.unregister();
+        requestCamera = null;
+    }
+
+    private void deny() {
+        Toast.makeText(this, shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+            ? R.string.camera_denied : R.string.camera_settings_info, Toast.LENGTH_LONG).show();
+        closeRealtimeCamera();
+    }
+
+    private Rect sourceBounds() {
+        // The launcher is transparent. Use a source hint large enough for Android
+        // to animate that surface without a full-screen app icon.
+        View decor = getWindow().getDecorView();
+        int w = decor.getWidth(), h = decor.getHeight();
+        float ratio = w > h ? 16f / 9 : 9f / 16;
+        int width = Math.min(w, Math.round(h * ratio)), height = Math.min(h, Math.round(w / ratio));
+        int x = (w - width) / 2, y = (h - height) / 2;
+        return new Rect(x, y, x + width, y + height);
+    }
+
     void checkCameraVisibility() {
         if (camera == null || retainScreenOffCamera()) return;
+        if (!unlocked() || !launch.session.valid()) { closeRealtimeCamera(); return; }
+        if (mode == Mode.OPENING) {
+            if (!cameraVisible() || !hasWindowFocus() || !permissionGranted()) return;
+            main.removeCallbacks(cameraTimeout);
+            main.postDelayed(cameraTimeout, 5_000);
+            if (!supportsPopOut()) fullScreen();
+            else if (enterTile(sourceBounds())) return;
+            if (camera == null) return;
+        }
+        if (!cameraGranted()) { closeRealtimeCamera(); return; }
+        if (mode == Mode.EXPANDING && started && resumed && topResumed && focused &&
+                (!previewRequested || camera.previewVisible())) fullScreen();
         if (!previewRequested) {
-            if (cameraVisible()) {
-                main.removeCallbacks(cameraTimeout);
+            if (canStartCamera()) {
                 previewRequested = true;
-                requestCameraPreview();
-            }
-            return;
-        }
-        if (mode != Mode.FULL) {
-            if (!unlocked() || !camera.canPopOut() || !cameraGranted()) { closeRealtimeCamera(); return; }
-            if (started && camera.previewVisible()) {
-                if (mode == Mode.FLOATING) main.removeCallbacks(transitionTimeout);
-                if (mode == Mode.EXPANDING && resumed && topResumed && focused) fullScreen();
-            }
-            return;
-        }
-        NativeCameraPermission.Decision decision = cameraPermission.check(
-            SystemClock.elapsedRealtime(), unlocked(), resumed, topResumed, focused);
-        switch (decision) {
-            case WAIT -> { }
-            case CLOSE -> closeRealtimeCamera();
-            case PREVIEW, DENIED -> {
                 main.removeCallbacks(cameraTimeout);
-                if (decision == NativeCameraPermission.Decision.PREVIEW && cameraGranted()) camera.preview();
-                else camera.denied(shouldShowRequestPermissionRationale(Manifest.permission.CAMERA));
+                getWindow().setBackgroundDrawable(new ColorDrawable(getColor(R.color.camera_background)));
+                findViewById(R.id.camera_panel).setVisibility(View.VISIBLE);
+                if (Build.VERSION.SDK_INT >= 30) {
+                    // Settle the full-screen window format before creating the preview surface.
+                    // PiP needs a separate UI turn after Android commits its transition.
+                    if (mode == Mode.FULL) setTranslucent(false);
+                    else getWindow().getDecorView().post(() -> {
+                        if (camera != null) setTranslucent(false);
+                    });
+                }
+                if (camera != null) camera.preview();
             }
+            return;
         }
+        if (!cameraVisible()) { closeRealtimeCamera(); return; }
+        if (mode == Mode.FLOATING && camera.previewVisible()) main.removeCallbacks(transitionTimeout);
+        if (canStartCamera()) camera.resumeStart();
     }
 
     void closeRealtimeCamera() {
@@ -352,17 +423,20 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
         Launch owner = launch;
         launch = null;
         NativeRealtimeCameraPanel panel = camera;
-        owner.session().setPictureInPicture(false);
+        owner.session.setPictureInPicture(false);
         camera = null;
         if (panel != null) panel.dismiss();
-        else owner.session().close();
+        else owner.session.close();
         if (actions != null) actions.close();
         actions = null;
-        cameraPermission.cancel();
-        releaseCameraLauncher();
+        releasePermission();
         main.removeCallbacks(cameraTimeout);
         main.removeCallbacks(cameraWakeTimeout);
         main.removeCallbacks(transitionTimeout);
+        if (notificationsRegistered) {
+            notificationsRegistered = false;
+            unregisterReceiver(notifications);
+        }
         if (displayReceiverRegistered) {
             displayReceiverRegistered = false;
             unregisterReceiver(displayReceiver);

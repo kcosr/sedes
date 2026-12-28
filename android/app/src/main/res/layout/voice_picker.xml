@@ -1,40 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
+    android:layout_height="match_parent"
     android:focusableInTouchMode="true"
     android:importantForAutofill="noExcludeDescendants"
     android:orientation="vertical"
     android:paddingVertical="8dp">
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:paddingStart="20dp"
-        android:paddingEnd="8dp">
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:accessibilityHeading="true"
-            android:text="@string/voice_picker_title"
-            android:textAppearance="@style/TextAppearance.AppCompat.Title" />
-        <Button
-            android:id="@+id/voice_picker_close"
-            style="@style/Widget.AppCompat.Button.Borderless.Colored"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:text="@string/voice_picker_close"
-            android:textAllCaps="false" />
-    </LinearLayout>
-
     <EditText
         android:id="@+id/voice_picker_search"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginHorizontal="16dp"
+        android:background="@drawable/voice_picker_search"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp"
+        android:layout_marginBottom="8dp"
         android:hint="@string/voice_picker_search"
         android:imeOptions="actionSearch|flagNoExtractUi|flagNoPersonalizedLearning"
         android:inputType="text|textNoSuggestions"
@@ -43,31 +23,30 @@
         android:saveEnabled="false"
         android:singleLine="true" />
 
-    <TextView
-        android:id="@+id/voice_picker_status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:accessibilityLiveRegion="polite"
-        android:paddingHorizontal="20dp"
-        android:paddingVertical="8dp"
-        android:saveEnabled="false"
-        android:textAppearance="@style/TextAppearance.AppCompat.Body1"
-        android:visibility="gone" />
-
-    <ListView
-        android:id="@+id/voice_picker_results"
+    <LinearLayout
+        android:id="@+id/voice_picker_body"
         android:layout_width="match_parent"
         android:layout_height="336dp"
         android:layout_weight="1"
-        android:saveEnabled="false" />
+        android:orientation="vertical">
+        <TextView
+            android:id="@+id/voice_picker_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:paddingHorizontal="20dp"
+            android:paddingVertical="8dp"
+            android:saveEnabled="false"
+            android:textAppearance="@style/TextAppearance.AppCompat.Body1"
+            android:visibility="gone" />
 
-    <Button
-        android:id="@+id/voice_picker_more"
-        style="@style/Widget.AppCompat.Button.Borderless.Colored"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:minHeight="48dp"
-        android:text="@string/voice_picker_more"
-        android:textAllCaps="false"
-        android:visibility="gone" />
+        <ListView
+            android:id="@+id/voice_picker_results"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:divider="@null"
+            android:layout_weight="1"
+            android:saveEnabled="false" />
+    </LinearLayout>
+
 </LinearLayout>

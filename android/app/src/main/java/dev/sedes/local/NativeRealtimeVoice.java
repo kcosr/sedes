@@ -168,7 +168,7 @@ final class NativeRealtimeVoice {
         return NativeVoiceJson.object("availability", availability, "phase", current == null ? "idle" : current.phase,
             "generation", generation, "muted", current != null && current.muted,
             "standby", current != null && current.phase.equals("active") && current.standby,
-            "videoAvailable", videoAvailable, "videoSharing", videoAvailable && !current.standby && current.videoSharing,
+            "videoAvailable", videoAvailable, "videoSharing", videoAvailable && current.videoSharing,
             "target", current == null ? null : current.target.snapshot(),
             "otherCall", otherCall, "error", error, "endedForInactivity", endedForInactivity);
     }
@@ -537,6 +537,24 @@ final class NativeRealtimeVoice {
         readStatus();
     }
 
+    /** A launcher tap has no ongoing subscription. Never cache this result or restart the status timer. */
+    void checkStart(long generation, Consumer<String> result) {
+        if (!owner.registered(generation, null)) { result.accept("realtime_registration_required"); return; }
+        Call lookup = owner.request("GET", ROOT + "/status", null, (status, value, failure) -> handler.post(() -> {
+            if (status == 401) owner.authenticationLost(generation);
+            if (!owner.registered(generation, null)) { result.accept("realtime_registration_required"); return; }
+            String error = "realtime_call_unavailable";
+            if (status == 200 && value != null) {
+                try {
+                    if (callSummary(value) != null) error = "realtime_call_in_progress";
+                    else if (value.optBoolean("available")) error = null;
+                } catch (IllegalArgumentException invalid) { /* Keep an invalid status unavailable. */ }
+            }
+            result.accept(error);
+        }));
+        handler.postDelayed(lookup::cancel, 5_000);
+    }
+
     private void readStatus() {
         handler.removeCallbacks(statusTimer);
         if (!observing || session != null || statusCall != null) return;
@@ -598,8 +616,6 @@ final class NativeRealtimeVoice {
         boolean standby = NativeVoiceJson.bool(value, "standby");
         NativeRealtimeCameraControl.Readiness camera = value.has("camera") ?
             NativeRealtimeCameraControl.Readiness.parse(NativeVoiceJson.requiredObject(value, "camera")) : null;
-        if (standby && camera != null && camera.ready())
-            camera = new NativeRealtimeCameraControl.Readiness(false, camera.pauseRevision());
         return new HeartbeatLease(leaseMilliseconds(value), standby, camera);
     }
 

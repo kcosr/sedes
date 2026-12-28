@@ -7,12 +7,26 @@ import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/a
 import { installNavigationBlocker, navigate, routeHistoryIndex, threadPath, threadTurnPath } from "../app/router.js";
 import { DefaultThreadResolutionProvider } from "../app/default-thread.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
+import type { FloatingVoiceState } from "./floating-voice.js";
 import { disconnectedVoiceSnapshot, fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, VOICE_IDENTITY, voiceActions, voiceSettings, voiceSnapshot } from "./native-voice-test-fixture.js";
 
 const voice = vi.hoisted(() => ({ android: true, fake: undefined as unknown as ReturnType<typeof fakeVoicePlugin> }));
 vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => voice.android, isElectronClient: () => !voice.android }));
 const app = vi.hoisted(() => ({ addListener: vi.fn(async (_event: string, _listener: () => void) => ({ remove: vi.fn(async () => undefined) })) }));
 vi.mock("@capacitor/app", () => ({ App: app }));
+const floating = vi.hoisted(() => ({
+  configure: vi.fn(async () => ({ visible: false, enabled: false, supported: true })),
+  getState: vi.fn(async () => ({ visible: false, enabled: false, supported: true })),
+  setEnabled: vi.fn(async (): Promise<void> => {}),
+  addListener: vi.fn(async (_event: string, _listener: (state: FloatingVoiceState) => void) => ({ remove: vi.fn(async () => undefined) })),
+}));
+vi.mock("@capacitor/core", async importOriginal => {
+  const original = await importOriginal<typeof import("@capacitor/core")>();
+  return { ...original,
+    Capacitor: { ...original.Capacitor, isPluginAvailable: (name: string) => name === "FloatingVoice" || original.Capacitor.isPluginAvailable(name) },
+    registerPlugin: (name: string) => name === "FloatingVoice" ? floating : original.registerPlugin(name),
+  };
+});
 vi.mock("./native-voice-plugin.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./native-voice-plugin.js")>(),
   hasNativeVoice: () => true,
@@ -23,7 +37,7 @@ import { VoiceProvider, useNativeVoice } from "./VoiceProvider.js";
 import { VoiceControls } from "./VoiceControls.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
-import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useVoiceBarVisibility } from "./voice-bar-preference.js";
 import { installThreadPanelOpenRequestListener, type ThreadPanelOpenRequest } from "../workspace-panels/thread-panel-navigation.js";
 
 type Active = NonNullable<NativeVoiceState["active"]>;
@@ -42,8 +56,8 @@ const speaking = (active: Partial<Active>, patch: Partial<NativeVoiceState> = {}
   actions: voiceActions({ canStop: true, canSkip: true, canRecordDuringPlayback: active.threadId != null, canRetarget: !!active.interruption }), active: item({ automatic: true, ...active }), ...patch });
 /** Sets the device preference through its hook, as Settings → Voice does. */
 function ShowWhenOff({ value }: { value: boolean }) {
-  const [, setShow] = useShowVoiceBarWhenOff();
-  useEffect(() => { setShow(value); }, [setShow, value]);
+  const [, setShow] = useVoiceBarVisibility();
+  useEffect(() => { setShow(value ? "always" : "enabled"); }, [setShow, value]);
   return null;
 }
 function SubmissionComposerFixture({ threadId, ready }: { threadId: string; ready: boolean }) {
@@ -71,11 +85,194 @@ function clickAtTime(element: HTMLElement, at: number, detail = 1, x = 20) {
 }
 beforeEach(() => {
   voice.android = true; app.addListener.mockClear();
+  floating.addListener.mockClear();
+  floating.configure.mockReset();
+  floating.getState.mockReset();
+  floating.setEnabled.mockReset();
   voice.fake = fakeVoicePlugin(); navigate("/", { replace: true });
   // Another tab clearing storage resets the preference to its default.
   localStorage.clear(); window.dispatchEvent(new StorageEvent("storage", { key: null }));
 });
 afterEach(() => { cleanup(); });
+
+describe("Android floating voice and the in-app bar", () => {
+  const present = (visible: boolean, enabled = visible): FloatingVoiceState => ({ visible, enabled, supported: true });
+  const changeVisibility = (visible: boolean, enabled = visible) => act(() => {
+    for (const [name, listener] of floating.addListener.mock.calls) if (name === "visibilityChanged") listener(present(visible, enabled));
+  });
+  const noCard = () => expect(screen.queryByRole("group", { name: "Voice controls" })).toBeNull();
+  it("keeps the floating bar visible with Always until automatic hiding is enabled separately", async () => {
+    localStorage.setItem("sedes-device-voice-bar-when-off", "true");
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    const view = renderControls();
+    await findCard();
+    expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: false }));
+    changeVisibility(true);
+    expect(card()).toBeVisible();
+    const key = "sedes-device-hide-floating-bar-in-sedes";
+    localStorage.setItem(key, "true");
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+    expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: true }));
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: true }));
+      view.setShowWhenOff(false);
+      expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: true }));
+      localStorage.removeItem(key);
+      act(() => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+      expect(floating.configure).toHaveBeenLastCalledWith(expect.objectContaining({ hideInApp: false }));
+    } finally { visibility.mockRestore(); }
+  });
+  it.each(["off", "input", "speak", "realtime"] as const)("controls the floating bar in %s without starting voice", async audioMode => {
+    localStorage.setItem("sedes-device-hide-floating-bar-in-sedes", "true");
+    voice.fake.plugin.setConnection.mockResolvedValue(voiceSnapshot({ settings: voiceSettings({ audioMode }) }));
+    floating.getState.mockResolvedValueOnce(present(false, true));
+    renderControls(true);
+    fireEvent.click(within(await findCard()).getByRole("button", { name: "Open voice controls" }));
+    const toggle = await screen.findByRole("button", { name: "Hide floating bar" });
+    expect(toggle).toHaveAccessibleDescription(/when you leave Sedes/);
+    await act(async () => fireEvent.click(toggle));
+    expect(floating.setEnabled).toHaveBeenCalledExactlyOnceWith({ enabled: false, expectedConnectionGeneration: 1 });
+    expect(toggle).toHaveAccessibleName("Show floating bar");
+    floating.getState.mockResolvedValueOnce(present(false, true));
+    await act(async () => fireEvent.click(toggle));
+    expect(floating.setEnabled).toHaveBeenLastCalledWith({ enabled: true, expectedConnectionGeneration: 1 });
+    expect(toggle).toHaveAccessibleName("Hide floating bar");
+    expect(voice.fake.plugin.startManualListen).not.toHaveBeenCalled();
+    expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
+    expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
+  });
+  it("waits for Android permission without claiming success or issuing a second request on resume", async () => {
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    renderControls();
+    fireEvent.click(within(await findCard()).getByRole("button", { name: "Open voice controls" }));
+    const button = await screen.findByRole("button", { name: "Show floating bar" });
+    let finish!: () => void;
+    floating.setEnabled.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(button);
+    await act(async () => finish());
+    expect(button).toHaveAccessibleDescription(/Allow Sedes to display over other apps/);
+    expect(button).toHaveAccessibleName("Show floating bar");
+    floating.getState.mockResolvedValueOnce(present(true));
+    await act(async () => { for (const [name, listener] of app.addListener.mock.calls) if (name === "resume") listener(); });
+    expect(button).toHaveAccessibleName("Hide floating bar");
+    expect(floating.setEnabled).toHaveBeenCalledOnce();
+  });
+  it("trusts the newest visibility event over stale reads and drops a late failure after disconnect", async () => {
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    let read!: (state: FloatingVoiceState) => void;
+    floating.getState.mockImplementationOnce(() => new Promise(resolve => { read = resolve; }));
+    renderControls();
+    fireEvent.click(within(await findCard()).getByRole("button", { name: "Open voice controls" }));
+    await waitFor(() => expect(floating.getState).toHaveBeenCalledOnce());
+    changeVisibility(true);
+    await act(async () => read(present(false)));
+    const button = screen.getByRole("button", { name: "Hide floating bar" });
+    let fail!: (reason: unknown) => void;
+    floating.setEnabled.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    fireEvent.click(button);
+    act(() => voice.fake.emit("stateChanged", disconnectedVoiceSnapshot(2)));
+    act(() => voice.fake.emit("stateChanged", ready({ connectionGeneration: 2 })));
+    fireEvent.click(within(await findCard()).getByRole("button", { name: "Open voice controls" }));
+    const fresh = await screen.findByRole("button", { name: "Show floating bar" });
+    await act(async () => fail({ code: "voice_changed" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    floating.setEnabled.mockRejectedValueOnce({ code: "resume_from_visible_app" });
+    await act(async () => fireEvent.click(fresh));
+    expect(floating.setEnabled).toHaveBeenLastCalledWith({ enabled: true, expectedConnectionGeneration: 2 });
+    expect(fresh).toHaveAccessibleDescription(/Resume voice in Sedes/);
+  });
+  it("hides only for an actual floating window, ignoring late replies, and still publishes the viewed thread", async () => {
+    localStorage.setItem("sedes-device-voice-bar-when-off", "floating");
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    let resolve!: (state: FloatingVoiceState) => void;
+    floating.configure.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const view = renderControls();
+    await findCard();
+    expect(floating.configure).toHaveBeenCalledExactlyOnceWith({ video: false, keepSharingWithScreenOff: false, showCallCost: true,
+      tapToRecord: false, hideInApp: false });
+    changeVisibility(true);
+    noCard();
+    await act(async () => resolve(present(false)));
+    noCard();
+    act(() => { navigate(threadPath("named"), { replace: true }); });
+    expect(voice.fake.plugin.setForegroundContext).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true, threadId: "named" }));
+    changeVisibility(false);
+    expect(card()).toBeVisible();
+    view.unmount();
+    for (const handle of floating.addListener.mock.results) expect((await handle.value).remove).toHaveBeenCalledOnce();
+  });
+  it("refreshes native call preferences on change and resume, showing the in-app bar when visibility is unknown", async () => {
+    localStorage.setItem("sedes-device-voice-bar-when-off", "floating");
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    renderControls();
+    await findCard();
+    floating.configure.mockResolvedValueOnce(present(true));
+    localStorage.setItem("sedes-device-realtime-video", "true");
+    localStorage.setItem("sedes-device-keep-sharing-with-screen-off", "true");
+    localStorage.setItem("sedes-device-show-call-cost", "false");
+    await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: null })); });
+    const options = { video: true, keepSharingWithScreenOff: true, showCallCost: false, tapToRecord: true, hideInApp: false };
+    expect(floating.configure).toHaveBeenLastCalledWith({ ...options, tapToRecord: false });
+    noCard();
+    const key = "sedes-device-tap-floating-icon-to-record";
+    localStorage.setItem(key, "true");
+    floating.configure.mockResolvedValueOnce(present(true));
+    await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+    expect(floating.configure).toHaveBeenLastCalledWith(options);
+    noCard();
+    floating.configure.mockRejectedValueOnce(new Error("Voice window changed."));
+    await act(async () => { for (const [name, listener] of app.addListener.mock.calls) if (name === "resume") listener(); });
+    expect(floating.configure).toHaveBeenCalledTimes(4);
+    expect(floating.configure).toHaveBeenLastCalledWith(options);
+    expect(card()).toBeVisible();
+  });
+  it("accepts a controls request before voice is ready and opens the sheet once with the bar hidden", async () => {
+    localStorage.setItem("sedes-device-voice-bar-when-off", "hidden");
+    let resolve!: (state: NativeVoiceState) => void;
+    voice.fake.plugin.setConnection.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    renderControls();
+    act(() => floating.addListener.mock.calls.find(([name]) => name === "openControls")![1](present(false)));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(voice.fake.plugin.setConnection).toHaveBeenCalled());
+    await act(async () => resolve(ready()));
+    await screen.findByRole("dialog", { name: "Voice" });
+    noCard();
+    act(() => voice.fake.emit("stateChanged", disconnectedVoiceSnapshot(2)));
+    act(() => voice.fake.emit("stateChanged", ready({ connectionGeneration: 2 })));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("keeps ordinary recording and playback hidden but exposes required actions, recovery, and calls without floating controls", async () => {
+    localStorage.setItem("sedes-device-voice-bar-when-off", "hidden");
+    voice.fake.plugin.setConnection.mockResolvedValue(listening({}));
+    renderControls();
+    await waitFor(() => expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalled());
+    noCard();
+    act(() => voice.fake.emit("stateChanged", speaking({}, { stateRevision: 2 })));
+    noCard();
+    act(() => voice.fake.emit("stateChanged", ready({ stateRevision: 3, ready: false, readiness: "needsResume", actions: voiceActions({ canResume: true }) })));
+    expect(within(card()).getByRole("button", { name: "Resume voice" })).toBeEnabled();
+    changeVisibility(true);
+    act(() => voice.fake.emit("stateChanged", ready({ stateRevision: 4, recordingRecovery: recordingRecovery() })));
+    expect(card()).toHaveAttribute("data-saved");
+    act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 5, settings: voiceSettings({ audioMode: "realtime" }),
+      realtime: { availability: "available", phase: "active", generation: 1, target: { kind: "responses" } } })));
+    noCard();
+    changeVisibility(false);
+    expect(within(card()).getByRole("button", { name: "Hang up" })).toBeEnabled();
+  });
+  it("leaves Electron independent of Android floating controls", async () => {
+    voice.android = false;
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    renderControls();
+    await findCard();
+    expect(floating.addListener).not.toHaveBeenCalled();
+    expect(floating.configure).not.toHaveBeenCalled();
+  });
+});
 
 describe("voice controls card", () => {
   it("shows a reversible detection dot and changes only the current playback reply destination", async () => {
@@ -508,7 +705,7 @@ describe("voice controls card", () => {
       realtime: { availability: "available", otherCall: { phase: "active", standby: true, deviceName: "Pixel" } } })));
     expect(lines()).toEqual(["Release review", "Call standby on Pixel"]);
     expect(within(bar).queryByRole("button", { name: /^Estimated voice cost/ })).toBeNull();
-    expect(within(bar).queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Share camera" })).toBeNull();
     expect(start).toBeDisabled();
     expect(startGpt).toBeDisabled();
     act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 3, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
@@ -545,7 +742,7 @@ describe("voice controls card", () => {
     expect(lines()).toEqual(["GPT call", "Connecting call…"]);
     act(() => voice.fake.emit("stateChanged", active));
     expect(lines()).toEqual(["GPT call", "Call active"]);
-    expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(bar.queryByRole("button", { name: "Share camera" })).toBeNull();
     expect(bar.getByRole("status")).toHaveTextContent("GPT call. Call active");
     fireEvent.click(bar.getByRole("button", { name: "Mute microphone" }));
     await bar.findByRole("button", { name: "Unmute microphone" });
@@ -554,7 +751,7 @@ describe("voice controls card", () => {
     await waitFor(() => expect(bar.getByRole("button", { name: "Start GPT call" })).toBeEnabled());
     expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 2 });
   });
-  it.each(["thread", "responses"] as const)("opts into video for a new Android %s call and opens a private preview only on tap", async kind => {
+  it.each(["thread", "responses"] as const)("opts into video for a new Android %s call and starts sharing on tap even in standby", async kind => {
     const settings = voiceSettings({ audioMode: "realtime", voiceThreadId: "named" });
     const idle = voiceSnapshot({ settings, settingsRevision: 4, realtime: { availability: "available" } });
     const target = kind === "responses" ? { kind } : { kind, threadId: "named", threadTitle: "Release review" };
@@ -584,9 +781,9 @@ describe("voice controls card", () => {
     expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({
       expectedConnectionGeneration: 1, expectedSettingsRevision: 4, target: kind, video: true,
     });
-    expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(bar.queryByRole("button", { name: "Share camera" })).toBeNull();
     act(() => voice.fake.emit("stateChanged", active));
-    const camera = bar.getByRole("button", { name: "Camera" });
+    const camera = bar.getByRole("button", { name: "Share camera" });
     expect(camera).toBeEnabled();
     expect(voice.fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(camera); });
@@ -597,8 +794,12 @@ describe("voice controls card", () => {
     expect(lines()[1]).toBe("Call standby");
     await toggleVideo(false);
     expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
-    expect(bar.getByRole("button", { name: "Camera" })).toBe(camera);
+    expect(bar.getByRole("button", { name: "Share camera" })).toBe(camera);
     act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 4,
+      realtime: { ...active.realtime, videoSharing: true } }));
+    expect(lines()[1]).toBe("Sharing camera · Standby");
+    expect(bar.getByRole("button", { name: "Sharing camera" })).toBe(camera);
+    act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 5,
       realtime: { ...active.realtime, standby: false, videoSharing: true, muted: true } }));
     expect(lines()[1]).toBe("Sharing camera · Muted");
     expect(bar.queryByRole("button", { name: /^Estimated voice cost/ })).toBeNull();
@@ -608,9 +809,9 @@ describe("voice controls card", () => {
     expect(voice.fake.plugin.openRealtimeCamera).toHaveBeenCalledOnce();
     expect(bar.getByRole("button", { name: "Unmute microphone" })).toBeEnabled();
     expect(bar.getByRole("button", { name: "Hang up" })).toBeEnabled();
-    act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 5,
+    act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 6,
       realtime: { ...active.realtime, videoAvailable: false } }));
-    expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(bar.queryByRole("button", { name: "Share camera" })).toBeNull();
     expect(bar.getByRole("button", { name: "Mute microphone" })).toBeEnabled();
   });
   it.each(["responses", "thread"] as const)("applies screen-off sharing to new Android %s video calls only", async kind => {
@@ -644,14 +845,14 @@ describe("voice controls card", () => {
     const start = { name: kind === "responses" ? "Start GPT call" : "Start default thread call" };
     const command = { expectedConnectionGeneration: 1, expectedSettingsRevision: 0, target: kind };
     fireEvent.click(bar.getByRole("button", start));
-    await bar.findByRole("button", { name: "Camera" });
+    await bar.findByRole("button", { name: "Share camera" });
     expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({ ...command, video: true, keepSharingWithScreenOff: true });
     const duringCall = await open();
     expect(duringCall.getByRole("switch", keepSharing)).toBeChecked();
     fireEvent.click(duringCall.getByRole("switch", video));
     expect(duringCall.queryByRole("switch", keepSharing)).toBeNull();
     await close();
-    expect(bar.getByRole("button", { name: "Camera" })).toBeEnabled();
+    expect(bar.getByRole("button", { name: "Share camera" })).toBeEnabled();
     expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
     expect(voice.fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
     expect(voice.fake.plugin.endRealtimeCall).not.toHaveBeenCalled();

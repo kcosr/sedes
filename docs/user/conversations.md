@@ -35,10 +35,14 @@ Background voice, another viewed thread, TUI, and historical Chat views use
 native submission and preserve the unsent composer draft.
 
 Add the [Sedes Voice widget](../operator/clients/voice.md#android-home-screen-widget)
-to your Android home screen to use the same voice controls there. Tap the
-thread name to choose a target or the house to target your saved default.
+to your Android home screen. Tap its Sedes icon to switch between **Off**,
+**Input**, **Speak** and **Realtime**. Tap the thread name to choose a
+target or the house to target your saved default.
 Both leave the open conversation in place. Recordings started from the widget
 send only speech, even if you open the matching Chat before sending.
+In Realtime, call GPT or your default thread from the widget. During
+the call you can mute, share the camera or hang up. Switching away from
+Realtime ends the call.
 
 Enable **Pin default thread** to use your default thread as the initial
 recording target while browsing elsewhere. The row picker can override it for
@@ -156,10 +160,22 @@ always discards unsent recording and preserves the voice destination.
 Play/Pause cancels microphone preparation and ignores repeated presses once any
 Send is finishing or sending. After cancellation
 or an empty transcript, queued speech continues, or voice returns to idle if the
-queue is empty. **Off** clears
-the voice queue and hides the card unless **Show voice bar when off** is on in
-**Settings → Voice**; then a dimmed card stays, and its status icon opens the Voice
-sheet to turn voice back on. Turning off **Quick settings → Notifications → Enabled** pauses
+queue is empty. **Off** clears the voice queue. To keep a dimmed card
+that can reopen the Voice sheet, choose **Settings → Voice → In-app voice bar
+→ Always** on Android or **Show voice bar when off** on desktop.
+
+On Android 11 or later, choose **Show floating bar** in Voice or
+**Settings → Voice** to use [voice over other apps](../operator/clients/voice.md#android-floating-voice-bar).
+You can keep both bars visible. Turn on **Hide floating bar in Sedes** to
+hide the floating icon until you switch apps. It returns to the same spot.
+**Hide when floating** hides the in-app bar when floating controls are
+visible. Tap the Sedes icon on the expanded bar to
+change modes. **Collapse bar** leaves the icon on screen. **Hide bar**
+hides both while voice keeps running. You can also hide both by holding
+the icon still for two seconds and releasing.
+A gold ring around the collapsed icon means a Realtime call is live.
+Sending from the floating bar leaves the Chat draft and attachments in place.
+Turning off **Quick settings → Notifications → Enabled** pauses
 automatic voice, scripts and recipient-thread delivery, while explicit recording remains
 available. The card shows the latest voice error until your next voice action
 or the next interaction.

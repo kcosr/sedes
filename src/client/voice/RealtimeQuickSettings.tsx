@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import { AudioLines, Check, ChevronLeft, Cloud, Info, MessagesSquare, Moon, Smile, Sparkles, Speech, TextQuote, Volume2 } from "lucide-react";
+import { AudioLines, Check, ChevronLeft, Cloud, Info, MessagesSquare, Moon, PhoneCall, Smile, Sparkles, Speech, TextQuote, Volume2 } from "lucide-react";
 import {
   defaultRealtimeResponsesModel, realtimeDelegationSpeechSchema, realtimeReplyModeSchema,
   realtimeResponsesModelSchema, realtimeSpeechEagernessSchema,
@@ -11,6 +11,7 @@ import { eyebrowClass } from "../components/ui/floating.js";
 import { SegmentedControl, SegmentedControlItem } from "../components/ui/segmented-control.js";
 import { cn } from "../lib/utils.js";
 import {
+  callStartupHelp, callStartupLabels, CallStartupOptions,
   callVoiceLabel, CallVoiceOptions, conversationalToneLabels, ConversationalToneOptions, intelligentDelegationHelp,
   delegationSpeechLabels, realtimeResponsesModelLabels, realtimeResponsesReasoningEffortLabels, realtimeSpeechEagernessLabels,
   ReasoningEffortSelect, RealtimePreferenceError, replyModeLabels, useRealtimePreferences,
@@ -74,11 +75,12 @@ export function RealtimeQuickSettings({ controls, layer }: { controls: Applicati
   const { preferences, saving, update } = account;
   const group = useId();
   const paceId = useId();
+  const startupId = useId();
   const speechHintId = useId();
   if (!preferences) return account.error ? <RealtimePreferenceError account={account} />
     : <p className="voice-sheet-help mx-3" aria-live="polite">Loading call settings…</p>;
 
-  const { realtimeSpeechEagerness: pace, realtimeStandbyEnabled: standby, realtimeDelegationSpeech: speech,
+  const { realtimeSpeechEagerness: pace, realtimeCallStartup: startup, realtimeStandbyEnabled: standby, realtimeDelegationSpeech: speech,
     realtimeReplyMode: replies, realtimeResponsesModel: model, realtimeResponsesReasoningEffort: effort } = preferences;
   const effortLabel = effort === null ? "Model default" : effort === "none" ? "No reasoning"
     : `${realtimeResponsesReasoningEffortLabels[effort]} effort`;
@@ -107,9 +109,14 @@ export function RealtimeQuickSettings({ controls, layer }: { controls: Applicati
       choice={conversationalToneLabels[preferences.realtimeConversationalTone]} pending={saving} onChange={account.selectConversationalTone}>
       <ConversationalToneOptions />
     </VoiceSheetSelect>
-    <SwitchRow icon={<Moon aria-hidden="true" />} label="Standby" checked={standby} locked={saving} wrap
+    <VoiceSheetSelect icon={<PhoneCall aria-hidden="true" />} label="Call startup" value={startup}
+      choice={callStartupLabels[startup]} pending={saving} describedBy={startupId} onChange={account.selectCallStartup}>
+      <CallStartupOptions />
+    </VoiceSheetSelect>
+    <Hint id={startupId}>{callStartupHelp(startup)}</Hint>
+    {startup === "speech" && <SwitchRow icon={<Moon aria-hidden="true" />} label="Standby" checked={standby} locked={saving} wrap
       description={standby ? `Pause after ${preferences.realtimeStandbySeconds} seconds of quiet` : "Stay active during pauses"}
-      onCheckedChange={realtimeStandbyEnabled => void update({ realtimeStandbyEnabled })} />
+      onCheckedChange={realtimeStandbyEnabled => void update({ realtimeStandbyEnabled })} />}
 
     <VoiceSheetHeading divider>GPT calls &amp; Intelligent delegation</VoiceSheetHeading>
     <Submenu layer={layer} icon={<Sparkles aria-hidden="true" />} label="Model & reasoning"

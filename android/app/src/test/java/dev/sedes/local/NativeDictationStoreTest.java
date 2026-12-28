@@ -88,6 +88,43 @@ public class NativeDictationStoreTest {
         }
     }
 
+    @Test public void panelFinishFreezesSpeechOnlyAlongsideTheMutationAcrossReopen() throws Exception {
+        for (boolean speechOnly : new boolean[] { true, false }) {
+            String id = speechOnly ? "panel" : "ordinary";
+            try (NativeDictationStore store = open()) {
+                NativeDictationStore.Journal journal = create(store, id);
+                journal.adopt(true); completedSegment(journal, 0, "Saved words"); journal.finish("send", 1);
+                assertFalse(journal.load().widgetOrigin);
+                store.finishIntent(BINDING, id, "mutation", preference(), speechOnly);
+            }
+            try (NativeDictationStore store = open()) {
+                NativeDictationStore.Recording saved = store.recover(BINDING);
+                assertEquals(speechOnly, saved.widgetOrigin);
+                assertEquals(saved.revision, store.finishIntent(BINDING, id, "mutation", preference(), speechOnly).revision);
+                assertEquals("dictation_finalization_conflict", assertThrows(IllegalStateException.class,
+                    () -> store.finishIntent(BINDING, id, "mutation", preference(), !speechOnly)).getMessage());
+                assertEquals(speechOnly, store.get(BINDING, id).widgetOrigin);
+                store.beginDiscard(BINDING, id, "mutation"); store.finishDiscard(BINDING, id);
+            }
+        }
+    }
+
+    @Test public void failedPanelFinishCannotAdmitTheRecordingWithoutItsRestriction() throws Exception {
+        FaultDisk disk = new FaultDisk();
+        try (NativeDictationStore store = open(disk, limits(1024, 128, 4 * 1024 * 1024))) {
+            NativeDictationStore.Journal journal = create(store, "panel");
+            journal.adopt(true); completedSegment(journal, 0, "Saved words"); journal.finish("send", 1);
+            disk.arm("before_write", "manifest.enc");
+            failure("dictation_storage_unavailable", () -> store.finishIntent(BINDING, "panel", "mutation", preference(), true));
+        }
+        try (NativeDictationStore store = open()) {
+            NativeDictationStore.Recording saved = store.recover(BINDING);
+            assertNull(saved.mutationId); assertNull(saved.preference); assertFalse(saved.widgetOrigin);
+            assertEquals("dictation_not_deliverable", assertThrows(IllegalStateException.class,
+                () -> store.saveFinalRequest(BINDING, "panel", request("Saved words"))).getMessage());
+        }
+    }
+
     @Test public void recordingAnnouncementPreferenceDoesNotInvalidateCurrentSavedDictation() throws Exception {
         String title = NativeVoiceTitle.target("x".repeat(511) + "\ud83d\ude80");
         try (NativeDictationStore store = open()) {

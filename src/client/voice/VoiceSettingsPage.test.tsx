@@ -15,6 +15,13 @@ import { VoiceSettingsPage } from "./VoiceSettingsPage.js";
 
 const platform = vi.hoisted(() => ({ electron: false }));
 vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => !platform.electron, isElectronClient: () => platform.electron }));
+const overlay = vi.hoisted(() => ({
+  available: false,
+  getState: vi.fn(async () => ({ supported: true, visible: false, enabled: false })),
+  setEnabled: vi.fn(async (): Promise<void> => {}),
+  addListener: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })),
+}));
+vi.mock("./floating-voice.js", () => ({ floatingVoice: overlay, hasFloatingVoice: () => overlay.available }));
 
 const thread = (id: string, title: string) => normalizedApplicationThreadSummary({ id, title: { text: title } });
 const application = { snapshot: { threads: [thread("long", "T".repeat(600)), thread("untitled", ""), thread("named", "Release review")] } };
@@ -42,6 +49,9 @@ const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.pro
 beforeEach(() => {
   Object.assign(applicationStore, { threadPlayback: testThreadPlaybackStore() });
   platform.electron = false;
+  overlay.available = false;
+  overlay.getState.mockReset();
+  overlay.setEnabled.mockReset();
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
   Object.assign(HTMLElement.prototype, { scrollIntoView: vi.fn() });
 });
@@ -362,7 +372,7 @@ describe("voice settings page", () => {
       expect(video).toBeChecked();
       expect(localStorage.getItem("sedes-device-realtime-video")).toBe("true");
       expect(screenOff()).not.toBeChecked();
-      expect(screenOff()).toHaveAccessibleDescription(/new calls.*camera sharing continues.*screen turns off or locks.*picture-in-picture enabled.*press Back before switching apps/u);
+      expect(screenOff()).toHaveAccessibleDescription(/new calls.*camera sharing continues.*screen turns off or locks/u);
       fireEvent.click(screenOff()!);
       expect(screenOff()).toBeChecked();
       expect(localStorage.getItem("sedes-device-keep-sharing-with-screen-off")).toBe("true");
@@ -414,6 +424,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 7,
@@ -470,6 +481,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 7,
@@ -489,6 +501,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 8,
@@ -510,6 +523,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, expectedRevision: 9,
@@ -529,6 +543,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 10,
@@ -550,6 +565,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 11,
@@ -584,6 +600,7 @@ describe("voice settings page", () => {
       realtimeAnswerCasualQuestions: true, realtimeReplyMode: nextReply, realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: nextModel, realtimeResponsesReasoningEffort: nextEffort, realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 14,
@@ -622,6 +639,25 @@ describe("voice settings page", () => {
       realtimeConversationalTone: "upbeat", realtimeCallVoice: "luciernaga", realtimeSpeechEagerness: timing,
       realtimeDelegationSpeech: "intelligent", expectedRevision: 19,
     }));
+    const startup = screen.getByRole("combobox", { name: "Call startup" });
+    expect(startup).toHaveValue("speech");
+    expect(within(startup).getAllByRole("option").map(option => option.textContent))
+      .toEqual(["Start quietly", "Greet me", "Wait for my voice"]);
+    for (const mode of ["quiet", "greet"]) {
+      fireEvent.change(startup, { target: { value: mode } });
+      await waitFor(() => expect(startup).not.toHaveAttribute("aria-disabled"));
+      expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+        realtimeCallStartup: mode, realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, realtimeInactivityMinutes: 12,
+      }));
+      expect(screen.queryByRole("switch", { name: "Standby" })).toBeNull();
+      expect(screen.queryByRole("spinbutton", { name: "Standby after (seconds)" })).toBeNull();
+      expect(timeout).toBeEnabled();
+    }
+    fireEvent.change(startup, { target: { value: "speech" } });
+    await waitFor(() => expect(startup).not.toHaveAttribute("aria-disabled"));
+    expect(screen.getByRole("switch", { name: "Standby" })).not.toBeChecked();
+    expect(screen.getByRole("spinbutton", { name: "Standby after (seconds)" })).toHaveValue(20);
+    expect(startup).toHaveAccessibleDescription(platform.electron ? "GPT-Live waits until you speak." : /share your camera right away/);
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));
     expect(screen.queryByRole("combobox", { name: "Speech sent to thread" })).toBeNull();
@@ -630,6 +666,7 @@ describe("voice settings page", () => {
     expect(screen.queryByRole("combobox", { name: "Speech eagerness" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Call voice" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Conversational tone" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Call startup" })).toBeNull();
     store.dispose();
   });
   it("keeps a save from the previous server from replacing the current speech preference", async () => {
@@ -643,6 +680,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "speech",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 8,
@@ -667,6 +705,7 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "quiet",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 4,
@@ -698,14 +737,79 @@ describe("voice settings page", () => {
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
+      realtimeCallStartup: "quiet",
       realtimeCallVoice: "marin",
       realtimeConversationalTone: "direct",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 4,
     });
     store.dispose();
   });
-  it("keeps Show voice bar when off on this device, without a native write", async () => {
+  it("shows floating controls in Voice settings even with the in-app bar hidden and voice off", async () => {
+    overlay.available = true;
+    localStorage.setItem("sedes-device-voice-bar-when-off", "hidden");
     const { fake, store } = await renderPage(voiceSnapshot());
+    const preference = screen.getByRole("combobox", { name: "In-app voice bar" });
+    expect(preference).toHaveValue("hidden");
+    expect(preference).toHaveAccessibleDescription(/Always keeps the bottom bar visible/);
+    const show = await screen.findByRole("button", { name: "Show floating bar" });
+    overlay.setEnabled.mockRejectedValueOnce({ code: "floating_voice_unavailable" });
+    await act(async () => fireEvent.click(show));
+    expect(show).toHaveAccessibleDescription(/Display over other apps/);
+    overlay.getState.mockResolvedValueOnce({ supported: true, visible: true, enabled: true });
+    await act(async () => fireEvent.click(show));
+    expect(overlay.setEnabled).toHaveBeenLastCalledWith({ enabled: true, expectedConnectionGeneration: 1 });
+    expect(show).toHaveAccessibleName("Hide floating bar");
+    expect(preference).toHaveValue("hidden");
+    expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
+    store.dispose();
+  });
+  it("retries a failed status check and skips the control on unsupported Android versions", async () => {
+    overlay.available = true;
+    overlay.getState.mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({ supported: false, visible: false, enabled: false });
+    const { store } = await renderPage(voiceSnapshot());
+    const retry = await screen.findByRole("button", { name: "Retry floating bar" });
+    await act(async () => fireEvent.click(retry));
+    expect(overlay.getState).toHaveBeenCalledTimes(2);
+    expect(overlay.setEnabled).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /floating bar/ })).toBeNull();
+    store.dispose();
+  });
+  it("chooses the Android in-app bar on this device without changing the native voice session", async () => {
+    const { fake, store } = await renderPage(voiceSnapshot());
+    const select = screen.getByRole("combobox", { name: "In-app voice bar" });
+    const hideInApp = screen.getByRole("switch", { name: "Hide floating bar in Sedes" });
+    expect(hideInApp).not.toBeChecked();
+    fireEvent.click(hideInApp);
+    expect(localStorage.getItem("sedes-device-hide-floating-bar-in-sedes")).toBe("true");
+    const record = screen.getByRole("switch", { name: "Tap floating icon to record" });
+    expect(record).not.toBeChecked();
+    expect(record).toHaveAccessibleDescription(/Input or Speak is idle.*expands the bar and starts recording/);
+    fireEvent.click(record);
+    expect(localStorage.getItem("sedes-device-tap-floating-icon-to-record")).toBe("true");
+    expect(screen.queryByRole("switch", { name: "Show voice bar when off" })).toBeNull();
+    expect(within(select).getAllByRole("option").map(option => option.textContent))
+      .toEqual(["Always", "When enabled", "Hide when floating", "Hidden"]);
+    expect(select).toHaveValue("enabled");
+    for (const [value, stored] of [["always", "true"], ["floating", "floating"], ["hidden", "hidden"], ["enabled", null]] as const) {
+      fireEvent.change(select, { target: { value } });
+      expect(select).toHaveValue(value);
+      expect(localStorage.getItem("sedes-device-voice-bar-when-off")).toBe(stored);
+      expect(record).toBeVisible();
+      expect(record).toBeChecked();
+      expect(hideInApp).toBeChecked();
+    }
+    fireEvent.click(hideInApp);
+    expect(localStorage.getItem("sedes-device-hide-floating-bar-in-sedes")).toBeNull();
+    expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
+    store.dispose();
+  });
+  it("keeps Electron's Show voice bar when off on this device, without a native write", async () => {
+    platform.electron = true;
+    const { fake, store } = await renderPage(voiceSnapshot());
+    expect(screen.queryByRole("combobox", { name: "In-app voice bar" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Tap floating icon to record" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Hide floating bar in Sedes" })).toBeNull();
     const toggle = screen.getByRole("switch", { name: "Show voice bar when off" });
     expect(toggle).toHaveAccessibleDescription("Keep a dimmed bar under the composer.");
     expect(toggle).toHaveAttribute("aria-checked", "false");

@@ -1,9 +1,11 @@
 import { useSyncExternalStore } from "react";
 
 // These preferences belong to the Voice bar on this device across Sedes connections.
-function deviceToggle(storageKey: string, defaultValue = false) {
+function devicePreference<T extends boolean | string>(
+  storageKey: string, defaultValue: T, decode: (stored: string | null) => T, encode: (value: T) => string = String,
+) {
   /** The value this device shows until a write or a storage event; a write storage refuses still holds for this session. */
-  let cachedValue: boolean | undefined;
+  let cachedValue: T | undefined;
   const listeners = new Set<() => void>();
   const notify = () => { for (const listener of listeners) listener(); };
   if (typeof window !== "undefined") window.addEventListener("storage", event => {
@@ -12,20 +14,19 @@ function deviceToggle(storageKey: string, defaultValue = false) {
     notify();
   });
 
-  function read(): boolean {
+  function read(): T {
     if (cachedValue === undefined) {
       try {
-        const stored = localStorage.getItem(storageKey);
-        cachedValue = stored === "true" || stored === "false" ? stored === "true" : defaultValue;
+        cachedValue = decode(localStorage.getItem(storageKey));
       } catch { cachedValue = defaultValue; }
     }
     return cachedValue;
   }
-  function write(value: boolean): void {
+  function write(value: T): void {
     cachedValue = value;
     try {
       if (value === defaultValue) localStorage.removeItem(storageKey);
-      else localStorage.setItem(storageKey, String(value));
+      else localStorage.setItem(storageKey, encode(value));
     } catch { /* The choice still applies in this session. */ }
     notify();
   }
@@ -34,13 +35,23 @@ function deviceToggle(storageKey: string, defaultValue = false) {
     return () => { listeners.delete(listener); };
   }
 
-  return function useDeviceToggle(): readonly [boolean, (value: boolean) => void] {
+  return function useDevicePreference(): readonly [T, (value: T) => void] {
     const value = useSyncExternalStore(subscribe, read, () => defaultValue);
     return [value, write] as const;
   };
 }
 
-export const useShowVoiceBarWhenOff = deviceToggle("sedes-device-voice-bar-when-off");
+function deviceToggle(storageKey: string, defaultValue = false) {
+  return devicePreference(storageKey, defaultValue, stored => stored === "true" || stored === "false" ? stored === "true" : defaultValue);
+}
+
+// Keep one device setting. "true" means Always on both platforms and the default is stored by omission.
+export type VoiceBarVisibility = "always" | "enabled" | "floating" | "hidden";
+export const useVoiceBarVisibility = devicePreference<VoiceBarVisibility>("sedes-device-voice-bar-when-off", "enabled",
+  stored => stored === "true" ? "always" : stored === "floating" || stored === "hidden" ? stored : "enabled",
+  value => value === "always" ? "true" : value);
+export const useHideFloatingBarInSedes = deviceToggle("sedes-device-hide-floating-bar-in-sedes");
+export const useTapFloatingIconToRecord = deviceToggle("sedes-device-tap-floating-icon-to-record");
 export const useLargeVoiceControls = deviceToggle("sedes-device-large-voice-controls");
 export const useShowCallCost = deviceToggle("sedes-device-show-call-cost", true);
 export const useRealtimeVideo = deviceToggle("sedes-device-realtime-video");

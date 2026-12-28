@@ -672,10 +672,12 @@ It configures [voice](../operator/clients/voice.md) for the selected server
 connection. The caret on the voice card opens the **Voice** sheet. Choose
 **Realtime** to adjust settings for new calls on all your devices on this server.
 
-- **All calls** includes **Speech eagerness**, **Call voice**,
-  **Conversational tone** and a **Standby** switch that shows
-  the saved delay when enabled. Open **All voice settings** to change that delay
-  or the inactivity timeout.
+- **All calls** includes **Call startup**, **Speech eagerness**, **Call voice**
+  and **Conversational tone**. **Start quietly** (default) starts the call
+  immediately and asks GPT-Live to skip the greeting. **Greet me** asks for
+  a brief hello. **Wait for my voice** starts listening and waits for speech
+  to wake GPT-Live. This choice shows the **Standby** switch and its saved
+  delay. Open **All voice settings** to change the delay or inactivity timeout.
 - **GPT calls & Intelligent delegation → Model & reasoning** lets you choose the model and reasoning
   effort for delegated work. If the new model does not support your effort
   setting, the selection returns to **Model default**.
@@ -735,7 +737,7 @@ app does not wait for voice.
   by the shelves.” The model can ask for clarification and can misinterpret
   a reference. OpenAI charges separately for that step. This choice applies
   to new default thread calls across your Android and Electron devices on this server.
-  **Standby** keeps the call connected and lets it wake on speech. Set
+  With **Wait for my voice**, **Standby** keeps the call connected and lets it wake on speech. Set
   **Standby after** to 5–60 seconds, or turn Standby off. The default is
   60 seconds. **Disconnect after inactivity** ends a call after the configured time without
   new transcription from you or GPT-Live. The default is five minutes, and the
@@ -751,30 +753,27 @@ app does not wait for voice.
   and choose **Media output + phone mic** under **Audio and timing**
   before calling. See [call routing and disconnections](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
 - **Video support** starts off on Android and applies to new Realtime calls
-  on this device. Tap **Camera** during a supported call for a private preview.
-  Use the camera switch icon to change lenses and tap **Share camera**.
-  Mute leaves the camera on. The crossed-out camera button, switching apps
-  from full screen and call standby all stop video. Tap **Preview again**
-  and **Share camera** to restart from the panel.
+  on this device. Tap **Share camera** on the in-app or floating bar.
+  Grant camera permission if prompted. That tap starts sending video to
+  GPT-Live. You can start sharing even with **Wait for my voice** selected.
+  GPT-Live still needs speech to wake. Mute leaves the camera on. Entering
+  standby stops an existing share. Tap **Share camera** to start another.
   The estimate includes the extra 2¢ per minute while sharing.
   GPT-Live can answer simple questions about the current view even with
   **Answer casual questions in the call** off. The thread receives text only.
   From the first Share through hangup, sending a message requires
   recent speech without a detected reply. **All speech since last delegation**
   can still include earlier remarks. See [camera and delegation details](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
-- When the panel says **Sharing camera**, press Android **Back** or tap the
-  top-right picture-in-picture icon to return to Sedes and keep sharing
-  at the same rate while browsing threads or switching apps.
-  Tap the window to mute or unmute, stop video or expand to full screen.
-  Closing the window stops video and keeps the call connected without
-  leaving your current screen. During preview or startup, or if
-  picture-in-picture is unavailable, **Back** and the top-right **X**
-  close the camera and keep the call connected.
+- On supported Android devices, **Share camera** opens picture-in-picture
+  over your current app. Tap the window to mute, stop sharing or expand.
+  Expand to switch lenses. Use **Back** to return a live share to the
+  floating window. Without picture-in-picture, **Back** closes the camera.
+  Closing the camera keeps the voice call connected.
 - **Keep sharing with screen off** starts off. Enable it before your next
   Android call to keep sharing when you lock the screen, including in
   picture-in-picture. Allow call notifications and wait for **Sharing camera**
   before locking. **Stop camera** in the call notification ends video only.
-  Locking always closes a private preview or a share that is still starting.
+  Locking always closes a share that is still starting.
   Video charges continue while sharing with the screen off.
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. In **Input**, Auto-listen can open the mic after a turn finishes only if you keep that thread on screen until listening starts.
 - [Hands-free](../operator/clients/voice.md#hands-free) listens again after
@@ -811,9 +810,25 @@ app does not wait for voice.
   **Refresh** checks for server changes; **Custom…** accepts another ID.
   Credentials are entered in a native dialog and stored encrypted on this device
   for that provider and endpoint; they are separate from the Sedes pairing credential.
-- **Show voice bar when off** keeps a dimmed voice card under the composer
-  while Audio mode is Off, so its Voice sheet can turn voice back on. By
-  default Off hides the card. The switch changes only what the app shows.
+- **In-app voice bar** on Android controls the bar below the composer
+  on this device. **When enabled** is the default. **Always** keeps a dimmed
+  card when voice is off. You can use both bars together.
+  **Hide when floating** hides the in-app bar while the floating bar or icon
+  is on screen. **Hidden** hides the regular bar even without the icon.
+  Recovery, required actions and Realtime controls without a floating
+  replacement stay accessible. Desktop has **Show voice bar when off**.
+  These choices leave voice mode and recording unchanged.
+- **Show floating bar** in Voice or **Settings → Voice** turns on
+  [floating controls](../operator/clients/voice.md#android-floating-voice-bar)
+  for this Android device. **Hide floating bar** turns them off until you
+  show them again. Both leave your current recording or call running.
+- **Hide floating bar in Sedes** is off by default. Turn it on to hide
+  the floating controls only while Sedes is open. The icon returns to the
+  same spot when you switch apps. This works with any in-app bar setting.
+- **Tap floating icon to record** is off by default on Android. Turn it
+  on to expand the bar and start recording with one tap when Input or
+  Speak is idle and a thread is ready. This choice applies to this device.
+  In Realtime a tap opens call controls. In Off it opens the mode menu.
 - **Default thread** is shared with quick navigation. Choose it in
   **Settings → General**, **Settings → Voice**, the voice sheet, or the thread’s
   sidebar menu. All edit the same choice, saved on

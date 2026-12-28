@@ -3,7 +3,7 @@ package dev.sedes.local;
 import java.util.function.BooleanSupplier;
 import org.webrtc.SurfaceViewRenderer;
 
-/** One native panel for one locally owned call. The WebView can only ask to open it. */
+/** One explicit camera share on a locally owned call. The native window owns permission and media. */
 interface NativeRealtimeCameraSession {
     /** Main-thread camera foreground service promotion for one explicit Share. */
     interface ScreenOff {
@@ -22,7 +22,6 @@ interface NativeRealtimeCameraSession {
     }
 
     boolean valid();
-    boolean awake();
     boolean muted();
     void listen(Listener listener);
     void mute(boolean muted);

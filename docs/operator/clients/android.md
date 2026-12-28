@@ -104,6 +104,20 @@ Picture-in-picture adds no manifest permissions.
 enabled for the call, Android 11 and later add the camera service type at
 Share. This requires call notifications.
 
+On Android 11 or later, choose **Show floating bar** in the Voice sheet or
+**Settings → Voice**. You can also hold the app icon and tap
+[Floating voice](voice.md#android-floating-voice-bar) without pinning a
+shortcut. The manifest declares `SYSTEM_ALERT_WINDOW` for this opt-in feature.
+Android’s **Display over other apps** access applies to this installation
+until revoked. The home screen widget works without it.
+The icon can stay on screen while voice is Off or Realtime is idle.
+Neither state needs a microphone service. Off also stops Realtime polling.
+Starting a call or switching from Off or Realtime to Input or Speak opens
+a private activity for microphone permission and foreground service startup.
+Camera sharing still requires the dedicated preview. Switching profiles,
+disconnecting or removing the bar clears the windows. The shortcut stores
+no connection, thread or recording data.
+
 ## Saved connections and pairing
 
 Each profile has a UUID, display name, and normalized server origin. The
