@@ -618,6 +618,7 @@ User-facing changes are collected here before release. See the
   shows agent messages and callback results in blue. A caret marks the
   current message, and previews identify the sender. Saved turns remain
   available in **Bookmarks**.
+  ([#281](https://github.com/kcosr/sedes/pull/281))
 
 - The [Voice sheet](docs/user/settings.md#voice) shows controls for the current
   mode. The repeat icon starts or toggles **Rearm after each send**. **Auto-send
