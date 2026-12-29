@@ -4,14 +4,17 @@ import { useEffect, useId, useRef, useState } from "react";
 import type {
   ConversationItem,
   ConversationTurn,
+  DeliveryInputOrigin,
 } from "../../../shared/index.js";
-import { assistantMessagePreview, assistantPreviewLimit, collapsePreview, displayedUserMessages, userMessagePreview } from "./message-previews.js";
+import { assistantMessagePreview, assistantPreviewLimit, collapsePreview, displayedUserMessages, userMessagePreviews } from "./message-previews.js";
 import { derivedPerTurn } from "./turn-derivation.js";
 
 export type ChatHistoryEntry = {
   readonly itemId: string;
   readonly turnId: string;
   readonly userPreview: string;
+  readonly agentPreview?: string;
+  readonly originKind?: DeliveryInputOrigin["kind"];
   readonly userLabel?: string;
   readonly assistantPreview: string;
   readonly responseState: "available" | "pending" | "empty";
@@ -74,8 +77,13 @@ const turnHistoryEntries = derivedPerTurn(function turnHistoryEntries(
       entries.push({
         itemId: message.id,
         turnId: turn.id,
-        userPreview: message.origin?.kind === "thread_notification" ? notificationEventLabel(message.origin.event) : userMessagePreview(message),
-        ...(message.origin ? { userLabel: inputOriginLabel(message.origin) } : {}),
+        ...(message.origin?.kind === "thread_notification"
+          ? { userPreview: notificationEventLabel(message.origin.event) }
+          : userMessagePreviews(message)),
+        ...(message.origin && {
+          originKind: message.origin.kind,
+          userLabel: inputOriginLabel(message.origin),
+        }),
         assistantPreview:
           assistantPreview ||
           (pending ? "Waiting for a response…" : "No assistant response."),
@@ -107,6 +115,8 @@ export function sameChatHistoryEntries(
       (entry.itemId === other.itemId &&
         entry.turnId === other.turnId &&
         entry.userPreview === other.userPreview &&
+        entry.agentPreview === other.agentPreview &&
+        entry.originKind === other.originKind &&
         entry.userLabel === other.userLabel &&
         entry.assistantPreview === other.assistantPreview &&
         entry.responseState === other.responseState &&
@@ -175,7 +185,7 @@ export function ChatHistoryRail({
               key={entry.itemId}
               className="chat-history-entry"
               data-active={active ? "true" : "false"}
-              data-bookmarked={entry.bookmarked ? "true" : undefined}
+              data-origin={entry.originKind}
             >
               <button
                 ref={active ? activeButton : undefined}
@@ -187,7 +197,7 @@ export function ChatHistoryRail({
                     ? previewId
                     : undefined
                 }
-                aria-label={`Jump to conversation message ${index + 1}${entry.userLabel && entry.userLabel !== "You" ? ` from ${entry.userLabel}` : ""}${entry.bookmarked ? ", bookmarked" : ""}`}
+                aria-label={`Jump to conversation message ${index + 1}${entry.userLabel ? ` from ${entry.userLabel}` : ""}`}
                 onClick={() => onSelect(entry.itemId)}
                 onMouseEnter={(event) =>
                   showPreview(entry.itemId, event.currentTarget)
@@ -217,11 +227,11 @@ export function ChatHistoryRail({
               : undefined
           }
         >
+          <div className="chat-history-source">
+            {previewedEntry.userLabel ?? "You"}<span className="sr-only">: </span>
+          </div>
           <p className="chat-history-user-preview">
-            <span className="sr-only">
-              {previewedEntry.userLabel ?? "You"}:{" "}
-            </span>
-            {previewedEntry.userPreview}
+            {previewedEntry.agentPreview ?? previewedEntry.userPreview}
           </p>
           <p className="chat-history-assistant-preview">
             <span className="sr-only">{assistantLabel}: </span>

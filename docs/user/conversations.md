@@ -899,6 +899,17 @@ The client stores the preferred transcript width locally across threads and
 reloads. When the Chat panel narrows, its available space limits the displayed
 width. The preferred width returns when there is room again.
 
+## Navigate the chat history rail
+
+On desktop, the history rail appears to the left of the conversation when
+the Chat panel is at least 900 pixels wide. Your messages have gray marks.
+Agent messages and callback results share a blue mark style. A small blue
+caret points to the current message.
+
+Hover over a mark or focus it with the keyboard to preview the source,
+message, and reply. Click it or press Enter to jump there. Use **Bookmarks**
+in the thread header to find saved turns.
+
 ## Find text in a thread
 
 On narrow screens, Bookmarks and thread settings stay in the main thread

@@ -614,6 +614,11 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
+- The [desktop chat history rail](docs/user/conversations.md#navigate-the-chat-history-rail)
+  shows agent messages and callback results in blue. A caret marks the
+  current message, and previews identify the sender. Saved turns remain
+  available in **Bookmarks**.
+
 - The [Voice sheet](docs/user/settings.md#voice) shows controls for the current
   mode. The repeat icon starts or toggles **Rearm after each send**. **Auto-send
   after silence** replaces **Keep listening by default** with the switch reversed.

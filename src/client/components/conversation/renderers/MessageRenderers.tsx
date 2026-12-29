@@ -1,6 +1,6 @@
 import { notificationEventLabel } from "../../../app/notification-events.js";
 import { expandDeliveryBatch } from "../../../../shared/delivery-batch.js";
-import { inputOriginLabel } from "../input-origin-label.js";
+import { inputOriginLabel, stripAgentResultHeader } from "../input-origin-label.js";
 import { QuestionTranscriptDisclosure } from "../../thread/QuestionInbox.js";
 import { ChevronRight, FileText, MessageCircleQuestion, Sparkles } from "lucide-react";
 import type {
@@ -276,7 +276,7 @@ function agentInputPreview(
     .trim();
   const withoutCallbackEnvelope =
     origin.kind === "agent_result"
-      ? text.replace(/^Agent result from .+? \([^\n)]+\):\s*/iu, "")
+      ? stripAgentResultHeader(text)
       : text;
   const plainText = withoutCallbackEnvelope
     .replace(/```[^\n]*\n?/gu, " ")
