@@ -293,57 +293,6 @@ describe("chat history rail", () => {
     fireEvent.click(first);
     expect(onSelect).toHaveBeenCalledWith("user-1");
   });
-
-  it("keeps the turn bookmark for mobile while desktop identifies the current message", () => {
-    const turnsById = {
-      "turn-1": {
-        id: "turn-1",
-        revision: 1,
-        status: "completed",
-        orderedItemIds: ["user-1", "user-2"],
-      },
-    } satisfies Record<string, ConversationTurn>;
-    const itemsById = {
-      "user-1": {
-        id: "user-1",
-        turnId: "turn-1",
-        kind: "user_message",
-        status: "completed",
-        revision: 1,
-        content: [{ kind: "text", text: { text: "First" } }],
-      },
-      "user-2": {
-        id: "user-2",
-        turnId: "turn-1",
-        kind: "user_message",
-        status: "completed",
-        revision: 1,
-        content: [{ kind: "text", text: { text: "Steering" } }],
-      },
-    } satisfies Record<string, ConversationItem>;
-
-    const entries = createChatHistoryEntries(
-      ["turn-1"],
-      turnsById,
-      itemsById,
-      new Set(["turn-1"]),
-    );
-    expect(entries.map((entry) => entry.bookmarked)).toEqual([true, undefined]);
-
-    render(
-      <ChatHistoryRail
-        entries={entries}
-        activeItemId="user-1"
-        assistantLabel="Codex"
-        onSelect={vi.fn()}
-      />,
-    );
-    expect(
-      screen.getByRole("button", {
-        name: "Jump to conversation message 1",
-      }),
-    ).toHaveAttribute("aria-current", "location");
-  });
 });
 
 it("labels page responses with their pinned title and revision while preserving literal preview text", () => {

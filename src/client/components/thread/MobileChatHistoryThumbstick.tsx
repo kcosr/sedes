@@ -181,12 +181,12 @@ export function MobileChatHistoryThumbstick({
         style={{ height: `${historyRailNaturalHeight(entries.length)}px` }}
       >
         <ol className="mobile-chat-history-thumbstick-ticks">
-          {entries.map(({ itemId, bookmarked }, index) => (
+          {entries.map(({ itemId, originKind }, index) => (
             <li
               key={itemId}
               className="chat-history-entry"
+              data-origin={originKind}
               data-active={index === selectedIndex ? "true" : "false"}
-              data-bookmarked={bookmarked ? "true" : undefined}
               style={{
                 top: `${historyRailPosition(index, entries.length) * 100}%`,
               }}

@@ -139,6 +139,22 @@ test("agent sends and callbacks render as collapsed attributed disclosures", asy
   });
   expect(caret).toEqual({ color: agentColor, gap: 6 });
   await capture(page, testInfo, "agent-result-history-rail-wide.png");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const scrubber = page.getByTestId("mobile-chat-history-thumbstick");
+  const handle = scrubber.getByRole("button");
+  const ticks = scrubber.locator(".chat-history-tick");
+  await handle.press("End");
+  await expect(ticks).toHaveCount(2);
+  await expect(ticks.last()).toHaveCSS("width", "24px");
+  await expect(ticks.last()).toHaveCSS("background-color", agentColor);
+  await expect(ticks.first()).not.toHaveCSS("background-color", agentColor);
+  await capture(page, testInfo, "agent-result-history-rail-mobile.png");
+  await handle.press("Home");
+  await expect(ticks.first()).toHaveCSS("width", "24px");
+  await expect(ticks.last()).toHaveCSS("width", "14px");
+  await expect(ticks.last()).toHaveCSS("background-color", agentColor);
+  await handle.press("Escape");
 });
 
 async function startReview(page: Page) {

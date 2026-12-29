@@ -18,14 +18,12 @@ export type ChatHistoryEntry = {
   readonly userLabel?: string;
   readonly assistantPreview: string;
   readonly responseState: "available" | "pending" | "empty";
-  readonly bookmarked?: boolean;
 };
 
 export function createChatHistoryEntries(
   orderedTurnIds: readonly string[],
   turnsById: Readonly<Record<string, ConversationTurn>> | undefined,
   itemsById: Readonly<Record<string, ConversationItem>> | undefined,
-  bookmarkedTurnIds: ReadonlySet<string> = new Set(),
 ): ChatHistoryEntry[] {
   if (!turnsById || !itemsById) return [];
   const entries: ChatHistoryEntry[] = [];
@@ -33,18 +31,13 @@ export function createChatHistoryEntries(
   for (const turnId of orderedTurnIds) {
     const turn = turnsById[turnId];
     if (!turn) continue;
-    const [first, ...rest] = turnHistoryEntries(turn, itemsById);
-    if (!first) continue;
-    entries.push(
-      bookmarkedTurnIds.has(turnId) ? { ...first, bookmarked: true } : first,
-      ...rest,
-    );
+    entries.push(...turnHistoryEntries(turn, itemsById));
   }
 
   return entries;
 }
 
-/** One turn's entries, bookmarks aside; unchanged turns keep their entries. */
+/** Unchanged turns keep their entries as the conversation streams. */
 const turnHistoryEntries = derivedPerTurn(function turnHistoryEntries(
   turn: ConversationTurn,
   itemsById: Readonly<Record<string, ConversationItem>>,
@@ -119,8 +112,7 @@ export function sameChatHistoryEntries(
         entry.originKind === other.originKind &&
         entry.userLabel === other.userLabel &&
         entry.assistantPreview === other.assistantPreview &&
-        entry.responseState === other.responseState &&
-        entry.bookmarked === other.bookmarked)
+        entry.responseState === other.responseState)
     );
   });
 }

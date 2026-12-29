@@ -5378,16 +5378,8 @@ textarea:disabled {
   opacity: 1;
 }
 
-.chat-history-rail .chat-history-entry:is([data-origin="agent_message"], [data-origin="agent_result"]) .chat-history-tick {
+.chat-history-entry:is([data-origin="agent_message"], [data-origin="agent_result"]) .chat-history-tick {
   color: var(--info);
-}
-
-.mobile-chat-history-thumbstick .chat-history-entry[data-bookmarked="true"] .chat-history-tick {
-  width: 19px;
-  height: 4px;
-  background: var(--primary);
-  color: var(--primary);
-  opacity: 1;
 }
 
 .chat-history-target:focus-visible {

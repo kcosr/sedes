@@ -614,10 +614,10 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
-- The [desktop chat history rail](docs/user/conversations.md#navigate-the-chat-history-rail)
-  shows agent messages and callback results in blue. A caret marks the
-  current message, and previews identify the sender. Saved turns remain
-  available in **Bookmarks**.
+- The [chat history rail](docs/user/conversations.md#navigate-the-chat-history-rail)
+  shows agent messages and callback results in blue on desktop and mobile.
+  On desktop, a caret marks the current message and previews identify the
+  sender. Saved turns remain available in **Bookmarks**.
   ([#281](https://github.com/kcosr/sedes/pull/281))
 
 - The [Voice sheet](docs/user/settings.md#voice) shows controls for the current
