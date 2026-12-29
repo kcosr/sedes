@@ -5293,13 +5293,14 @@ textarea:disabled {
    content. Narrow panes and coarse pointers keep the transcript unobstructed;
    the viewport remains the primary mobile control. */
 .chat-history-rail {
+  --caret-inset: 16px;
   position: absolute;
   z-index: calc(var(--z-sticky) + 2);
   top: 16px;
   bottom: 16px;
-  left: max(12px, calc(50% - (var(--transcript-measure) / 2) - 36px));
+  left: max(0px, calc(50% - (var(--transcript-measure) / 2) - 36px - var(--caret-inset)));
   display: none;
-  width: 42px;
+  width: calc(42px + var(--caret-inset));
   align-items: center;
 }
 
@@ -5320,13 +5321,13 @@ textarea:disabled {
 
 .chat-history-entry {
   position: relative;
-  width: 42px;
+  width: 100%;
   height: 14px;
 }
 
 .chat-history-target {
   display: flex;
-  width: 42px;
+  width: 100%;
   height: 14px;
   align-items: center;
   padding: 0;
@@ -5334,6 +5335,18 @@ textarea:disabled {
   background: transparent;
   color: var(--muted-foreground-2);
   cursor: pointer;
+}
+
+.chat-history-rail .chat-history-target {
+  padding-left: var(--caret-inset);
+}
+
+.chat-history-rail .chat-history-target[aria-current="location"]::before {
+  position: absolute;
+  left: 4px;
+  border-block: 4px solid transparent;
+  border-left: 6px solid var(--info);
+  content: "";
 }
 
 .chat-history-tick {
@@ -5365,17 +5378,13 @@ textarea:disabled {
   opacity: 1;
 }
 
-.chat-history-entry[data-bookmarked="true"] .chat-history-tick {
-  width: 19px;
-  height: 4px;
-  background: var(--primary);
-  color: var(--primary);
-  opacity: 1;
+.chat-history-entry:is([data-origin="agent_message"], [data-origin="agent_result"]) .chat-history-tick {
+  color: var(--info);
 }
 
 .chat-history-target:focus-visible {
   outline: 2px solid var(--ring);
-  outline-offset: 1px;
+  outline-offset: -2px;
   border-radius: var(--radius-inline);
 }
 
@@ -5383,7 +5392,7 @@ textarea:disabled {
   position: absolute;
   z-index: calc(var(--z-sticky) + 3);
   top: 50%;
-  left: 42px;
+  left: 100%;
   width: min(360px, calc(100cqw - 72px));
   padding: 14px 16px;
   border: 1px solid var(--border);
@@ -5416,6 +5425,17 @@ textarea:disabled {
     scale: 0.985;
     translate: 5px 0;
   }
+}
+
+.chat-history-source {
+  margin-bottom: 7px;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--text-meta);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-history-preview p {

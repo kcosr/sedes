@@ -22,6 +22,7 @@ const entries: readonly ChatHistoryEntry[] = [
     itemId: "user-1",
     turnId: "turn-1",
     userPreview: "First question",
+    originKind: "agent_message",
     assistantPreview: "First answer",
     responseState: "available",
   },
@@ -36,6 +37,7 @@ const entries: readonly ChatHistoryEntry[] = [
     itemId: "user-3",
     turnId: "turn-3",
     userPreview: "Latest question",
+    originKind: "agent_result",
     assistantPreview: "Latest answer",
     responseState: "available",
   },
@@ -129,7 +131,7 @@ describe("mobile chat history thumbstick", () => {
 
   it("directly scrubs while moving, stops while held still, and seeks on release", () => {
     const onSelect = vi.fn();
-    render(
+    const { container } = render(
       <MobileChatHistoryThumbstick
         entries={entries}
         getActiveItemId={() => "user-3"}
@@ -152,6 +154,8 @@ describe("mobile chat history thumbstick", () => {
     act(() => vi.advanceTimersByTime(240));
 
     expect(target).toHaveAttribute("aria-expanded", "true");
+    const marks = container.querySelectorAll<HTMLElement>(".chat-history-entry");
+    expect(Array.from(marks, mark => mark.dataset.origin)).toEqual(["agent_message", undefined, "agent_result"]);
     expect(screen.getByRole("status")).toHaveTextContent("Message 3 of 3");
     expect(screen.getByRole("status")).toHaveTextContent("Latest answer");
 

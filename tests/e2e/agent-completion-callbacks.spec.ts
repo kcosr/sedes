@@ -79,6 +79,14 @@ test("agent sends and callbacks render as collapsed attributed disclosures", asy
   await expect(agentMessage.locator("summary")).toContainText(
     "Complete the callback E2E task and report the result.",
   );
+  const agentColor = await agentMessage.evaluate(element => getComputedStyle(element).borderLeftColor);
+  const messageMark = page.getByRole("button", {
+    name: "Jump to conversation message 1 from Agent message · Callback caller",
+  });
+  await messageMark.hover();
+  await expect(messageMark.locator(".chat-history-tick")).toHaveCSS("color", agentColor);
+  const source = page.getByRole("tooltip").locator(".chat-history-source");
+  await expect(source).toHaveText("Agent message · Callback caller:");
 
   await page.goto(callerPath);
   const callbackMessage = page.locator(
@@ -101,6 +109,52 @@ test("agent sends and callbacks render as collapsed attributed disclosures", asy
   });
   await callbackMessage.scrollIntoViewIfNeeded();
   await capture(page, testInfo, "agent-completion-callback-idle.png");
+
+  const userMark = page.getByRole("button", { name: "Jump to conversation message 1", exact: true });
+  const resultMark = page.getByRole("button", {
+    name: "Jump to conversation message 2 from Agent result · Callback worker",
+  });
+  await expect(resultMark).toHaveAttribute("aria-current", "location");
+  const userTick = userMark.locator(".chat-history-tick");
+  await expect(userTick).toHaveCSS("width", "9px");
+  await userMark.hover();
+  await expect(userTick).toHaveCSS("width", "24px");
+  await expect(userTick).not.toHaveCSS("color", agentColor);
+  await expect(source).toHaveText("You:");
+
+  await page.getByRole("button", { name: "Chat width", exact: true }).click();
+  await page.getByRole("slider", { name: "Transcript width" }).press("End");
+  await page.keyboard.press("Escape");
+  await userMark.focus();
+  await page.keyboard.press("Tab");
+  await expect(resultMark).toBeFocused();
+  await expect(resultMark.locator(".chat-history-tick")).toHaveCSS("color", agentColor);
+  await expect(source).toHaveText("Agent result · Callback worker:");
+  await expect(source).toBeVisible();
+  const caret = await resultMark.evaluate(element => {
+    const style = getComputedStyle(element, "::before");
+    const tick = element.querySelector(".chat-history-tick")!.getBoundingClientRect();
+    const left = element.getBoundingClientRect().left + parseFloat(style.left);
+    return { color: style.borderLeftColor, gap: tick.left - left - parseFloat(style.borderLeftWidth) };
+  });
+  expect(caret).toEqual({ color: agentColor, gap: 6 });
+  await capture(page, testInfo, "agent-result-history-rail-wide.png");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const scrubber = page.getByTestId("mobile-chat-history-thumbstick");
+  const handle = scrubber.getByRole("button");
+  const ticks = scrubber.locator(".chat-history-tick");
+  await handle.press("End");
+  await expect(ticks).toHaveCount(2);
+  await expect(ticks.last()).toHaveCSS("width", "24px");
+  await expect(ticks.last()).toHaveCSS("background-color", agentColor);
+  await expect(ticks.first()).not.toHaveCSS("background-color", agentColor);
+  await capture(page, testInfo, "agent-result-history-rail-mobile.png");
+  await handle.press("Home");
+  await expect(ticks.first()).toHaveCSS("width", "24px");
+  await expect(ticks.last()).toHaveCSS("width", "14px");
+  await expect(ticks.last()).toHaveCSS("background-color", agentColor);
+  await handle.press("Escape");
 });
 
 async function startReview(page: Page) {

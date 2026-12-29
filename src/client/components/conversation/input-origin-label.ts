@@ -1,5 +1,10 @@
 import type { DeliveryInputOrigin } from "../../../shared/protocol/conversation.js";
 
+/** Previews with a separate source label only need the result body. */
+export function stripAgentResultHeader(text: string): string {
+  return text.replace(/^Agent result from .+? \([^\n)]+\):\s*/iu, "");
+}
+
 export function inputOriginLabel(origin: DeliveryInputOrigin, includeSource = true): string {
   if (origin.kind === "automatic_retry") return "Automatic retry";
   if (origin.kind === "realtime_voice") return "Realtime voice";

@@ -2,11 +2,17 @@ import type { ConversationItem, UserMessageItem } from "../../../shared/index.js
 import { expandDeliveryBatch } from "../../../shared/delivery-batch.js";
 import { splitThreadReferenceText, threadReferenceDisplayText } from "../../../shared/thread-references.js";
 import { contextExcerptSourceLabel } from "../../context-excerpts/context-excerpt-source-label.js";
+import { stripAgentResultHeader } from "../conversation/input-origin-label.js";
 
 const userPreviewLimit = 220;
 export const assistantPreviewLimit = 480;
 
-const userPreviewCache = new WeakMap<UserMessageItem, string>();
+type UserMessagePreviews = {
+  readonly userPreview: string;
+  readonly agentPreview?: string;
+};
+
+const userPreviewCache = new WeakMap<UserMessageItem, UserMessagePreviews>();
 const displayedMessages = new WeakMap<UserMessageItem, UserMessageItem[]>();
 
 /** Keep each message's reference stable while its turn streams. */
@@ -39,12 +45,27 @@ function markdownPreview(value: string): string {
 }
 
 export function userMessagePreview(item: UserMessageItem): string {
+  return userMessagePreviews(item).userPreview;
+}
+
+export function userMessagePreviews(item: UserMessageItem): UserMessagePreviews {
   const cached = userPreviewCache.get(item);
   if (cached !== undefined) return cached;
-  const preview = collapsePreview(messageTextForPreview(item), userPreviewLimit);
-  const resolved = preview || "Message";
-  userPreviewCache.set(item, resolved);
-  return resolved;
+  const text = messageTextForPreview(item);
+  const kind = item.origin?.kind;
+  // A callback header can exceed the preview limit. Remove it before clipping
+  // only where the source is already displayed separately.
+  const previews: UserMessagePreviews = {
+    userPreview: collapsePreview(text, userPreviewLimit) || "Message",
+    ...((kind === "agent_message" || kind === "agent_result") && {
+      agentPreview: collapsePreview(
+        markdownPreview(kind === "agent_result" ? stripAgentResultHeader(text) : text),
+        userPreviewLimit,
+      ) || "No text content",
+    }),
+  };
+  userPreviewCache.set(item, previews);
+  return previews;
 }
 
 function messageTextForPreview(item: UserMessageItem): string {

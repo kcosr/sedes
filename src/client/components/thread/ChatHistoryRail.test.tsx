@@ -14,7 +14,8 @@ import {
 afterEach(cleanup);
 
 describe("chat history rail", () => {
-  it("labels callback result entries with their immutable source thread", () => {
+  it("uses each batch member's source even when a user quotes a callback", () => {
+    const text = "Agent result from Research agent (completed):\n\nResult";
     const turnsById = {
       "turn-1": {
         id: "turn-1",
@@ -31,13 +32,22 @@ describe("chat history rail", () => {
         status: "completed",
         revision: 1,
         deliveryOperationId: "operation-1",
-        origin: {
-          kind: "agent_result",
-          callbackId: "callback-1",
-          sourceThreadId: "worker-thread",
-          sourceThreadLabel: { text: "Research agent" },
-        },
-        content: [{ kind: "text", text: { text: "Result" } }],
+        content: [],
+        batchMembers: [
+          { queuedInputId: "a", deliveryOperationId: "sent-a", text },
+          {
+            queuedInputId: "b",
+            deliveryOperationId: "sent-b",
+            text,
+            outcome: "completed",
+            origin: {
+              kind: "agent_result",
+              callbackId: "callback-1",
+              sourceThreadId: "worker-thread",
+              sourceThreadLabel: { text: "Research agent" },
+            },
+          },
+        ],
       },
     } satisfies Record<string, ConversationItem>;
     const entries = createChatHistoryEntries(
@@ -46,7 +56,7 @@ describe("chat history rail", () => {
       itemsById,
     );
 
-    expect(entries[0]?.userLabel).toBe("Agent result · Research agent");
+    expect(entries.map(entry => entry.originKind)).toEqual([undefined, "agent_result"]);
     render(
       <ChatHistoryRail
         entries={entries}
@@ -54,13 +64,34 @@ describe("chat history rail", () => {
         onSelect={vi.fn()}
       />,
     );
-    const target = screen.getByRole("button", {
-      name: "Jump to conversation message 1 from Agent result · Research agent",
-    });
-    fireEvent.focus(target);
+    fireEvent.focus(screen.getByRole("button", { name: "Jump to conversation message 1" }));
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "You: Agent result from Research agent (completed): Result",
+    );
+    fireEvent.focus(screen.getByRole("button", {
+      name: "Jump to conversation message 2 from Agent result · Research agent",
+    }));
     expect(screen.getByRole("tooltip")).toHaveTextContent(
       "Agent result · Research agent: Result",
     );
+  });
+
+  it("previews the result body even when the source title exceeds the preview limit", () => {
+    const title = "R".repeat(240);
+    const entries = createChatHistoryEntries(["turn-1"], {
+      "turn-1": { id: "turn-1", revision: 1, status: "completed", orderedItemIds: ["report"] },
+    }, {
+      report: {
+        id: "report", turnId: "turn-1", kind: "user_message", status: "completed", revision: 1,
+        origin: {
+          kind: "agent_result", callbackId: "callback-1", sourceThreadId: "worker",
+          sourceThreadLabel: { text: title },
+        },
+        content: [{ kind: "text", text: { text: `Agent result from ${title} (completed):\n\n# Review\n**Passed**` } }],
+      },
+    });
+    expect(entries[0]?.agentPreview).toBe("Review Passed");
+    expect(entries[0]?.userPreview).toMatch(/^Agent result from R+…$/);
   });
 
   it("labels persisted question responses and previews their structured answers", () => {
@@ -261,56 +292,6 @@ describe("chat history rail", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent("First reply");
     fireEvent.click(first);
     expect(onSelect).toHaveBeenCalledWith("user-1");
-  });
-
-  it("marks only the initiating user-message rail entry for a bookmarked turn", () => {
-    const turnsById = {
-      "turn-1": {
-        id: "turn-1",
-        revision: 1,
-        status: "completed",
-        orderedItemIds: ["user-1", "user-2"],
-      },
-    } satisfies Record<string, ConversationTurn>;
-    const itemsById = {
-      "user-1": {
-        id: "user-1",
-        turnId: "turn-1",
-        kind: "user_message",
-        status: "completed",
-        revision: 1,
-        content: [{ kind: "text", text: { text: "First" } }],
-      },
-      "user-2": {
-        id: "user-2",
-        turnId: "turn-1",
-        kind: "user_message",
-        status: "completed",
-        revision: 1,
-        content: [{ kind: "text", text: { text: "Steering" } }],
-      },
-    } satisfies Record<string, ConversationItem>;
-
-    const entries = createChatHistoryEntries(
-      ["turn-1"],
-      turnsById,
-      itemsById,
-      new Set(["turn-1"]),
-    );
-    expect(entries.map((entry) => entry.bookmarked)).toEqual([true, undefined]);
-
-    render(
-      <ChatHistoryRail
-        entries={entries}
-        assistantLabel="Codex"
-        onSelect={vi.fn()}
-      />,
-    );
-    expect(
-      screen.getByRole("button", {
-        name: "Jump to conversation message 1, bookmarked",
-      }),
-    ).toBeInTheDocument();
   });
 });
 

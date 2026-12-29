@@ -520,14 +520,8 @@ export const Transcript = memo(function Transcript({
     [bookmarks],
   );
   const computedHistoryEntries = useMemo(
-    () =>
-      createChatHistoryEntries(
-        turnIds,
-        viewTurnsById,
-        viewItemsById,
-        bookmarkedTurnIds,
-      ),
-    [bookmarkedTurnIds, turnIds, viewItemsById, viewTurnsById],
+    () => createChatHistoryEntries(turnIds, viewTurnsById, viewItemsById),
+    [turnIds, viewItemsById, viewTurnsById],
   );
   // Every streaming flush rebuilds the entries. Keep the published array while
   // its values are unchanged so the rail publication does not re-render the
