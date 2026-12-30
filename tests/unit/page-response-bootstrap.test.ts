@@ -184,11 +184,12 @@ describe("page response bootstrap", () => {
     h.fromChild({ type: "sedes:page-submit-ready" });
     h.fromHost();
     h.fromChild({ type: "sedes:page-submit-response", requestId, text: "ignored" });
-    h.fromChild({ type: "sedes:page-size", height: 123 });
+    h.fromChild({ type: "sedes:page-size", height: 123, viewportHeight: -1 });
+    h.fromChild({ type: "sedes:page-size", height: 123, viewportHeight: 640 });
     expect(h.childPost).not.toHaveBeenCalled();
     expect(h.messages).toEqual([
       { type: "sedes:page-wrapper-ready", channel },
-      { type: "sedes:page-size", channel, height: 123 },
+      { type: "sedes:page-size", channel, height: 123, viewportHeight: 640 },
     ]);
     h.load();
     h.load();

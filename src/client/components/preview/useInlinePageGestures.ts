@@ -5,6 +5,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import type { PageContentHeight } from "../conversation/page-frame-layout.js";
 import { INLINE_PREVIEW_INSPECT } from "./inline-touch-scroll.js";
 import {
   panPreviewWithArrow,
@@ -46,7 +47,7 @@ export function useInlinePageGestures({
   fitScale: number;
   zoom: number | undefined;
   setZoom: (zoom: number | undefined) => void;
-  setHeight: (height: number) => void;
+  setHeight: (height: PageContentHeight) => void;
   onActivate: () => void;
 }) {
   const enabled = inline && ready && visible && !interactive;
@@ -54,7 +55,7 @@ export function useInlinePageGestures({
   const zoomRef = useRef(scale);
   const displayedScale = useRef(scale);
   const pendingView = useRef<CanvasView | undefined>(undefined);
-  const pendingHeight = useRef<number | undefined>(undefined);
+  const pendingHeight = useRef<PageContentHeight | undefined>(undefined);
 
   const reset = useCallback(() => {
     const viewport = viewportRef.current;
@@ -176,7 +177,7 @@ export function useInlinePageGestures({
   }, [ready, enabled, flushHeight]);
 
   const reportHeight = useCallback(
-    (height: number) => {
+    (height: PageContentHeight) => {
       if (pointers.current.size) pendingHeight.current = height;
       else setHeight(height);
     },

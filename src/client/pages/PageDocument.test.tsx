@@ -132,7 +132,7 @@ function sendFrameMessage(frame: HTMLIFrameElement, type: string, extra = {}) {
     window.dispatchEvent(
       new MessageEvent("message", {
         source: frame.contentWindow,
-        data: { type, channel, ...extra },
+        data: { type, channel, ...(type === "sedes:page-size" ? { viewportHeight: parseInt(frame.style.height) } : {}), ...extra },
       }),
     ),
   );
@@ -634,7 +634,7 @@ describe("Pages document", () => {
     { viewport: {}, percentage: "100%", canvasHeight: 3000 },
   ])("fits an auto-height document page to width ($percentage)", async ({ viewport, percentage, canvasHeight }) => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
     render(<PageDocument visible onBack={() => {}} page={{ ...original, viewport }} services={services()} />);
     const dialog = document.querySelector<HTMLElement>(".page-document")!;
     const frame = await waitForFrame(dialog);
@@ -645,9 +645,38 @@ describe("Pages document", () => {
     expect(Number.parseFloat(canvas.style.height)).toBeGreaterThan(400);
   });
 
+  it("tracks the panel through shrink and growth without pinning an old viewport measurement", async () => {
+    vi.stubGlobal("ResizeObserver", undefined);
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(900);
+    const api = services();
+    const { container } = render(
+      <PageDocument visible onBack={() => {}} page={{ ...original, viewport: {} }} services={api} />,
+    );
+    const frame = await waitForFrame(container);
+    expect(frame.style.height).toBe("900px");
+    sendFrameMessage(frame, "sedes:page-size", { height: 901 });
+    height.mockReturnValue(460);
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(frame.style.height).toBe("460px");
+    sendFrameMessage(frame, "sedes:page-size", { viewportHeight: 900, height: 1200 });
+    expect(frame.style.height).toBe("460px");
+    sendFrameMessage(frame, "sedes:page-size", { viewportHeight: 459, height: 680 });
+    expect(frame.style.height).toBe("680px");
+    height.mockReturnValue(840);
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(frame.style.height).toBe("840px");
+    sendFrameMessage(frame, "sedes:page-size", { height: 2800 });
+    expect(frame.style.height).toBe("2800px");
+    width.mockReturnValue(1180);
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(frame.style.height).toBe("840px");
+    expect(api.createPageRenderAdmission).toHaveBeenCalledOnce();
+  });
+
   it("preserves an explicitly authored height while fitting the panel width", async () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
     render(<PageDocument visible onBack={() => {}} page={{ ...original, viewport: { width: 1440, height: 1000 } }} services={services()} />);
     const dialog = document.querySelector<HTMLElement>(".page-document")!;
     await waitForFrame(dialog);
@@ -655,24 +684,28 @@ describe("Pages document", () => {
     expect(dialog.querySelector<HTMLElement>(".page-frame-canvas")!.style.height).toBe("444.4444444444444px");
   });
 
-  it("refreshes the document document without publishing a new revision", async () => {
+  it("refreshes the document at the current viewport height without publishing a new revision", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(800);
     const api = services();
-    const { container } = render(<PageDocument visible onBack={() => {}} page={original} services={api} />);
+    const { container } = render(<PageDocument visible onBack={() => {}} page={{ ...original, viewport: {} }} services={api} />);
     await waitForFrame(container);
     const dialog = document.querySelector<HTMLElement>(".page-document")!;
     const frame = await waitForFrame(dialog);
-    sendFrameMessage(frame, "sedes:page-size", { height: 100 });
+    sendFrameMessage(frame, "sedes:page-size", { height: 2400 });
+    expect(frame.style.height).toBe("2400px");
     const admissionsBeforeRefresh = api.createPageRenderAdmission.mock.calls.length;
     fireEvent.click(within(dialog).getByRole("button", { name: "Refresh page preview" }));
     await waitFor(() => expect(api.createPageRenderAdmission).toHaveBeenCalledTimes(admissionsBeforeRefresh + 1));
     await waitFor(() => expect(dialog.querySelector("iframe")).not.toBe(frame));
+    expect((await waitForFrame(dialog)).style.height).toBe("800px");
     expect(container.querySelector(".page-document")).toHaveAttribute("data-page-revision", "1");
   });
 
   it("renders panel content interactively without chat controls or a nested dialog", async () => {
     const api = services();
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
     const { container } = render(
       <PageDocument visible onBack={() => {}}
         page={{ ...original, viewport: { width: 390, height: 2000 } }}

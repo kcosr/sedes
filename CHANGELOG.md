@@ -151,8 +151,9 @@ User-facing changes are collected here before release. See the
 - [Open self-contained HTML](docs/user/html-previews.md) directly in Files.
   Headers start hidden for HTML, images in Files and Pages documents.
   **Show headers** remembers your choice across both panels. Leave an
-  HTML preview with **Escape** or the floating exit button. In Chat,
-  pinch and drag an inline page before entering interaction mode.
+  HTML preview with **Escape** or the floating exit button. Full-window
+  pages fill the viewer and get a taller inline preview in Chat, where
+  you can pinch and drag before entering interaction mode.
   ([#284](https://github.com/kcosr/sedes/pull/284))
 
 - In [Notifications](docs/user/settings.md#notifications), **Main only** limits

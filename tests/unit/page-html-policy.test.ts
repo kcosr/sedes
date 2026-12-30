@@ -78,7 +78,8 @@ describe("generated page bootstrap", () => {
     target.location.hash = "channel=1234567890123456";
     const postMessage = vi.spyOn(target.parent, "postMessage").mockImplementation((value: unknown) => { messages.push(value); });
     target.requestAnimationFrame = (callback) => { frames.push(callback); return frames.length; };
-    Object.defineProperty(target, "innerHeight", { value: 240 });
+    let viewportHeight = 240;
+    Object.defineProperty(target, "innerHeight", { get: () => viewportHeight });
     Object.defineProperty(target.HTMLElement.prototype, "scrollHeight", { get: () => 240 });
     target.HTMLElement.prototype.getBoundingClientRect = function () {
       return { bottom: Number(this.getAttribute("data-bottom") ?? 0), top: 0, left: 0, right: 100, width: 100, height: 0, x: 0, y: 0, toJSON() { return {}; } };
@@ -109,12 +110,34 @@ describe("generated page bootstrap", () => {
       expect(observers).toHaveLength(1);
       expect(frames.length).toBeGreaterThan(0);
       for (const frame of frames.splice(0)) frame(0);
-      expect(messages.at(-1)).toEqual({ type: "sedes:page-size", height: 88 });
+      expect(messages.at(-1)).toEqual({ type: "sedes:page-size", viewportHeight: 240, height: 88 });
       target.document.body.setAttribute("data-bottom", "15");
       target.document.querySelector("div")!.setAttribute("data-bottom", "20");
       observers[0]!([], {} as ResizeObserver);
       for (const frame of frames.splice(0)) frame(0);
-      expect(messages.at(-1)).toEqual({ type: "sedes:page-size", height: 28 });
+      expect(messages.at(-1)).toEqual({ type: "sedes:page-size", viewportHeight: 240, height: 28 });
+      // A user dragging a panel divider can cross the feedback step limit
+      // many times. Each external height starts a new measurement.
+      for (viewportHeight = 800; viewportHeight > 600; viewportHeight -= 20) {
+        target.document.body.setAttribute("data-bottom", String(viewportHeight - 8));
+        target.dispatchEvent(new target.Event("resize"));
+        for (const frame of frames.splice(0)) frame(0);
+        expect(messages.at(-1)).toEqual({ type: "sedes:page-size", viewportHeight, height: viewportHeight });
+      }
+      // 100vh plus the 8px body margin keeps growing if the viewer
+      // accepts each new request. Switch to the available height instead.
+      const measureWithMargin = (height: number) => {
+        viewportHeight = height;
+        target.document.body.setAttribute("data-bottom", String(height));
+        target.dispatchEvent(new target.Event("resize"));
+        for (const frame of frames.splice(0)) frame(0);
+        return messages.at(-1);
+      };
+      expect(measureWithMargin(600)).toMatchObject({ height: 608 });
+      // A fractional display scale can round a requested 608px to 607px.
+      expect(measureWithMargin(607)).toMatchObject({ height: "viewport" });
+      expect(measureWithMargin(600)).toMatchObject({ height: "viewport" });
+      expect(measureWithMargin(450)).toMatchObject({ height: "viewport" });
       const settling = target.eval(PAGE_SETTLE_EXPRESSION) as Promise<void>;
       for (const callback of frames.splice(0)) callback(0);
       for (const callback of frames.splice(0)) callback(0);

@@ -8,7 +8,7 @@ import type { PageResponseSubmission } from "./page-response-submission.js";
 import type { PageFrameServices } from "../../lib/page-services.js";
 import { MediaZoomControls } from "../../workbench/components/MediaZoomControls.js";
 import { Button } from "../ui/button.js";
-import { pageFrameLayout, pageFrameMessage } from "./page-frame-layout.js";
+import { pageFrameLayout, pageFrameMessage, type PageContentHeight } from "./page-frame-layout.js";
 import { PageFrameLoadGuard, usePageFrameAdmission } from "./page-frame-lifecycle.js";
 import { hasOpenPanelOverlay } from "../../workspace-panels/panel-dom.js";
 import { supportsSafePageFrames } from "../../app/page-safety.js";
@@ -170,8 +170,15 @@ export function HtmlPreviewFrame({
   const host = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const instructions = useId();
-  const [width, setWidth] = useState(viewport.width ?? 640);
-  const [height, setHeight] = useState(viewport.height ?? 240);
+  const [area, setArea] = useState<{
+    width: number;
+    height: number;
+    contentHeight?: PageContentHeight;
+  }>({ width: viewport.width ?? 640, height: 0 });
+  const { contentHeight } = area;
+  const setHeight = useCallback((next: PageContentHeight) => {
+    setArea(old => old.contentHeight === next ? old : { ...old, contentHeight: next });
+  }, []);
   const [zoom, setZoom] = useState<number>();
   const [attempt, setAttempt] = useState(0);
   const [needsActivation, setNeedsActivation] = useState(false);
@@ -194,15 +201,13 @@ export function HtmlPreviewFrame({
     documentView,
     !needsActivation,
   );
-  const fitted = pageFrameLayout(viewport, width, height);
-  const fitScale = fitted.scale;
-  const scale = zoom ?? fitScale;
-  const layout = pageFrameLayout(
-    viewport,
-    width,
-    height,
-    scale / fitted.scale,
-  );
+  const layout = pageFrameLayout(viewport, area, { documentView, contentHeight, zoom });
+  const { fitScale, fittedHeight, scale } = layout;
+  // Keep loading and retry cards compact while the iframe itself starts
+  // at the available height. Retain measured sizes when scrolled offscreen.
+  const cardHeight = !documentView && viewport.height === undefined &&
+    (contentHeight === undefined || needsActivation || state.status === "error")
+    ? Math.min(240, fittedHeight) : fittedHeight;
   useEffect(() => {
     if (!visible || !enabled) manualActivation.current = false;
   }, [visible, enabled]);
@@ -211,10 +216,11 @@ export function HtmlPreviewFrame({
     if (previousRefresh.current === refreshVersion) return;
     previousRefresh.current = refreshVersion;
     manualActivation.current = true;
+    setHeight("viewport");
     setNeedsActivation(false);
     request();
     setAttempt((value) => value + 1);
-  }, [refreshVersion, request]);
+  }, [refreshVersion, request, setHeight]);
   useEffect(() => {
     if (!admitted || !visible) onDeactivate();
   }, [admitted, onDeactivate, visible]);
@@ -240,12 +246,23 @@ export function HtmlPreviewFrame({
   const loadGuard = useRef(new PageFrameLoadGuard());
   const frameLoadHandlers = useRef<{ loaded: () => void; fail: () => void } | undefined>(undefined);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = host.current;
     if (!element) return;
     const measure = () => {
-      const measured = documentView ? element.clientWidth : element.offsetWidth;
-      if (measured > 0) setWidth(measured);
+      const width = documentView ? element.clientWidth : element.offsetWidth;
+      if (!width) return;
+      // Ignore horizontal scrollbars introduced by zoom. Only Chat has
+      // a CSS height cap independent of the card's current content.
+      const height = documentView ? element.offsetHeight : parseFloat(getComputedStyle(element).maxHeight) || 0;
+      setArea(old => {
+        if (old.width === width && old.height === height) return old;
+        // A long min-height:100vh document cannot shrink on reflow while
+        // its previous content height still defines the CSS viewport.
+        const reflow = viewport.width === undefined && width !== old.width &&
+          typeof old.contentHeight === "number" && old.contentHeight > old.height;
+        return { width, height, contentHeight: reflow ? "viewport" : old.contentHeight };
+      });
     };
     measure();
     if (typeof ResizeObserver === "undefined") {
@@ -253,9 +270,13 @@ export function HtmlPreviewFrame({
       return () => window.removeEventListener("resize", measure);
     }
     const observer = new ResizeObserver(measure);
-    observer.observe(element, { box: documentView ? "content-box" : "border-box" });
+    observer.observe(element, { box: "border-box" });
+    // The cap uses cqh. A growing conversation can leave the card itself
+    // unchanged until the new height is applied.
+    const conversation = !documentView && element.closest(".message-viewport");
+    if (conversation) observer.observe(conversation);
     return () => observer.disconnect();
-  }, [documentView]);
+  }, [documentView, viewport.width]);
 
   useEffect(() => {
     if (!admitted || !enabled) {
@@ -315,6 +336,15 @@ export function HtmlPreviewFrame({
     enabled,
     recoveryKey,
   ]);
+
+  // A resize can race a queued measurement. Ignore stale sizes and never
+  // pin a 100vh app to the height it just inherited from its viewer.
+  const acceptSize = useEffectEvent((viewportHeight: number, height: PageContentHeight) => {
+    if (viewport.height !== undefined || Math.abs(viewportHeight - layout.height) > 1) return;
+    // At fractional display scales innerHeight may round a CSS pixel away.
+    const matches = typeof height === "number" && Math.abs(height - viewportHeight) <= 1;
+    reportHeight(matches ? contentHeight ?? "viewport" : height);
+  });
 
   // Focus, visibility, and the exit action can change without replacing the
   // live document. Read them on receipt without restarting the handshake.
@@ -396,7 +426,7 @@ export function HtmlPreviewFrame({
       finishHandshake();
       ready.recovery.complete();
       setNeedsActivation(false);
-      if (viewport.height === undefined) reportHeight(message.height);
+      acceptSize(message.viewportHeight, message.height);
     };
     window.addEventListener("message", receive);
     return () => {
@@ -405,7 +435,7 @@ export function HtmlPreviewFrame({
       window.clearTimeout(handshakeTimeout);
       window.removeEventListener("message", receive);
     };
-  }, [viewport.height, ready, connect, reportHeight]);
+  }, [ready, connect]);
 
   return (
     <div
@@ -441,7 +471,7 @@ export function HtmlPreviewFrame({
           data-fit={zoom === undefined || undefined}
           aria-describedby={!interactive ? instructions : undefined}
           style={documentView ? undefined : {
-            height: ready ? fitted.displayHeight : Math.max(96, fitted.displayHeight),
+            height: ready ? cardHeight : Math.max(96, cardHeight),
           }}
           {...handlers}
         >
@@ -449,7 +479,7 @@ export function HtmlPreviewFrame({
             className="page-frame-canvas"
             style={ready
               ? { width: layout.displayWidth, height: layout.displayHeight }
-              : !documentView ? { height: fitted.displayHeight } : undefined}
+              : !documentView ? { height: cardHeight } : undefined}
           >
             {ready ? (
               <iframe
@@ -486,7 +516,7 @@ export function HtmlPreviewFrame({
             ) : (
               <div
                 className="page-frame-placeholder"
-                style={{ minHeight: Math.max(96, Math.min(fitted.displayHeight, 360)) }}
+                style={{ minHeight: Math.max(96, Math.min(cardHeight, 360)) }}
               >
                 {state.status === "loading" ? (
                   <span role="status">Loading preview…</span>

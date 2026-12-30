@@ -212,9 +212,15 @@ device keeps its own state.
 
 ## Layout and zoom
 
-Dimensions are optional. Without them, a preview uses the available width and
-fits its height to the content. It can therefore adapt when viewed on another
-device.
+Dimensions are optional. Without them, a preview uses the available width.
+In Files and Pages, the page gets at least the viewer's height, including
+the area behind the floating controls. You can scroll the bottom of the
+page above those controls. A full-window layout using `100vh` or `100dvh`
+follows the panel as you resize it, both beside Chat and when maximized.
+
+In Chat, a full-window page uses the available inline space, up to 640 CSS
+pixels high. Small examples shrink to their content. For a longer page,
+enter interaction mode to scroll inside it or choose **Open in Pages**.
 
 When a particular layout matters, ask for an explicit viewport. A mobile
 mock-up might use 390 by 844 CSS pixels; a component example can specify only

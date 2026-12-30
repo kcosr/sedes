@@ -114,7 +114,7 @@ function sendFrameMessage(frame: HTMLIFrameElement, type: string, extra = {}) {
     window.dispatchEvent(
       new MessageEvent("message", {
         source: frame.contentWindow,
-        data: { type, channel, ...extra },
+        data: { type, channel, ...(type === "sedes:page-size" ? { viewportHeight: parseInt(frame.style.height) } : {}), ...extra },
       }),
     ),
   );
@@ -234,13 +234,34 @@ describe("published page preview", () => {
       window.dispatchEvent(
         new MessageEvent("message", {
           source: window,
-          data: { type: "sedes:page-size", channel, height: 310 },
+          data: { type: "sedes:page-size", channel, viewportHeight: 240, height: 310 },
         }),
       ),
     );
     expect(frame.style.height).toBe("240px");
     sendFrameMessage(frame, "sedes:page-size", { height: 310 });
     await waitFor(() => expect(frame.style.height).toBe("310px"));
+  });
+
+  it("keeps a compact loading card while a full-height app measures at the Chat limit", async () => {
+    vi.stubGlobal("ResizeObserver", undefined);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(520);
+    const { container } = render(<PagePreview page={{ ...original, viewport: {} }} services={services()} />);
+    const frame = await waitForFrame(container);
+    const card = container.querySelector<HTMLElement>(".page-frame-viewport")!;
+    card.style.maxHeight = "640px";
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(frame.style.height).toBe("640px");
+    expect(card.style.height).toBe("240px");
+    sendFrameMessage(frame, "sedes:page-size", { viewportHeight: 639, height: 640 });
+    expect(card.style.height).toBe("640px");
+    card.style.maxHeight = "370px";
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(frame.style.height).toBe("370px");
+    sendFrameMessage(frame, "sedes:page-size", { viewportHeight: 371, height: 28 });
+    expect(card.style.height).toBe("28px");
+    sendFrameMessage(frame, "sedes:page-size", { height: "viewport" });
+    expect(card.style.height).toBe("370px");
   });
 
   it("automatically renders on Android while hand/check gates only interaction", async () => {

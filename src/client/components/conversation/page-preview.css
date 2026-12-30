@@ -236,6 +236,7 @@
 .page-frame-document-view .page-frame-viewport {
   flex: 1;
   max-height: none;
+  scrollbar-gutter: stable;
   padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
 }
 @media (pointer: coarse) {

@@ -1,24 +1,30 @@
 import type { PageViewport } from "../../../shared/protocol/pages.js";
 
-/** Layout pixels inside the document are independent of its display scale. */
+export type PageContentHeight = number | "viewport";
+
+/** Size the document at Fit. User zoom only changes how it is displayed. */
 export function pageFrameLayout(
   viewport: PageViewport,
-  availableWidth: number,
-  measuredHeight: number,
-  zoom = 1,
-): {
-  width: number;
-  height: number;
-  scale: number;
-  displayWidth: number;
-  displayHeight: number;
-} {
-  const width = viewport.width ?? Math.max(100, availableWidth);
-  const height = viewport.height ?? Math.max(1, Math.min(8192, measuredHeight));
-  const scale = Math.min(1, Math.max(100, availableWidth) / width) * zoom;
+  area: { width: number; height: number },
+  { documentView, contentHeight = "viewport", zoom }: {
+    documentView: boolean;
+    contentHeight?: PageContentHeight;
+    zoom?: number;
+  },
+) {
+  const width = viewport.width ?? Math.max(100, area.width);
+  const fitScale = Math.min(1, Math.max(100, area.width) / width);
+  // Start at the available height so viewport-sized apps can lay themselves
+  // out. Compact content can shrink a Chat card; panel documents fill the view.
+  const available = Math.floor(area.height / fitScale);
+  const natural = contentHeight === "viewport" ? available || 240 : contentHeight;
+  const height = viewport.height ?? Math.min(8192, Math.max(1, natural, documentView ? available : 0));
+  const scale = zoom ?? fitScale;
   return {
     width,
     height,
+    fitScale,
+    fittedHeight: height * fitScale,
     scale,
     displayWidth: width * scale,
     displayHeight: height * scale,
@@ -26,7 +32,7 @@ export function pageFrameLayout(
 }
 
 export type PageFrameMessage =
-  | { readonly kind: "size"; readonly height: number }
+  | { readonly kind: "size"; readonly height: PageContentHeight; readonly viewportHeight: number }
   | { readonly kind: "wrapper-ready" }
   | { readonly kind: "escape" }
   | { readonly kind: "error" };
@@ -50,12 +56,14 @@ export function pageFrameMessage(
   if (data.type === "sedes:page-escape") return { kind: "escape" };
   if (
     data.type !== "sedes:page-size" ||
-    typeof data.height !== "number" ||
-    !Number.isFinite(data.height)
+    typeof data.viewportHeight !== "number" ||
+    !Number.isInteger(data.viewportHeight) || data.viewportHeight < 1 || data.viewportHeight > 8192 ||
+    (data.height !== "viewport" && (typeof data.height !== "number" || !Number.isFinite(data.height)))
   )
     return;
   return {
     kind: "size",
-    height: Math.max(1, Math.min(8192, Math.ceil(data.height))),
+    viewportHeight: data.viewportHeight,
+    height: data.height === "viewport" ? data.height : Math.max(1, Math.min(8192, Math.ceil(data.height))),
   };
 }

@@ -471,9 +471,19 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
       const document = pageDocument(files);
       await expect(document.getByText("Isolated from host")).toBeVisible();
       await expect(files.locator(".page-frame-document")).toHaveAttribute("sandbox", "allow-scripts");
+      // The report has min-height:100vh. Its layout tracks the entire
+      // sidebar, including the space behind the floating toolbar.
+      const fileHeight = () => files.locator(".page-frame-viewport").evaluate(el => (el as HTMLElement).offsetHeight);
+      const reportHeight = () => document.locator("body").evaluate(() => innerHeight);
+      const withHeaders = await fileHeight();
+      expect(withHeaders).toBeGreaterThan(640);
+      await expect.poll(reportHeight).toBe(withHeaders);
       await document.getByRole("button", { name: "Clicks: 0" }).click();
       await files.getByRole("button", { name: "Zoom in", exact: true }).click();
+      await expect.poll(reportHeight).toBe(withHeaders);
       await files.getByRole("button", { name: "Hide headers" }).click();
+      await expect.poll(fileHeight).toBeGreaterThan(withHeaders);
+      await expect.poll(reportHeight).toBe(await fileHeight());
       await expect(files.getByRole("tab", { name: /report\.HTM/ })).toBeHidden();
       await expect(files.getByRole("button", { name: /^Zoom percentage:/ })).toHaveText("125%");
       await expect(document.getByRole("button", { name: "Clicks: 1" })).toBeVisible();
@@ -548,6 +558,52 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
     await capture(page, testInfo, "generative-ui-download-desktop.png");
     await downloadViewer.getByRole("button", { name: "Close Pages panel", exact: true }).click();
     await expect(downloadViewer).toBeHidden();
+    await test.step("a viewport-height app fills its Chat card and follows the Pages viewer", async () => {
+      const app = await publish(page, threadId, {
+        title: "Workspace inventory",
+        html: `<!doctype html><style>
+          body{margin:0;overflow:hidden}main{height:100dvh;overflow:auto}
+          article{height:1800px;display:grid;align-content:space-between}
+        </style><main><article><input aria-label="Filter"><footer>Last workspace</footer></article></main>`,
+      });
+      const card = pageCard(page, app.title, 1);
+      await card.scrollIntoViewIfNeeded();
+      const inline = pageDocument(card).locator("main");
+      await expect.poll(() => inline.evaluate(el => el.clientHeight)).toBe(640);
+      await page.setViewportSize({ width: 1440, height: 600 });
+      const limit = () => card.locator(".page-frame-viewport").evaluate(el => parseInt(getComputedStyle(el).maxHeight));
+      await expect.poll(limit).toBeLessThan(640);
+      await expect.poll(() => inline.evaluate(el => el.clientHeight)).toBe(await limit());
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await expect.poll(() => inline.evaluate(el => el.clientHeight)).toBe(640);
+
+      const panel = await openPage(page, card);
+      const view = panel.locator(".page-frame-viewport");
+      const inner = pageDocument(panel);
+      await inner.getByRole("textbox").fill("Keep this filter");
+      const expectFullHeight = async () => {
+        await expect.poll(async () => {
+          const available = await view.evaluate(el => (el as HTMLElement).offsetHeight);
+          const actual = await inner.locator("main").evaluate(el => el.clientHeight);
+          return Math.abs(actual - available);
+        }).toBeLessThanOrEqual(1);
+      };
+      for (const height of [1000, 780, 960]) {
+        await page.setViewportSize({ width: 1440, height });
+        await expectFullHeight();
+      }
+      await expect(inner.getByRole("textbox")).toHaveValue("Keep this filter");
+      await inner.locator("main").evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await view.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      const bottom = await inner.locator("footer").boundingBox();
+      const toolbar = await panel.getByRole("group", { name: "Page zoom controls" }).boundingBox();
+      expect(bottom!.y + bottom!.height).toBeLessThanOrEqual(toolbar!.y);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(stage).toHaveAttribute("data-layout", "single");
+      await expectFullHeight();
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await panel.getByRole("button", { name: "Close Pages panel", exact: true }).click();
+    });
     const longPage = await publish(page, threadId, {
       html: '<!doctype html><style>body{margin:0;height:2200px;background:#eef2ff}</style><h1>Long library example</h1>',
       title: "Long example",

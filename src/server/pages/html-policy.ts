@@ -79,7 +79,17 @@ for(const name of ["RTCPeerConnection","webkitRTCPeerConnection","WebTransport"]
 ${PAGE_MEASUREMENT_INSTALL_SOURCE}(host);
 const measurePage=host.__sedesMeasurePage,stabilize=${stabilizePageHeight.toString()};
 let scheduled=false,state;
-const measure=()=>{scheduled=false;state=stabilize(state,measurePage());send({type:"sedes:page-size",height:state.acceptedHeight},"*");};
+const measure=()=>{
+  scheduled=false;
+  const sample=measurePage();
+  // Resizing the viewer starts a new layout. Only applying our last
+  // requested height can be part of an auto-height feedback loop.
+  if(state&&!state.frozen&&Math.abs(sample.viewportHeight-state.viewportHeight)>1&&Math.abs(sample.viewportHeight-state.acceptedHeight)>1)state=undefined;
+  state=stabilize(state,sample);
+  // A page growing with every resize (e.g. 100vh plus body margins)
+  // needs the viewer's height, including on subsequent panel resizes.
+  send({type:"sedes:page-size",viewportHeight:state.viewportHeight,height:state.frozen?"viewport":state.acceptedHeight},"*");
+};
 const schedule=()=>{if(!scheduled){scheduled=true;requestAnimationFrame(measure);}};
 addEventListener("DOMContentLoaded",()=>{const observer=new ResizeObserver(schedule);observer.observe(document.documentElement);if(document.body)observer.observe(document.body);new MutationObserver(schedule).observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});schedule();},{once:true});
 addEventListener("load",schedule,{once:true});addEventListener("resize",schedule);
@@ -130,7 +140,12 @@ if(!submitReady||data.type!=="sedes:page-submit-request"||data.channel!==channel
 pendingRequestId=lastRequestId=data.requestId;frame.contentWindow.postMessage({type:"sedes:page-submit-request",channel,requestId:pendingRequestId},"*");return;
 }` : ""}
 if(event.source!==frame.contentWindow)return;
-if(data.type==="sedes:page-size"){if(Number.isInteger(data.height)&&data.height>=1&&data.height<=8192)parent.postMessage({type:"sedes:page-size",channel,height:data.height},"*");return;}
+if(data.type==="sedes:page-size"){
+  const {height,viewportHeight}=data;
+  if((height==="viewport"||Number.isInteger(height)&&height>=1&&height<=8192)&&Number.isInteger(viewportHeight)&&viewportHeight>=1&&viewportHeight<=8192)
+    parent.postMessage({type:"sedes:page-size",channel,height,viewportHeight},"*");
+  return;
+}
 if(data.channel!==channel)return;
 if(data.type==="sedes:page-escape-port"){
   if(escapePort||!event.isTrusted||event.ports.length!==1)return;

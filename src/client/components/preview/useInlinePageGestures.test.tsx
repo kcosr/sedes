@@ -2,6 +2,7 @@
 import { useRef, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import type { PageContentHeight } from "../conversation/page-frame-layout.js";
 import { INLINE_PREVIEW_INSPECT } from "./inline-touch-scroll.js";
 import { useInlinePageGestures } from "./useInlinePageGestures.js";
 
@@ -13,7 +14,7 @@ function mount(viewportWidth = 300) {
   function Preview({ active = false, ready = true, visible = true }) {
     const viewportRef = useRef<HTMLDivElement>(null);
     const [zoom, setZoom] = useState<number>();
-    const [height, setHeight] = useState(200);
+    const [height, setHeight] = useState<PageContentHeight>(200);
     const { handlers, reportHeight } = useInlinePageGestures({
       viewportRef,
       inline: true,
@@ -32,11 +33,12 @@ function mount(viewportWidth = 300) {
           ref={viewportRef}
           {...handlers}
           data-testid="page"
-          style={{ height }}
+          style={{ height: height === "viewport" ? 640 : height }}
         >
           <div data-scale={zoom ?? "fit"} />
         </div>
         <button onClick={() => reportHeight(350)}>Report height</button>
+        <button onClick={() => reportHeight("viewport")}>Use viewport</button>
       </div>
     );
   }
@@ -92,10 +94,22 @@ function mount(viewportWidth = 300) {
     unmount,
     reportHeight: () =>
       fireEvent.click(getByRole("button", { name: "Report height" })),
+    reportViewport: () =>
+      fireEvent.click(getByRole("button", { name: "Use viewport" })),
     update: (props: { active?: boolean; ready?: boolean; visible?: boolean }) =>
       rerender(<Preview {...props} />),
   };
 }
+
+it("waits until the gesture ends to switch back to the available height", () => {
+  const { page, touch, reportHeight, reportViewport } = mount();
+  touch("pointerDown", 1, 100);
+  reportHeight();
+  reportViewport();
+  expect(page.style.height).toBe("200px");
+  touch("pointerUp", 1, 100);
+  expect(page.style.height).toBe("640px");
+});
 
 it("anchors the moving pinch midpoint, promotes one finger to pan, then accepts a fresh tap", () => {
   const { page, chat, canvas, touch, reportHeight, inspect, activate } =

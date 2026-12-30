@@ -3,34 +3,46 @@ import { pageFrameLayout, pageFrameMessage } from "./page-frame-layout.js";
 
 describe("page viewport presentation", () => {
   it("preserves authored viewport pixels when scaling between clients", () => {
-    expect(pageFrameLayout({ width: 1200, height: 800 }, 300, 400)).toEqual({
+    const panel = { documentView: true, contentHeight: 400 };
+    expect(pageFrameLayout({ width: 1200, height: 800 }, { width: 300, height: 750 }, panel)).toMatchObject({
       width: 1200,
       height: 800,
       scale: 0.25,
       displayWidth: 300,
       displayHeight: 200,
     });
-    expect(pageFrameLayout({ width: 390, height: 844 }, 900, 400)).toEqual({
+    expect(pageFrameLayout({ width: 390, height: 844 }, { width: 900, height: 400 }, panel)).toMatchObject({
       width: 390,
       height: 844,
       scale: 1,
       displayWidth: 390,
       displayHeight: 844,
     });
-    expect(pageFrameLayout({ width: 1200 }, 300, 180, 2).width).toBe(1200);
+    const scaled = pageFrameLayout({ width: 1200 }, { width: 300, height: 450 }, { ...panel, zoom: 0.5 });
+    expect(scaled).toMatchObject({ width: 1200, height: 1800, fitScale: 0.25, fittedHeight: 450, displayHeight: 900 });
   });
 
   it("uses the available width only when the author left sizing implicit", () => {
-    expect(pageFrameLayout({}, 360, 230)).toEqual({
+    expect(pageFrameLayout({}, { width: 360, height: 640 }, { documentView: false, contentHeight: 230 })).toMatchObject({
       width: 360,
       height: 230,
       scale: 1,
       displayWidth: 360,
       displayHeight: 230,
     });
-    expect(pageFrameLayout({}, 760, 12_000).height).toBe(8192);
-    expect(pageFrameLayout({ height: 600 }, 760, 250).height).toBe(600);
-    expect(pageFrameLayout({}, 760, 28).height).toBe(28);
+    const area = { width: 760, height: 640 };
+    expect(pageFrameLayout({}, area, { documentView: false, contentHeight: 12_000 }).height).toBe(8192);
+    expect(pageFrameLayout({ height: 600 }, area, { documentView: true, contentHeight: 250 }).height).toBe(600);
+    expect(pageFrameLayout({}, area, { documentView: false, contentHeight: 28 }).height).toBe(28);
+  });
+
+  it("starts at the available height and only shrinks to compact content in Chat", () => {
+    const area = { width: 390, height: 514 };
+    expect(pageFrameLayout({}, area, { documentView: false }).height).toBe(514);
+    const panel = { width: 520, height: 948 };
+    expect(pageFrameLayout({}, panel, { documentView: true }).height).toBe(948);
+    expect(pageFrameLayout({}, panel, { documentView: true, contentHeight: 28 }).height).toBe(948);
+    expect(pageFrameLayout({}, panel, { documentView: true, contentHeight: 2500 }).height).toBe(2500);
   });
 
   it("accepts an Escape request only from the exact frame and channel", () => {
@@ -44,9 +56,12 @@ describe("page viewport presentation", () => {
 
   it("accepts bounded resize messages only from the exact frame and channel", () => {
     const source = {} as Window;
-    const valid = { type: "sedes:page-size", channel: "secret", height: 320.2 };
+    const valid = { type: "sedes:page-size", channel: "secret", viewportHeight: 640, height: 320.2 };
+    for (const viewportHeight of [undefined, "240", 0, 1.5, Infinity, 8193]) {
+      expect(pageFrameMessage({ source, data: { ...valid, viewportHeight } }, source, "secret")).toBeUndefined();
+    }
     expect(pageFrameMessage({ source, data: valid }, source, "secret")).toEqual(
-      { kind: "size", height: 321 },
+      { kind: "size", viewportHeight: 640, height: 321 },
     );
     expect(
       pageFrameMessage({ source: {} as Window, data: valid }, source, "secret"),
@@ -67,14 +82,14 @@ describe("page viewport presentation", () => {
         source,
         "secret",
       ),
-    ).toEqual({ kind: "size", height: 8192 });
+    ).toEqual({ kind: "size", viewportHeight: 640, height: 8192 });
     expect(
       pageFrameMessage(
         { source, data: { ...valid, height: 28 } },
         source,
         "secret",
       ),
-    ).toEqual({ kind: "size", height: 28 });
+    ).toEqual({ kind: "size", viewportHeight: 640, height: 28 });
     expect(
       pageFrameMessage(
         { source, data: { type: "sedes:page-error", channel: "secret" } },
