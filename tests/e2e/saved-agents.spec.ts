@@ -671,7 +671,12 @@ test.describe.serial("Saved Agents and thread bootstrap", () => {
     );
     await page.getByRole("combobox", { name: "Agent" }).click();
     await page.getByRole("option", { name: /Health probe/ }).click();
-    await expect(page.getByRole("dialog", { name: "New thread", exact: true }).getByRole("status")).toContainText("Runs on Pi SDK.");
+    await expect(
+      page
+        .getByRole("dialog", { name: "New thread", exact: true })
+        .getByRole("status")
+        .filter({ hasText: /^Runs on Pi SDK\.$/ }),
+    ).toBeVisible();
     await expect(
       page.getByRole("combobox", { name: "Target", exact: true }),
     ).toContainText("Pi SDK");
