@@ -151,6 +151,7 @@ User-facing changes are collected here before release. See the
 - In [Notifications](docs/user/settings.md#notifications), **Main only** limits
   **Send to thread** per event to ungrouped threads and each group’s main
   thread. It starts on for new settings and off for existing settings.
+  ([#282](https://github.com/kcosr/sedes/pull/282))
 
 - Enable [Open link](docs/operator/clients/voice.md#open-links-on-android) in
   a thread’s **Client controls** to let its agent open HTTPS links on the
