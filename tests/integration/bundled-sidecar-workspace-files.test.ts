@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { connect } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { rootGrantId } from "../../src/server/configuration-admin/configuration-execution-policy.js";
 import { WorkspaceToolsShellHost } from "../../src/server/sidecar/workspace-tools-shell-host.js";
 import { discoverWorkspaceContext } from "../../src/server/workspace-context/workspace-context-discovery.js";
 import { WorkspaceToolEngine } from "../../src/server/workspace-tools/workspace-tool-engine.js";
@@ -275,6 +276,7 @@ describe("bundled sedes sidecar", () => {
       child,
       stderr,
       exited,
+      scope,
       stream: serviceStream,
     } = await startServiceAttachment({
       home: temporaryRoot,
@@ -323,8 +325,28 @@ describe("bundled sedes sidecar", () => {
         ]),
       });
 
-      await installFramedFixturePolicy(peer,{roots:[{id:"primary",generation:1,path:policyRoot}],backends:[],
-        capabilities:hello.sidecarCapabilities.filter(c=>c.capabilityId!=="control").map(c=>({id:c.capabilityId,generation:1}))});
+      const rootGrant = {
+        id: rootGrantId(scope, scope.executionEnvironmentId, policyRoot),
+        path: policyRoot,
+        generation: 1,
+      };
+      const featureGeneration = 1;
+      await installFramedFixturePolicy(peer, {
+        roots: [rootGrant],
+        backends: [],
+        capabilities: hello.sidecarCapabilities
+          .filter(({ capabilityId }) => capabilityId !== "control")
+          .map(({ capabilityId }) => ({
+            id: capabilityId,
+            generation: featureGeneration,
+          })),
+      });
+      const workspaceAuthority = {
+        path: workspaceRoot,
+        rootId: rootGrant.id,
+        rootGeneration: rootGrant.generation,
+        featureGeneration,
+      };
       const attachmentBytes = Buffer.from([0, 255, 1, 128, 42]);
       const attachmentId = randomUUID();
       const threadId = randomUUID();
@@ -336,6 +358,7 @@ describe("bundled sedes sidecar", () => {
         peer.call(composerAttachmentsMaterializationOpenOperation, {
           admissionId: randomUUID(),
           scopeKey: "a".repeat(64),
+          workspaceAuthority,
           threadId,
           attachmentId,
           sha256: attachmentSha256,
@@ -377,6 +400,7 @@ describe("bundled sedes sidecar", () => {
           "attachment_release",
           peer.call(composerAttachmentsMaterializationReleaseOperation, {
             scopeKey: "a".repeat(64),
+            workspaceAuthority,
             threadId,
             attachmentId,
             expectedSha256: attachmentSha256,
@@ -384,6 +408,9 @@ describe("bundled sedes sidecar", () => {
           stderr,
         ),
       ).resolves.toEqual({ released: true });
+      await expect(lstat(attachmentCommitted.agentPath)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
 
       const opened = await stage(
         "root_open",
@@ -1369,7 +1396,7 @@ async function startServiceAttachment(input: {
     }
     return next.stream;
   }
-  return { child, stderr, exited, stream: response.stream, reattach };
+  return { child, stderr, exited, scope, stream: response.stream, reattach };
 }
 
 async function acknowledgeRetainedResults(
