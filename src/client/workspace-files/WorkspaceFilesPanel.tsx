@@ -50,6 +50,7 @@ import {
 } from "../../shared/index.js";
 import { Button } from "../components/ui/button.js";
 import { usePreviewHeaders } from "../components/preview/preview-headers.js";
+import { usePreviewExit } from "../components/preview/preview-exit.js";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -515,6 +516,7 @@ export function WorkspaceFilesPanel({
       !(downloadState?.key === activeKey && downloadState?.error) &&
       ((imagePreview && imageReady) || (htmlPreview && htmlFrameKey === readyHtmlView)),
   });
+  const htmlExit = usePreviewExit(previewHeaders.hidden);
   useLayoutEffect(() => () => {
     initialHtmlAdmission.current = undefined;
     if (htmlPreview && refreshingFileKeyRef.current === activeKey) {
@@ -3720,7 +3722,8 @@ export function WorkspaceFilesPanel({
                       File changed on disk. Resolve conflict.
                     </button>
                   )}
-                <div className="workspace-files-editor-surface">
+                <div className="workspace-files-editor-surface"
+                  onKeyDown={htmlPreview && !treeOpen ? htmlExit.onKeyDown : undefined}>
                   {htmlPreview ? (
                     browseVisible && (
                       <WorkspaceHtmlPreview
@@ -3729,7 +3732,8 @@ export function WorkspaceFilesPanel({
                         workspaceId={workspaceId}
                         document={activeDocument}
                         initial={initialHtmlAdmission}
-                        zoomActions={previewHeaders.action}
+                        zoomActions={<>{previewHeaders.action}{htmlExit.button}</>}
+                        onEscape={treeOpen ? undefined : htmlExit.onEscape}
                         autoFocusTarget
                         onReadyChange={onHtmlReadyChange}
                       />

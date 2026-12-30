@@ -1,3 +1,4 @@
+import { OPEN_OVERLAY_SELECTOR } from "../app/android-back.js";
 import type { PanelFocusRequest } from "./region-store.js";
 import type { PanelKind } from "./regions.js";
 
@@ -71,26 +72,23 @@ export function focusRequestMatchesThread(
   );
 }
 
-/**
- * Whether a keypress belongs to something that handles Escape itself: an
- * open dialog, menu or listbox, an editable field, or a terminal.
- */
-export function escapeBelongsElsewhere(event: KeyboardEvent): boolean {
-  if (
-    document.querySelector(
-      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"], [role="listbox"][data-state="open"]',
-    )
-  )
-    return true;
+/** Find handles its own keys within Chat or Terminals. It is not a modal
+ * over a neighboring panel. Parked panels cannot claim Escape either. */
+export function hasOpenPanelOverlay(): boolean {
+  return Array.from(document.querySelectorAll(OPEN_OVERLAY_SELECTOR)).some(layer =>
+    !layer.matches(".thread-find-bar") &&
+    !layer.closest('[inert], [hidden], [data-visible="false"]'),
+  );
+}
+
+export function isPanelEscape(event: KeyboardEvent): boolean {
+  if (event.key !== "Escape" || event.defaultPrevented || event.repeat ||
+      event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey ||
+      event.metaKey || event.shiftKey || hasOpenPanelOverlay()) return false;
   const target = event.target instanceof Element ? event.target : null;
-  if (!target) return false;
-  if (
-    target.closest(
-      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"], [role="combobox"], [data-portal-target="terminals"]',
-    )
-  )
-    return true;
-  return false;
+  return !target?.closest(
+    'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"], [role="combobox"], [data-portal-target="terminals"]',
+  );
 }
 
 export function domIdFragment(value: string): string {

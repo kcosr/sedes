@@ -36,6 +36,7 @@ export function WorkspaceHtmlPreview({
   document: { rootId, path, revision, generation },
   initial,
   zoomActions,
+  onEscape,
   autoFocusTarget,
   onReadyChange,
 }: {
@@ -44,6 +45,7 @@ export function WorkspaceHtmlPreview({
   readonly document: WorkspaceFileDocumentState;
   readonly initial: RefObject<PendingHtmlAdmission | undefined>;
   readonly zoomActions: ReactNode;
+  readonly onEscape: (() => void) | undefined;
   readonly autoFocusTarget: boolean;
   readonly onReadyChange: (ready: boolean) => void;
 }): React.JSX.Element {
@@ -81,6 +83,7 @@ export function WorkspaceHtmlPreview({
       createAdmission={createAdmission}
       enabled
       zoomActions={zoomActions}
+      onEscape={onEscape}
       autoFocusTarget={autoFocusTarget}
       onReadyChange={onReadyChange}
     />

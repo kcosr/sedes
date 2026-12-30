@@ -33,6 +33,15 @@ describe("page viewport presentation", () => {
     expect(pageFrameLayout({}, 760, 28).height).toBe(28);
   });
 
+  it("accepts an Escape request only from the exact frame and channel", () => {
+    const source = {} as Window;
+    const data = { type: "sedes:page-escape", channel: "secret" };
+    expect(pageFrameMessage({ source, data }, source, "secret")).toEqual({ kind: "escape" });
+    expect(pageFrameMessage({ source, data }, {} as Window, "secret")).toBeUndefined();
+    expect(pageFrameMessage({ source, data }, source, "other")).toBeUndefined();
+    expect(pageFrameMessage({ source: null, data }, null, "secret")).toBeUndefined();
+  });
+
   it("accepts bounded resize messages only from the exact frame and channel", () => {
     const source = {} as Window;
     const valid = { type: "sedes:page-size", channel: "secret", height: 320.2 };

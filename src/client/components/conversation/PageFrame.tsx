@@ -1,5 +1,5 @@
 import { Send } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { PageRenderAdmission } from "../../api/ApiClient.js";
 import type { PageRevision, PageViewport } from "../../../shared/protocol/pages.js";
 import { PageResponseBridge } from "../../lib/page-response-bridge.js";
@@ -10,6 +10,7 @@ import { MediaZoomControls } from "../../workbench/components/MediaZoomControls.
 import { Button } from "../ui/button.js";
 import { pageFrameLayout, pageFrameMessage } from "./page-frame-layout.js";
 import { PageFrameLoadGuard, usePageFrameAdmission } from "./page-frame-lifecycle.js";
+import { hasOpenPanelOverlay } from "../../workspace-panels/panel-dom.js";
 import { supportsSafePageFrames } from "../../app/page-safety.js";
 import { useConnectionScope } from "../../app/connection-scope.js";
 import { useInlinePageGestures } from "../preview/useInlinePageGestures.js";
@@ -21,6 +22,7 @@ interface FrameChrome {
   readonly zoomActions?: ReactNode;
   readonly inlineActions?: ReactNode;
   readonly onReadyChange?: (ready: boolean) => void;
+  readonly onEscape?: () => void;
   readonly autoFocusTarget?: boolean;
 }
 
@@ -147,6 +149,7 @@ export function HtmlPreviewFrame({
   inlineActions,
   autoFocusTarget,
   onReadyChange,
+  onEscape,
   connect,
   children,
 }: FrameChrome & {
@@ -313,13 +316,27 @@ export function HtmlPreviewFrame({
     recoveryKey,
   ]);
 
+  // Focus, visibility, and the exit action can change without replacing the
+  // live document. Read them on receipt without restarting the handshake.
+  const escapePreview = useEffectEvent(() => {
+    const target = frame.current;
+    if (
+      !ready || !interactive || !visible || !target?.isConnected ||
+      document.visibilityState === "hidden" || !document.hasFocus() ||
+      document.activeElement !== target ||
+      target.closest('[hidden], [inert], [data-visible="false"]') ||
+      hasOpenPanelOverlay()
+    ) return;
+    onEscape?.();
+  });
+
   useLayoutEffect(() => {
     if (!ready) return;
     const bridge = connect?.(ready.channel, () => frame.current?.contentWindow ?? null);
     let failed = false;
     let loaded = false;
     let measured = false;
-    let wrapperAcknowledged = false;
+    let wrapperSource: MessageEventSource | null = null;
     let handshakeTimeout: number | undefined;
     const fail = () => {
       if (failed) return;
@@ -331,7 +348,7 @@ export function HtmlPreviewFrame({
       setState({ status: "error" });
     };
     const finishHandshake = () => {
-      if (!failed && (measured || (loaded && wrapperAcknowledged))) {
+      if (!failed && (measured || (loaded && wrapperSource))) {
         window.clearTimeout(handshakeTimeout);
         handshakeTimeout = undefined;
       }
@@ -351,13 +368,17 @@ export function HtmlPreviewFrame({
         ready.channel,
       );
       if (message === undefined) return;
+      if (message.kind === "escape") {
+        // A reparented panel can have a new WindowProxy while awaiting
+        // fresh admission. Only the acknowledged document may request exit.
+        if (event.source === wrapperSource) escapePreview();
+        return;
+      }
       if (message.kind === "wrapper-ready") {
-        if (!wrapperAcknowledged) {
-          wrapperAcknowledged = true;
-          if (!measured) {
-            window.clearTimeout(handshakeTimeout);
-            handshakeTimeout = window.setTimeout(fail, 10_000);
-          }
+        if (!wrapperSource) {
+          wrapperSource = event.source;
+          window.clearTimeout(handshakeTimeout);
+          handshakeTimeout = window.setTimeout(fail, 10_000);
         }
         // The trusted wrapper and its srcdoc child finish loading without
         // requiring animation frames, which offscreen WebViews can suppress.
@@ -370,6 +391,7 @@ export function HtmlPreviewFrame({
       }
       // Keep interrupted-render recovery pending until the first measured
       // animation frame, even after the independent load handshake completes.
+      wrapperSource ??= event.source;
       measured = true;
       finishHandshake();
       ready.recovery.complete();
@@ -507,7 +529,7 @@ export function HtmlPreviewFrame({
       {!interactive && (
         <p id={instructions} className="sr-only">
           Pinch or use + and − to zoom. Drag or use arrows to pan. Press 0 to fit.
-          Press Enter or Space to interact. Open in Pages for zoom buttons.
+          Press Enter or Space to interact and Escape to stop. Open in Pages for zoom buttons.
         </p>
       )}
     </div>

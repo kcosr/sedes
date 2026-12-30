@@ -5,6 +5,7 @@ import { useConnectionScope } from "../app/connection-scope.js";
 import { Button } from "../components/ui/button.js";
 import type { WorkspacePanelHost } from "../workspace-panels/registry.js";
 import { usePreviewHeaders } from "../components/preview/preview-headers.js";
+import { usePreviewExit } from "../components/preview/preview-exit.js";
 import { PageFrame } from "../components/conversation/PageFrame.js";
 import type { PageDocumentServices } from "../lib/page-services.js";
 import { pageFrameRecoveryKey } from "../components/conversation/page-frame-recovery.js";
@@ -56,6 +57,7 @@ function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey,
     enabled: visible && frameReady && !error && !download.error,
     viewKey: page.pageId,
   });
+  const exit = usePreviewExit(headers.hidden);
   // The list transfers focus before admission. Avoid focusing a Back button
   // which may disappear as soon as the viewer is ready.
   const focusPreview = Boolean(host) && (!frameReady || headers.hidden);
@@ -296,7 +298,7 @@ function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey,
     </div>
   );
 
-  return <div className="page-document" data-page-id={selected.pageId} data-page-revision={selected.revision}
+  return <div className="page-document" onKeyDown={exit.onKeyDown} data-page-id={selected.pageId} data-page-revision={selected.revision}
     data-page-anchor-revision={page.revision} role="group" aria-label={selected.title} aria-busy={loading}>
     {!headers.hidden && <header className="page-document-header">
       <div className="page-document-heading">
@@ -309,7 +311,8 @@ function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey,
     {download.error || download.status ? <p className={download.error ? "page-preview-error" : "page-preview-download-status"}
       role={download.error ? "alert" : "status"}>{download.error || download.status}</p> : null}
     <PageFrame key={`${selected.pageId}:${selected.revision}`} page={selected} createAdmission={services.createPageRenderAdmission}
-      zoomActions={headers.action} autoFocusTarget={focusPreview} onReadyChange={setFrameReady}
+      zoomActions={<>{headers.action}{exit.button}</>} onEscape={exit.onEscape}
+      autoFocusTarget={focusPreview} onReadyChange={setFrameReady}
       responseServices={services.pageResponse} response={response} enabled={visible} interactive
       onActivate={ignoreInteractionChange} onDeactivate={ignoreInteractionChange} refreshVersion={refreshVersion} documentView />
   </div>;

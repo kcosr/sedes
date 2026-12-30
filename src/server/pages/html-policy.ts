@@ -12,6 +12,44 @@ export const PAGE_CONTENT_SECURITY_POLICY = [
   "form-action 'none'", "sandbox allow-scripts",
 ].join("; ");
 
+/** Install before authored code. Only this closure keeps the sending end of
+ * the Escape port. Capture native key readers before a page can replace them. */
+const ESCAPE_BOOTSTRAP = `if(channel && typeof host.MessageChannel==="function"){
+const {port1,port2}=new host.MessageChannel();
+const requestExit=port1.postMessage.bind(port1),close=port1.close.bind(port1);
+send({type:"sedes:page-escape-port",channel},"*",[port2]);
+const later=host.setTimeout.bind(host),focused=document.hasFocus.bind(document),query=document.querySelector.bind(document);
+const read=(prototype,name)=>host.Function.prototype.call.bind(host.Object.getOwnPropertyDescriptor(prototype,name).get);
+const key=read(host.KeyboardEvent.prototype,"key"),prevented=read(host.Event.prototype,"defaultPrevented");
+const excluded=["altKey","ctrlKey","metaKey","shiftKey","repeat","isComposing"].map(name=>read(host.KeyboardEvent.prototype,name));
+const overlays="dialog[open],[aria-haspopup][aria-expanded=true],[role=combobox][aria-expanded=true]"+
+  (host.CSS?.supports("selector(:popover-open)")?",:popover-open":"")+
+  (host.CSS?.supports("selector(:open)")?",select:open,input:open":"");
+const pageOwnsEscape=()=>{
+  const active=document.activeElement;
+  for(const modal of document.querySelectorAll("[role=dialog],[role=alertdialog],[aria-modal=true]")){
+    if(!modal.closest('[hidden],[inert],[aria-hidden=true]')&&
+        (modal.checkVisibility?.({visibilityProperty:true})??modal.getClientRects().length>0))return true;
+  }
+  return query(overlays)||active?.closest("[role=menu],[role=listbox]")||
+    (active?.matches("input[type=search]")&&active.value);
+};
+let candidate,disposed=false;
+addEventListener("pagehide",()=>{disposed=true;close();},{once:true});
+addEventListener("keydown",event=>{
+  candidate=undefined;
+  if(!event.isTrusted||key(event)!=="Escape"||event.keyCode===229||disposed||!focused())return;
+  for(let i=0;i<excluded.length;i++)if(excluded[i](event))return;
+  if(!pageOwnsEscape())candidate=event;
+},true);
+addEventListener("keydown",event=>{
+  if(event!==candidate||!event.isTrusted)return;
+  candidate=undefined;
+  // Wait for later window handlers too. A microtask can run between listeners.
+  later(()=>{if(!disposed&&!prevented(event)&&focused()&&!pageOwnsEscape())requestExit(null);},0);
+});
+}`;
+
 /** Host code is composed at delivery, so security updates apply to saved revisions. */
 function pageBootstrap(responses: boolean) {
   return `<script>(function(host){
@@ -20,6 +58,7 @@ const document=host.document,Math=host.Math,Number=host.Number,Element=host.Elem
 const define=host.Object.defineProperty,ResizeObserver=host.ResizeObserver,MutationObserver=host.MutationObserver;
 const send=host.parent.postMessage.bind(host.parent),requestAnimationFrame=host.requestAnimationFrame.bind(host),addEventListener=host.addEventListener.bind(host);
 const channel=host.name;
+${ESCAPE_BOOTSTRAP}
 ${responses ? `const parent=host.parent,freeze=host.Object.freeze,TypeError=host.TypeError;
 const trim=host.Function.prototype.call.bind(host.String.prototype.trim),encoder=new host.TextEncoder(),encode=encoder.encode.bind(encoder);
 const validId=host.RegExp.prototype.test.bind(/^[a-zA-Z0-9_-]{16,128}$/);
@@ -67,10 +106,21 @@ const channel=new URLSearchParams(location.hash.slice(1)).get("channel");
 const valid=typeof channel==="string"&&/^[a-zA-Z0-9_-]{16,128}$/.test(channel);
 const frame=document.createElement("iframe");frame.setAttribute("data-page-document","");frame.setAttribute("sandbox","allow-scripts");frame.title="Page content";frame.referrerPolicy="no-referrer";
 if(valid)frame.name=channel;
-let loaded=false,failed=false;
+let loaded=false,failed=false,escapePort;
 ${responses ? `let submitReady=false,pendingRequestId,lastRequestId;
 const encoder=new TextEncoder();` : ""}
-const fail=()=>{if(failed)return;failed=true;frame.remove();if(valid)parent.postMessage({type:"sedes:page-error",channel},"*");};
+const dispose=()=>{failed=true;escapePort?.close();escapePort=undefined;};
+addEventListener("pagehide",dispose,{once:true});
+const fail=()=>{if(failed)return;dispose();frame.remove();if(valid)parent.postMessage({type:"sedes:page-error",channel},"*");};
+const requestExit=()=>{
+  if(valid&&!failed&&loaded&&!document.hidden&&document.hasFocus())parent.postMessage({type:"sedes:page-escape",channel},"*");
+};
+// Keyboard activation can leave focus in this wrapper. Keys in the child
+// document never bubble here and must go through its private port instead.
+addEventListener("keydown",event=>{
+  if(event.isTrusted&&event.key==="Escape"&&!event.defaultPrevented&&!event.repeat&&!event.isComposing&&
+      event.keyCode!==229&&!event.altKey&&!event.ctrlKey&&!event.shiftKey&&!event.metaKey)requestExit();
+});
 frame.addEventListener("load",()=>{if(loaded)fail();else loaded=true;});frame.addEventListener("error",fail);
 addEventListener("message",event=>{
 if(failed||!valid)return;
@@ -82,6 +132,14 @@ pendingRequestId=lastRequestId=data.requestId;frame.contentWindow.postMessage({t
 if(event.source!==frame.contentWindow)return;
 if(data.type==="sedes:page-size"){if(Number.isInteger(data.height)&&data.height>=1&&data.height<=8192)parent.postMessage({type:"sedes:page-size",channel,height:data.height},"*");return;}
 if(data.channel!==channel)return;
+if(data.type==="sedes:page-escape-port"){
+  if(escapePort||!event.isTrusted||event.ports.length!==1)return;
+  escapePort=event.ports[0];
+  escapePort.onmessage=signal=>{
+    if(signal.data===null&&document.activeElement===frame)requestExit();
+  };
+  return;
+}
 if(data.type==="sedes:page-submit-unavailable"){fail();return;}
 ${responses ? `if(data.type==="sedes:page-submit-ready"){submitReady=true;parent.postMessage({type:"sedes:page-submit-ready",channel},"*");return;}
 if(data.type!=="sedes:page-submit-response"||!pendingRequestId||data.requestId!==pendingRequestId)return;

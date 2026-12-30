@@ -319,6 +319,39 @@ describe("PanelRegionStore terminal tabs", () => {
 });
 
 describe("PanelRegionStore intents and focus", () => {
+  it("returns from a page in one update without losing a displaced panel or its layout", () => {
+    const { storage } = memoryStorage();
+    const store = createStore(storage);
+    store.open("files");
+    const previous = store.getSnapshot().view.layout;
+    store.open("pages", { maximize: true, intent: { sequence: 2 } });
+    const opened = store.getSnapshot().view.layout;
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    expect(store.returnFromPage(opened, previous)).toBe(true);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(store.getSnapshot().visible).toEqual(["chat", "files"]);
+    expect(store.getSnapshot().focusRequest).toBeUndefined();
+    expect(store.intent("pages")).toBeUndefined();
+    expect(createStore(storage).getSnapshot().visible).toEqual(["chat", "files"]);
+  });
+
+  it("leaves later layout choices alone even if Pages is maximized again", () => {
+    const store = createStore();
+    const previous = store.getSnapshot().view.layout;
+    store.open("pages", { maximize: true });
+    const opened = store.getSnapshot().view.layout;
+    store.restore();
+    store.move("pages", "left");
+    store.maximize("pages");
+
+    expect(store.returnFromPage(opened, previous)).toBe(false);
+    expect(store.maximized()).toBe("pages");
+    expect(store.restore()).toBe(true);
+    expect(store.regionPanel("left")).toBe("pages");
+  });
+
   it("opens and maximizes a panel in one update with its intent and focus request", () => {
     const { storage } = memoryStorage();
     const store = createStore(storage);

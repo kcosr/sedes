@@ -28,6 +28,7 @@ export function pageFrameLayout(
 export type PageFrameMessage =
   | { readonly kind: "size"; readonly height: number }
   | { readonly kind: "wrapper-ready" }
+  | { readonly kind: "escape" }
   | { readonly kind: "error" };
 
 export function pageFrameMessage(
@@ -46,6 +47,7 @@ export function pageFrameMessage(
   if (data.channel !== channel) return;
   if (data.type === "sedes:page-wrapper-ready") return { kind: "wrapper-ready" };
   if (data.type === "sedes:page-error") return { kind: "error" };
+  if (data.type === "sedes:page-escape") return { kind: "escape" };
   if (
     data.type !== "sedes:page-size" ||
     typeof data.height !== "number" ||

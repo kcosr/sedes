@@ -10,7 +10,7 @@
   white-space: nowrap;
 }
 
-@container preview-panel (width < 24rem) {
+@container preview-panel (width < 26rem) {
   .preview-header-toggle {
     min-width: 2rem;
   }
@@ -20,7 +20,7 @@
   }
 }
 
-@container preview-panel (width < 18rem) {
+@container preview-panel (width < 20rem) {
   .wb-media-zoom {
     flex-wrap: wrap;
     justify-content: center;

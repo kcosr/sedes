@@ -84,6 +84,13 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
       "allow-scripts",
     );
     await expect(firstCard.locator("iframe")).toHaveAttribute("inert", "");
+    // Keyboard activation focuses the outer browsing context before a
+    // pointer or Tab has ever moved focus to a control in the document.
+    await firstCard.locator(".page-frame-viewport").press("Enter");
+    await expect(firstCard.locator("iframe")).not.toHaveAttribute("inert", "");
+    await page.keyboard.press("Escape");
+    await expect(firstCard.getByRole("button", { name: "Interact with preview", exact: true })).toBeFocused();
+    await expect(firstCard.locator("iframe")).toHaveAttribute("inert", "");
     await firstCard.locator(".page-frame-viewport").click({ position: { x: 20, y: 20 } });
     await expect(firstCard.locator("iframe")).not.toHaveAttribute("inert", "");
     await firstFrame.getByRole("button", { name: "Clicks: 0" }).click();
@@ -91,6 +98,10 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
       firstFrame.getByRole("button", { name: "Clicks: 1" }),
     ).toBeVisible();
     await capture(page, testInfo, "generative-ui-phone-on-desktop.png");
+    await page.keyboard.press("Escape");
+    await expect(firstCard.locator("iframe")).toHaveAttribute("inert", "");
+    await expect(firstCard.getByRole("button", { name: "Interact with preview", exact: true })).toBeFocused();
+    await expect(firstFrame.getByRole("button", { name: "Clicks: 1" })).toBeVisible();
 
     // A document navigation retains its browsing context and is rejected;
     // a later host layout reparent creates a distinct context and is allowed.
@@ -137,10 +148,66 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
     const showHeaders = viewer.getByRole("button", { name: "Show headers", exact: true });
     await expect(showHeaders).toBeVisible();
     await expect(viewer.getByRole("button", { name: "Back to Pages" })).toBeHidden();
+    const backToChat = viewer.getByRole("button", { name: "Back to Chat", exact: true });
+    const revisionFrame = pageDocument(viewer);
+    await test.step("only an unhandled Escape in the live document returns a direct open to Chat", async () => {
+      await expect(backToChat).toBeVisible();
+      const counter = revisionFrame.locator("#counter");
+      await counter.click();
+      await counter.evaluate(button => {
+        const message = { type: "sedes:page-escape", channel: window.name };
+        parent.postMessage(message, "*");
+        top?.postMessage(message, "*");
+        const fake = new MessageChannel();
+        parent.postMessage({ type: "sedes:page-escape-port", channel: window.name }, "*", [fake.port2]);
+        fake.port1.postMessage(null);
+        fake.port1.close();
+        button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        button.addEventListener("keydown", event => event.preventDefault(), { once: true });
+      });
+      // The page cancels the first press. Holding the key must not bypass that cancellation.
+      await page.keyboard.down("Escape");
+      await page.keyboard.down("Escape");
+      await page.keyboard.up("Escape");
+      await page.keyboard.press("Shift+Escape");
+      await page.keyboard.press("Enter");
+      await expect(counter).toHaveText("Clicks: 2");
+
+      await counter.evaluate(() => {
+        const dialog = document.createElement("dialog");
+        dialog.textContent = "Page options";
+        document.body.append(dialog);
+        dialog.showModal();
+      });
+      await expect(revisionFrame.getByRole("dialog")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(revisionFrame.getByRole("dialog")).toBeHidden();
+      await expect(counter).toBeFocused();
+      await expect(stage).toHaveAttribute("data-maximized", "pages");
+
+      // Many mockups use an ARIA dialog and remove it without canceling
+      // the key. An expanded disclosure on its own must still allow exit.
+      await counter.evaluate(button => {
+        const modal = document.createElement("div");
+        modal.setAttribute("role", "dialog");
+        modal.textContent = "Page details";
+        document.body.append(modal);
+        button.setAttribute("aria-expanded", "true");
+        button.addEventListener("keydown", () => { modal.hidden = true; }, { once: true });
+      });
+      await page.keyboard.press("Escape");
+      await expect(revisionFrame.getByRole("dialog")).toHaveCount(0);
+      await expect(counter).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(viewer).toHaveCount(0);
+      await expect(firstCard.getByRole("button", { name: /^Open in Pages/ })).toBeFocused();
+      await openPage(page, firstCard);
+      await expect(backToChat).toBeVisible();
+    });
     await showHeaders.click();
+    await expect(backToChat).toBeHidden();
     await expect(viewer.getByLabel("Revision 1 of 2")).toHaveText("1/2");
     await expect(viewer.getByRole("button", { name: "Lock page revision", exact: true })).toHaveAttribute("aria-pressed", "false");
-    const revisionFrame = pageDocument(viewer);
     await expect(revisionFrame.getByRole("heading", { name: "Inbox one" })).toBeVisible();
     await quickButton(page, "Chat").click();
     await expect(panelAnnouncement(page)).toBeEmpty();
@@ -245,8 +312,15 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
     await expect.poll(async () => Math.round((await viewer.boundingBox())!.width)).toBe(Math.round(stageBox.width));
     await expectLivePage();
     await capture(page, testInfo, "generative-ui-pages-maximized.png");
-    await viewer.getByRole("button", { name: "Restore Pages panel", exact: true }).click();
+    // A manual maximize returns to the split and keeps the same live frame.
+    await viewer.getByRole("button", { name: "Hide headers" }).click();
+    await expect(viewer.getByRole("button", { name: "Restore panel", exact: true })).toBeVisible();
+    await revisionFrame.getByLabel("Draft note").press("Escape");
+    await expect(stagePanel(page, "Chat")).toBeVisible();
+    await expect(viewer.getByRole("button", { name: "Close Pages", exact: true })).toBeVisible();
+    await stagePanel(page, "Chat").getByRole("region", { name: "Messages" }).press("Escape");
     await expectLivePage();
+    await showHeaders.click();
     await movePanel(page, "Pages", "Left");
     await expectLivePage();
     await movePanel(page, "Pages", "Right");
@@ -389,6 +463,7 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
         .evaluate((image) => (image as HTMLImageElement).naturalWidth),
     ).toBe(1);
     await test.step("Files inherits Show headers from Pages across reload and opens saved HTML interactively", async () => {
+      await writeFile(path.join(workspace, "notes.txt"), "Notes");
       await openPanel(page, "Files");
       const files = stagePanel(page, "Files");
       const report = files.getByRole("treeitem", { name: /^report\.HTM\b/ });
@@ -403,8 +478,15 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
       await expect(files.getByRole("button", { name: /^Zoom percentage:/ })).toHaveText("125%");
       await expect(document.getByRole("button", { name: "Clicks: 1" })).toBeVisible();
       await capture(page, testInfo, "workspace-html-beside-chat.png");
+      // A direct open displaced Files. The visible exit restores that split.
+      await openPage(page, firstCard);
+      await backToChat.click();
+      await expect(viewer).toHaveCount(0);
+      await expect(stagePanel(page, "Chat")).toBeVisible();
+      await expect(files.getByRole("button", { name: "Close Files", exact: true })).toBeVisible();
       await files.getByRole("button", { name: "Show headers" }).click();
       await files.getByRole("button", { name: "Source", exact: true }).click();
+      await files.getByRole("button", { name: "Preview", exact: true }).press("Escape");
       await expect(files).toContainText("Inbox report");
       await expect(files.getByRole("button", { name: "Preview", exact: true })).toBeVisible();
       await expect(files.locator("iframe")).toHaveCount(0);
@@ -418,8 +500,33 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
       await expect(document.getByRole("heading", { name: "Inbox revised report" })).toBeVisible();
       await expect(document.getByRole("button", { name: "Clicks: 0" })).toBeVisible();
       await expect(files.getByRole("button", { name: /^Zoom percentage:/ })).toHaveText("100%");
-      await files.getByRole("button", { name: "Close Files panel" }).click();
+
+      // Escape on a host control and two frames deep must both protect other tabs' drafts.
+      await files.getByRole("button", { name: "Toggle file browser" }).click();
+      await files.getByRole("treeitem", { name: /^notes\.txt\b/ }).click();
+      await files.getByRole("button", { name: "Edit", exact: true }).click();
+      await files.locator('[contenteditable="true"][role="textbox"]').click();
+      await page.keyboard.type(" draft");
+      await expect(files.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+      await files.getByRole("tab", { name: /report\.HTM/ }).click();
+      await files.getByRole("button", { name: "Hide headers" }).click();
+      const zoom = files.getByRole("button", { name: /^Zoom percentage:/ });
+      await zoom.click();
+      await expect(files.getByRole("group", { name: "Zoom presets" })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(files.getByRole("group", { name: "Zoom presets" })).toHaveCount(0);
+      await expect(zoom).toBeFocused();
+      const guard = page.getByRole("dialog", { name: "Discard unsaved changes?" });
+      await expect(guard).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(guard).toContainText("Closing Files will discard its unsaved changes.");
+      await guard.getByRole("button", { name: "Keep editing" }).click();
+      await files.getByRole("button", { name: "Show headers" }).click();
+      await document.getByRole("button", { name: "Clicks: 0" }).click();
+      await page.keyboard.press("Escape");
+      await guard.getByRole("button", { name: "Discard and close" }).click();
       await expect(files).toBeHidden();
+      await expect(stagePanel(page, "Chat").locator(":focus")).toBeVisible();
     });
 
     // Export an older saved revision after both source files are gone. Live
@@ -507,8 +614,10 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
       pageDocument(library).getByRole("button", { name: "Clicks: 1" }),
     ).toBeVisible();
     await capture(page, testInfo, "generative-ui-saved-pages.png");
-    await library.getByRole("button", { name: "Close Pages panel", exact: true }).click();
+    await page.keyboard.press("Escape");
     await expect(library).toHaveCount(0);
+    await expect(quickButton(page, "Pages")).toHaveCount(0);
+    await expect(stagePanel(page, "Chat").locator(":focus")).toBeVisible();
     // Reader input relinquishes the streaming transcript's live-edge follow.
     // A programmatic scroll alone deliberately does not change that ownership.
     const messages = page.getByRole("region", { name: "Messages", exact: true });

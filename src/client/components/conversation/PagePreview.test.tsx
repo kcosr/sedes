@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PageRevision } from "../../../shared/protocol/pages.js";
 import { PagePreview } from "./PagePreview.js";
+import { HtmlPreviewFrame } from "./PageFrame.js";
 import { PageDocument } from "../../pages/PageDocument.js";
 import { startPreviewScrollMomentum } from "../preview/inline-touch-scroll.js";
 import { connectionScope, ConnectionScopeProvider } from "../../app/connection-scope.js";
@@ -176,8 +177,9 @@ describe("published page preview", () => {
     expect(container.querySelector(".wb-media-frame-header")).toBeNull();
     expect(screen.queryByRole("toolbar", { name: "Page actions" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Interact with preview" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open in Pages: Phone" }));
-    expect(open).toHaveBeenCalledWith(original);
+    const invoker = screen.getByRole("button", { name: "Open in Pages: Phone" });
+    fireEvent.click(invoker);
+    expect(open).toHaveBeenCalledWith(original, invoker);
     expect(container.querySelector("iframe")).toBe(frame);
     expect(frame).toHaveAttribute("inert");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -189,8 +191,9 @@ describe("published page preview", () => {
     api.createPageRenderAdmission.mockImplementationOnce(() => new Promise(resolve => { admit = resolve; }));
     const { container } = render(<PagePreview page={original} services={api} onOpenPage={open} />);
     await waitFor(() => expect(api.createPageRenderAdmission).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button", { name: "Open in Pages: Phone" }));
-    expect(open).toHaveBeenCalledWith(original);
+    const invoker = screen.getByRole("button", { name: "Open in Pages: Phone" });
+    fireEvent.click(invoker);
+    expect(open).toHaveBeenCalledWith(original, invoker);
     expect(api.createPageRenderAdmission.mock.calls[0]![2]!.aborted).toBe(false);
     await act(async () => admit({ url: "/page-render/inline", expiresAt: "2026-10-11T10:10:00Z" }));
     expect(await waitForFrame(container)).toHaveAttribute("title", "Phone · Revision 1");
@@ -307,6 +310,101 @@ describe("published page preview", () => {
     expect(frame.style.transform).toBe("scale(1)");
     expect(container.querySelector("iframe")).toBe(frame);
     expect(api.createPageRenderAdmission).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves inline interaction on Escape without opening a panel, submitting, or changing zoom", async () => {
+    const api = responseServices(), open = vi.fn();
+    const { container } = render(<PagePreview page={original} services={api} onOpenPage={open} />);
+    const frame = await waitForFrame(container);
+    const viewport = screen.getByRole("region", { name: "Page preview: Phone" });
+    const toggle = screen.getByRole("button", { name: "Interact with preview" });
+    fireEvent.keyDown(viewport, { key: "+" });
+    fireEvent.keyDown(viewport, { key: "Enter" });
+    expect(frame).toHaveFocus();
+    sendFrameMessage(frame, "sedes:page-escape");
+    expect(frame).not.toHaveAttribute("inert");
+    sendFrameMessage(frame, "sedes:page-wrapper-ready");
+    sendFrameMessage(frame, "sedes:page-escape", { channel: "stale" });
+    expect(frame).not.toHaveAttribute("inert");
+    sendFrameMessage(frame, "sedes:page-escape");
+    expect(toggle).toHaveFocus();
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(frame).toHaveAttribute("inert");
+    expect(frame.style.transform).toBe("scale(1.25)");
+    expect(container.querySelector("iframe")).toBe(frame);
+    expect(api.createPageRenderAdmission).toHaveBeenCalledOnce();
+    expect(api.pageResponse.submit).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("handles plain Escape on the inline controls only during interaction", async () => {
+    const { container } = render(<PagePreview page={original} services={services()} onOpenPage={vi.fn()} />);
+    const frame = await waitForFrame(container);
+    const toggle = screen.getByRole("button", { name: "Interact with preview" });
+    const open = screen.getByRole("button", { name: "Open in Pages: Phone" });
+    sendFrameMessage(frame, "sedes:page-wrapper-ready");
+    fireEvent.click(toggle);
+    open.focus();
+    sendFrameMessage(frame, "sedes:page-escape");
+    fireEvent.keyDown(open, { key: "Escape", shiftKey: true });
+    fireEvent.keyDown(open, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(open, { key: "Escape", repeat: true });
+    expect(open).toHaveFocus();
+    expect(frame).not.toHaveAttribute("inert");
+    expect(fireEvent.keyDown(open, { key: "Escape" })).toBe(false);
+    expect(toggle).toHaveFocus();
+    expect(frame).toHaveAttribute("inert");
+    expect(fireEvent.keyDown(toggle, { key: "Escape" })).toBe(true);
+  });
+
+  it("checks the active document and overlays at receipt without rebinding or reloading the frame", async () => {
+    const onEscape = vi.fn(), currentEscape = vi.fn();
+    const props = {
+      title: "Report", recoveryKey: "report", enabled: true,
+      createAdmission: vi.fn(async () => ({ url: "/page-render/report", expiresAt: "2026-10-11T10:10:00Z" })),
+      connect: vi.fn(() => ({ dispose: vi.fn(), handleMessage: vi.fn() })),
+    };
+    const { container, rerender, unmount } = render(<HtmlPreviewFrame {...props} onEscape={onEscape} />);
+    const frame = await waitForFrame(container);
+    sendFrameMessage(frame, "sedes:page-size", { height: 300 });
+    frame.focus();
+    const escape = () => sendFrameMessage(frame, "sedes:page-escape");
+    rerender(<HtmlPreviewFrame {...props} onEscape={currentEscape} />);
+    expect(container.querySelector("iframe")).toBe(frame);
+    expect(props.createAdmission).toHaveBeenCalledOnce();
+    expect(props.connect).toHaveBeenCalledOnce();
+    const overlay = document.createElement("div");
+    overlay.setAttribute("role", "dialog");
+    overlay.dataset.state = "open";
+    container.append(overlay);
+    escape();
+    overlay.remove();
+    container.hidden = true;
+    escape();
+    container.hidden = false;
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    escape();
+    visibility.mockRestore();
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    escape();
+    focus.mockRestore();
+    const replacement = vi.spyOn(frame, "contentWindow", "get").mockReturnValue(window);
+    escape();
+    replacement.mockRestore();
+    expect(currentEscape).not.toHaveBeenCalled();
+    const findBar = document.createElement("div");
+    findBar.className = "thread-find-bar";
+    findBar.dataset.open = "true";
+    container.append(findBar);
+    escape();
+    findBar.remove();
+    expect(onEscape).not.toHaveBeenCalled();
+    expect(currentEscape).toHaveBeenCalledOnce();
+    const source = frame.contentWindow;
+    const channel = new URLSearchParams(new URL(frame.src).hash.slice(1)).get("channel");
+    unmount();
+    window.dispatchEvent(new MessageEvent("message", { source, data: { type: "sedes:page-escape", channel } }));
+    expect(currentEscape).toHaveBeenCalledOnce();
   });
 
   it("activates only on the browser click after a short stationary pointer sequence", async () => {

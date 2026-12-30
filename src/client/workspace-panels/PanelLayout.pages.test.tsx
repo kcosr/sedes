@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
 
 import { useEffect, useState } from "react";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { usePreviewExit } from "../components/preview/preview-exit.js";
+import { useOpenPage } from "../pages/page-opening.js";
 import {
   installPanelLayoutHarness,
+  layoutElement,
   measureStage,
+  noStorage,
   setMobile,
   setup,
 } from "./panel-layout.fixtures.js";
-import type { WorkspacePanelContext, WorkspacePanelTenant } from "./registry.js";
+import { PanelRegionStore } from "./region-store.js";
+import { WorkspacePanelTenantRegistry, type WorkspacePanelContext, type WorkspacePanelTenant } from "./registry.js";
 
 vi.mock("../terminals/TerminalPanel.js", async () => ({
   TerminalPanel: (await import("./panel-layout.terminal-fixture.js")).TerminalPanelFixture,
@@ -22,12 +27,14 @@ function pagesFixture() {
   const unmounted = vi.fn();
   function Pages({ context }: { readonly context: WorkspacePanelContext }) {
     const [selection, setSelection] = useState("First page");
+    const exit = usePreviewExit(true);
     useEffect(() => {
       mounted();
       return () => { unmounted(); };
     }, []);
     return (
-      <div>
+      <div onKeyDown={exit.onKeyDown}>
+        {exit.button}
         <span data-testid="pages-thread">{context.threadId}</span>
         <span data-testid="pages-visible">{String(context.visible)}</span>
         <button onClick={() => setSelection("Second page")}>Select second page</button>
@@ -50,7 +57,60 @@ function pagesFixture() {
   return { tenant, mounted, unmounted };
 }
 
+function ChatPage() {
+  const open = useOpenPage()!;
+  return <button onClick={event => open({
+    threadId: "thread-1", pageId: "30000000-0000-4000-8000-000000000001",
+    title: "Report", revision: 1, viewport: {}, byteSize: 256,
+    sha256: "a".repeat(64), createdAt: "2026-10-11T10:00:00.000Z",
+  }, event.currentTarget)}>Open report</button>;
+}
+
 describe("Pages panel host", () => {
+  it("returns focus to Chat when the original preview button has unmounted", async () => {
+    const tenants = new WorkspacePanelTenantRegistry([pagesFixture().tenant]);
+    const store = new PanelRegionStore(tenants, { storage: noStorage });
+    render(layoutElement({ tenants, store, chat: (_, visible) =>
+      <><input aria-label="Composer" data-panel-autofocus />{visible && <ChatPage />}</>,
+    }));
+    const invoker = screen.getByRole("button", { name: "Open report" });
+    fireEvent.click(invoker);
+    expect(invoker).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Back to Chat" }));
+    await waitFor(() => expect(screen.getByLabelText("Composer")).toHaveFocus());
+    expect(store.getSnapshot().visible).toEqual(["chat"]);
+  });
+
+  it("drops the previous thread's return target when the maximized layout is shared", () => {
+    const tenants = new WorkspacePanelTenantRegistry([pagesFixture().tenant]);
+    const store = new PanelRegionStore(tenants, { storage: noStorage });
+    const view = render(layoutElement({ tenants, store, chat: () => <ChatPage /> }));
+    fireEvent.click(screen.getByRole("button", { name: "Open report" }));
+    expect(screen.getByRole("button", { name: "Back to Chat" })).toBeVisible();
+    view.rerender(layoutElement({ tenants, store, threadId: "thread-2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore panel" }));
+    expect(store.getSnapshot().visible).toEqual(["chat", "pages"]);
+  });
+
+  it("ignores parked overlays and a sibling's Find while leaving a focused preview", () => {
+    const store = setup({ extraTenants: [pagesFixture().tenant] });
+    act(() => store.open("pages", { focus: false }));
+    const find = document.createElement("div");
+    find.className = "thread-find-bar";
+    find.dataset.open = "true";
+    screen.getByTestId("chat-visible").parentElement!.append(find);
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.dataset.state = "open";
+    document.querySelector(".workspace-panel-parking")!.append(menu);
+    const button = screen.getByRole("button", { name: "Close Pages" });
+    button.focus();
+    fireEvent.keyDown(button, { key: "Escape", keyCode: 229 });
+    expect(store.isVisible("pages")).toBe(true);
+    fireEvent.keyDown(button, { key: "Escape" });
+    expect(store.isLoaded("pages")).toBe(false);
+  });
+
   it("hides just the header and restores its controls without moving the frame", () => {
     const { tenant } = pagesFixture();
     const store = setup({ extraTenants: [tenant] });

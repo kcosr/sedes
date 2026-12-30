@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { PageRevision } from "../../../shared/protocol/pages.js";
+import type { OpenPage } from "../../pages/page-opening.js";
 import type { PageFrameServices } from "../../lib/page-services.js";
 import type {
   ConversationItem,
@@ -16,7 +16,7 @@ export interface ItemRenderContext extends PageFrameServices {
     artifactId: string,
     signal: AbortSignal,
   ) => Promise<Blob>;
-  openPage?: (page: PageRevision) => void;
+  openPage?: OpenPage;
   providerFeatureCapabilities?: readonly ProviderFeatureCapability[];
   /** A disclosure already names the image, so the figure omits its caption. */
   omitImageCaption?: boolean;

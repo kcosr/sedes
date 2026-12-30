@@ -257,8 +257,21 @@ Tasks keeps its retained body in the Tasks host
 loaded and visible, its presentation (`panel`, or `sheet` on phones), its
 header controls, and a way to show Chat, and Tasks draws its own header.
 
-Escape restores a maximized layout unless it belongs to a focused text field,
-composer, or terminal, or to an open dialog, menu, or listbox.
+Escape restores a manually maximized layout unless a field, terminal or
+overlay owns the key. **Open in Pages** from Chat also changes which panel
+occupies the region. When Pages was out of view, the layout records the
+originating control and the immutable layouts immediately before and after
+the open. Escape or **Back to Chat** restores the previous layout in one
+update, only on the same thread while the opening layout is still current.
+Explicit **Restore** clears Maximize and leaves Pages in its region.
+
+In a split view, Escape in a Pages document or HTML file preview follows
+the normal close path, including the Files dirty check. The floating exit
+button is outside the iframe. The document bootstrap binds a private
+message port to the wrapper before authored scripts run. Only an unhandled,
+unmodified Escape from the focused document can request an exit. The client
+checks the live wrapper, channel, focus, visibility and overlays and decides
+the action. Inline previews simply leave interaction mode.
 
 ## Phones
 

@@ -25,13 +25,30 @@ Opening a file creates no Page revision and gives it no **Send** control.
 ## Show or hide headers
 
 HTML and image previews in Files and documents in Pages start with headers
-hidden. The last button on the floating zoom bar toggles **Show headers**
+hidden. The panel icon on the floating zoom bar toggles **Show headers**
 and **Hide headers**. It keeps the live content, zoom and panel size in place.
 On narrow screens, look for the panel icon at the right of the zoom controls.
 
 The next viewer you open uses that choice on this device for the same
 connection and signed-in identity. Other open panels stay as they are.
 A fresh viewer starts at **Fit**.
+
+## Leave a preview
+
+Press **Escape** while the HTML preview has focus, even after clicking
+inside the page. With headers hidden, the zoom bar also offers an exit
+button. Neither action changes the header preference.
+
+| Where you are | What Escape does |
+| --- | --- |
+| Interacting with an inline page in Chat | Finishes interaction and keeps the current zoom and position. |
+| Pages or an HTML preview in Files beside Chat | Closes the panel and returns focus to Chat. Files asks before discarding unsaved edits. |
+| A page opened full-size from Chat while Pages was out of view | Returns to Chat and brings back any panel Pages replaced. |
+| A panel you maximized from a split view | Restores the split and keeps the page running. |
+
+An open menu or dialog takes Escape first. A page can also handle Escape
+itself. Use the floating exit button in that case. To keep a full-size
+page beside Chat, choose **Show headers** and then **Restore Pages panel**.
 
 ## Open a published page
 

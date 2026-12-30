@@ -1,7 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { PageRevision } from "../../shared/protocol/pages.js";
 
-export type OpenPage = (page: PageRevision) => void;
+export type OpenPage = (page: PageRevision, invoker: HTMLButtonElement) => void;
 
 const PageOpenContext = createContext<OpenPage | undefined>(undefined);
 
