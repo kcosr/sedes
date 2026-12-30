@@ -221,7 +221,7 @@ describe("turn reply speech lookup", () => {
       const { silenced: _silenced, revision, ...initial } = current.notifications.read(current.scope);
       current.notifications.update(current.scope, { ...initial, enabled: true, scriptPath: "/test/notify",
         assistantResultPhases: ["provisional", "unclassified"],
-        delivery: { ...initial.delivery, "turn.progress": { script: true, sendToThread: false, voice: "speak" } }, expectedRevision: revision });
+        delivery: { ...initial.delivery, "turn.progress": { script: true, sendToThread: false, sendToThreadMainOnly: false, voice: "speak" } }, expectedRevision: revision });
       current.notifications.setSilenced(current.scope, true);
       const occurredAt = Date.now() + 100;
       // Seed a claim as persisted by v138 before exercising the upgrade.
@@ -254,11 +254,12 @@ describe("turn reply speech lookup", () => {
       expect(current.database.prepare("SELECT * FROM notification_event_consumption").all()).toEqual(consumption);
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       const settings = current.notifications.read(current.scope);
-      expect(settings.delivery["turn.partial"]).toEqual({ script: false, sendToThread: false, voice: "none" });
-      expect(settings.delivery["turn.progress"]).toEqual({ script: true, sendToThread: false, voice: "speak" });
+      expect(settings.delivery["turn.partial"]).toEqual({ script: false, sendToThread: false, sendToThreadMainOnly: false, voice: "none" });
+      expect(settings.delivery["turn.progress"]).toEqual({ script: true, sendToThread: false, sendToThreadMainOnly: false, voice: "speak" });
       expect(settings).toMatchObject({ enabled: true, silenced: true, assistantResultPhases: ["provisional", "unclassified"] });
       expect(current.notifications.input.repository.consume(current.scope, "existing-progress", occurredAt)).toBeNull();
-      expect(current.notifications.read(current.foreign).delivery["turn.partial"]).toEqual({ script: false, sendToThread: false, voice: "none" });
+      // This principal has no saved policy and receives the fresh defaults.
+      expect(current.notifications.read(current.foreign).delivery["turn.partial"]).toEqual({ script: false, sendToThread: false, sendToThreadMainOnly: true, voice: "none" });
     } finally { current.database.close(); }
   });
 

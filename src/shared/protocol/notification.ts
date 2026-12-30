@@ -28,12 +28,16 @@ export type VoiceAction = z.infer<typeof voiceActionSchema>;
 export const eventDeliverySchema = z.strictObject({
   script: z.boolean(),
   sendToThread: z.boolean(),
+  sendToThreadMainOnly: z.boolean(),
   voice: voiceActionSchema,
 });
 export const notificationDeliverySchema = z.record(notificationEventKindSchema, eventDeliverySchema)
   .superRefine((delivery, context) => {
     if (delivery["turn.summary_published"].sendToThread) context.addIssue({
       code: "custom", path: ["turn.summary_published", "sendToThread"], message: "Summary results cannot start recipient turns.",
+    });
+    if (delivery["turn.summary_published"].sendToThreadMainOnly) context.addIssue({
+      code: "custom", path: ["turn.summary_published", "sendToThreadMainOnly"], message: "Summary results cannot select a routing filter.",
     });
     for (const event of ["turn.progress", "turn.partial", "approval.requested", "input.requested", "question.requested"] as const) {
       if (delivery[event].voice === "speakThenListen") context.addIssue({
@@ -45,7 +49,7 @@ export type NotificationDelivery = z.infer<typeof notificationDeliverySchema>;
 
 export function defaultNotificationDelivery(): NotificationDelivery {
   return Object.fromEntries(notificationEventKindSchema.options.map((event) => [event, {
-    script: false, sendToThread: false,
+    script: false, sendToThread: false, sendToThreadMainOnly: event !== "turn.summary_published",
     voice: event === "turn.completed" || event === "turn.summary_published" ? "speakThenListen" : event === "turn.partial" ? "none" : "speak",
   }])) as NotificationDelivery;
 }

@@ -100,6 +100,33 @@ describe("notification settings", () => {
     expect(Object.values(store.getSnapshot().settings!.delivery).every(entry => !entry.sendToThread)).toBe(true);
   });
 
+  it("saves Main only independently per event and retains it when routing is toggled", async () => {
+    const delivery = scriptDelivery(["turn.completed"]);
+    delivery["turn.progress"].sendToThread = true;
+    delivery["turn.completed"].sendToThread = true;
+    const { store } = fixture({ recipientThreadId: "recipient", delivery });
+    render(<NotificationSettingsPage store={store} />);
+    const completed = await screen.findByRole("switch", { name: "Main only: Turn completed" });
+    expect(completed).toHaveAccessibleDescription(/ungrouped threads and each group’s main thread/);
+    expect(completed).toBeChecked();
+    const save = screen.getByRole("button", { name: "Save notifications" });
+    expect(save).toBeDisabled();
+    fireEvent.click(completed);
+    expect(save).toBeEnabled();
+    expect(screen.getByRole("switch", { name: "Main only: Turn progress" })).toBeChecked();
+    fireEvent.click(save);
+    await expectSaved();
+    expect(store.getSnapshot().settings?.delivery).toEqual({
+      ...delivery, "turn.completed": { ...delivery["turn.completed"], sendToThreadMainOnly: false },
+    });
+    const route = screen.getByRole("switch", { name: "Send to thread: Turn completed" });
+    fireEvent.click(route);
+    expect(screen.queryByRole("switch", { name: "Main only: Turn completed" })).toBeNull();
+    fireEvent.click(route);
+    expect(screen.getByRole("switch", { name: "Main only: Turn completed" })).not.toBeChecked();
+    expect(save).toBeDisabled();
+  });
+
   it("saves literal arguments and selected events, and tests unsaved values while silenced", async () => {
     const { api, store } = fixture();
     render(<NotificationSettingsPage store={store} />);
@@ -392,6 +419,24 @@ describe("notification settings", () => {
     }));
     expect(screen.queryByText("Saved settings changed")).toBeNull();
     expect(screen.getByRole("button", { name: "Save notifications" })).toBeDisabled();
+  });
+
+  it("keeps the completion filter and its hint when Quick settings switches routing off and on", async () => {
+    const delivery = scriptDelivery([]);
+    delivery["turn.completed"].sendToThread = true;
+    delivery["turn.completed"].sendToThreadMainOnly = true;
+    const { store } = fixture({ recipientThreadId: "recipient", delivery });
+    render(<QuickSettings store={store} />);
+    fireEvent.click(screen.getByRole("button", { name: "Quick settings" }));
+    const route = await screen.findByRole("switch", { name: "Send completed turns to thread" });
+    for (const sendToThread of [false, true]) {
+      fireEvent.click(route);
+      await waitFor(() => expect(route).toHaveAttribute("aria-checked", String(sendToThread)));
+      expect(route).toHaveAccessibleDescription("Main and ungrouped threads only");
+      expect(store.getSnapshot().settings?.delivery["turn.completed"]).toMatchObject({
+        sendToThread, sendToThreadMainOnly: true,
+      });
+    }
   });
 
   it("explains missing prerequisites and preserves a settings draft when a quick switch changes", async () => {

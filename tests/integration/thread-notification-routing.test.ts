@@ -167,11 +167,13 @@ it.each([
         script: false,
         voice: "none",
         sendToThread: true,
+        sendToThreadMainOnly: true,
       };
       delivery["turn.summary_published"] = {
         script: false,
         voice: "speak",
         sendToThread: false,
+        sendToThreadMainOnly: false,
       };
       notifications.update(h.scope, {
         enabled: true,

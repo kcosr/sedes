@@ -445,8 +445,18 @@ export class NotificationService {
     const { settings } = dispatch;
     if (!settings.enabled) return "disabled";
     if (settings.silenced) return "silenced";
-    if (!settings.delivery[event.event].sendToThread || !this.input.route || event.event === "turn.summary_published") return "unselected";
+    const delivery = settings.delivery[event.event];
+    if (!delivery.sendToThread || !this.input.route || event.event === "turn.summary_published") return "unselected";
     if (event.thread?.id === settings.recipientThreadId) return "self_route";
+    // Decide once for this claimed event, before reading the reply or reserving recipient capacity.
+    if (delivery.sendToThreadMainOnly) {
+      try {
+        if (!event.thread || !this.input.repository.isMainOrUngrouped(scope, event.thread.id)) return "not_main";
+      } catch {
+        this.#report("Thread group membership could not be read. Skipping recipient delivery.");
+        return "processing_failed";
+      }
+    }
     if (this.#routing.size >= (event.progress ? MAX_PENDING / 2 : MAX_PENDING)) return "capacity";
     if (provider && !provider.canRoute("observation")) return "source_policy";
     // Keep source delivery independent of the asynchronous recipient admission.

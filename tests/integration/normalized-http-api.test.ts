@@ -3807,7 +3807,7 @@ describe("normalized HTTP application contract", () => {
         .expect(400);
       await current
         .mutate(request(current.app).put(route))
-        .send({ ...config, expectedRevision: 1, delivery: { ...scriptDelivery([]), "read.receipt": { script: true, sendToThread: false, voice: "none" },
+        .send({ ...config, expectedRevision: 1, delivery: { ...scriptDelivery([]), "read.receipt": { script: true, sendToThread: false, sendToThreadMainOnly: false, voice: "none" },
           },
         })
         .expect(400);
@@ -6163,7 +6163,7 @@ describe("normalized HTTP application contract", () => {
       await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
       const { revision, silenced: _silenced, ...settings } = current.notifications.read(current.owner);
       current.notifications.update(current.owner, { ...settings, enabled: true, expectedRevision: revision,
-        delivery: { ...settings.delivery, "turn.completed": { script: false, sendToThread: false, voice: "speak" },
+        delivery: { ...settings.delivery, "turn.completed": { script: false, sendToThread: false, sendToThreadMainOnly: false, voice: "speak" },
         },
       });
       const input = { platform: "android", capabilities: { navigate: true, openUrl: true, voice: true, voiceSettings: true },

@@ -95,6 +95,16 @@ export class NotificationRepository {
     return this.#settings(this.#row(scope));
   }
 
+  /** Only a known source without a membership counts as ungrouped. */
+  isMainOrUngrouped(scope: RequestScope, threadId: string): boolean {
+    return !!prepareCached(this.database, `
+      SELECT 1 FROM thread_principal_state AS state
+      LEFT JOIN thread_group_memberships AS membership USING (tenant_id, principal_id, thread_id)
+      WHERE state.tenant_id = ? AND state.principal_id = ? AND state.thread_id = ?
+        AND (membership.thread_id IS NULL OR membership.is_main = 1)
+    `).get(scope.tenantId, scope.principalId, threadId);
+  }
+
   readThreadPlayback(scope: RequestScope, threadId: string): ThreadPlaybackOverride | undefined {
     const row = prepareCached(this.database, `SELECT read_aloud AS readAloud, announce_events AS announce
       FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ? AND thread_id = ?`)

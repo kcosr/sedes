@@ -384,11 +384,26 @@ In **Settings → Notifications**, each event has independent **Script**, **Voic
 
 Choose one **Recipient thread** to handle the events you enable. For a summarizer, enable **Send to thread** on **Turn completed**, enable the summary tool on the recipient, and tell it how you want your replies summarized. It receives the turn’s user message and settled reply when available. You can also send failures, progress or other events for different work. Each progress or partial update can start another recipient turn. A busy recipient uses its own Steer or Queue preference.
 
+When you enable **Send to thread**, **Main only** appears beside it. It limits
+forwarding to ungrouped threads and each [group’s main thread](organize-work.md#create-and-use-groups).
+It starts on for new notification settings. If you already saved notification
+settings before upgrading, it starts off to preserve your existing routes.
+For example, turn it on for **Turn completed** and **Turn progress** and off
+for **Turn failed** to keep receiving failures from every member. Sedes
+remembers your choice when you switch delivery off and back on. The filter
+leaves the source event’s **Script** and **Voice** settings, agent callbacks
+and manual **Notify** unchanged.
+
+Sedes checks the saved main thread when the event arrives. Changing it affects
+future events. An archived main stays main, and an ungrouped worker still
+qualifies. The recipient never sends to itself. If it is also the group’s
+main thread, no member of that group forwards a **Main only** event.
+
 **Turn completed → Send to thread** also sends a new reply Claude writes after a background subagent it launched finishes successfully. Two separate parent replies can each reach the recipient, even with every client closed. Source **Script** and **Voice** still require a submitted turn. The recipient can publish a summary of either kind of reply.
 
 Sedes must observe the subagent launch through the parent’s final reply. A server restart, a gap in the backend connection, or idle or pressure eviction can break that observation. Opening the thread later shows the reply without sending a notification. Use **Notify** on its footer to send it yourself.
 
-All **Send to thread** switches and **Allow voice for the recipient’s reply** start off. Clearing the recipient clears the routing switches. **Default reply view** chooses **Full** or **Summary when available** across clients. Changing only the default view preserves notifications and speech already in progress. A published summary appears on the original turn. The **Summary published** event offers Script and Voice delivery. Enable its Voice action to hear automatic summaries. When the summarizer explicitly chooses the original reply, Summaries mode reads that reply and the footer keeps the Full view.
+All **Send to thread** switches and **Allow voice for the recipient’s reply** start off. Clearing the recipient turns off **Send to thread** for every event and preserves your **Main only** choices. **Default reply view** chooses **Full** or **Summary when available** across clients. Changing only the default view preserves notifications and speech already in progress. A published summary appears on the original turn. The **Summary published** event offers Script and Voice delivery. Enable its Voice action to hear automatic summaries. When the summarizer explicitly chooses the original reply, Summaries mode reads that reply and the footer keeps the Full view.
 
 These settings follow the current Sedes user across clients and server restarts.
 
@@ -432,7 +447,7 @@ notification or affect an already emitted hook.
 Open **Quick settings** using the sliders in the navigation bar. Changes apply immediately.
 
 - **Notifications → Enabled** pauses or resumes automatic script, voice and recipient-thread delivery across your clients. First turn on **Enable notifications** in the full settings. Resuming applies only to new events. A script already running can finish, and explicit recording remains available.
-- **Send completed turns to thread** changes **Turn completed → Send to thread** for the configured recipient. You can still use **Notify** on an individual turn.
+- **Send completed turns to thread** changes **Turn completed → Send to thread** for the configured recipient. **Main and ungrouped threads only** appears below the switch when that filter is set, even while delivery is off. Change the filter in **Settings → Notifications**.
 - **Replies → Show summaries by default** switches the account’s **Default reply view** between **Full** and **Summary when available**. Threads set to **Use default** follow this setting. See [Reply view](conversations.md#notify-a-thread-or-read-a-turn-summary).
 - On Android and Electron, **Voice → Enabled** turns voice off on this device or restores its last **Input**, **Speak**, or **Realtime** mode. The first enable uses **Speak**. Set up Input and Speak in **Settings → Voice**. In Realtime, use the waveform on the Voice bar for a GPT call or the handset for a default thread call.
 

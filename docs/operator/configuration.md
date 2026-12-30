@@ -1094,7 +1094,12 @@ by the server operator. Browser requests derive tenant/principal authority on
 the server; a request cannot select another user's settings.
 
 Each event has independent `sendToThread`, `script` and `voice` (`none`, `speak`, or
-`speakThenListen`) delivery. `turn.progress`, `turn.partial`, `approval.requested`,
+`speakThenListen`) delivery. For routable events, `sendToThreadMainOnly` starts
+true in new settings and false in upgraded settings. When true, it limits
+automatic `sendToThread` delivery to ungrouped sources and each group's saved
+main thread. Both routing flags must be false for `turn.summary_published`.
+
+`turn.progress`, `turn.partial`, `approval.requested`,
 `input.requested`, and `question.requested` cannot use `speakThenListen`;
 settings that request it are rejected. `automation.started` accepts it but
 behaves as `speak` in practice: its recognition target, when present, is the
@@ -1103,7 +1108,8 @@ completion makes the target stale. Fresh settings select no script events, keep
 **Partial** voice off, speak other events, and speak then listen after
 `turn.completed` and `turn.summary_published`, with the master notification switch initially disabled.
 **Partial** has independent Script and Voice controls from **Turn progress**.
-Upgrades add Partial with both delivery channels off and preserve existing choices. Each routing switch starts off. The principal selects one recipient. A derived `turn.summary_published` event cannot be routed to the recipient.
+Upgrades add Partial with both delivery channels off and preserve existing choices.
+Each **Send to thread** switch starts off. The principal selects one recipient.
 The database upgrade preserves existing response-phase choices and script
 selections and applies the fresh voice actions. Disabled settings without a
 script path have never run a script, so the upgrade leaves them with no script

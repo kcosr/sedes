@@ -12133,7 +12133,7 @@ public class NativeVoiceRuntimeTest {
             long generation = ++policyGeneration;
             JSONObject delivery = new JSONObject();
             for (String event : NativeVoiceProtocol.EVENTS) NativeVoiceJson.put(delivery, event, NativeVoiceJson.object("script", false, "sendToThread", false,
-                "voice", event.equals("turn.completed") ? completionVoice : java.util.Arrays.asList(spokenEvents).contains(event)
+                "sendToThreadMainOnly", false, "voice", event.equals("turn.completed") ? completionVoice : java.util.Arrays.asList(spokenEvents).contains(event)
                     ? (event.equals("turn.summary_published") || event.equals("automation.started") ? completionVoice : "speak") : "none"));
             JSONObject value = NativeVoiceJson.object("generation", generation, "settings", NativeVoiceJson.object("enabled", enabled, "silenced", silenced,
                 "recipientThreadId", null, "allowRecipientVoice", false, "defaultReplyView", "full",

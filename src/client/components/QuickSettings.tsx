@@ -61,7 +61,9 @@ export function QuickSettings({ store }: { store: NotificationSettingsStore }) {
             hint={!settings.enabled ? "Enable notifications in Settings first." : undefined}
             onChange={enabled => store.silence(!enabled)} />
           <QuickSwitch label="Send completed turns to thread" checked={settings.delivery["turn.completed"].sendToThread}
-            pending={pending} disabled={!settings.recipientThreadId} hint={!settings.recipientThreadId ? "Choose a recipient in Notifications settings." : undefined}
+            pending={pending} disabled={!settings.recipientThreadId}
+            hint={!settings.recipientThreadId ? "Choose a recipient in Notifications settings."
+              : settings.delivery["turn.completed"].sendToThreadMainOnly ? "Main and ungrouped threads only" : undefined}
             onChange={sendToThread => save({ delivery: { ...settings.delivery, "turn.completed": { ...settings.delivery["turn.completed"], sendToThread } } })} />
         </fieldset>
         <fieldset><legend>Replies</legend>

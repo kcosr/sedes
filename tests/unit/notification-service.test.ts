@@ -9,6 +9,7 @@ import { notificationAssistantResultPhasesMigration } from "../../src/server/db/
 import { notificationPhaseSelectionMigration } from "../../src/server/db/migrations/106-notification-phase-selection.js";
 import { notificationDeliveryMigration } from "../../src/server/db/migrations/130-notification-delivery.js";
 import { notificationRecipientClaimMigration } from "../../src/server/db/migrations/188-notification-recipient-claim.js";
+import { notificationMainOnlyMigration } from "../../src/server/db/migrations/215-notification-main-only.js";
 import { notificationThreadRoutingMigration } from "../../src/server/db/migrations/182-notification-thread-routing.js";
 import { partialNotificationDeliveryMigration } from "../../src/server/db/migrations/139-partial-notification-delivery.js";
 import { notificationPathlessScriptDeliveryMigration } from "../../src/server/db/migrations/132-notification-pathless-script-delivery.js";
@@ -26,6 +27,7 @@ import {
   testNotificationRequestSchema,
   updateNotificationSettingsRequestSchema,
   voiceNotificationSchema,
+  type NotificationEventKind,
   type NotificationEventPayload,
   type NotificationAssistantResultPhase,
   type NotificationTestResult,
@@ -86,6 +88,9 @@ function fixture(
   database.exec(threadPlaybackMigration.sql);
   database.exec(`CREATE TABLE thread_principal_state(
     tenant_id TEXT, principal_id TEXT, thread_id TEXT, inventory_state TEXT, progress_park_revision INTEGER
+  );
+  CREATE TABLE thread_group_memberships(
+    tenant_id TEXT, principal_id TEXT, thread_id TEXT, is_main INTEGER, PRIMARY KEY (tenant_id, principal_id, thread_id)
   )`);
   for (const id of ["thread", earlyThreadId]) {
     database.prepare("INSERT INTO application_threads VALUES (?, ?, ?)").run(scope.tenantId, scope.principalId, id);
@@ -153,6 +158,20 @@ const flush = async () => {
 };
 
 describe("notification settings and passive hooks", () => {
+  it("defaults unsaved settings to Main only for every routable event without enabling forwarding", () => {
+    const { service } = fixture();
+    const settings = service.read(scope);
+    for (const [event, delivery] of Object.entries(settings.delivery)) {
+      expect(delivery.sendToThread).toBe(false);
+      expect(delivery.sendToThreadMainOnly).toBe(event !== "turn.summary_published");
+    }
+  });
+
+  function migratedDelivery(events: readonly NotificationEventKind[]) {
+    const delivery = scriptDelivery(events);
+    for (const row of Object.values(delivery)) row.sendToThreadMainOnly = false;
+    return delivery;
+  }
 
   it("upgrades saved per-event channels without enabling a recipient or replaying claimed events", () => {
     const { service, repository, database } = fixture();
@@ -167,15 +186,34 @@ describe("notification settings and passive hooks", () => {
     database.prepare("UPDATE principal_notification_settings SET config_json = ?").run(JSON.stringify(stored));
 
     database.exec(notificationThreadRoutingMigration.sql);
+    database.exec(notificationMainOnlyMigration.sql);
 
     const { generation, settings } = repository.readDispatch(scope);
     expect(settings).toMatchObject({ enabled: true, silenced: true, ...script, assistantResultPhases: ["final"],
-      recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full", revision: prior.settings.revision + 1 });
-    expect(generation).toBe(prior.generation + 1);
+      recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full", revision: prior.settings.revision + 2 });
+    expect(generation).toBe(prior.generation + 2);
     for (const [key, row] of Object.entries(oldDelivery))
-      expect(settings.delivery[key as keyof typeof settings.delivery]).toEqual({ ...row, sendToThread: false });
-    expect(settings.delivery["turn.summary_published"]).toEqual({ script: false, voice: "speakThenListen", sendToThread: false });
+      expect(settings.delivery[key as keyof typeof settings.delivery]).toEqual({ ...row, sendToThread: false, sendToThreadMainOnly: false });
+    expect(settings.delivery["turn.summary_published"]).toEqual({ script: false, voice: "speakThenListen", sendToThread: false, sendToThreadMainOnly: false });
     expect(repository.consume(scope, "previous-event", 1001)).toBeNull();
+  });
+
+  it("upgrades active routes with Main only off and leaves delivery choices intact", () => {
+    const { service, repository, database } = fixture();
+    const delivery = migratedDelivery(["turn.progress"]);
+    delivery["turn.completed"].sendToThread = true;
+    delivery["turn.progress"].voice = "none";
+    service.update(scope, { ...config, recipientThreadId: earlyThreadId, delivery });
+    const prior = repository.readDispatch(scope);
+    const { revision, silenced, ...saved } = prior.settings;
+    const before = { ...saved, delivery: Object.fromEntries(Object.entries(delivery)
+      .map(([key, { sendToThreadMainOnly: _, ...row }]) => [key, row])) };
+    database.prepare("UPDATE principal_notification_settings SET config_json = ?").run(JSON.stringify(before));
+    expect(updateNotificationSettingsRequestSchema.safeParse({ ...before, expectedRevision: revision }).success).toBe(false);
+    database.exec(notificationMainOnlyMigration.sql);
+    expect(repository.readDispatch(scope)).toEqual({
+      generation: prior.generation + 1, settings: { ...saved, silenced, revision: revision + 1 },
+    });
   });
 
   it("requires an owned recipient for per-event routing and keeps derived summaries out of the route", () => {
@@ -188,13 +226,16 @@ describe("notification settings and passive hooks", () => {
     expect(service.update(scope, input).delivery["turn.failed"].sendToThread).toBe(true);
     delivery["turn.summary_published"].sendToThread = true;
     expect(updateNotificationSettingsRequestSchema.safeParse({ ...input, delivery }).success).toBe(false);
+    delivery["turn.summary_published"].sendToThread = false;
+    delivery["turn.summary_published"].sendToThreadMainOnly = true;
+    expect(updateNotificationSettingsRequestSchema.safeParse({ ...input, delivery }).success).toBe(false);
   });
 
-  function providerFixture() {
+  function providerFixture(sendToThreadMainOnly = false) {
     const route = vi.fn<NonNullable<NotificationService["input"]["route"]>>();
     const state = fixture(undefined, undefined, route);
     const delivery = scriptDelivery(["turn.completed"]);
-    delivery["turn.completed"] = { script: true, voice: "speak", sendToThread: true };
+    delivery["turn.completed"] = { script: true, voice: "speak", sendToThread: true, sendToThreadMainOnly };
     state.service.update(scope, { ...config, delivery, recipientThreadId: earlyThreadId });
     const frames: string[] = [];
     state.service.subscribe(scope, frame => frames.push(frame));
@@ -206,6 +247,66 @@ describe("notification settings and passive hooks", () => {
     };
     return { ...state, provider, route, frames, key: turnNotificationKey("thread", "turn") };
   }
+
+  it.each([
+    { membership: "ungrouped", mainOnly: true, sends: true },
+    { membership: "main", mainOnly: true, sends: true },
+    { membership: "member", mainOnly: true, sends: false },
+    { membership: "member", mainOnly: false, sends: true },
+  ])("routes submitted and provider completions for $membership with Main only=$mainOnly", async ({ membership, mainOnly, sends }) => {
+    const { service, database, executor, provider, route, frames, key } = providerFixture(mainOnly);
+    const insert = database.prepare("INSERT INTO thread_group_memberships VALUES (?, ?, 'thread', ?)");
+    insert.run(other.tenantId, scope.principalId, 0);
+    insert.run(scope.tenantId, "another", 0);
+    if (membership !== "ungrouped") insert.run(scope.tenantId, scope.principalId, Number(membership === "main"));
+
+    await emitFresh(service, scope, event(), key, "live");
+    const wake = { ...event(), turn: { id: "wake", outcome: "completed" as const } };
+    expect(service.emitProviderReply(scope, wake, provider)).toBe(sends ? "scheduled" : "not_main");
+    await flush();
+    expect(route).toHaveBeenCalledTimes(sends ? 2 : 0);
+    expect(provider.canRoute).toHaveBeenCalledTimes(sends ? 1 : 0);
+    expect(executor).toHaveBeenCalledOnce();
+    expect(voiceFrames(frames)).toHaveLength(1);
+
+    // Promotion cannot replay a filtered event, even when a submitted turn matches a provider claim later.
+    database.prepare("UPDATE thread_group_memberships SET is_main = 1").run();
+    await emitFresh(service, scope, event(), key, "live");
+    await emitFresh(service, scope, wake, turnNotificationKey("thread", "wake"), "live");
+    await flush();
+    expect(route).toHaveBeenCalledTimes(sends ? 2 : 0);
+    expect(executor).toHaveBeenCalledTimes(2);
+    expect(voiceFrames(frames)).toHaveLength(2);
+  });
+
+  it("filters progress independently, skips only routing on a failed membership read and keeps the event consumed", async () => {
+    const route = vi.fn();
+    const { service, repository, database, executor } = fixture(undefined, undefined, route);
+    const delivery = scriptDelivery(["turn.progress"]);
+    delivery["turn.progress"].sendToThread = true;
+    delivery["turn.progress"].sendToThreadMainOnly = true;
+    delivery["turn.completed"].sendToThread = true;
+    delivery["turn.completed"].sendToThreadMainOnly = false;
+    service.update(scope, { ...config, recipientThreadId: earlyThreadId, delivery });
+    const frames: string[] = [];
+    service.subscribe(scope, frame => frames.push(frame));
+    database.exec("INSERT INTO thread_group_memberships VALUES ('tenant','owner','thread',0)");
+    const membership = vi.spyOn(repository, "isMainOrUngrouped");
+    await emitFresh(service, scope, progress(), "progress-1", "live");
+    membership.mockImplementationOnce(() => { throw new Error("membership unavailable"); });
+    await emitFresh(service, scope, progress(), "progress-2", "live");
+    await emitFresh(service, scope, event(), "completed", "live");
+    delivery["turn.progress"].sendToThreadMainOnly = false;
+    service.update(scope, { ...config, expectedRevision: 1, recipientThreadId: earlyThreadId, delivery });
+    await emitFresh(service, scope, progress(), "progress-2", "live");
+    await flush();
+    expect(membership).toHaveBeenCalledTimes(2);
+    expect(route).toHaveBeenCalledOnce();
+    expect(route.mock.calls[0]![1].event).toBe("turn.completed");
+    expect(executor).toHaveBeenCalledTimes(2);
+    expect(voiceFrames(frames).map(frame => frame.payload.event)).toEqual(["turn.progress", "turn.progress", "turn.completed"]);
+    expect(repository.isMainOrUngrouped(other, "thread")).toBe(false);
+  });
 
   it("claims only the recipient on a provider wake and preserves ordinary channels on a later submission match", async () => {
     const { service, executor, key, provider, route, frames } = providerFixture();
@@ -627,11 +728,12 @@ describe("notification settings and passive hooks", () => {
     database.exec(notificationDeliveryMigration.sql);
     database.exec(partialNotificationDeliveryMigration.sql);
     database.exec(notificationThreadRoutingMigration.sql);
+    database.exec(notificationMainOnlyMigration.sql);
     const settings = repository.read(scope);
     expect(settings).toMatchObject({ enabled: true, silenced: true, assistantResultPhases: ["provisional"],
-      scriptPath: script.scriptPath, arguments: script.arguments, revision: 4 });
+      scriptPath: script.scriptPath, arguments: script.arguments, revision: 5 });
     expect(settings).not.toHaveProperty("events");
-    expect(settings.delivery).toEqual(scriptDelivery(["turn.completed", "question.requested"]));
+    expect(settings.delivery).toEqual(migratedDelivery(["turn.completed", "question.requested"]));
     expect(repository.consume(scope, "already-consumed", 1001)).toBeNull();
   });
 
@@ -658,13 +760,14 @@ describe("notification settings and passive hooks", () => {
     database.exec(notificationDeliveryMigration.sql);
     database.exec(partialNotificationDeliveryMigration.sql);
     database.exec(notificationThreadRoutingMigration.sql);
+    database.exec(notificationMainOnlyMigration.sql);
     const raw = (target: typeof scope) => database.prepare(`SELECT config_json AS configJson, revision,
       dispatch_generation AS generation FROM principal_notification_settings
       WHERE tenant_id = ? AND owner_principal_id = ?`).get(target.tenantId, target.principalId) as
       { configJson: string; revision: number; generation: number };
     const before = new Map(rows.map(({ target }) => [target, raw(target)]));
     const migrated = repository.read(scope);
-    expect(migrated.delivery).toEqual(scriptDelivery(["turn.completed", "question.requested"]));
+    expect(migrated.delivery).toEqual(migratedDelivery(["turn.completed", "question.requested"]));
     const { silenced: _silenced, revision, ...voiceOnly } = migrated;
     // The defect: a voice-only enable of the migrated, pathless settings is rejected.
     expect(() => service.update(scope, { ...voiceOnly, enabled: true, expectedRevision: revision }))
@@ -674,13 +777,13 @@ describe("notification settings and passive hooks", () => {
     const repaired = raw(scope);
     expect(repaired).toMatchObject({ revision: before.get(scope)!.revision + 1, generation: before.get(scope)!.generation + 1 });
     const settings = repository.read(scope);
-    expect(settings.delivery).toEqual(scriptDelivery([]));
+    expect(settings.delivery).toEqual(migratedDelivery([]));
     expect({ ...settings, delivery: undefined, revision: undefined })
       .toEqual({ ...migrated, delivery: undefined, revision: undefined });
     for (const { target } of rows.slice(1)) expect(raw(target)).toEqual(before.get(target));
     const { silenced: _after, revision: current, ...repairedConfig } = settings;
     expect(service.update(scope, { ...repairedConfig, enabled: true, expectedRevision: current }))
-      .toMatchObject({ enabled: true, scriptPath: "", delivery: scriptDelivery([]) });
+      .toMatchObject({ enabled: true, scriptPath: "", delivery: migratedDelivery([]) });
   });
 
   it("supports voice-only policy, sends policy before speech, and never replays speech", () => {
@@ -915,7 +1018,7 @@ describe("notification settings and passive hooks", () => {
 
   it("delivers a partial answer once while completion and automatic listening remain separate", async () => {
     const { service, executor } = fixture();
-    service.update(scope, { ...config, delivery: { ...scriptDelivery(["turn.completed"]), "turn.partial": { script: true, sendToThread: false, voice: "speak" } },
+    service.update(scope, { ...config, delivery: { ...scriptDelivery(["turn.completed"]), "turn.partial": { script: true, sendToThread: false, sendToThreadMainOnly: false, voice: "speak" } },
       assistantResultPhases: ["partial", "final"] });
     const frames: string[] = [];
     service.subscribe(scope, frame => frames.push(frame));
@@ -950,7 +1053,7 @@ describe("notification settings and passive hooks", () => {
     service.subscribe(scope, frame => frames.push(frame));
     const partial: NotificationEventPayload = { ...progress(), event: "turn.partial",
       progress: { phase: "partial", itemId: "partial-1", text: "Answer so far." } };
-    expect(service.read(scope).delivery["turn.partial"]).toEqual({ script: false, sendToThread: false, voice: "none" });
+    expect(service.read(scope).delivery["turn.partial"]).toEqual({ script: false, sendToThread: false, sendToThreadMainOnly: true, voice: "none" });
     service.update(scope, { ...config, delivery: scriptDelivery(["turn.progress"]) });
     emitFresh(service, scope, partial, "disabled-partial", "live");
     emitFresh(service, scope, progress(), "enabled-progress", "live");
@@ -958,7 +1061,7 @@ describe("notification settings and passive hooks", () => {
     expect(executor.mock.calls.map(call => call[0].payload.event)).toEqual(["turn.progress"]);
     expect(voiceFrames(frames).map(frame => frame.payload.event)).toEqual(["turn.progress"]);
     service.update(scope, { ...config, expectedRevision: 1, delivery: {
-      ...scriptDelivery([]), "turn.progress": { script: false, sendToThread: false, voice: "none" }, "turn.partial": { script: true, sendToThread: false, voice: "speak" },
+      ...scriptDelivery([]), "turn.progress": { script: false, sendToThread: false, sendToThreadMainOnly: false, voice: "none" }, "turn.partial": { script: true, sendToThread: false, sendToThreadMainOnly: false, voice: "speak" },
     } });
     emitFresh(service, scope, partial, "disabled-partial", "live");
     emitFresh(service, scope, progress(), "now-disabled-progress", "live");
@@ -1050,7 +1153,7 @@ describe("notification settings and passive hooks", () => {
     emitFresh(service, scope, event(1002), "no-recipient", "live", unread, context);
     const frames: string[] = [];
     service.subscribe(scope, frame => frames.push(frame));
-    service.update(scope, { ...voiceOnly, expectedRevision: 2, delivery: { ...scriptDelivery([]), "turn.completed": { script: false, sendToThread: false, voice: "none" } } });
+    service.update(scope, { ...voiceOnly, expectedRevision: 2, delivery: { ...scriptDelivery([]), "turn.completed": { script: false, sendToThread: false, sendToThreadMainOnly: false, voice: "none" } } });
     emitFresh(service, scope, event(1003), "voice-none", "live", unread, context);
     service.update(scope, { ...voiceOnly, expectedRevision: 3 });
     service.setSilenced(scope, true);
@@ -1437,7 +1540,7 @@ describe("notification settings and passive hooks", () => {
     expect(updateNotificationSettingsRequestSchema.safeParse({ ...config, events: ["turn.completed"] }).success).toBe(false);
     for (const kind of ["turn.progress", "turn.partial", "approval.requested", "input.requested", "question.requested"] as const) {
       expect(updateNotificationSettingsRequestSchema.safeParse({ ...config,
-        delivery: { ...delivery, [kind]: { script: true, sendToThread: false, voice: "speakThenListen" } },
+        delivery: { ...delivery, [kind]: { script: true, sendToThread: false, sendToThreadMainOnly: false, voice: "speakThenListen" } },
       }).success).toBe(false);
     }
   });
