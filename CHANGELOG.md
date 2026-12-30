@@ -152,6 +152,7 @@ User-facing changes are collected here before release. See the
   Headers start hidden for HTML, images in Files and Pages documents.
   **Show headers** remembers your choice across both panels. In Chat,
   pinch and drag an inline page before entering interaction mode.
+  ([#284](https://github.com/kcosr/sedes/pull/284))
 
 - In [Notifications](docs/user/settings.md#notifications), **Main only** limits
   **Send to thread** per event to ungrouped threads and each group’s main
