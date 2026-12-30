@@ -6,7 +6,7 @@ import { selectedReplyMessages, selectedSummarySource } from "./turn-summary-sou
 type ProviderReplyReason =
   | "unsupported" | "authority_lost" | "duplicate" | "reply_mismatch" | "qualified"
   | "service_closed" | "invalid_event" | "not_claimed" | "policy_changed" | "processing_failed" | "disabled"
-  | "silenced" | "unselected" | "self_route" | "capacity" | "source_policy" | "scheduled"
+  | "silenced" | "unselected" | "self_route" | "not_main" | "capacity" | "source_policy" | "scheduled"
   | "source_changed" | "admission_revoked" | "first_send_aborted" | "first_send_recovery_required" | "admitted";
 
 /** The journal carries application locators only, never native IDs or response content. */

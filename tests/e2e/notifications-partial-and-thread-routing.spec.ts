@@ -170,6 +170,16 @@ test("partial notifications stay separate from progress, Settle when done applie
   await page.getByRole("dialog", { name: "Recipient thread" }).getByRole("button", { name: /^Partial notification/ }).click();
   await expect(settings.getByRole("switch", { name: "Send to thread: Turn failed", exact: true })).toBeEnabled();
   await expect(settings.getByRole("switch", { name: "Send to thread: Summary published", exact: true })).toBeDisabled();
+  await settings.getByRole("switch", { name: "Send to thread: Turn completed", exact: true }).check();
+  const mainOnly = settings.getByRole("switch", { name: "Main only: Turn completed", exact: true });
+  await expect(mainOnly).toBeChecked();
+  await mainOnly.evaluate(node => node.scrollIntoView({ block: "center" }));
+  await capture(page, testInfo, "notifications-main-only.png");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mainOnly.evaluate(node => node.scrollIntoView({ block: "center" }));
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "notifications-main-only-mobile.png");
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await settings.getByRole("switch", { name: "Enable notifications", exact: true }).uncheck();
   await settings.getByRole("button", { name: "Save notifications", exact: true }).click();
   await expect(settings.getByRole("button", { name: "Save notifications", exact: true })).toBeDisabled();
@@ -178,6 +188,18 @@ test("partial notifications stay separate from progress, Settle when done applie
   });
   try {
     await mobile.goto(threadPath);
+    await mobile.getByRole("button", { name: "Quick settings", exact: true }).tap();
+    const quick = mobile.getByRole("dialog", { name: "Quick settings" });
+    const send = quick.getByRole("switch", { name: "Send completed turns to thread" });
+    await expect(send).toBeChecked();
+    await expect(send).toHaveAccessibleDescription("Main and ungrouped threads only");
+    await send.tap();
+    await expect(send).not.toBeChecked();
+    await expect(send).toHaveAccessibleDescription("Main and ungrouped threads only");
+    await overlaySettled(quick);
+    await capture(mobile, testInfo, "quick-settings-main-only.png");
+    await mobile.keyboard.press("Escape");
+    await expect(quick).toBeHidden();
     const footer = mobile.locator(`.conversation-turn[data-turn-id="${completion.turn!.id}"] .turn-fork-controls`).last();
     const notify = footer.getByRole("button", { name: "Notify Partial notification", exact: true });
     await notify.scrollIntoViewIfNeeded();

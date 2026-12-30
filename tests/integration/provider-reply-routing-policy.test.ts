@@ -7,6 +7,7 @@ import type { SummarySourceTurn } from "../../src/server/conversations/turn-summ
 import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import { captureProviderReplyInputPolicy, providerReplyCanRoute } from "../../src/server/db/repositories/notification-turn-policy.js";
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
+import { ThreadGroupRepository } from "../../src/server/db/repositories/thread-group-repository.js";
 import { TurnSummaryRepository } from "../../src/server/db/repositories/turn-summary-repository.js";
 import { NotificationService } from "../../src/server/domain/notification-service.js";
 import { ThreadNotificationRouter } from "../../src/server/domain/thread-notification-router.js";
@@ -101,8 +102,7 @@ it.each(["thread_notification", "agent_control", "automatic_retry"] as const)(
   }, 20_000,
 );
 
-it("checks the source digest, reply and current policy before committing recipient admission", async () => {
-  const h = await createInMemoryThreadRuntimeHarness();
+function routingFixture(h: Harness) {
   const repository = new NotificationRepository(h.database);
   const receipts = new TurnSummaryRepository(h.database, h.inventoryRepository);
   const source: SummarySourceTurn = {
@@ -116,9 +116,82 @@ it("checks the source digest, reply and current policy before committing recipie
       existingDelivery: receipts.existingDelivery.bind(receipts) },
   });
   const admitted = vi.spyOn(router, "automatic");
-  const diagnostic = vi.spyOn(providerReply, "recordProviderReplyDiagnostic");
   const service = new NotificationService({ repository, route: (scope, event, key, dispatch, revision, provider) =>
     router.automatic(scope, event, key, dispatch, revision, null, provider) });
+  return { repository, receipts, source, readSource, router, admitted, service };
+}
+
+it("filters automatic replies before reading history and still allows manual Notify on the same turn", async () => {
+  const h = await createInMemoryThreadRuntimeHarness();
+  const { repository, receipts, source, readSource, router, admitted, service } = routingFixture(h);
+  try {
+    const main = await draft(h, "Main");
+    const member = await draft(h, "Member");
+    const recipient = await draft(h, "Recipient");
+    const groups = new ThreadGroupRepository(h.database);
+    const { groupId } = groups.createAndAssign(h.scope, main, {
+      name: "Workers", members: [main, member].map(threadId => ({ threadId, expectedRevision: 0 })),
+      now: Date.now(), mutationId: randomUUID(),
+    });
+    const delivery = defaultNotificationDelivery();
+    delivery["turn.completed"].sendToThread = true;
+    delivery["turn.completed"].sendToThreadMainOnly = true;
+    const settings = { enabled: true, recipientThreadId: recipient, allowRecipientVoice: false, defaultReplyView: "full" as const,
+      scriptPath: "", arguments: [], timeoutSeconds: 10, assistantResultPhases: [], delivery };
+    const { revision } = service.update(h.scope, { ...settings, expectedRevision: 0 });
+    const emit = (id: string, turnId: string) => service.emitProviderReply(h.scope, {
+      event: "turn.completed", occurredAt: new Date().toISOString(), thread: { id, title: "Parent" },
+      turn: { id: turnId, outcome: "completed" }, title: "Reply ready", message: "Parent",
+    }, {
+      expectedGeneration: repository.readDispatch(h.scope).generation, userInputRevision: 0,
+      canRoute: () => true, expectedSource: source,
+    });
+
+    const skipped = randomUUID();
+    expect(emit(member, skipped)).toBe("not_main");
+    await Promise.resolve();
+    expect(admitted).not.toHaveBeenCalled();
+    expect(readSource).not.toHaveBeenCalled();
+    const manual = await router.manual(h.scope, member, skipped, randomUUID(), recipient);
+    expect(receipts.existingDelivery(h.scope, manual.deliveryId)).toMatchObject({
+      origin: "manual", sourceThreadId: member, sourceTurnId: skipped,
+    });
+
+    // The designation changes during the source read. The original decision stands.
+    readSource.mockImplementationOnce(async () => {
+      groups.setMain(h.scope, groupId!, { threadId: member, expectedRevision: 0, expectedAssignmentRevision: 1,
+        now: Date.now(), mutationId: randomUUID() });
+      return source;
+    });
+    const inFlight = randomUUID();
+    expect(emit(main, inFlight)).toBe("scheduled");
+    await Promise.resolve();
+    await expect(admitted.mock.results.at(-1)!.value).resolves.toBeUndefined();
+    expect(h.database.prepare("SELECT source_turn_id FROM summary_delivery_receipts WHERE origin = 'automatic'").all())
+      .toEqual([{ source_turn_id: inFlight }]);
+    expect(emit(main, randomUUID())).toBe("not_main");
+    expect(emit(member, skipped)).toBe("not_claimed");
+
+    // A routing policy edit still revokes pending admission.
+    readSource.mockImplementationOnce(async () => {
+      delivery["turn.completed"].sendToThreadMainOnly = false;
+      service.update(h.scope, { ...settings, expectedRevision: revision });
+      return source;
+    });
+    expect(emit(member, randomUUID())).toBe("scheduled");
+    await Promise.resolve();
+    await expect(admitted.mock.results.at(-1)!.value).rejects.toMatchObject({ code: "conflict" });
+    expect(h.database.prepare("SELECT count(*) AS n FROM summary_delivery_receipts").get()).toEqual({ n: 2 });
+  } finally {
+    await service.close();
+    await h.close();
+  }
+}, 20_000);
+
+it("checks the source digest, reply and current policy before committing recipient admission", async () => {
+  const h = await createInMemoryThreadRuntimeHarness();
+  const { repository, source, readSource, router, admitted, service } = routingFixture(h);
+  const diagnostic = vi.spyOn(providerReply, "recordProviderReplyDiagnostic");
   try {
     const thread = await draft(h, "Parent");
     const recipient = await draft(h, "Recipient");

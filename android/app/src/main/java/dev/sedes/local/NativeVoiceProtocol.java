@@ -74,8 +74,11 @@ final class NativeVoiceProtocol {
         JSONObject delivery = NativeVoiceJson.requiredObject(settings, "delivery"); NativeVoiceJson.keys(delivery, EVENTS);
         boolean anyScript = false;
         for (String event : EVENTS) {
-            JSONObject value = NativeVoiceJson.requiredObject(delivery, event); NativeVoiceJson.keys(value, "script", "voice", "sendToThread");
-            if (NativeVoiceJson.bool(value, "sendToThread") && (settings.isNull("recipientThreadId") || event.equals("turn.summary_published")))
+            JSONObject value = NativeVoiceJson.requiredObject(delivery, event);
+            NativeVoiceJson.keys(value, "script", "voice", "sendToThread", "sendToThreadMainOnly");
+            boolean sendToThread = NativeVoiceJson.bool(value, "sendToThread");
+            boolean mainOnly = NativeVoiceJson.bool(value, "sendToThreadMainOnly");
+            if ((sendToThread && settings.isNull("recipientThreadId")) || (event.equals("turn.summary_published") && (sendToThread || mainOnly)))
                 throw new IllegalArgumentException("invalid_thread_route");
             anyScript |= NativeVoiceJson.bool(value, "script");
             String action = NativeVoiceJson.string(value, "voice", 32);

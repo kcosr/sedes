@@ -718,12 +718,18 @@ Migration 208 creates a per-user rule library. Migration 209 sets bold to off
 on existing rules, preserving their order and revisions. Question highlighting
 stays on each client.
 
-Upgrade the server and clients together for client protocol 226 and native
-voice bridge 35. Migration 214 adds the account's
+Upgrade the server and clients together for client protocol 227 and native
+voice bridge 35. Rebuild Android and Electron clients and reload browser tabs.
+Migration 215 adds `sendToThreadMainOnly` to each event in the notification
+policy. It starts off for migrated settings to preserve existing routes.
+New settings default to **Main only** for routable events. Older Android clients
+reject the new policy. The notification script payload stays at version 6.
+See [Notifications](../user/settings.md#notifications).
+
+Client protocol 226 and migration 214 add the account's
 [Call startup](clients/voice.md#gpt-live-calls-on-android-and-electron)
 choice. Existing and new accounts start quietly. Select **Wait for my voice**
-to use the saved standby preferences. Rebuild Android and Electron clients
-and reload browser tabs.
+to use the saved standby preferences.
 
 Client protocol 225 adds the
 `openUrl` capability and [Open link](clients/voice.md#open-links-on-android)

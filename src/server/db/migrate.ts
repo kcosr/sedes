@@ -1,3 +1,4 @@
+import { notificationMainOnlyMigration } from "./migrations/215-notification-main-only.js";
 import { realtimeCallStartupMigration } from "./migrations/214-realtime-call-startup.js";
 import { deliveryBatchSnapshotsMigration } from "./migrations/213-delivery-batch-snapshots.js";
 import { queuePauseMigration } from "./migrations/212-queue-pause.js";
@@ -443,6 +444,7 @@ export const backendNormalizedMigrations = [
   queuePauseMigration,
   deliveryBatchSnapshotsMigration,
   realtimeCallStartupMigration,
+  notificationMainOnlyMigration,
 ] as const;
 
 export type DatabaseMigration = {

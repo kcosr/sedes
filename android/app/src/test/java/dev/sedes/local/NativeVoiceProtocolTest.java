@@ -83,7 +83,8 @@ public class NativeVoiceProtocolTest {
     private JSONObject policy() {
         JSONObject delivery = new JSONObject();
         for (String event : NativeVoiceProtocol.EVENTS)
-            NativeVoiceJson.put(delivery, event, NativeVoiceJson.object("script", false, "sendToThread", false, "voice", event.equals("turn.completed") ? "speakThenListen" : "speak"));
+            NativeVoiceJson.put(delivery, event, NativeVoiceJson.object("script", false, "sendToThread", false,
+                "sendToThreadMainOnly", false, "voice", event.equals("turn.completed") ? "speakThenListen" : "speak"));
         return NativeVoiceJson.object("enabled", true, "silenced", false, "revision", 3, "delivery", delivery,
             "recipientThreadId", null, "allowRecipientVoice", false, "defaultReplyView", "full",
             "assistantResultPhases", new JSONArray().put("final").put("unclassified"), "scriptPath", "", "arguments", new JSONArray(), "timeoutSeconds", 30);
@@ -115,7 +116,8 @@ public class NativeVoiceProtocolTest {
             NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject("turn.summary_published"), "sendToThread", true);
         });
         assertInvalidPolicy(value -> value.optJSONObject("delivery").remove("thread.woke"));
-        assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery"), "notification.test", NativeVoiceJson.object("script", false, "sendToThread", false, "voice", "speak")));
+        assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery"), "notification.test",
+            NativeVoiceJson.object("script", false, "sendToThread", false, "sendToThreadMainOnly", false, "voice", "speak")));
         assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject("turn.failed"), "voice", "shout"));
         assertInvalidPolicy(value -> { NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject("turn.failed"), "script", true); NativeVoiceJson.put(value, "scriptPath", "notify"); });
         assertInvalidPolicy(value -> NativeVoiceJson.put(value, "scriptPath", "/bin/a\0b"));
@@ -127,6 +129,19 @@ public class NativeVoiceProtocolTest {
         assertInvalidPolicy(value -> NativeVoiceJson.put(value, "timeoutSeconds", 301));
         assertInvalidPolicy(value -> NativeVoiceJson.put(value, "revision", -1));
         assertInvalidPolicy(value -> NativeVoiceJson.put(value, "legacyVoice", true));
+    }
+    @Test public void policyRequiresBooleanMainOnlyEvenWhenRoutingIsOffAndExcludesPublishedSummaries() throws Exception {
+        JSONObject settings = policy();
+        JSONObject completed = settings.optJSONObject("delivery").optJSONObject("turn.completed");
+        NativeVoiceJson.put(completed, "sendToThreadMainOnly", true);
+        NativeVoiceProtocol.validatePolicy(settings);
+        NativeVoiceJson.put(settings, "recipientThreadId", ID);
+        NativeVoiceJson.put(completed, "sendToThread", true);
+        NativeVoiceProtocol.validatePolicy(settings);
+
+        assertInvalidPolicy(value -> value.optJSONObject("delivery").optJSONObject("turn.progress").remove("sendToThreadMainOnly"));
+        assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject("turn.completed"), "sendToThreadMainOnly", "true"));
+        assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject("turn.summary_published"), "sendToThreadMainOnly", true));
     }
     @Test public void progressRequiresAnExplicitNonterminalPhase() {
         for (String phase : new String[] { "provisional", "partial" }) {

@@ -72,6 +72,7 @@ function draftChanged(draft: Draft, saved: NotificationSettings): boolean {
     draft.timeout !== base.timeout ||
     notificationEventOptions.some(({ value }) =>
       draft.settings.delivery[value].sendToThread !== saved.delivery[value].sendToThread ||
+      draft.settings.delivery[value].sendToThreadMainOnly !== saved.delivery[value].sendToThreadMainOnly ||
       draft.settings.delivery[value].script !== saved.delivery[value].script ||
       draft.settings.delivery[value].voice !== saved.delivery[value].voice) ||
     sortedKey(draft.settings.assistantResultPhases) !==
@@ -97,6 +98,7 @@ export function NotificationSettingsPage({
   const [saving, setSaving] = useState(false);
   const timeoutInput = useRef<HTMLInputElement>(null);
   const phasesLabel = useId();
+  const mainOnlyHint = useId();
   useEffect(() => {
     void store.refresh();
   }, [store]);
@@ -362,7 +364,10 @@ export function NotificationSettingsPage({
       </SettingsSection>
       <SettingsSection
         title="Events"
-        description="Each event can run a script, trigger native voice, or send a message to the recipient thread. Each progress or partial update can start a recipient turn."
+        description={<>
+          <span id={mainOnlyHint}>With <strong>Main only</strong>, the recipient gets events from ungrouped threads and each group’s main thread. Script and Voice are unaffected.</span>{" "}
+          Each progress or partial update can start a recipient turn.
+        </>}
         card
       >
         {notificationEventOptions.map((option) => {
@@ -394,9 +399,19 @@ export function NotificationSettingsPage({
                 </div>
                 <div>
                   <Label htmlFor={`send-to-thread-${option.value}`}>Send to thread</Label>
-                  <Switch id={`send-to-thread-${option.value}`} aria-label={`Send to thread: ${option.label}`}
-                    checked={delivery.sendToThread} disabled={pending || !draft.settings.recipientThreadId || option.value === "turn.summary_published"}
-                    onCheckedChange={sendToThread => patchDelivery({ sendToThread })} />
+                  <div className="notification-thread-options">
+                    <Switch id={`send-to-thread-${option.value}`} aria-label={`Send to thread: ${option.label}`}
+                      checked={delivery.sendToThread} disabled={pending || !draft.settings.recipientThreadId || option.value === "turn.summary_published"}
+                      onCheckedChange={sendToThread => patchDelivery({ sendToThread })} />
+                    {delivery.sendToThread && (
+                      <Label>
+                        Main only
+                        <Switch aria-label={`Main only: ${option.label}`} aria-describedby={mainOnlyHint}
+                          checked={delivery.sendToThreadMainOnly} disabled={pending}
+                          onCheckedChange={sendToThreadMainOnly => patchDelivery({ sendToThreadMainOnly })} />
+                      </Label>
+                    )}
+                  </div>
                 </div>
               </div>
               {option.value === "turn.completed" ? (

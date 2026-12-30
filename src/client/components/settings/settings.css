@@ -242,14 +242,34 @@
   display: grid;
   justify-items: start;
   align-items: center;
-  grid-template-rows: auto minmax(32px, auto);
+  grid-template-rows: auto minmax(var(--control-default), auto);
   gap: var(--space-1);
 }
 .notification-event-channels label {
   font-size: var(--text-meta);
 }
 .notification-event-channels [role="combobox"] {
-  min-inline-size: 132px;
+  /* Align the routing controls even beside “Speak then listen”. */
+  min-inline-size: 176px;
+}
+.notification-thread-options {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  /* Keep the switch in place when its dependent option appears. */
+  min-inline-size: 156px;
+}
+.notification-thread-options label {
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: var(--space-3);
+}
+@container settings-page (max-width: 439px) {
+  .notification-event-channels {
+    column-gap: var(--space-2);
+  }
+  .notification-event-channels [role="combobox"] {
+    min-inline-size: 86px;
+  }
 }
 
 /* A notice inside a row list keeps clear of the hairlines around it. */

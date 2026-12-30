@@ -327,7 +327,7 @@ describe("native voice production pipeline with loopback providers", () => {
       };
       try {
         expect(settings.assistantResultPhases).not.toContain("provisional");
-        await changeDelivery({ ...settings.delivery, "turn.completed": { script: false, sendToThread: false, voice: "none" } });
+        await changeDelivery({ ...settings.delivery, "turn.completed": { script: false, sendToThread: false, sendToThreadMainOnly: false, voice: "none" } });
         const first = codex.startAnswer("commentary");
         const opening = "I found the first matching file.";
         const remainder = "The rest of the details are here.";
@@ -370,7 +370,7 @@ describe("native voice production pipeline with loopback providers", () => {
         expect(starts()).toHaveLength(2);
         expect(await spoken()).toEqual([opening, remainder, skippedOpening, lateText]);
 
-        await changeDelivery({ ...settings.delivery, "turn.progress": { script: false, sendToThread: false, voice: "none" } });
+        await changeDelivery({ ...settings.delivery, "turn.progress": { script: false, sendToThread: false, sendToThreadMainOnly: false, voice: "none" } });
         const muted = codex.startAnswer("commentary");
         muted.append("This commentary is muted. It should stay silent.");
         muted.complete();

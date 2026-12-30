@@ -234,6 +234,13 @@ For each turn in a snapshot or history page, `summariesByTurnId` records the lat
 
 A live backend can also supply evidence for a distinct, provider-started reply to work launched from the same thread. The actor joins that evidence to the exact successful, visible turn and checks the launching turn’s input ancestry. An eligible reply uses the principal’s **Turn completed → Send to thread** setting and the ordinary recipient admission and summary receipt. The recipient claim is shared with the submitted-turn path and persists across replay. No user submission or completion callback is created for a provider-started turn. Claude background subagents currently supply this evidence.
 
+For an event with **Main only** enabled, the server checks the source thread’s
+saved membership for the current principal after claiming the event and before
+reading the reply for the recipient. Only an ungrouped thread or the saved main
+can proceed. A failed lookup skips recipient delivery alone. Later group changes
+neither replay skipped events nor withdraw pending deliveries. Changes to the
+notification dispatch policy still invalidate pending admission.
+
 Queue mutation receipts can arrive before older thread SSE events. The client
 keeps stream revision validation separate from the newer queue and restored
 draft shown by an HTTP receipt. Ordered stream updates still apply unrelated
