@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -8,9 +7,10 @@ import {
   type ReactNode,
 } from "react";
 import {
-  scrollPreviewAncestors,
-  startPreviewScrollMomentum,
-} from "./inline-touch-scroll.js";
+  panPreviewWithArrow,
+  usePreviewGestures,
+  viewportCanPan,
+} from "./usePreviewGestures.js";
 import { MediaZoomControls } from "../../workbench/components/MediaZoomControls.js";
 import "../../workbench/styles/media-frame.css";
 import "./zoomable-preview.css";
@@ -21,25 +21,11 @@ const STANDARD_MINIMUM_ZOOM = BASE_ZOOM;
 const POPUP_MINIMUM_ZOOM = 0.25;
 const MAXIMUM_ZOOM = 4;
 const ZOOM_STEP = 0.25;
-const KEYBOARD_PAN_STEP = 40;
 
 export interface ZoomableViewState {
   readonly zoom: number;
   readonly horizontalCenter: number;
   readonly verticalCenter: number;
-}
-
-interface DragState {
-  readonly pointerId: number;
-  readonly x: number;
-  readonly y: number;
-}
-
-interface PinchState {
-  readonly firstPointerId: number;
-  readonly secondPointerId: number;
-  readonly initialDistance: number;
-  readonly initialZoom: number;
 }
 
 interface ZoomAnchor {
@@ -61,13 +47,6 @@ function boundedZoom(zoom: number, minimumZoom: number): number {
   // Saved views are relative to fit; a large image can need more than 4x fit
   // to show natural pixels. Its actual-scale ceiling is applied after measuring.
   return Math.max(minimumZoom, Number.isFinite(zoom) ? zoom : BASE_ZOOM);
-}
-
-function viewportCanPan(viewport: HTMLDivElement): boolean {
-  return (
-    viewport.scrollWidth > viewport.clientWidth + 0.5 ||
-    viewport.scrollHeight > viewport.clientHeight + 0.5
-  );
 }
 
 function zoomAnchor(
@@ -118,6 +97,7 @@ function currentViewState(
 
 export function ZoomablePreview({
   children,
+  autoFocusTarget,
   controlsLabel,
   initialViewState = DEFAULT_VIEW_STATE,
   interactionMode = "standard",
@@ -125,10 +105,12 @@ export function ZoomablePreview({
   onGestureStart,
   resetLabel,
   toolbarActions,
+  zoomActions,
   title,
   viewportLabel,
 }: {
   readonly children: ReactNode;
+  readonly autoFocusTarget?: boolean;
   readonly controlsLabel: string;
   readonly initialViewState?: ZoomableViewState;
   readonly interactionMode?: ZoomablePreviewInteractionMode;
@@ -136,6 +118,7 @@ export function ZoomablePreview({
   readonly onGestureStart?: () => void;
   readonly resetLabel: string;
   readonly toolbarActions?: ReactNode;
+  readonly zoomActions?: ReactNode;
   readonly title: string;
   readonly viewportLabel: string;
 }): React.JSX.Element {
@@ -153,52 +136,14 @@ export function ZoomablePreview({
     naturalWidth: 0,
     naturalHeight: 0,
   });
-  const suppressClick = useRef(false);
   const anchorRef = useRef<ZoomAnchor>({
     contentHorizontal: initialViewState.horizontalCenter,
     contentVertical: initialViewState.verticalCenter,
     viewportHorizontal: 0.5,
     viewportVertical: 0.5,
   });
-  const dragRef = useRef<DragState | undefined>(undefined);
-  const touchPointersRef = useRef(
-    new Map<number, { readonly x: number; readonly y: number }>(),
-  );
-  const pinchRef = useRef<PinchState | undefined>(undefined);
-  const scrollTouch = useRef<
-    | {
-        pointerId: number;
-        y: number;
-        time: number;
-        velocity: number;
-        moved: boolean;
-      }
-    | undefined
-  >(undefined);
-  const scrollMomentum = useRef<(() => void) | undefined>(undefined);
-  const stopMomentum = useCallback(() => {
-    scrollMomentum.current?.();
-    scrollMomentum.current = undefined;
-  }, []);
-  useEffect(() => stopMomentum, [stopMomentum]);
-  const finishScroll = (viewport: HTMLDivElement) => {
-    const touch = scrollTouch.current;
-    scrollTouch.current = undefined;
-    if (!touch?.moved || performance.now() - touch.time > 100) return;
-    stopMomentum();
-    scrollMomentum.current = startPreviewScrollMomentum(
-      viewport,
-      touch.velocity,
-    );
-  };
-  const [dragging, setDragging] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
   const [panned, setPanned] = useState(false);
-  const [zoom, setZoom] = useState(() =>
-    boundedZoom(initialViewState.zoom, minimumZoom),
-  );
-  const inlineFit = inline && zoom <= BASE_ZOOM + FIT_ZOOM_TOLERANCE;
-  const zoomRef = useRef(zoom);
   const fitScale =
     dimensions.naturalWidth > 0 && dimensions.naturalHeight > 0
       ? Math.min(
@@ -207,6 +152,15 @@ export function ZoomablePreview({
           dimensions.height / dimensions.naturalHeight,
         ) || 1
       : 1;
+  // A Files header toggle changes the available height. Keep a chosen
+  // percentage in natural pixels while Fit continues to follow the viewport.
+  const [choice, setChoice] = useState(() => ({
+    relative: true,
+    value: boundedZoom(initialViewState.zoom, minimumZoom),
+  }));
+  const zoom = choice.relative ? choice.value : choice.value / fitScale;
+  const zoomRef = useRef(zoom);
+  const inlineFit = inline && zoom <= BASE_ZOOM + FIT_ZOOM_TOLERANCE;
   const maximumZoom = Math.max(MAXIMUM_ZOOM, MAXIMUM_ZOOM / fitScale);
   const actualScale = fitScale * zoom;
 
@@ -289,13 +243,15 @@ export function ZoomablePreview({
         maximumZoom,
         Math.max(minimumZoom, requestedZoom),
       );
-      if (Math.abs(nextZoom - zoomRef.current) < 0.0001) return;
+      // Selecting a percentage equal to Fit still chooses that percentage.
+      const relative = popupInteractions || requestedZoom < minimumZoom;
+      if (relative && Math.abs(nextZoom - zoomRef.current) < 0.0001) return;
       const viewport = viewportRef.current;
       if (viewport) anchorRef.current = zoomAnchor(viewport, clientPoint);
       zoomRef.current = nextZoom;
-      setZoom(nextZoom);
+      setChoice({ relative, value: relative ? nextZoom : nextZoom * fitScale });
     },
-    [maximumZoom, minimumZoom],
+    [fitScale, maximumZoom, minimumZoom, popupInteractions],
   );
 
   const reset = (): void => {
@@ -307,7 +263,7 @@ export function ZoomablePreview({
     };
     setPanned(false);
     zoomRef.current = BASE_ZOOM;
-    setZoom(BASE_ZOOM);
+    setChoice({ relative: true, value: BASE_ZOOM });
     const viewport = viewportRef.current;
     if (viewport) {
       viewport.scrollLeft = 0;
@@ -316,45 +272,22 @@ export function ZoomablePreview({
     onViewStateChange?.(DEFAULT_VIEW_STATE);
   };
 
-  const rebuildTouchGesture = (viewport: HTMLDivElement): void => {
-    const touches = [...touchPointersRef.current.entries()];
-    if (touches.length >= 2) {
-      const [first, second] = touches;
-      scrollTouch.current = undefined;
-      pinchRef.current = {
-        firstPointerId: first![0],
-        secondPointerId: second![0],
-        initialDistance: pointerDistance(first![1], second![1]),
-        initialZoom: zoomRef.current,
-      };
-      dragRef.current = undefined;
-      suppressClick.current = true;
-      onGestureStart?.();
-      setDragging(false);
-      return;
-    }
-    pinchRef.current = undefined;
-    const remaining = touches[0];
-    if (
-      remaining &&
-      (!inline || zoomRef.current > BASE_ZOOM + FIT_ZOOM_TOLERANCE) &&
-      viewportCanPan(viewport)
-    ) {
-      dragRef.current = {
-        pointerId: remaining[0],
-        x: remaining[1].x,
-        y: remaining[1].y,
-      };
-      setDragging(true);
-      return;
-    }
-    dragRef.current = undefined;
-    setDragging(false);
-  };
+  const { handlers } = usePreviewGestures({
+    viewportRef,
+    enabled: true,
+    touchZoom: popupInteractions,
+    inline,
+    zoomRef,
+    fit: BASE_ZOOM,
+    updateZoom,
+    onGestureStart,
+    onViewStateChange: rememberViewState,
+  });
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
+    zoomRef.current = zoom;
     viewport.scrollLeft =
       anchorRef.current.contentHorizontal * viewport.scrollWidth -
       anchorRef.current.viewportHorizontal * viewport.clientWidth;
@@ -362,33 +295,13 @@ export function ZoomablePreview({
       anchorRef.current.contentVertical * viewport.scrollHeight -
       anchorRef.current.viewportVertical * viewport.clientHeight;
     rememberViewState();
-  }, [actualScale, rememberViewState, zoom]);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport || !popupInteractions) return;
-    const handleWheel = (event: WheelEvent): void => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      event.preventDefault();
-      const deltaPixels =
-        event.deltaY *
-        (event.deltaMode === WheelEvent.DOM_DELTA_LINE
-          ? 16
-          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-            ? Math.max(1, viewport.clientHeight)
-            : 1);
-      const exponent = Math.min(0.5, Math.max(-0.5, -deltaPixels * 0.0025));
-      updateZoom(zoomRef.current * Math.exp(exponent), {
-        x: event.clientX,
-        y: event.clientY,
-      });
-    };
-    viewport.addEventListener("wheel", handleWheel, { passive: false });
-    return () => viewport.removeEventListener("wheel", handleWheel);
-  }, [popupInteractions, updateZoom]);
+  }, [actualScale, dimensions, rememberViewState, zoom]);
 
   const canZoomOut = zoom > minimumZoom;
-  const resettable = Math.abs(zoom - BASE_ZOOM) > FIT_ZOOM_TOLERANCE || panned;
+  const resettable =
+    !choice.relative ||
+    Math.abs(zoom - BASE_ZOOM) > FIT_ZOOM_TOLERANCE ||
+    panned;
   const zoomPercent = Math.round(zoom * 100);
 
   return (
@@ -418,6 +331,7 @@ export function ZoomablePreview({
       {!inline ? (
         <MediaZoomControls
           label={controlsLabel}
+          trailingActions={zoomActions}
           zoomPercent={Math.round(actualScale * 100)}
           canZoomOut={canZoomOut}
           canZoomIn={zoom < maximumZoom}
@@ -441,18 +355,10 @@ export function ZoomablePreview({
         aria-keyshortcuts="+ - 0"
         aria-label={viewportLabel}
         className="zoomable-preview-viewport"
-        data-dragging={dragging ? "true" : undefined}
+        {...handlers}
+        data-panel-autofocus={autoFocusTarget || undefined}
         data-inline-fit={inlineFit ? "true" : undefined}
-        data-gesture-zoom={popupInteractions ? "true" : undefined}
         data-pannable={overflowing ? "true" : undefined}
-        onClickCapture={(event) => {
-          if (suppressClick.current) {
-            suppressClick.current = false;
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-          }
-        }}
         onKeyDown={(event) => {
           if (event.ctrlKey || event.metaKey || event.altKey) return;
           if ((event.key === "+" || event.key === "=") && zoom < maximumZoom) {
@@ -470,173 +376,7 @@ export function ZoomablePreview({
             reset();
             return;
           }
-          if (!viewportCanPan(event.currentTarget)) return;
-          const movement =
-            event.key === "ArrowLeft"
-              ? { x: -KEYBOARD_PAN_STEP, y: 0 }
-              : event.key === "ArrowRight"
-                ? { x: KEYBOARD_PAN_STEP, y: 0 }
-                : event.key === "ArrowUp"
-                  ? { x: 0, y: -KEYBOARD_PAN_STEP }
-                  : event.key === "ArrowDown"
-                    ? { x: 0, y: KEYBOARD_PAN_STEP }
-                    : undefined;
-          if (!movement) return;
-          event.preventDefault();
-          event.currentTarget.scrollLeft += movement.x;
-          event.currentTarget.scrollTop += movement.y;
-          rememberViewState();
-        }}
-        onLostPointerCapture={(event) => {
-          if (event.pointerType === "touch") {
-            if (scrollTouch.current?.pointerId === event.pointerId)
-              scrollTouch.current = undefined;
-            touchPointersRef.current.delete(event.pointerId);
-            rebuildTouchGesture(event.currentTarget);
-            rememberViewState();
-            return;
-          }
-          if (dragRef.current?.pointerId !== event.pointerId) return;
-          dragRef.current = undefined;
-          setDragging(false);
-          rememberViewState();
-        }}
-        onPointerCancel={(event) => {
-          if (event.pointerType === "touch") {
-            if (scrollTouch.current?.pointerId === event.pointerId)
-              scrollTouch.current = undefined;
-            touchPointersRef.current.delete(event.pointerId);
-            rebuildTouchGesture(event.currentTarget);
-            rememberViewState();
-            return;
-          }
-          if (dragRef.current?.pointerId !== event.pointerId) return;
-          dragRef.current = undefined;
-          setDragging(false);
-        }}
-        onPointerDown={(event) => {
-          if (event.pointerType === "touch") {
-            if (!popupInteractions) return;
-            stopMomentum();
-            if (touchPointersRef.current.size === 0)
-              suppressClick.current = false;
-            event.preventDefault();
-            event.currentTarget.setPointerCapture(event.pointerId);
-            if (
-              inline &&
-              zoomRef.current <= BASE_ZOOM + FIT_ZOOM_TOLERANCE &&
-              touchPointersRef.current.size === 0
-            ) {
-              scrollTouch.current = {
-                pointerId: event.pointerId,
-                y: event.clientY,
-                time: performance.now(),
-                velocity: 0,
-                moved: false,
-              };
-            }
-            touchPointersRef.current.set(event.pointerId, {
-              x: event.clientX,
-              y: event.clientY,
-            });
-            rebuildTouchGesture(event.currentTarget);
-            return;
-          }
-          if (
-            (inline && zoomRef.current <= BASE_ZOOM + FIT_ZOOM_TOLERANCE) ||
-            !viewportCanPan(event.currentTarget) ||
-            event.button !== 0
-          ) {
-            return;
-          }
-          event.preventDefault();
-          event.currentTarget.setPointerCapture(event.pointerId);
-          dragRef.current = {
-            pointerId: event.pointerId,
-            x: event.clientX,
-            y: event.clientY,
-          };
-          setDragging(true);
-        }}
-        onPointerMove={(event) => {
-          if (event.pointerType === "touch") {
-            if (!touchPointersRef.current.has(event.pointerId)) return;
-            touchPointersRef.current.set(event.pointerId, {
-              x: event.clientX,
-              y: event.clientY,
-            });
-            const pinch = pinchRef.current;
-            if (pinch) {
-              const first = touchPointersRef.current.get(pinch.firstPointerId);
-              const second = touchPointersRef.current.get(
-                pinch.secondPointerId,
-              );
-              if (first && second && pinch.initialDistance > 0) {
-                event.preventDefault();
-                updateZoom(
-                  pinch.initialZoom *
-                    (pointerDistance(first, second) / pinch.initialDistance),
-                  {
-                    x: (first.x + second.x) / 2,
-                    y: (first.y + second.y) / 2,
-                  },
-                );
-              }
-              return;
-            }
-          }
-          const scrolling = scrollTouch.current;
-          if (
-            event.pointerType === "touch" &&
-            scrolling?.pointerId === event.pointerId
-          ) {
-            const now = performance.now();
-            const delta = scrolling.y - event.clientY;
-            if (Math.abs(delta) >= 2 || scrolling.moved) {
-              event.preventDefault();
-              const moved = scrollPreviewAncestors(event.currentTarget, delta);
-              scrolling.velocity = moved / Math.max(8, now - scrolling.time);
-              scrolling.y = event.clientY;
-              scrolling.time = now;
-              scrolling.moved = true;
-              suppressClick.current = true;
-              onGestureStart?.();
-            }
-            return;
-          }
-          const drag = dragRef.current;
-          if (!drag || drag.pointerId !== event.pointerId) return;
-          event.preventDefault();
-          suppressClick.current = true;
-          onGestureStart?.();
-          event.currentTarget.scrollLeft -= event.clientX - drag.x;
-          event.currentTarget.scrollTop -= event.clientY - drag.y;
-          dragRef.current = {
-            pointerId: drag.pointerId,
-            x: event.clientX,
-            y: event.clientY,
-          };
-          rememberViewState();
-        }}
-        onPointerUp={(event) => {
-          if (event.pointerType === "touch") {
-            if (scrollTouch.current?.pointerId === event.pointerId)
-              finishScroll(event.currentTarget);
-            touchPointersRef.current.delete(event.pointerId);
-            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-              event.currentTarget.releasePointerCapture(event.pointerId);
-            }
-            rebuildTouchGesture(event.currentTarget);
-            rememberViewState();
-            return;
-          }
-          if (dragRef.current?.pointerId !== event.pointerId) return;
-          dragRef.current = undefined;
-          setDragging(false);
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-            event.currentTarget.releasePointerCapture(event.pointerId);
-          }
-          rememberViewState();
+          if (panPreviewWithArrow(event)) rememberViewState();
         }}
         onScroll={rememberViewState}
         ref={viewportRef}
@@ -678,11 +418,4 @@ export function ZoomablePreview({
       </div>
     </div>
   );
-}
-
-function pointerDistance(
-  first: { readonly x: number; readonly y: number },
-  second: { readonly x: number; readonly y: number },
-): number {
-  return Math.hypot(second.x - first.x, second.y - first.y);
 }

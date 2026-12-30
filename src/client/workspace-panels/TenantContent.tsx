@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@client/components/ui/button";
 import { EmptyState } from "@client/components/ui/empty-state";
 import { ErrorBoundary } from "@client/components/ui/error-boundary";
@@ -57,13 +57,16 @@ export function TenantContent({
       consumeIntent: (sequence) => consumeIntentRef.current(sequence),
       setBusy: (busy) => setStatus((current) => ({ ...current, busy })),
       setDirty: (dirty) => setStatus((current) => ({ ...current, dirty })),
+      setChromeHidden: (chromeHidden) =>
+        setStatus((current) => ({ ...current, chromeHidden })),
       setSubtitle: (subtitle) =>
         setStatus((current) => ({ ...current, subtitle })),
     }),
     [],
   );
-  useEffect(() => statusRef.current(status), [status]);
-  useEffect(() => () => statusRef.current({}), []);
+  // Update the shared header in the same paint as the tenant's own rows.
+  useLayoutEffect(() => statusRef.current(status), [status]);
+  useLayoutEffect(() => () => statusRef.current({}), []);
   const context: WorkspacePanelContext = {
     applicationStore,
     threadRegistry,
@@ -141,6 +144,7 @@ export function renderTenantMenu(
     consumeIntent: () => undefined,
     setBusy: () => undefined,
     setDirty: () => undefined,
+    setChromeHidden: () => undefined,
     setSubtitle: () => undefined,
   };
   return tenant.renderMenuItems({

@@ -1,3 +1,6 @@
+/** A pinch or pan takes reader control without scrolling the enclosing transcript. */
+export const INLINE_PREVIEW_INSPECT = "sedes:inline-preview-inspect";
+
 const momentumStoppingInputs = new WeakSet<Event>();
 
 /** Only the input which stopped custom momentum must not activate a preview. */

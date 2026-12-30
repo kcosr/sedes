@@ -1,9 +1,10 @@
-import type { FileChangeItem } from "../../../shared/index.js";
+import { isWorkspaceHtmlPath, type FileChangeItem } from "../../../shared/index.js";
 import type { PierreFileChangeCandidate } from "../../lib/pierre-patch-candidate.js";
+import type { WorkspaceFilesOpenTarget } from "../../workspace-files/open-intent.js";
 
 export interface FileOperationNavigation {
   readonly path: string;
-  readonly lineNumber: number;
+  readonly target: WorkspaceFilesOpenTarget;
 }
 
 /** Maps a historical file change to the file version that should exist now. */
@@ -23,12 +24,17 @@ export function fileChangeNavigation(
     pierreCandidate?.source.kind === "whole_file_write" ||
     (item.operation === "write" && !item.diff)
   ) {
-    return { path, lineNumber: 1 };
+    return {
+      path,
+      target: isWorkspaceHtmlPath(path)
+        ? { kind: "file" }
+        : { kind: "source_line", lineNumber: 1 },
+    };
   }
   // Normalized replacement previews contain no real file offset. Files uses
   // the explicit top-of-file fallback instead of presenting a snippet offset.
   if (pierreCandidate?.source.kind === "replacement_preview") {
-    return { path, lineNumber: 1 };
+    return { path, target: { kind: "source_line", lineNumber: 1 } };
   }
   const patch =
     pierreCandidate?.source.kind === "unified_patch"
@@ -37,10 +43,13 @@ export function fileChangeNavigation(
   const hunk = patch ? firstHunkLines(patch) : undefined;
   return {
     path,
-    lineNumber:
-      (postChange ? hunk?.newLine : hunk?.oldLine) ??
-      item.range?.startLine ??
-      1,
+    target: {
+      kind: "source_line",
+      lineNumber:
+        (postChange ? hunk?.newLine : hunk?.oldLine) ??
+        item.range?.startLine ??
+        1,
+    },
   };
 }
 

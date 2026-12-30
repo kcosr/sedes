@@ -21,7 +21,7 @@ export type PageRenderHandler = (request: Request, response: Response, next?: Ne
 /** Mount publicRouter after host checks, before authentication. Mount
  * authenticatedRouter only after normal authentication and CSRF checks. */
 export function createPageRenderRoutes(dependencies: {
-  readonly pages: PageContentReader;
+  readonly pages?: PageContentReader;
   readonly identity: IdentityProvider<Request>;
   readonly config: Pick<AppConfig, "packagedClientOrigins">;
   readonly tokens?: PageRenderTokens;
@@ -36,6 +36,10 @@ export function createPageRenderRoutes(dependencies: {
   const authenticatedRouter = Router();
 
   const mintHandler: PageRenderHandler = async (request, response) => {
+    if (!dependencies.pages) {
+      response.sendStatus(404);
+      return;
+    }
     const { threadId, pageId, revision } = parameters.parse(request.params);
     const scope = await dependencies.identity.resolve(request);
     // Validate current ownership/existence before issuing the capability.
@@ -55,8 +59,15 @@ export function createPageRenderRoutes(dependencies: {
     response.setHeader("Content-Security-Policy", `${PAGE_CONTENT_SECURITY_POLICY}; frame-ancestors ${ancestors}`);
     response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=(), clipboard-write=(), payment=(), usb=(), serial=(), hid=(), fullscreen=()");
     const token = typeof request.params.token === "string" ? request.params.token : "";
+    const file = tokens.resolveFile(token, request.method === "GET");
+    if (file) {
+      response.type("html");
+      if (request.method === "HEAD") response.end();
+      else response.send(renderPageDocument(file, "file"));
+      return;
+    }
     const authority = tokens.resolve(token);
-    if (!authority) {
+    if (!authority || !dependencies.pages) {
       response.status(404).type("text/plain").send("Preview unavailable. Reopen it to request a new preview URL.");
       return;
     }
@@ -67,7 +78,7 @@ export function createPageRenderRoutes(dependencies: {
     }
     response.type("html").send(renderPageDocument(document));
   };
-  authenticatedRouter.post("/api/threads/:threadId/pages/:pageId/revisions/:revision/render-token", mintHandler);
+  if (dependencies.pages) authenticatedRouter.post("/api/threads/:threadId/pages/:pageId/revisions/:revision/render-token", mintHandler);
   publicRouter.get("/page-render/:token", renderHandler);
   return { publicRouter, authenticatedRouter, mintHandler, renderHandler };
 }

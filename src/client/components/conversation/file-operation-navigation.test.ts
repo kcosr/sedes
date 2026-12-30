@@ -15,13 +15,25 @@ const base: FileChangeItem = {
 };
 
 describe("fileChangeNavigation", () => {
+  it.each(["index.HTML", "index.htm"])("opens a whole write of %s in Preview while preserving explicit line 1", (path) => {
+    const html = { ...base, path: { text: path } };
+    expect(fileChangeNavigation({ ...html, operation: "write" })).toEqual({
+      path,
+      target: { kind: "file" },
+    });
+    expect(fileChangeNavigation({ ...html, diff: { text: { text: "@@ -1 +1 @@\n-a\n+b" } } })).toEqual({
+      path,
+      target: { kind: "source_line", lineNumber: 1 },
+    });
+  });
+
   it("uses the current-file side of an applied patch", () => {
     expect(
       fileChangeNavigation({
         ...base,
         diff: { text: { text: "@@ -12,2 +18,3 @@\n-old\n+new" } },
       }),
-    ).toEqual({ path: "src/current.ts", lineNumber: 18 });
+    ).toEqual({ path: "src/current.ts", target: { kind: "source_line", lineNumber: 18 } });
   });
 
   it("uses the historical side when a proposed change was not applied", () => {
@@ -31,7 +43,7 @@ describe("fileChangeNavigation", () => {
         effect: "not_applied",
         diff: { text: { text: "@@ -12,2 +18,3 @@\n-old\n+new" } },
       }),
-    ).toEqual({ path: "src/current.ts", lineNumber: 12 });
+    ).toEqual({ path: "src/current.ts", target: { kind: "source_line", lineNumber: 12 } });
   });
 
   it("uses the destination path for an applied move", () => {
@@ -42,7 +54,7 @@ describe("fileChangeNavigation", () => {
         destinationPath: { text: "src/moved.ts" },
         diff: { text: { text: "@@ -4 +9 @@\n-old\n+new" } },
       }),
-    ).toEqual({ path: "src/moved.ts", lineNumber: 9 });
+    ).toEqual({ path: "src/moved.ts", target: { kind: "source_line", lineNumber: 9 } });
   });
 
   it("omits an applied deletion because no current file can be opened", () => {
@@ -62,14 +74,14 @@ describe("fileChangeNavigation", () => {
           deletions: 0,
         },
       ),
-    ).toEqual({ path: "src/current.ts", lineNumber: 1 });
+    ).toEqual({ path: "src/current.ts", target: { kind: "source_line", lineNumber: 1 } });
     expect(
       fileChangeNavigation({
         ...base,
         range: { startLine: 44, endLine: 45 },
         diff: { text: { text: "not a unified patch" } },
       }),
-    ).toEqual({ path: "src/current.ts", lineNumber: 44 });
+    ).toEqual({ path: "src/current.ts", target: { kind: "source_line", lineNumber: 44 } });
   });
 
   it("opens a replacement preview at the top because it has no file offset", () => {
@@ -95,6 +107,6 @@ describe("fileChangeNavigation", () => {
           deletions: 1,
         },
       ),
-    ).toEqual({ path: "src/current.ts", lineNumber: 1 });
+    ).toEqual({ path: "src/current.ts", target: { kind: "source_line", lineNumber: 1 } });
   });
 });

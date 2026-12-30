@@ -30,6 +30,7 @@ export interface WorkspacePanelHost {
   consumeIntent(sequence: number): void;
   setBusy(busy: boolean): void;
   setDirty(dirty: boolean): void;
+  setChromeHidden(hidden: boolean): void;
   setSubtitle(text?: string): void;
 }
 

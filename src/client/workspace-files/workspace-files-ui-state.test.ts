@@ -102,6 +102,29 @@ describe("workspace-files-ui-state", () => {
     expect(result.tabs.active).toEqual(files[0]);
   });
 
+  it("keeps Source only for retained HTML tabs in the same root", () => {
+    const cache = createWorkspaceFilesUiStateCache({ maxTabs: 2 });
+    const primary = p("primary", "report.html");
+    const extra = p("extra", "report.html");
+    const other = p("extra", "other.htm");
+    cache.set("w", {
+      version: WORKSPACE_FILES_UI_STATE_VERSION,
+      linkOnlyRootIds: [],
+      tabs: { files: [other, primary, extra], active: primary },
+      htmlSources: [other, primary],
+      activeRootId: primary.rootId,
+      treeOpen: false,
+      expandedPathsByRoot: {},
+    });
+    const snapshot = cache.get("w")!;
+    expect(snapshot.htmlSources).toEqual([primary]);
+    const pruned = pruneWorkspaceFilesUiSnapshot(
+      snapshot, new Map([[extra.rootId, [extra.path]]]),
+    );
+    expect(pruned.tabs.files).toEqual([extra]);
+    expect(pruned.htmlSources).toBeUndefined();
+  });
+
   it("preserves expansions for partial roots and prunes only complete roots", () => {
     const result = pruneWorkspaceFilesUiSnapshot(
       {

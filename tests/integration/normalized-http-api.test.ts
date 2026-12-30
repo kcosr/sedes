@@ -5253,6 +5253,54 @@ describe("normalized HTTP application contract", () => {
     }
   });
 
+  it("returns one scoped HTML preview and source without the optional Pages service", async () => {
+    const current = await fixture();
+    try {
+      const input = { rootId: "primary", path: "report.HTM" };
+      const location = path.join(current.workspacePath, input.path);
+      const content = "<script>window.rendered = true</script><p>Saved report</p>";
+      await writeFile(location, content);
+      const opened = await current.mutate(request(current.app).post("/api/workspaces/open"))
+        .send({
+          environmentId: current.environmentId,
+          path: current.workspacePath,
+          project: { kind: "new", name: "workspace" },
+        }).expect(201);
+      const endpoint = `/api/workspaces/${opened.body.id}/files/html-preview`;
+      const preview = () => current.mutate(request(current.app).post(endpoint));
+      await current.withHost(request(current.app).post(endpoint)).send(input).expect(403);
+      await preview().set("X-Test-Foreign-Principal", "yes").send(input).expect(404);
+      await preview().send({ ...input, path: "report.txt" }).expect(400);
+      await preview().send({ ...input, content }).expect(400);
+      const result = await preview().send(input).expect("Cache-Control", "no-store").expect(200);
+      expect(result.body.file).toMatchObject({ ...input, content, revision: expect.any(String) });
+      expect(result.body.preview.kind).toBe("ready");
+      const url = result.body.preview.url as string;
+
+      // The URL still names the original revision even after the file is edited.
+      const changed = '<link rel="stylesheet" href="report.css">';
+      await writeFile(location, changed);
+      await preview().send({ ...input, expectedRevision: result.body.file.revision }).expect(409)
+        .expect(({ body }) => expect(body.error.code).toBe("workspace_file_revision_conflict"));
+      await preview().send(input).expect(200).expect(({ body }) => {
+        expect(body.file.content).toBe(changed);
+        expect(body.preview).toMatchObject({ kind: "unavailable", reason: "unsupported", message: expect.stringContaining("stylesheet") });
+      });
+      await current.withHost(request(current.app).head(url)).expect(200);
+      const responses = await Promise.all([0, 1].map(() => current.withHost(request(current.app).get(url))));
+      expect(responses.map(response => response.status).sort()).toEqual([200, 404]);
+      const rendered = responses.find(response => response.status === 200)!;
+      expect(rendered.headers["cache-control"]).toBe("no-store");
+      expect(rendered.headers["content-security-policy"]).toContain("sandbox allow-scripts");
+      expect(rendered.headers["content-security-policy"]).toContain("connect-src 'none'");
+      expect(rendered.text).toContain("window.rendered = true");
+      expect(rendered.text).not.toContain("report.css");
+      expect(rendered.text).not.toContain("onSubmit");
+    } finally {
+      current.close();
+    }
+  });
+
   it("streams exact workspace-file downloads with revision and HTTP safety", async () => {
     const current = await fixture();
     try {

@@ -102,9 +102,12 @@ const ROOT_UNAVAILABLE = "workspace_file_root_unavailable";
 const FILES_UNSUPPORTED = "workspace_files_unsupported";
 const WORKSPACE_UNAVAILABLE = "workspace_unavailable";
 
-type ResolvedRoot =
-  | { readonly target: WorkspaceFileRootTarget }
-  | { readonly diagnosticCode: string };
+type AvailableRoot = {
+  readonly target: WorkspaceFileRootTarget;
+  readonly workspace: InventoryWorkspaceRecord;
+  readonly kind: WorkspaceFileRootDescriptor["kind"] | "link_only";
+};
+type ResolvedRoot = AvailableRoot | { readonly diagnosticCode: string };
 
 type ProjectedRoot = {
   readonly descriptor: WorkspaceFileRootDescriptor;
@@ -202,7 +205,7 @@ export class WorkspaceFileService {
   constructor(
     readonly inventory: Pick<
       InventoryRepository,
-      "getWorkspace" | "listWorkspaces" | "getThread" | "assertWorkspaceActive" | "workspaceAuthorityIsCurrent"
+      "getWorkspace" | "listWorkspaces" | "getThread" | "getEnvironment" | "assertWorkspaceActive" | "workspaceAuthorityIsCurrent"
     >,
     readonly roots: WorkspaceFileRootRepository,
     readonly linkedWorktrees: WorkspaceFileLinkedWorktreeRepository,
@@ -791,6 +794,7 @@ export class WorkspaceFileService {
     rootId: WorkspaceFileRootId,
     relativePath: string,
     signal?: AbortSignal,
+    retainGrant?: (assertCurrent: () => void) => void,
   ): Promise<WorkspaceFileContentResult> {
     return this.#withRootOperation(scope, workspaceId, rootId, async () => {
       const resolved = await this.#resolveRoot(
@@ -802,8 +806,10 @@ export class WorkspaceFileService {
       if ("diagnosticCode" in resolved) {
         return this.#unavailable(rootId, resolved.diagnosticCode);
       }
+      const grant = retainGrant ? this.#capturePreviewGrant(scope, resolved) : undefined;
+      grant?.();
       try {
-        return this.#providerResult(
+        const file = this.#providerResult(
           rootId,
           await this.providers.read(
             scope,
@@ -812,6 +818,11 @@ export class WorkspaceFileService {
             ...optionalAbortSignal(signal),
           ),
         );
+        if (grant) {
+          grant();
+          retainGrant?.(grant);
+        }
+        return file;
       } catch (error) {
         if (error instanceof WorkspaceFileProviderUnavailableError) {
           return this.#unavailable(rootId, error.diagnosticCode);
@@ -924,6 +935,36 @@ export class WorkspaceFileService {
       if (!this.inventory.workspaceAuthorityIsCurrent(scope, workspace)) throw new DomainError("conflict", "The project workspace root changed during capture.");
       source?.();
       if (primary) primary();
+    };
+  }
+
+  /** Recheck a file snapshot locally after its read lease has ended. A root
+   * can be detached while the grant for its parent directory is still live. */
+  #capturePreviewGrant(scope: RequestScope, root: AvailableRoot) {
+    const { workspace, target, kind } = root;
+    const { workspaceId, rootId } = target;
+    const grant = this.#captureSourceGrant(scope, workspace, target);
+    const key = this.#rootOperationKey(scope, workspaceId, rootId);
+    return () => {
+      this.#assertWorkspaceAdmitted(scope, workspaceId);
+      const current = this.inventory.getWorkspace(scope, workspaceId);
+      const lifecycle = this.#rootOperationLifecycles.get(key);
+      if (lifecycle?.draining || lifecycle?.deleted || current.availability !== "available" ||
+          current.environmentId !== workspace.environmentId || current.canonicalPath !== workspace.canonicalPath ||
+          this.inventory.getEnvironment(scope, current.environmentId).availability !== "available" ||
+          current.authorityRootId !== workspace.authorityRootId ||
+          current.environmentConfigurationRevision !== workspace.environmentConfigurationRevision) {
+        throw new DomainError("conflict", "The workspace changed during preview.");
+      }
+      grant();
+      if (kind === "primary") return;
+      const record = kind === "linked_worktree" ? this.linkedWorktrees.find(scope, workspaceId, rootId)
+        : kind === "link_only" ? this.roots.findLinkRoot(scope, workspaceId, rootId)
+        : this.roots.find(scope, workspaceId, rootId);
+      if (!record || record.canonicalPath !== target.canonicalPath ||
+          ("availability" in record && record.availability !== "available")) {
+        throw new DomainError("conflict", "The Files root changed during preview.");
+      }
     };
   }
 
@@ -1855,7 +1896,7 @@ export class WorkspaceFileService {
     );
     if (resolved) {
       return resolved.target && resolved.descriptor.availability === "available"
-        ? { target: resolved.target }
+        ? { target: resolved.target, workspace, kind: resolved.descriptor.kind }
         : {
             diagnosticCode:
               resolved.descriptor.availability === "unavailable"
@@ -1908,7 +1949,7 @@ export class WorkspaceFileService {
         },
         ...optionalAbortSignal(signal),
       );
-      return { target };
+      return { target, workspace, kind: "link_only" };
     } catch (error) {
       const diagnosticCode = this.#providerDiagnostic(error);
       if (diagnosticCode) return { diagnosticCode };

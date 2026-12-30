@@ -34,7 +34,7 @@ comparison, compatibility policy, and security boundary.
 
 ### Generated page isolation
 
-Generated HTML runs in an opaque-origin `srcdoc` iframe inside a trusted
+Files HTML previews and published pages run in an opaque-origin `srcdoc` iframe inside a trusted
 sandboxed wrapper. It has no native plugin authority, application storage, or server API bridge. Page
 resources are captured at publication; the document policy blocks network
 resource loading, workers, network frames, forms, and browser permissions.
@@ -44,9 +44,10 @@ Saved revisions contain captured authored content; the server adds its current
 trusted wrapper and bootstrap when serving them, so host security updates also
 apply to existing revisions.
 
-Page previews load automatically when in or near view, including on Android.
-The hand/check control switches between inline page interaction and
-conversation scrolling; it does not enable or disable script execution.
+Published pages load automatically when in or near view. Files previews run
+self-contained HTML in the active tab. In Chat, pinch to zoom and drag to
+pan before using the hand control. The checkmark returns input to Chat.
+Scripts run in either mode.
 Generated code shares the application's WebView renderer: origin
 isolation protects credentials and native APIs, but does not guarantee a
 separate process or CPU budget. A script that loops indefinitely can freeze
@@ -56,8 +57,8 @@ render or an attempt interrupted before cleanup requires explicit **Retry**
 instead of loading again automatically. Unavailable recovery storage also
 requires explicit retry. Closing or unloading a responsive preview clears
 that attempt's pending marker. This record is local to the browser and scoped
-to the connection profile, server origin, signed-in identity, thread, page,
-and revision; other devices retain their own decisions. On desktop, Managed
+to the connection profile, server origin and signed-in identity. It identifies
+a thread, page and revision or a workspace, root, file and saved version. On desktop, Managed
 Local uses a stable server identity so its recovery state survives restarts.
 
 The Android application WebView rejects all `addJavascriptInterface`

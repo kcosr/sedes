@@ -254,6 +254,7 @@ test("page responses capture once, queue while busy, and retain exact text and s
     expect(inputPosts).toBe(1);
     await expect(viewerFrame.locator("#captures")).toHaveText("Captures: 0");
     await page.unroute(inputUrl);
+    await viewer.getByRole("button", { name: "Show headers" }).click();
     await viewer.getByRole("button", { name: "Close Pages panel", exact: true }).click();
     await expect(viewer).toHaveCount(0);
     await expect(responses).toHaveCount(2);

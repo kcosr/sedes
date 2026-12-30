@@ -718,9 +718,12 @@ Migration 208 creates a per-user rule library. Migration 209 sets bold to off
 on existing rules, preserving their order and revisions. Question highlighting
 stays on each client.
 
-Upgrade the server and clients together for client protocol 227 and native
+Upgrade the server and clients together for client protocol 228 and native
 voice bridge 35. Rebuild Android and Electron clients and reload browser tabs.
-Migration 215 adds `sendToThreadMainOnly` to each event in the notification
+Protocol 228 adds [HTML previews in Files](../user/html-previews.md#open-an-html-file).
+These run inline scripts automatically and require no server browser.
+
+Client protocol 227 and migration 215 add `sendToThreadMainOnly` to each event in the notification
 policy. It starts off for migrated settings to preserve existing routes.
 New settings default to **Main only** for routable events. Older Android clients
 reject the new policy. The notification script payload stays at version 6.

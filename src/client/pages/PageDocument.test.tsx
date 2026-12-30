@@ -132,7 +132,7 @@ function sendFrameMessage(frame: HTMLIFrameElement, type: string, extra = {}) {
     window.dispatchEvent(
       new MessageEvent("message", {
         source: frame.contentWindow,
-        data: { type, channel, ...extra },
+        data: { type, channel, ...(type === "sedes:page-size" ? { viewportHeight: parseInt(frame.style.height) } : {}), ...extra },
       }),
     ),
   );
@@ -186,7 +186,41 @@ async function waitForFrame(container: HTMLElement) {
   }
 
 
+function documentHost() {
+  return {
+    close: vi.fn(), consumeIntent: vi.fn(), setBusy: vi.fn(),
+    setDirty: vi.fn(), setSubtitle: vi.fn(), setChromeHidden: vi.fn(),
+  };
+}
+
 describe("Pages document", () => {
+  it("hides panel and page rows on first open, preserves the live frame and remembers Show", async () => {
+    const api = services();
+    const host = documentHost();
+    const viewer = <PageDocument page={original} services={api} visible onBack={vi.fn()} host={host} />;
+    const first = render(viewer);
+    const frame = await waitForFrame(first.container);
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(true);
+    expect(first.container.querySelector("[data-panel-autofocus]")).toContainElement(frame);
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show headers" }));
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(false);
+    expect(screen.getByRole("button", { name: "Back to Pages" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Zoom percentage: 125%" })).toBeInTheDocument();
+    expect(first.container.querySelector("iframe")).toBe(frame);
+    expect(api.createPageRenderAdmission).toHaveBeenCalledTimes(1);
+    first.unmount();
+    const next = render(viewer);
+    const second = await waitForFrame(next.container);
+    expect(screen.getByRole("button", { name: "Zoom percentage: 100%" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hide headers" }));
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(true);
+    sendFrameMessage(second, "sedes:page-error");
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(false);
+    expect(screen.getByRole("button", { name: "Back to Pages" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry preview" })).toBeInTheDocument();
+  });
+
   it("opens the exact published revision and returns to that anchor after browsing", async () => {
     const api = services(), back = vi.fn();
     api.listPageRevisions.mockResolvedValue({ items: [{ ...original, revision: 3, title: "Third" }] });
@@ -310,18 +344,24 @@ describe("Pages document", () => {
   });
 
   it("retains the displayed document after a failed update and retries on focus", async () => {
-    const api = services();
+    const api = services(), host = documentHost();
     api.listPageRevisions.mockResolvedValue({ items: [original] });
-    const ui = (revisionRefreshKey: string) => <PageDocument page={original} services={api} visible onBack={() => {}} revisionRefreshKey={revisionRefreshKey} />;
+    const ui = (revisionRefreshKey: string) => <PageDocument page={original} host={host} services={api} visible onBack={() => {}} revisionRefreshKey={revisionRefreshKey} />;
     const view = render(ui("first"));
     const frame = await waitForFrame(view.container);
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(true);
     api.listPageRevisions.mockRejectedValueOnce(new Error("offline"));
     view.rerender(ui("second"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load page revisions.");
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(false);
     expect(view.container.querySelector("iframe")).toBe(frame);
     api.listPageRevisions.mockResolvedValue({ items: [{ ...original, revision: 2 }] });
     fireEvent(window, new Event("focus"));
-    await screen.findByText("2/2");
+    await waitFor(() => expect(view.container.querySelector(".page-document")).toHaveAttribute("data-page-revision", "2"));
+    await waitForFrame(view.container);
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole("button", { name: "Show headers" }));
+    expect(screen.getByText("2/2")).toBeVisible();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -594,7 +634,7 @@ describe("Pages document", () => {
     { viewport: {}, percentage: "100%", canvasHeight: 3000 },
   ])("fits an auto-height document page to width ($percentage)", async ({ viewport, percentage, canvasHeight }) => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
     render(<PageDocument visible onBack={() => {}} page={{ ...original, viewport }} services={services()} />);
     const dialog = document.querySelector<HTMLElement>(".page-document")!;
     const frame = await waitForFrame(dialog);
@@ -605,9 +645,38 @@ describe("Pages document", () => {
     expect(Number.parseFloat(canvas.style.height)).toBeGreaterThan(400);
   });
 
+  it("tracks the panel through shrink and growth without pinning an old viewport measurement", async () => {
+    vi.stubGlobal("ResizeObserver", undefined);
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(900);
+    const api = services();
+    const { container } = render(
+      <PageDocument visible onBack={() => {}} page={{ ...original, viewport: {} }} services={api} />,
+    );
+    const frame = await waitForFrame(container);
+    expect(frame.style.height).toBe("900px");
+    sendFrameMessage(frame, "sedes:page-size", { height: 901 });
+    height.mockReturnValue(460);
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(frame.style.height).toBe("460px");
+    sendFrameMessage(frame, "sedes:page-size", { viewportHeight: 900, height: 1200 });
+    expect(frame.style.height).toBe("460px");
+    sendFrameMessage(frame, "sedes:page-size", { viewportHeight: 459, height: 680 });
+    expect(frame.style.height).toBe("680px");
+    height.mockReturnValue(840);
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(frame.style.height).toBe("840px");
+    sendFrameMessage(frame, "sedes:page-size", { height: 2800 });
+    expect(frame.style.height).toBe("2800px");
+    width.mockReturnValue(1180);
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(frame.style.height).toBe("840px");
+    expect(api.createPageRenderAdmission).toHaveBeenCalledOnce();
+  });
+
   it("preserves an explicitly authored height while fitting the panel width", async () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
     render(<PageDocument visible onBack={() => {}} page={{ ...original, viewport: { width: 1440, height: 1000 } }} services={services()} />);
     const dialog = document.querySelector<HTMLElement>(".page-document")!;
     await waitForFrame(dialog);
@@ -615,24 +684,28 @@ describe("Pages document", () => {
     expect(dialog.querySelector<HTMLElement>(".page-frame-canvas")!.style.height).toBe("444.4444444444444px");
   });
 
-  it("refreshes the document document without publishing a new revision", async () => {
+  it("refreshes the document at the current viewport height without publishing a new revision", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(800);
     const api = services();
-    const { container } = render(<PageDocument visible onBack={() => {}} page={original} services={api} />);
+    const { container } = render(<PageDocument visible onBack={() => {}} page={{ ...original, viewport: {} }} services={api} />);
     await waitForFrame(container);
     const dialog = document.querySelector<HTMLElement>(".page-document")!;
     const frame = await waitForFrame(dialog);
-    sendFrameMessage(frame, "sedes:page-size", { height: 100 });
+    sendFrameMessage(frame, "sedes:page-size", { height: 2400 });
+    expect(frame.style.height).toBe("2400px");
     const admissionsBeforeRefresh = api.createPageRenderAdmission.mock.calls.length;
     fireEvent.click(within(dialog).getByRole("button", { name: "Refresh page preview" }));
     await waitFor(() => expect(api.createPageRenderAdmission).toHaveBeenCalledTimes(admissionsBeforeRefresh + 1));
     await waitFor(() => expect(dialog.querySelector("iframe")).not.toBe(frame));
+    expect((await waitForFrame(dialog)).style.height).toBe("800px");
     expect(container.querySelector(".page-document")).toHaveAttribute("data-page-revision", "1");
   });
 
   it("renders panel content interactively without chat controls or a nested dialog", async () => {
     const api = services();
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
     const { container } = render(
       <PageDocument visible onBack={() => {}}
         page={{ ...original, viewport: { width: 390, height: 2000 } }}

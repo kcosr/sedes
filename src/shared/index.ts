@@ -27,6 +27,7 @@ export * from "./protocol/thread-groups.js";
 export * from "./protocol/turn-bookmarks.js";
 export * from "./protocol/tool-clients.js";
 export * from "./protocol/workspace-files.js";
+export * from "./protocol/workspace-html-preview.js";
 export * from "./protocol/workspace-diffs.js";
 export * from "./protocol/workspace-diff-reviews.js";
 

@@ -246,6 +246,8 @@ import {
   setTurnBookmarkResultSchema,
   taskMutationResultSchema,
   workspaceFileContentResultSchema,
+  workspaceHtmlPreviewRequestSchema,
+  workspaceHtmlPreviewResultSchema,
   workspaceFileLinkResolveRequestSchema,
   workspaceFileLinkResolveResultSchema,
   workspaceFileListResultSchema,
@@ -302,6 +304,8 @@ import {
   type Task,
   type UpdateTaskRequest,
   type WorkspaceFileContentResult,
+  type WorkspaceHtmlPreviewRequest,
+  type WorkspaceHtmlPreviewResult,
   type WorkspaceFileLinkReference,
   type WorkspaceFileLinkResolveResult,
   type WorkspaceFileListResult,
@@ -1292,6 +1296,27 @@ export class ApiClient {
       { signal },
       workspaceFileContentResultSchema,
     );
+  }
+
+  async prepareWorkspaceHtmlPreview(
+    workspaceId: string,
+    { signal, ...input }: WorkspaceHtmlPreviewRequest & { readonly signal?: AbortSignal },
+  ): Promise<WorkspaceHtmlPreviewResult> {
+    const request = workspaceHtmlPreviewRequestSchema.parse(input);
+    const { file, preview } = await this.#mutation(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/files/html-preview`,
+      workspaceHtmlPreviewResultSchema,
+      { method: "POST", body: JSON.stringify(request), signal },
+    );
+    if (file.rootId !== request.rootId || (file.availability === "available" &&
+        (file.path !== request.path || (request.expectedRevision !== undefined &&
+          file.revision !== request.expectedRevision)))) {
+      throw new ApiError(502, "invalid_response", "The preview did not match the requested file.", true);
+    }
+    if (preview.kind === "ready" && this.#endpoint.baseUrl) {
+      return { file, preview: { ...preview, url: new URL(preview.url, this.#endpoint.baseUrl).toString() } };
+    }
+    return { file, preview };
   }
 
   async prepareWorkspaceFileDownload(

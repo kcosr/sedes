@@ -24,6 +24,10 @@
   left: 8px;
   display: flex;
   gap: 4px;
+  border-radius: var(--radius-ctl);
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: var(--elevation-1);
 }
 
 .zoomable-preview-viewport {

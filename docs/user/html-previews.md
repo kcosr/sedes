@@ -1,14 +1,66 @@
 # HTML previews
 
+## Open an HTML file
+
+Open a saved `.html` or `.htm` file in Files to see it immediately. A link
+to a line such as `report.html:42` opens the source at that line. You can
+preview files without enabling the Pages tools or publishing a page.
+
+Use a complete, self-contained UTF-8 file up to 1 MiB. Put styles and scripts
+in the HTML. Embed images as inline SVG or base64 PNG, JPEG, GIF or WebP.
+The viewer cannot fetch neighboring files or remote resources. Inline scripts
+run as soon as the preview opens. A script that never yields can freeze the
+view even inside the sandbox. Open only files you trust.
+
+Choose **Show headers** in the zoom bar to reach **Source**, **Edit** and
+**Download**. **Preview** shows the saved file. Save any changes first.
+**Refresh** reads the file again. Choosing a retained tab keeps its view.
+Opening the file again from a link or the tree starts a new preview of the
+current saved file, unless you are editing or have unsaved changes.
+
+Switching tabs, hiding Files or opening Source can reset the running page.
+If the preview service is busy, choose **Retry preview** or **Source**.
+Opening a file creates no Page revision and gives it no **Send** control.
+
+## Show or hide headers
+
+HTML and image previews in Files and documents in Pages start with headers
+hidden. The panel icon on the floating zoom bar toggles **Show headers**
+and **Hide headers**. It keeps the live content, zoom and panel size in place.
+On narrow screens, look for the panel icon at the right of the zoom controls.
+
+The next viewer you open uses that choice on this device for the same
+connection and signed-in identity. Other open panels stay as they are.
+A fresh viewer starts at **Fit**.
+
+## Leave a preview
+
+Press **Escape** while the HTML preview has focus, even after clicking
+inside the page. With headers hidden, the zoom bar also offers an exit
+button. Neither action changes the header preference.
+
+| Where you are | What Escape does |
+| --- | --- |
+| Interacting with an inline page in Chat | Finishes interaction and keeps the current zoom and position. |
+| Pages or an HTML preview in Files beside Chat | Closes the panel and returns focus to Chat. Files asks before discarding unsaved edits. |
+| A page opened full-size from Chat while Pages was out of view | Returns to Chat and brings back any panel Pages replaced. |
+| A panel you maximized from a split view | Restores the split and keeps the page running. |
+
+An open menu or dialog takes Escape first. A page can also handle Escape
+itself. Use the floating exit button in that case. To keep a full-size
+page beside Chat, choose **Show headers** and then **Restore Pages panel**.
+
+## Open a published page
+
 An agent can publish a mock-up, chart, or other interactive HTML example in a
 conversation. Previews load automatically when they are in or near view on
 web, desktop, and Android. Their JavaScript can update the displayed content
 locally. A page can also prepare a response for you to send through Sedes's
 own **Send** control; it has no access to your credentials or other Sedes tools.
 
-Inline content appears without a permanent header or dimensions footer. Use
-**Open in Pages** at the top right to open that exact revision in the thread's
-Pages panel and fill the workbench. On desktop, use **Restore** to return the
+Use **Open in Pages** at the top right to open that exact revision in the thread's
+Pages panel and fill the workbench. Use **Show headers** to reach the
+document and panel controls. On desktop, use **Restore** to return the
 panel to its docked layout, where you can move or resize it. The document
 header contains the title, **Download HTML**, a revision lock, refresh, and
 previous/next arrows around a `1/3` revision indicator when the page has
@@ -134,28 +186,41 @@ of sending it.
 
 ## Interact and recover
 
-Inline HTML previews initially let gestures scroll the conversation on both desktop
-and mobile. Tap or click the preview, or use its finger icon, to enable input.
-Dragging, scrolling, stopping a scroll, and long presses do not enable interaction. The activating
-tap only changes modes; tap again to use the page's controls. Use the checkmark
-to return to conversation scrolling. Documents in the Pages panel
-accept input immediately and have no interaction toggle. The page still loads
-and runs while inline input is inactive.
+In Chat, swipe with one finger to scroll the conversation. Pinch an inline
+page to zoom in, then drag with one finger to pan inside its frame. The card
+and its floating controls stay the same size. Pinch back to **Fit** or swipe
+outside the card to scroll Chat again. Inspecting a page pauses automatic
+scrolling during a reply. Use **Jump to latest** to resume.
+
+Tap the preview or its hand icon to interact. The first tap enables input.
+Tap again to use a control inside the page. The checkmark or **Send** returns
+control to Chat with your zoom and position intact. Scripts run in both modes.
+Files and Pages documents accept input immediately.
+
+With an inline preview focused, use **+** and **−** to zoom, the arrow keys
+to pan, **0** to fit and **Enter** or **Space** to interact.
 
 A failed render or an attempt interrupted before cleanup does not restart
 automatically. Use **Retry** to try that revision again. This protects against
 repeated failures after a restart. If the browser cannot store recovery state,
 a preview also requires an explicit retry. Closing a responsive preview
 normally does not require a retry. Recovery state is local to this browser and
-scoped to the connection, signed-in identity, thread, page, and revision. The
+scoped to the connection and signed-in identity. It distinguishes each thread,
+page and revision, or each workspace, root, file and saved version. The
 managed local desktop connection keeps its scope across restarts; another
 device keeps its own state.
 
 ## Layout and zoom
 
-Dimensions are optional. Without them, a preview uses the available width and
-fits its height to the content. It can therefore adapt when viewed on another
-device.
+Dimensions are optional. Without them, a preview uses the available width.
+In Files and Pages, the page gets at least the viewer's height, including
+the area behind the floating controls. You can scroll the bottom of the
+page above those controls. A full-window layout using `100vh` or `100dvh`
+follows the panel as you resize it, both beside Chat and when maximized.
+
+In Chat, a full-window page uses the available inline space, up to 640 CSS
+pixels high. Small examples shrink to their content. For a longer page,
+enter interaction mode to scroll inside it or choose **Open in Pages**.
 
 When a particular layout matters, ask for an explicit viewport. A mobile
 mock-up might use 390 by 844 CSS pixels; a component example can specify only
@@ -163,7 +228,7 @@ its width and let its height fit the content. Explicit dimensions are saved
 with each revision and preserved across devices. A large desktop mock-up
 viewed on a phone keeps its desktop layout and is scaled to fit.
 
-The Pages document and expanded image/Mermaid viewers have a floating zoom
+Files previews, Pages documents and expanded image/Mermaid viewers have a floating zoom
 bar at the bottom: minus, percentage, plus, **Fit**, and **1:1**. Zoom changes
 the displayed scale, not the document's saved viewport. Pages fit the available
 width without automatically enlarging beyond 100%; a tall document scrolls
@@ -178,8 +243,8 @@ explicit expand control for the larger viewer and its zoom controls. Unused
 space around expanded content matches the chat background.
 
 Recently visible inline HTML previews stay loaded for up to 30 seconds after
-scrolling away. At most four page frames remain active across chat and Pages;
-visible frames take priority over recently viewed ones. Hiding the app or
+scrolling away. At most four page frames remain active across Chat, Files and Pages.
+Visible frames take priority over recently viewed ones. Hiding the app or
 leaving the view releases them.
 
 ## Files and embedded images

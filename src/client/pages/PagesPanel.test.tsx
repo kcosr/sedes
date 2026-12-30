@@ -77,7 +77,7 @@ function contextFixture(...fixtures: ReturnType<typeof storeFixture>[]) {
     get: vi.fn((threadId: string) => fixtures.find(({ store }) => store.threadId === threadId)!.store),
     retainCached: vi.fn(), releaseCached: vi.fn(),
   };
-  const host = { consumeIntent: vi.fn(), close: vi.fn(), setBusy: vi.fn(), setDirty: vi.fn(), setSubtitle: vi.fn() };
+  const host = { consumeIntent: vi.fn(), close: vi.fn(), setBusy: vi.fn(), setDirty: vi.fn(), setSubtitle: vi.fn(), setChromeHidden: vi.fn() };
   const context: WorkspacePanelContext = {
     threadId: fixtures[0]!.store.threadId,
     visible: true,

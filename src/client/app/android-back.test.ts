@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
 // @vitest-environment jsdom
+import { createElement } from "react";
+import { act, fireEvent, render } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { MediaZoomControls } from "../workbench/components/MediaZoomControls.js";
 
 import {
   CLOSE_PAGE_EVENT,
@@ -335,6 +338,51 @@ describe("installAndroidBackButton", () => {
       document.removeEventListener("keydown", beneath);
       menu.remove();
       remove();
+    }
+  });
+
+  it("closes zoom presets and restores percentage focus before leaving a page", () => {
+    const remove = installAndroidBackButton(handlers());
+    const closePage = vi.fn((event: Event) => event.preventDefault());
+    const zoom = render(createElement(MediaZoomControls, {
+      label: "Page zoom controls", zoomPercent: 100, canZoomOut: true, canZoomIn: true,
+      onZoomOut: vi.fn(), onZoomIn: vi.fn(), onFit: vi.fn(), onActualSize: vi.fn(),
+      onZoomToPercent: vi.fn(),
+    }));
+    try {
+      const percentage = zoom.getByRole("button", { name: "Zoom percentage: 100%" });
+      fireEvent.click(percentage);
+      expect(percentage).toHaveAttribute("aria-expanded", "true");
+      withListener(CLOSE_PAGE_EVENT, closePage, () => {
+        act(() => androidBack.press!({ canGoBack: false }));
+        expect(percentage).toHaveAttribute("aria-expanded", "false");
+        expect(percentage).toHaveFocus();
+        expect(closePage).not.toHaveBeenCalled();
+        act(() => androidBack.press!({ canGoBack: false }));
+        expect(closePage).toHaveBeenCalledOnce();
+      });
+    } finally {
+      zoom.unmount();
+      remove();
+    }
+  });
+
+  it("ignores zoom controls retained off stage when navigating Back", () => {
+    const panel = document.createElement("div");
+    const presets = document.createElement("div");
+    presets.className = "wb-media-zoom-presets";
+    panel.append(presets);
+    document.body.append(panel);
+    const close = vi.fn((event: Event) => event.preventDefault());
+    try {
+      withListener(CLOSE_PAGE_EVENT, close, () => {
+        panel.dataset.visible = "false";
+        expect(closeExposedPage()).toBe(true);
+        panel.dataset.visible = "true";
+        expect(closeExposedPage()).toBe(false);
+      });
+    } finally {
+      panel.remove();
     }
   });
 });

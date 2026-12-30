@@ -1,4 +1,5 @@
 import { NavigationScopeContext } from "../authentication/AuthenticationGate.js";
+import { useConnectionScope } from "../app/connection-scope.js";
 import { workspaceCompareStorage } from "./workspace-compare-storage.js";
 import type { WorkspaceCompareNavigation } from "./workspace-compare-navigation.js";
 import "./workspace-review-inspector.css";
@@ -20,7 +21,9 @@ import {
   Check,
   ChevronDown,
   ClipboardCheck,
+  CodeXml,
   Download,
+  Eye,
   FilePenLine,
   FolderPlus,
   FolderTree,
@@ -37,6 +40,7 @@ import { FileTree, useFileTree } from "@pierre/trees/react";
 import {
   WORKSPACE_FILE_MAX_IMAGE_CONTENT_BYTES,
   contextExcerptSchema,
+  isWorkspaceHtmlPath,
   workspaceFileAbsolutePathSchema,
   type WorkspaceFileContentResult,
   type WorkspaceFileDirectoryPath,
@@ -45,6 +49,8 @@ import {
   type WorkspaceFileSupplementalRootId,
 } from "../../shared/index.js";
 import { Button } from "../components/ui/button.js";
+import { usePreviewHeaders } from "../components/preview/preview-headers.js";
+import { usePreviewExit } from "../components/preview/preview-exit.js";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -106,6 +112,7 @@ import {
   collectExpandedDirectoryPaths,
   pruneWorkspaceFilesUiSnapshot,
   workspaceFilesUiStateCache,
+  workspaceFilesUiStateKey,
   WORKSPACE_FILES_UI_STATE_VERSION,
   type WorkspaceFilesUiSnapshot,
   type WorkspaceFilesUiStateCache,
@@ -113,7 +120,13 @@ import {
 import {
   isWorkspaceFilesOpenIntent,
   type WorkspaceFileSourceLineSeek,
+  type WorkspaceFilesOpenTarget,
 } from "./open-intent.js";
+import {
+  readFileForView,
+  WorkspaceHtmlPreview,
+  type PendingHtmlAdmission,
+} from "./WorkspaceHtmlPreview.js";
 import {
   WorkspaceImagePreview,
   type WorkspaceImageViewState,
@@ -155,6 +168,7 @@ export interface WorkspaceFilesApi {
   listWorkspaceFiles: ApiClient["listWorkspaceFiles"];
   listWorkspaceFileDirectory: ApiClient["listWorkspaceFileDirectory"];
   readWorkspaceFile: ApiClient["readWorkspaceFile"];
+  prepareWorkspaceHtmlPreview: ApiClient["prepareWorkspaceHtmlPreview"];
   prepareWorkspaceFileDownload: ApiClient["prepareWorkspaceFileDownload"];
   saveWorkspaceFile: ApiClient["saveWorkspaceFile"];
   listWorkspaceDiffRepositories: ApiClient["listWorkspaceDiffRepositories"];
@@ -191,7 +205,22 @@ interface FileListState {
 interface OpenFileState {
   readonly loading: boolean;
   readonly error?: string;
+  readonly htmlPreviewUnavailable?: boolean;
   readonly file?: WorkspaceFileContentResult;
+}
+
+function blocksHtmlPreview(document: WorkspaceFileDocumentState | undefined): boolean {
+  return workspaceFileDocumentIsDirty(document) || document?.editing === true ||
+    document?.saveState === "saving" || document?.saveState === "conflict";
+}
+
+function fileLoadFailure(error: unknown, preview: boolean): OpenFileState {
+  return {
+    loading: false,
+    error: messageFor(error),
+    htmlPreviewUnavailable:
+      preview && error instanceof ApiError && error.code === "runtime_unavailable",
+  };
 }
 
 interface OpenTabsState {
@@ -276,6 +305,7 @@ export function WorkspaceFilesPanel({
   readonly uiStateCache?: WorkspaceFilesUiStateCache;
 }): React.JSX.Element {
   const workspaceId = context.workspaceId;
+  const cacheKey = workspaceFilesUiStateKey(useConnectionScope(), workspaceId);
   const navigationScope = useContext(NavigationScopeContext);
   const savedRootScopeKey = JSON.stringify([navigationScope, workspaceId]);
   const savedRootRequestRef = useRef({ key: savedRootScopeKey, rootId: workspaceCompareStorage.latest(navigationScope, workspaceId) });
@@ -313,7 +343,7 @@ export function WorkspaceFilesPanel({
   const requestRefreshRef = useRef<() => void>(() => undefined);
   const pendingUiRestoreRef = useRef<
     ReturnType<WorkspaceFilesUiStateCache["get"]>
-  >(workspaceId === undefined ? undefined : uiStateCache.get(workspaceId));
+  >(workspaceId === undefined ? undefined : uiStateCache.get(cacheKey));
   const fileOpenIntentPresented = isWorkspaceFilesOpenIntent(context.intent);
   const initialFileOpenIntent =
     workspaceId !== undefined &&
@@ -351,6 +381,11 @@ export function WorkspaceFilesPanel({
   const [openFiles, setOpenFiles] = useState<
     ReadonlyMap<string, OpenFileState>
   >(new Map());
+  const [htmlSources, setHtmlSources] = useState<ReadonlySet<string>>(new Set());
+  const [openSequence, recordOpen] = useReducer((value: number) => value + 1, 0);
+  const initialHtmlAdmission = useRef<PendingHtmlAdmission | undefined>(undefined);
+  const [readyHtmlView, setReadyHtmlView] = useState<string>();
+  const [imageReady, setImageReady] = useState(false);
   const [pendingSeek, setPendingSeek] = useState<
     PendingWorkspaceFileSeek | undefined
   >(() => sourceLineSeekForIntent(context.intent, workspaceId));
@@ -447,12 +482,51 @@ export function WorkspaceFilesPanel({
   const fileTabPanelId = useId();
   const rootTabPanelId = useId();
 
-  const activeFileAddress = tabs.active;
+  // A source intent can arrive while a cached preview is hidden. Wait for the
+  // tab and view to be selected together before starting any file request.
+  const recordedSeekIntentSequenceRef = useRef<number | undefined>(undefined);
+  const navigationPending = initialFileOpenIntent &&
+    context.intent.sequence !== recordedSeekIntentSequenceRef.current;
+  const filesScope = useRef({ cacheKey, api });
+  const activeFileAddress = filesScope.current.cacheKey === cacheKey &&
+    filesScope.current.api === api ? tabs.active : undefined;
   const activeKey = activeFileAddress
     ? workspaceFileDocumentKey(activeFileAddress)
     : undefined;
+  const activeEntry = activeKey ? openFiles.get(activeKey) : undefined;
+  const activeFile = activeEntry?.file;
+  const activeDocument = activeKey ? documents.get(activeKey) : undefined;
+  const activeDirty = workspaceFileDocumentIsDirty(activeDocument);
+  const htmlPath = !!activeFileAddress && isWorkspaceHtmlPath(activeFileAddress.path);
+  const previewBlocked = blocksHtmlPreview(activeDocument);
+  const htmlPreview = htmlPath && !!activeKey && !htmlSources.has(activeKey) && !previewBlocked;
+  const browseVisible = filesVisible && mode === "browse" && !navigationPending;
+  const loadActiveFile = filesVisible && !navigationPending && (!htmlPreview || mode === "browse");
+  const viewKey = activeKey ? JSON.stringify([cacheKey, activeKey, openSequence]) : undefined;
+  const htmlFrameKey = JSON.stringify([viewKey, activeDocument?.generation, activeDocument?.revision]);
+  const onHtmlReadyChange = useCallback((ready: boolean) => {
+    setReadyHtmlView(ready ? htmlFrameKey : undefined);
+  }, [htmlFrameKey]);
+  const imagePreview = activeFile?.availability === "available" &&
+    activeFile.contentKind === "image" && activeFile.previewState === "available";
+  const previewHeaders = usePreviewHeaders({
+    host: context.host,
+    viewKey,
+    enabled: browseVisible && !treeOpen && activeDocument?.saveState !== "error" &&
+      !(downloadState?.key === activeKey && downloadState?.error) &&
+      ((imagePreview && imageReady) || (htmlPreview && htmlFrameKey === readyHtmlView)),
+  });
+  const htmlExit = usePreviewExit(previewHeaders.hidden);
+  useLayoutEffect(() => () => {
+    initialHtmlAdmission.current = undefined;
+    if (htmlPreview && refreshingFileKeyRef.current === activeKey) {
+      fileRefreshControllerRef.current?.abort();
+    }
+  }, [viewKey, activeKey, browseVisible, htmlPreview]);
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+  const htmlSourcesRef = useRef(htmlSources);
+  htmlSourcesRef.current = htmlSources;
   const documentsRef = useRef(documents);
   documentsRef.current = documents;
   const activeAddressRef = useRef(activeFileAddress);
@@ -486,6 +560,22 @@ export function WorkspaceFilesPanel({
   const addFolderRef = useRef<HTMLButtonElement | null>(null);
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const rootTabListRef = useRef<HTMLDivElement | null>(null);
+  // A slow read or image decode can finish after the panel has already
+  // placed focus. Follow the user's focus only if its row is disappearing.
+  useLayoutEffect(() => {
+    if (!previewHeaders.hidden) return;
+    const body = filesBodyRef.current;
+    const focused = document.activeElement;
+    if (!body || !focused) return;
+    const focusedInHeader = tabListRef.current?.contains(focused) ||
+      treeToggleRef.current?.closest(".workspace-panel-chrome")?.contains(focused) ||
+      (body.contains(focused) && focused.closest(".workspace-files-editor-toolbar"));
+    if (focusedInHeader || treePanelRef.current?.contains(focused) ||
+        focused === body.querySelector(".workspace-files-viewer")) {
+      body.querySelector<HTMLElement>("[data-panel-autofocus]")?.focus({ preventScroll: true });
+    }
+  }, [previewHeaders.hidden, viewKey]);
+
   const activeRootIdRef = useRef(activeRootId);
   activeRootIdRef.current = activeRootId;
   const appliedPreferredRootKeyRef = useRef<string | undefined>(undefined);
@@ -525,7 +615,6 @@ export function WorkspaceFilesPanel({
     setReviewMenuOpen(false);
   }, [mode, compareReviewContextKey, context.visible]);
   const consumedIntentSequenceRef = useRef<number | undefined>(undefined);
-  const recordedSeekIntentSequenceRef = useRef<number | undefined>(undefined);
   const pendingIntentAddressesRef = useRef(
     new Map<string, WorkspaceFileAddress>(),
   );
@@ -652,11 +741,47 @@ export function WorkspaceFilesPanel({
     [],
   );
 
+  const setSourceView = useCallback((key: string, source: boolean) => {
+    setHtmlSources((current) => {
+      if (current.has(key) === source) return current;
+      const next = new Set(current);
+      if (source) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+
+  const clearOpenFile = useCallback((address: WorkspaceFileAddress) => {
+    const key = workspaceFileDocumentKey(address);
+    dispatchDocuments({ type: "closed", ...address });
+    setOpenFiles((current) => {
+      if (!current.has(key)) return current;
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+
   const openTab = useCallback(
     (
       address: WorkspaceFileAddress,
-      options: { readonly hideTree?: boolean } = {},
+      target?: WorkspaceFilesOpenTarget,
     ) => {
+      // Selecting an existing tab preserves its mode. A fresh open carries
+      // an explicit target even if the document is already cached.
+      if (target) {
+        recordOpen();
+        if (isWorkspaceHtmlPath(address.path)) {
+          const key = workspaceFileDocumentKey(address);
+          setSourceView(key, target.kind === "source_line");
+          if (target.kind === "file") {
+            setPendingSeek(undefined);
+            // A fresh open may follow a write on disk. Request the saved
+            // snapshot anew, without mounting a frame for the cached revision.
+            if (!blocksHtmlPreview(documentsRef.current.get(key))) clearOpenFile(address);
+          }
+        }
+      }
       // Link-only roots authorize the opened document but are deliberately
       // absent from the browser topology. Keep the visible tree on its listed
       // root so reopening it never produces a blank, unlabelled root surface.
@@ -674,9 +799,9 @@ export function WorkspaceFilesPanel({
         }
         return { files: [...current.files, address], active: address };
       });
-      if (sheetRef.current || options.hideTree) setTreeOpen(false);
+      if (sheetRef.current || target) setTreeOpen(false);
     },
-    [activateRoot],
+    [activateRoot, clearOpenFile, setSourceView],
   );
 
   useLayoutEffect(() => {
@@ -801,6 +926,13 @@ export function WorkspaceFilesPanel({
       },
     });
     pendingUiRestoreRef.current = undefined;
+    if (pending?.htmlSources) {
+      for (const address of pending.htmlSources) {
+        if (!pruned.htmlSources?.some((file) => sameWorkspaceFileAddress(file, address))) {
+          setSourceView(workspaceFileDocumentKey(address), false);
+        }
+      }
+    }
     pendingIntentAddressesRef.current.clear();
     setUiReconciled(true);
     setAwaitingUiRestore(false);
@@ -826,7 +958,10 @@ export function WorkspaceFilesPanel({
     }
     if (removed.length > 0) {
       const removedKeys = new Set(removed.map(workspaceFileDocumentKey));
-      for (const key of removedKeys) imageViewsRef.current.delete(key);
+      for (const key of removedKeys) {
+        imageViewsRef.current.delete(key);
+        setSourceView(key, false);
+      }
       setOpenFiles((current) => {
         if (![...removedKeys].some((key) => current.has(key))) return current;
         const next = new Map(current);
@@ -855,8 +990,9 @@ export function WorkspaceFilesPanel({
   ]);
 
   useEffect(() => {
+    filesScope.current = { cacheKey, api };
     const pending =
-      workspaceId === undefined ? undefined : uiStateCache.get(workspaceId);
+      workspaceId === undefined ? undefined : uiStateCache.get(cacheKey);
     const restoredPresentation = readPendingUiRestorePresentation(
       pending,
       fileOpenIntentRef.current,
@@ -878,6 +1014,7 @@ export function WorkspaceFilesPanel({
     setFilesByRoot(new Map());
     setTabs({ files: [] });
     setOpenFiles(new Map());
+    setHtmlSources(new Set(pending?.htmlSources?.map(workspaceFileDocumentKey)));
     setPendingClose(undefined);
     setPendingRemove(undefined);
     setPendingRefreshReload(undefined);
@@ -923,7 +1060,6 @@ export function WorkspaceFilesPanel({
     }
 
     const controller = new AbortController();
-    const snapshotWorkspaceId = workspaceId;
     let running = false;
     let queued = false;
 
@@ -1013,11 +1149,16 @@ export function WorkspaceFilesPanel({
             (paths) => paths.length === 0,
           )
         ) {
-          uiStateCache.delete(snapshotWorkspaceId);
+          uiStateCache.delete(cacheKey);
         } else {
-          uiStateCache.set(snapshotWorkspaceId, {
+          uiStateCache.set(cacheKey, {
             version: WORKSPACE_FILES_UI_STATE_VERSION,
             tabs,
+            htmlSources: tabs.files.filter((file) => {
+              const key = workspaceFileDocumentKey(file);
+              return isWorkspaceHtmlPath(file.path) &&
+                (htmlSourcesRef.current.has(key) || blocksHtmlPreview(documentsRef.current.get(key)));
+            }),
             linkOnlyRootIds: [
               ...new Set(
                 tabs.files
@@ -1037,14 +1178,14 @@ export function WorkspaceFilesPanel({
       if (requestRefreshRef.current === requestRefresh)
         requestRefreshRef.current = () => undefined;
     };
-  }, [api, uiStateCache, workspaceId]);
+  }, [api, uiStateCache, cacheKey, workspaceId]);
 
   useEffect(() => {
     if (!workspaceId || !filesVisible) return;
     // Refresh topology on return without subscribing to filesystem events.
     // The workspace effect above retains editor state across visibility changes.
     requestRefreshRef.current();
-  }, [api, filesVisible, uiStateCache, workspaceId]);
+  }, [api, filesVisible, uiStateCache, cacheKey, workspaceId]);
 
   useEffect(() => {
     const intent = context.intent;
@@ -1058,7 +1199,8 @@ export function WorkspaceFilesPanel({
       linkOnlyRootIdsRef.current.add(intent.rootId);
     }
     const address = { rootId: intent.rootId, path: intent.path };
-    if (recordedSeekIntentSequenceRef.current !== intent.sequence) {
+    const newIntent = recordedSeekIntentSequenceRef.current !== intent.sequence;
+    if (newIntent) {
       recordedSeekIntentSequenceRef.current = intent.sequence;
       setPendingSeek(
         intent.target.kind === "source_line"
@@ -1074,7 +1216,7 @@ export function WorkspaceFilesPanel({
       workspaceFileDocumentKey(address),
       address,
     );
-    openTab(address, { hideTree: true });
+    openTab(address, newIntent ? intent.target : undefined);
     if (consumedIntentSequenceRef.current !== intent.sequence) {
       consumedIntentSequenceRef.current = intent.sequence;
       context.host.consumeIntent(intent.sequence);
@@ -1298,21 +1440,17 @@ export function WorkspaceFilesPanel({
   }, [activeKey, workspaceId]);
 
   useEffect(() => {
-    if (!filesVisible || !workspaceId || !activeFileAddress) return;
+    if (!loadActiveFile || !workspaceId || !activeFileAddress) return;
     const key = workspaceFileDocumentKey(activeFileAddress);
     const existing = openFilesRef.current.get(key);
     if (existing && !existing.loading && existing.file) return;
+    // A saturated preview service needs a deliberate retry or Source request.
+    if (htmlPreview && existing?.htmlPreviewUnavailable) return;
     const controller = new AbortController();
     setOpenFiles((current) => new Map(current).set(key, { loading: true }));
-    void api
-      .readWorkspaceFile(
-        workspaceId,
-        activeFileAddress.rootId,
-        activeFileAddress.path,
-        controller.signal,
-      )
+    void readFileForView(api, workspaceId, activeFileAddress, htmlPreview, controller.signal)
       .then(
-        (next) => {
+        ({ file: next, preview }) => {
           if (controller.signal.aborted) return;
           setOpenFiles((current) =>
             new Map(current).set(key, { loading: false, file: next }),
@@ -1321,11 +1459,13 @@ export function WorkspaceFilesPanel({
             next.availability === "available" &&
             next.contentKind === "text"
           ) {
+            const generation = ++documentGenerationRef.current;
+            if (preview) initialHtmlAdmission.current = { generation, preview };
             dispatchDocuments({
               type: "loaded",
               rootId: next.rootId,
               path: next.path,
-              generation: ++documentGenerationRef.current,
+              generation,
               revision: next.revision,
               content: next.content,
               editable: next.editable,
@@ -1336,15 +1476,12 @@ export function WorkspaceFilesPanel({
         (error: unknown) => {
           if (controller.signal.aborted) return;
           setOpenFiles((current) =>
-            new Map(current).set(key, {
-              loading: false,
-              error: messageFor(error),
-            }),
+            new Map(current).set(key, fileLoadFailure(error, htmlPreview)),
           );
         },
       );
     return () => controller.abort();
-  }, [activeFileAddress, api, filesVisible, workspaceId]);
+  }, [activeFileAddress, api, loadActiveFile, workspaceId, htmlPreview, openSequence]);
 
   const completeSave = useCallback(
     async (
@@ -1645,11 +1782,8 @@ export function WorkspaceFilesPanel({
       setRefreshingFileKey(key);
       setPendingRefreshReload(undefined);
       try {
-        const latest = await api.readWorkspaceFile(
-          workspaceId,
-          address.rootId,
-          address.path,
-          controller.signal,
+        const { file: latest, preview } = await readFileForView(
+          api, workspaceId, address, htmlPreview, controller.signal,
         );
         if (
           controller.signal.aborted ||
@@ -1671,11 +1805,15 @@ export function WorkspaceFilesPanel({
           latest.availability === "available" &&
           latest.contentKind === "text"
         ) {
+          const generation = ++documentGenerationRef.current;
+          if (preview && sameWorkspaceFileAddress(activeAddressRef.current, address)) {
+            initialHtmlAdmission.current = { generation, preview };
+          }
           dispatchDocuments({
             type: "loaded",
             rootId: latest.rootId,
             path: latest.path,
-            generation: ++documentGenerationRef.current,
+            generation,
             revision: latest.revision,
             content: latest.content,
             editable: latest.editable,
@@ -1710,10 +1848,7 @@ export function WorkspaceFilesPanel({
         } else {
           setOpenFiles((current) => {
             if (current.get(key) !== openFile) return current;
-            return new Map(current).set(key, {
-              loading: false,
-              error: messageFor(error),
-            });
+            return new Map(current).set(key, fileLoadFailure(error, htmlPreview));
           });
         }
       } finally {
@@ -1727,7 +1862,7 @@ export function WorkspaceFilesPanel({
         }
       }
     },
-    [api, workspaceId],
+    [api, workspaceId, htmlPreview],
   );
 
   const refreshWorkspaceFiles = useCallback(() => {
@@ -1807,14 +1942,9 @@ export function WorkspaceFilesPanel({
       const nextActive = sameWorkspaceFileAddress(current.active, address)
         ? remaining[Math.min(index, remaining.length - 1)]
         : current.active;
-      dispatchDocuments({ type: "closed", ...address });
+      clearOpenFile(address);
       imageViewsRef.current.delete(key);
-      setOpenFiles((open) => {
-        if (!open.has(key)) return open;
-        const next = new Map(open);
-        next.delete(key);
-        return next;
-      });
+      setSourceView(key, false);
       setTabs(
         nextActive === undefined
           ? { files: remaining }
@@ -1837,7 +1967,7 @@ export function WorkspaceFilesPanel({
         });
       }
     },
-    [],
+    [clearOpenFile, setSourceView],
   );
 
   const closeTab = useCallback(
@@ -1920,7 +2050,10 @@ export function WorkspaceFilesPanel({
       const removedKeys = new Set(
         removedFiles.map((file) => workspaceFileDocumentKey(file)),
       );
-      for (const key of removedKeys) imageViewsRef.current.delete(key);
+      for (const key of removedKeys) {
+        imageViewsRef.current.delete(key);
+        setSourceView(key, false);
+      }
       setOpenFiles((current) => {
         if (removedKeys.size === 0) return current;
         const next = new Map(current);
@@ -2859,16 +2992,7 @@ export function WorkspaceFilesPanel({
       />
     );
 
-  const activeEntry = activeKey ? openFiles.get(activeKey) : undefined;
-  const activeFile = activeEntry?.file;
-  const activeImageView =
-    activeKey &&
-    activeFile?.availability === "available" &&
-    activeFile.contentKind === "image" &&
-    activeFile.previewState === "available"
-      ? imageViewsRef.current.get(activeKey)
-      : undefined;
-  const activeDocument = activeKey ? documents.get(activeKey) : undefined;
+  const activeImageView = activeKey && imagePreview ? imageViewsRef.current.get(activeKey) : undefined;
   const activeSeek =
     pendingSeek &&
     sameWorkspaceFileAddress(pendingSeek.address, activeFileAddress)
@@ -2877,7 +3001,6 @@ export function WorkspaceFilesPanel({
           lineNumber: pendingSeek.lineNumber,
         }
       : undefined;
-  const activeDirty = workspaceFileDocumentIsDirty(activeDocument);
   const activeDownloadTarget: WorkspaceFileDownloadTarget | undefined =
     activeFile?.availability === "available"
       ? {
@@ -3114,7 +3237,7 @@ export function WorkspaceFilesPanel({
           className="workspace-files-tabs"
           role="tablist"
           aria-label="Open files"
-          hidden={mode !== "browse"}
+          hidden={mode !== "browse" || previewHeaders.hidden}
           onKeyDown={(event) => {
             if (
               !(event.target instanceof HTMLElement) ||
@@ -3315,7 +3438,7 @@ export function WorkspaceFilesPanel({
                     }
                     onOpen={(address) => {
                       selectMode("browse");
-                      openTab(address, { hideTree: true });
+                      openTab(address, { kind: "file" });
                     }}
                     onExpand={(directory) =>
                       void loadDirectory(selectedRoot.rootId, directory)
@@ -3384,6 +3507,8 @@ export function WorkspaceFilesPanel({
         {fileTabPanelVisible && (
           <main
             className="workspace-files-viewer"
+            tabIndex={-1}
+            data-panel-autofocus={browseVisible && (!activeEntry || activeEntry.loading) || undefined}
             role="tabpanel"
             id={fileTabPanelId}
             hidden={mode !== "browse"}
@@ -3399,6 +3524,22 @@ export function WorkspaceFilesPanel({
               <PanelMessage
                 text={`Loading ${activePath ?? restorePathHint ?? "file"}…`}
               />
+            ) : activeEntry.htmlPreviewUnavailable && activeKey ? (
+              <div className="workspace-files-message flex-col">
+                <span role="alert">{activeEntry.error}</span>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setSourceView(activeKey, true)}>
+                    Source
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openTab(activeFileAddress, { kind: "file" })}
+                  >
+                    Retry preview
+                  </Button>
+                </div>
+              </div>
             ) : activeEntry.error ? (
               <PanelMessage
                 icon={<AlertCircle size={18} />}
@@ -3432,6 +3573,7 @@ export function WorkspaceFilesPanel({
                     </p>
                   )}
                   <WorkspaceImagePreview
+                    autoFocusTarget={browseVisible}
                     key={`${activeFile.rootId}:${activeFile.path}:${activeFile.revision}`}
                     initialViewState={
                       activeImageView?.revision === activeFile.revision
@@ -3448,6 +3590,8 @@ export function WorkspaceFilesPanel({
                     path={activeFile.path}
                     source={`data:${activeFile.mediaType};${activeFile.contentEncoding},${activeFile.content}`}
                     toolbarActions={activeDownloadAction}
+                    zoomActions={previewHeaders.action}
+                    onReadyChange={setImageReady}
                   />
                 </div>
               ) : (
@@ -3470,9 +3614,27 @@ export function WorkspaceFilesPanel({
               )
             ) : activeFile?.availability === "available" && activeDocument ? (
               <div className="workspace-files-editor-shell">
-                <header className="workspace-files-editor-toolbar">
+                <header className="workspace-files-editor-toolbar" hidden={previewHeaders.hidden}>
                   <PathLabel path={activeDocument.path} />
                   <div>
+                    {htmlPath && activeKey && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={htmlPreview ? "Source" : "Preview"}
+                        title={htmlPreview ? "View source" : "Preview saved HTML"}
+                        disabled={previewBlocked}
+                        onClick={() => {
+                          setPendingSeek(undefined);
+                          setSourceView(activeKey, htmlPreview);
+                        }}
+                      >
+                        {htmlPreview ? <CodeXml aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                        <span className="workspace-files-view-label">
+                          {htmlPreview ? "Source" : "Preview"}
+                        </span>
+                      </Button>
+                    )}
                     {activeDownloadAction}
                     <Button
                       variant={activeDocument.editing ? "secondary" : "ghost"}
@@ -3545,6 +3707,11 @@ export function WorkspaceFilesPanel({
                       {activeDocument.saveError}
                     </p>
                   )}
+                {htmlPath && activeDirty && !activeDocument.editing && (
+                  <p className="workspace-files-boundary-note workspace-files-content-note" role="status">
+                    Save changes to preview this file.
+                  </p>
+                )}
                 {activeDocument.saveState === "conflict" &&
                   !conflictDialogOpen && (
                     <button
@@ -3555,8 +3722,23 @@ export function WorkspaceFilesPanel({
                       File changed on disk. Resolve conflict.
                     </button>
                   )}
-                <div className="workspace-files-editor-surface">
-                  {isMarkdownPath(activeDocument.path) &&
+                <div className="workspace-files-editor-surface"
+                  onKeyDown={htmlPreview && !treeOpen ? htmlExit.onKeyDown : undefined}>
+                  {htmlPreview ? (
+                    browseVisible && (
+                      <WorkspaceHtmlPreview
+                        key={htmlFrameKey}
+                        api={api}
+                        workspaceId={workspaceId}
+                        document={activeDocument}
+                        initial={initialHtmlAdmission}
+                        zoomActions={<>{previewHeaders.action}{htmlExit.button}</>}
+                        onEscape={treeOpen ? undefined : htmlExit.onEscape}
+                        autoFocusTarget
+                        onReadyChange={onHtmlReadyChange}
+                      />
+                    )
+                  ) : isMarkdownPath(activeDocument.path) &&
                   !activeDocument.editing ? (
                     <MarkdownSelectionSurface
                       stagingTarget={context.contextExcerpts}
@@ -3663,7 +3845,7 @@ export function WorkspaceFilesPanel({
               stagingTarget={context.contextExcerpts}
               rootId={activeRootId}
               onOpenFile={(path) => {
-                openTab({ rootId: activeRootId, path }, { hideTree: true });
+                openTab({ rootId: activeRootId, path }, { kind: "file" });
                 selectMode("browse");
               }}
               dataSource={compareDataSource}
@@ -4257,7 +4439,13 @@ function RootFileTree({
     const path = [...selected]
       .reverse()
       .find((candidate) => !candidate.endsWith("/"));
-    if (path) onOpen({ rootId, path });
+    if (!path) return;
+    onOpen({ rootId, path });
+    // Pierre only emits selection changes. Keep focus and expansion, but
+    // allow a second click or Enter on this file to reopen it in Preview.
+    if (selected.length === 1 && isWorkspaceHtmlPath(path)) {
+      modelRef.current.getItem(path)?.deselect();
+    }
   };
   const { model } = useFileTree({
     paths: [],

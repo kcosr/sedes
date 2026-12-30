@@ -59,6 +59,7 @@ import {
   type TranscriptHistoryPresentation,
   type TranscriptSeekRequest,
 } from "./Transcript";
+import { INLINE_PREVIEW_INSPECT } from "../preview/inline-touch-scroll.js";
 import { ChatViewVisibilityContext } from "./chat-view-visibility.js";
 import { createChatHistoryEntries } from "./ChatHistoryRail.js";
 
@@ -5319,6 +5320,34 @@ describe("Transcript seek-on-submit", () => {
       expect(
         screen.getByRole("button", { name: "Jump to latest" }),
       ).toBeInTheDocument();
+    },
+  );
+
+  it.each([true, false])(
+    "pauses live following on a preview gesture with an active animation: %s",
+    (moving) => {
+      const { viewport, resize, setScrollHeight, finishNativeScroll } =
+        mountLiveEdgeFollower();
+      if (moving) {
+        setScrollHeight(1_000);
+        act(resize);
+        act(() => {
+          stepRaf();
+          stepRaf();
+        });
+      }
+      const top = viewport.scrollTop;
+      fireEvent(
+        viewport.firstElementChild!,
+        new Event(INLINE_PREVIEW_INSPECT, { bubbles: true }),
+      );
+      setScrollHeight(1_200);
+      act(resize);
+      act(flushRaf);
+      expect(viewport.scrollTop).toBe(top);
+      fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+      act(finishNativeScroll);
+      expect(viewport.scrollTop).toBe(900);
     },
   );
 

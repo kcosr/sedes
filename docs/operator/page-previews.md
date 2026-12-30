@@ -5,6 +5,11 @@ agent tool optionally renders an HTML file with captured local images, or a
 self-contained HTML string, returning a PNG screenshot, bounded console messages, and measured
 dimensions. It does not publish or change a page revision.
 
+[Files previews](../user/html-previews.md#open-an-html-file) run self-contained
+HTML directly in the client using the Pages sandbox. They accept inline
+scripts and embedded images. They have no response bridge and cannot read
+neighboring files. No optional browser installation is required.
+
 Page responses use the published viewer's Sedes-owned **Send** control and do
 not require the optional browser. Preview exposes the same
 `window.sedes.onSubmit(producer)` registration API so authored code can exercise

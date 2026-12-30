@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { DomainError } from "../../src/server/domain/errors.js";
 import { WorkspaceFileService } from "../../src/server/domain/workspace-file-service.js";
+import { PageRenderTokens } from "../../src/server/pages/render-tokens.js";
+import { WorkspaceHtmlPreviews } from "../../src/server/pages/workspace-html-preview.js";
 import { ExecutionWorkspaceAdmissionDeniedError } from "../../src/server/execution/contracts.js";
 import { workspaceFileRootIdSchema } from "../../src/shared/index.js";
 import type { WorkspaceFileProvider } from "../../src/server/workspace-files/contracts.js";
@@ -175,6 +177,7 @@ function fixture(input?: {
   const records = input?.roots ?? [];
   const inventory = {
     workspaceAuthorityIsCurrent: vi.fn(() => true),
+    getEnvironment: vi.fn(() => ({ availability: "available" })),
     assertWorkspaceActive: vi.fn(),
     getWorkspace: vi.fn((scope, workspaceId) => {
       if (scope !== owner || workspaceId !== workspace.id) {
@@ -197,6 +200,7 @@ function fixture(input?: {
   };
   const roots = {
     list: vi.fn(() => [...records]),
+    find: vi.fn((_scope, _workspaceId, rootId) => records.find(candidate => candidate.rootId === rootId)),
     findLinkRoot: vi.fn((..._arguments: unknown[]): any => undefined),
     rememberLinkRoot: vi.fn((..._arguments: unknown[]): any => undefined),
     replayCreate: vi.fn((..._arguments: unknown[]): any => undefined),
@@ -226,6 +230,7 @@ function fixture(input?: {
   };
   const linkedWorktrees = {
     list: vi.fn(() => input?.linkedWorktrees ?? []),
+    find: vi.fn((_scope, _workspaceId, rootId) => input?.linkedWorktrees?.find(candidate => candidate.rootId === rootId)),
     get: vi.fn((_scope, _workspaceId, rootId) => {
       const record = input?.linkedWorktrees?.find(
         (candidate) => candidate.rootId === rootId,
@@ -270,6 +275,90 @@ function fixture(input?: {
 }
 
 describe("WorkspaceFileService", () => {
+  it.each(["primary", "root-1", "linked", "link-only"])(
+    "captures %s HTML with one read and revokes the snapshot when its Files root disappears",
+    async rootId => {
+      const current = fixture({
+        roots: [{
+          rootId: "root-1", canonicalPath: "/workspaces/context", displayLabel: "Context",
+          sortOrder: 0, availability: "available", revision: 1,
+        }],
+        linkedWorktrees: [{
+          rootId: "linked", canonicalPath: "/worktrees/feature", canonicalCheckoutPath: "/worktrees/feature",
+          canonicalGitDir: "/workspaces/.git/worktrees/feature", identityToken: "1".repeat(64),
+          displayLabel: "feature", branchRef: null, headOid: "a".repeat(40), provenanceKind: "unknown",
+          aheadCount: null, behindCount: null, availability: "available", revision: 3,
+        }],
+      });
+      current.roots.findLinkRoot.mockReturnValue({ rootId: "link-only", canonicalPath: "/worktrees/sibling" });
+      const tokens = new PageRenderTokens();
+      const previews = new WorkspaceHtmlPreviews(current.service, tokens);
+      const input = { rootId, path: "report.HTM", expectedRevision: "revision-1" };
+      const { file, preview } = await previews.prepare(owner, primary.id, input, new AbortController().signal);
+      expect(file).toMatchObject({ rootId, content: "read me" });
+      if (preview.kind !== "ready") throw new Error(preview.message);
+      const token = preview.url.split("/").at(-1)!;
+      expect(tokens.resolveFile(token, false)?.escapedHtml).toContain("read me");
+
+      if (rootId === "primary") current.inventory.workspaceAuthorityIsCurrent.mockReturnValue(false);
+      else if (rootId === "root-1") current.roots.find.mockReturnValue(undefined);
+      else if (rootId === "linked") current.linkedWorktrees.find.mockReturnValue(undefined);
+      else current.roots.findLinkRoot.mockReturnValue(undefined);
+      expect(tokens.resolveFile(token, false)).toBeUndefined();
+      expect(current.files.read).toHaveBeenCalledExactlyOnceWith(owner, expect.objectContaining({ rootId }), input.path, expect.any(AbortSignal));
+      expect(current.files.withDownload).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rechecks both grants after reading a supplemental root for HTML preview", async () => {
+    let revoked = false;
+    const current = fixture({
+      roots: [{
+        rootId: "root-1", canonicalPath: "/workspaces/context", displayLabel: "Context",
+        sortOrder: 0, availability: "available", revision: 1,
+      }],
+      captureFileGrant: (_scope, _workspace, target) => () => {
+        if (revoked && target.rootId === "primary") throw new DomainError("conflict", "The Files grant changed.");
+      },
+    });
+    const read = vi.mocked(current.files.read).getMockImplementation()!;
+    vi.mocked(current.files.read).mockImplementation(async (...args) => {
+      revoked = true;
+      return read(...args);
+    });
+    const previews = new WorkspaceHtmlPreviews(current.service, new PageRenderTokens());
+    await expect(previews.prepare(owner, primary.id, { rootId: "root-1", path: "report.html" }, new AbortController().signal))
+      .rejects.toThrow("grant changed");
+  });
+
+  it("previews complete self-contained text through 1 MiB and keeps refused files readable as source", async () => {
+    const current = fixture();
+    const tokens = new PageRenderTokens();
+    const previews = new WorkspaceHtmlPreviews(current.service, tokens);
+    const input = { rootId: "primary", path: "report.html" };
+    const prepare = async (content: string, truncated = false) => {
+      const sizeBytes = Buffer.byteLength(content);
+      vi.mocked(current.files.read).mockResolvedValueOnce({
+        ...input, availability: "available", contentKind: "text", content, sizeBytes, revision: "v1", editable: true,
+        ...(truncated && { truncation: { truncated: true, reason: "byte_limit", retainedBytes: sizeBytes } }),
+      });
+      const result = await previews.prepare(owner, primary.id, input, new AbortController().signal);
+      expect(result.file).toMatchObject({ ...input, content });
+      return result.preview;
+    };
+    const limit = "é".repeat(512 * 1024);
+    expect(await prepare(limit)).toMatchObject({ kind: "ready" });
+    expect(await prepare(limit + "a")).toMatchObject({ kind: "unavailable", reason: "too_large" });
+    expect(await prepare("", false)).toMatchObject({ kind: "unavailable", reason: "empty" });
+    expect(await prepare("<script>", true)).toMatchObject({ kind: "unavailable", reason: "too_large" });
+    expect(await prepare('<img src="local.png">')).toMatchObject({
+      kind: "unavailable",
+      reason: "unsupported",
+      message: expect.stringContaining("embedding images as data URLs"),
+    });
+    expect(current.files.withDownload).not.toHaveBeenCalled();
+  });
+
   it("cannot acquire a linked Files root for a thread whose original workspace grant was withdrawn", async () => {
     const current = fixture();
     current.inventory.workspaceAuthorityIsCurrent.mockReturnValue(false);

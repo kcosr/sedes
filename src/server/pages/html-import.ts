@@ -12,6 +12,12 @@ import { capturePageDocument } from "./html-policy.js";
 export interface PageFileReader { read(absolutePath: string, maximumBytes: number, signal?: AbortSignal): Promise<Uint8Array>; }
 const invalid = (message: string) => new DomainError("bad_request", message);
 
+export class InlineImageReferenceError extends DomainError {
+  constructor() {
+    super("bad_request", "Inline HTML must be self-contained. Embed images as data URLs or publish a file to capture local image references.");
+  }
+}
+
 /** Capture source and raster assets without executing HTML or following network URLs. */
 export async function importHtmlPage(reader: PageFileReader, absolutePath: string, signal?: AbortSignal): Promise<PreparedPage> {
   if (!normalizedAbsolutePath(absolutePath) || absolutePath.length > 4096) throw invalid("Provide a normalized absolute HTML file path.");
@@ -50,7 +56,7 @@ async function importHtmlSource(source: Uint8Array, files: { reader: PageFileRea
       bytes = Buffer.from(match[1]!, "base64");
       if (Buffer.from(bytes).toString("base64") !== match[1]) throw invalid("An embedded image is not canonical base64.");
     } else {
-      if (!files) throw invalid("Inline HTML must be self-contained. Embed images as data URLs or publish a file to capture local image references.");
+      if (!files) throw new InlineImageReferenceError();
       bytes = await files.reader.read(resolveLocalImagePath(files.absolutePath, value), PAGE_DOCUMENT_MAX_BYTES, signal);
     }
     const inspected = inspectSupportedRasterImage(bytes);
@@ -120,7 +126,12 @@ async function importHtmlSource(source: Uint8Array, files: { reader: PageFileRea
           if (tag !== "img" && !svgImage && tag !== "source" && attr.name !== "poster" && !backgroundImage) throw invalid("Only image resources can be imported; inline scripts and styles are supported.");
           attr.value = await image(attr.value);
         }
-        if (attr.name === "href" && tag === "link") throw invalid("Linked resources are unsupported; put styles inline and use img for images.");
+        if (attr.name === "href" && tag === "link") {
+          if (node.attrs.some(item => item.name === "rel" && item.value.toLowerCase().split(/\s+/u).includes("stylesheet"))) {
+            throw invalid("Preview can’t load a separate stylesheet. Include styles in the HTML file.");
+          }
+          throw invalid("Linked resources are unsupported; put styles inline and use img for images.");
+        }
       }
       if (tag === "style") for (const child of node.childNodes) if (child.nodeName === "#text" && "value" in child) child.value = await css(child.value, "stylesheet");
       if ("content" in node) pending.push({ node: (node as DefaultTreeAdapterTypes.Template).content, depth: depth + 1 });

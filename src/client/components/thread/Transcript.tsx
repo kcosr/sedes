@@ -1,3 +1,4 @@
+import { INLINE_PREVIEW_INSPECT } from "../preview/inline-touch-scroll.js";
 import { useVisibleTurns } from "./use-visible-turns.js";
 import { displayedUserMessages } from "./message-previews.js";
 import { deliveryOperationIds } from "../../stores/delivery-identities.js";
@@ -1961,6 +1962,15 @@ export const Transcript = memo(function Transcript({
     const contentElement = content.current;
     const viewportElement = viewport.current;
     if (!contentElement || !viewportElement) return;
+    // A preview gesture doesn't move the transcript, so there may be no
+    // scroll event to release following between streamed batches.
+    const inspectPreview = () => {
+      if (!activeRunRef.current && !liveEdgeFollowOwned.current) return;
+      cancelDeferredFollow();
+      yieldSeekToReader("inline_preview");
+      updateLiveEdge(false);
+    };
+    viewportElement.addEventListener(INLINE_PREVIEW_INSPECT, inspectPreview);
     observedViewportHeight.current = viewportElement.clientHeight;
     const viewportObserver = new ResizeObserver(() => {
       scheduleViewportResizeReconciliation();
@@ -2011,6 +2021,7 @@ export const Transcript = memo(function Transcript({
     observer.observe(contentElement);
     previousHeight.current = viewportElement.scrollHeight;
     return () => {
+      viewportElement.removeEventListener(INLINE_PREVIEW_INSPECT, inspectPreview);
       viewportObserver.disconnect();
       observer.disconnect();
       if (viewportResizeFrame.current !== undefined) {

@@ -84,6 +84,35 @@ describe("page API", () => {
     expect(requests[1]?.input).not.toContain("secret-pairing-credential");
   });
 
+  it("requests a revision-bound workspace HTML preview using CSRF and resolves only local render URLs", async () => {
+    const request = { rootId: "primary", path: "sub/report.HTML", expectedRevision: "v1" };
+    const file = {
+      availability: "available", rootId: request.rootId, path: request.path, revision: "v1",
+      contentKind: "text", content: "<p>Hi</p>", sizeBytes: 9, editable: true,
+    };
+    const preview = { kind: "ready", url: `/page-render/${"Z".repeat(43)}`, expiresAt: "2026-10-11T10:10:00.000Z" };
+    const fetch = vi.fn(async (input: string, _init?: RequestInit) => Response.json(
+      input.endsWith("/session") ? session() : { file, preview },
+    ));
+    vi.stubGlobal("fetch", fetch);
+    const api = new ApiClient(configuredSedesServer("https://sedes.example"), "secret-pairing-credential");
+    const signal = new AbortController().signal;
+    const prepare = () => api.prepareWorkspaceHtmlPreview("workspace/one", { ...request, signal });
+    await expect(prepare()).resolves.toEqual({
+      file, preview: { ...preview, url: `https://sedes.example${preview.url}` },
+    });
+    const [input, init] = fetch.mock.calls[1]!;
+    expect(input).toBe("https://sedes.example/api/workspaces/workspace%2Fone/files/html-preview");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("X-CSRF-Token")).toBe("a".repeat(32));
+    expect(JSON.parse(String(init?.body))).toEqual(request);
+    file.revision = "v2";
+    await expect(prepare()).rejects.toMatchObject({ code: "invalid_response" });
+    file.revision = "v1";
+    preview.url = `https://hostile.example${preview.url}`;
+    await expect(prepare()).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
   it("rejects off-server or credential-bearing render URLs", async () => {
     vi.stubGlobal(
       "fetch",

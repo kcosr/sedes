@@ -16,6 +16,7 @@ import {
 } from "../app/environment-palette.js";
 import { useEnvironmentPalette } from "../app/use-environment-palette.js";
 import { usePublishTasksDock } from "../components/tasks/tasks-host.js";
+import { PreviewExitContext, type PreviewExit } from "../components/preview/preview-exit.js";
 import { DiscardChangesDialog } from "../components/ui/discard-changes-dialog.js";
 import { PageOpenProvider } from "../pages/page-opening.js";
 import { createPagesPanelIntent } from "../pages/pages-panel-intent.js";
@@ -49,8 +50,8 @@ import {
   createChromeActionsTarget,
   createPortalTarget,
   domIdFragment,
-  escapeBelongsElsewhere,
   focusInside,
+  isPanelEscape,
   objectSafeIntegerField,
   objectStringField,
   withoutMapKey,
@@ -82,6 +83,7 @@ import {
   withLayout,
   type PanelKind,
   type RegionId,
+  type RegionLayout,
   type SharedPanelKind,
 } from "./regions.js";
 import type { WorkspacePanelTenantRegistry } from "./registry.js";
@@ -117,6 +119,13 @@ interface DirtyConfirmation {
   readonly description: string;
   readonly actionLabel: string;
   readonly run: () => void;
+}
+
+interface PageReturn {
+  readonly store: PanelRegionStore;
+  readonly previous: RegionLayout;
+  readonly opened: RegionLayout;
+  readonly invoker: HTMLButtonElement;
 }
 
 export interface PanelLayoutProps {
@@ -193,15 +202,28 @@ function PanelLayoutReady({
   );
   const [mobileKind, setMobileKind] = useState<PanelKind>();
   const [announcement, setAnnouncement] = useState("");
+  // Only an automatic maximize that brought Pages into view needs an
+  // origin. Manual Maximize keeps its usual Restore behavior.
+  const [pageReturn, setPageReturn] = useState<PageReturn>();
+  const origin = pageReturn?.store === store && pageReturn.opened === view.layout && desktop
+    ? pageReturn : undefined;
+  useLayoutEffect(() => {
+    if (pageReturn && !origin) setPageReturn(undefined);
+  }, [pageReturn, origin]);
   const openPage = useCallback(
-    (page: PageRevision) => {
+    (page: PageRevision, invoker: HTMLButtonElement) => {
       if (page.threadId !== threadId) return;
+      const previous = store.getSnapshot();
       const opened = store.open("pages", {
         maximize: desktop,
         intent: createPagesPanelIntent(page),
         focusScope: { kind: "thread", threadId },
       });
-      if (opened && desktop) setAnnouncement(PAGES_MAXIMIZED_MESSAGE);
+      if (!opened || !desktop) return;
+      setPageReturn(previous.visible.includes("pages") ? undefined : {
+        store, previous: previous.view.layout, opened: store.getSnapshot().view.layout, invoker,
+      });
+      setAnnouncement(PAGES_MAXIMIZED_MESSAGE);
     },
     [desktop, store, threadId],
   );
@@ -485,7 +507,8 @@ function PanelLayoutReady({
   const updateStatus = (kind: PanelKind, status: PanelChromeStatus) => {
     setStatuses((current) => {
       const next = new Map(current);
-      if (status.busy || status.dirty || status.subtitle) next.set(kind, status);
+      if (status.busy || status.dirty || status.subtitle || status.chromeHidden)
+        next.set(kind, status);
       else next.delete(kind);
       return next;
     });
@@ -592,27 +615,43 @@ function PanelLayoutReady({
   // The chat body is memoized; layout renders must not hand it new controls.
   const chatControls = useStablePanelChromeControls(controlsFor("chat"));
 
-  // Escape restores a maximized layout, unless something else owns the key.
+  const leaveMaximized = useCallback(() => {
+    if (origin) {
+      if (!store.returnFromPage(origin.opened, origin.previous)) return;
+      setAnnouncement("Returned to Chat.");
+      requestAnimationFrame(() => {
+        if (!targets.chat.isConnected || targets.chat.closest("[inert]")) return;
+        const { invoker } = origin;
+        if (targets.chat.contains(invoker)) invoker.focus({ preventScroll: true });
+        if (document.activeElement !== invoker) focusInside(targets.chat, chatAutofocus);
+      });
+    } else if (store.restore()) {
+      setAnnouncement("Panel layout restored.");
+    }
+  }, [origin, store, targets, chatAutofocus]);
+
+  const previewExit = (kind: SharedPanelKind): PreviewExit | undefined => {
+    if (!active || !onStage(kind) || (kind !== "pages" && kind !== "files")) return;
+    if (desktop && snapshot.maximized === kind) {
+      return { label: origin ? "Back to Chat" : "Restore panel", run: leaveMaximized };
+    }
+    return {
+      label: kind === "pages" ? "Close Pages" : "Close Files",
+      run: () => closePanel(kind),
+    };
+  };
+
+  // Preview controls handle their own key first, including in split view.
   useEffect(() => {
     if (!active || !desktop || snapshot.maximized === null) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        escapeBelongsElsewhere(event)
-      )
-        return;
+      if (!isPanelEscape(event)) return;
       event.preventDefault();
-      if (store.restore()) setAnnouncement("Panel layout restored.");
+      leaveMaximized();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, desktop, snapshot.maximized, store]);
+  }, [active, desktop, snapshot.maximized, leaveMaximized]);
 
   const togglePanel = (kind: PanelKind) => {
     if (!desktop) {
@@ -771,12 +810,13 @@ function PanelLayoutReady({
       workspace: threadSnapshot?.workspace,
     });
     const actionsTarget = actionsTargets[kind];
+    const status = statuses.get(kind);
     return (
       <>
-        {tenant.header === "tenant" ? null : (
+        {tenant.header === "tenant" || (availability.available && status?.chromeHidden) ? null : (
           <PanelChrome
             tenant={tenant}
-            status={statuses.get(kind)}
+            status={status}
             environmentTintStyle={tint}
             panelActions={
               <StablePaneSlot
@@ -972,21 +1012,23 @@ function PanelLayoutReady({
         const tenant = tenants.tenant(tenantIdForKind(kind));
         if (!tenant) return null;
         return createPortal(
-          <TenantContent
-            tenant={tenant}
-            threadId={threadId}
-            workspaceId={workspaceId}
-            workspaceLabel={threadSnapshot?.workspace.label.text}
-            applicationStore={applicationStore}
-            threadRegistry={threadRegistry}
-            intent={store.intent(kind)}
-            visible={active && onStage(kind)}
-            presentation={desktop ? "dock" : "sheet"}
-            chromeActionsTarget={actionsTargets[kind]}
-            onStatus={(status) => updateStatus(kind, status)}
-            onConsumeIntent={(sequence) => store.consumeIntent(kind, sequence)}
-            onClose={() => closePanel(kind)}
-          />,
+          <PreviewExitContext.Provider value={previewExit(kind)}>
+            <TenantContent
+              tenant={tenant}
+              threadId={threadId}
+              workspaceId={workspaceId}
+              workspaceLabel={threadSnapshot?.workspace.label.text}
+              applicationStore={applicationStore}
+              threadRegistry={threadRegistry}
+              intent={store.intent(kind)}
+              visible={active && onStage(kind)}
+              presentation={desktop ? "dock" : "sheet"}
+              chromeActionsTarget={actionsTargets[kind]}
+              onStatus={(status) => updateStatus(kind, status)}
+              onConsumeIntent={(sequence) => store.consumeIntent(kind, sequence)}
+              onClose={() => closePanel(kind)}
+            />
+          </PreviewExitContext.Provider>,
           targets[kind],
           kind === "files" ? `files:${workspaceId ?? "none"}` : kind,
         );

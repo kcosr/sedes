@@ -1,5 +1,8 @@
 import { App as CapacitorApp } from "@capacitor/app";
 
+const ZOOM_PRESETS_SELECTOR =
+  ".wb-media-zoom-presets:not([inert] *, [hidden] *, [data-visible=false] *)";
+
 /**
  * Android hardware-back policy for the Capacitor `backButton` event (which
  * replaces the WebView default once a listener is registered):
@@ -38,6 +41,7 @@ export const OPEN_OVERLAY_SELECTORS = [
   '[data-slot="popover-content"][data-state="open"]',
   '[data-slot="select-content"][data-state="open"]',
   '[data-selection-action-overlay]',
+  ZOOM_PRESETS_SELECTOR,
   // Thread find is an in-layout control rather than a Radix overlay, but Back
   // must dismiss it before navigating away from the active thread.
   '.thread-find-bar[data-open="true"]',
@@ -152,10 +156,13 @@ export function resolveAndroidBackAction(input: {
   return input.canGoUp ? "go-up" : "ignore";
 }
 
-/** Whether the topmost open overlay is something above the drawer itself. */
-export function hasOpenOverlayAboveDrawer(drawerOpen: boolean): boolean {
+function topmostOverlay(): Element | null {
   const overlays = document.querySelectorAll(OPEN_OVERLAY_SELECTOR);
-  const topmost = overlays.item(overlays.length - 1);
+  return overlays.item(overlays.length - 1);
+}
+
+/** Whether the topmost open overlay is something above the drawer itself. */
+export function hasOpenOverlayAboveDrawer(drawerOpen: boolean, topmost = topmostOverlay()): boolean {
   if (topmost === null || !drawerOpen) return topmost !== null;
   const drawer = document.querySelector('.mobile-drawer[data-state="open"]');
   return topmost !== drawer;
@@ -179,9 +186,10 @@ export function installAndroidBackButton(handlers: {
   void CapacitorApp.addListener("backButton", (event) => {
     if (handleExposedBack()) return;
     const drawerOpen = handlers.isDrawerOpen();
+    const topmost = topmostOverlay();
     const up = handlers.pageUp();
     const action = resolveAndroidBackAction({
-      overlayOpen: hasOpenOverlayAboveDrawer(drawerOpen),
+      overlayOpen: hasOpenOverlayAboveDrawer(drawerOpen, topmost),
       drawerOpen,
       sidebarSearchActive: handlers.isSidebarSearchActive(),
       sidebarFiltersActive: handlers.isSidebarFiltersActive(),
@@ -194,7 +202,9 @@ export function installAndroidBackButton(handlers: {
       // Cancelable, as a key press is: the layer that takes Escape cancels
       // it, so a layer beneath (such as the Terminals viewer under its menu)
       // leaves it alone.
-      document.dispatchEvent(
+      // Each zoom strip handles Escape only from inside its own controls.
+      const target = topmost?.matches(ZOOM_PRESETS_SELECTOR) ? topmost : document;
+      target.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
       );
       return;

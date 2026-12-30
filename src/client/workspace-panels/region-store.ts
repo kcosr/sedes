@@ -375,6 +375,21 @@ export class PanelRegionStore {
     return true;
   }
 
+  /**
+   * Open in Pages both replaces a region's occupant and maximizes Pages.
+   * Undo those together, only while the immutable layout from that open
+   * is still current. Keep live terminal state and any unrelated requests.
+   */
+  returnFromPage(opened: RegionLayout, previous: RegionLayout): boolean {
+    if (opened !== this.#shared.layout || opened.maximized !== "pages") return false;
+    this.#intents.delete("pages");
+    this.#commit({ ...this.#currentView(), layout: previous }, {
+      focusRequest: this.#withoutFocusFor("pages"),
+      publish: true,
+    });
+    return true;
+  }
+
   /** ⋯ → Full height / Full width. */
   setExtend(region: EdgeRegion, on: boolean): boolean {
     if (!isEdgeRegion(region)) return false;

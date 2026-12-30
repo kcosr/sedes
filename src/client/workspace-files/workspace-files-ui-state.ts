@@ -1,7 +1,12 @@
+import { connectionScopeKey, type ConnectionScope } from "../app/connection-scope.js";
 import type { WorkspaceFileAddress } from "./workspace-file-editor-state.js";
 import { sameWorkspaceFileAddress } from "./workspace-file-editor-state.js";
 
 export const WORKSPACE_FILES_UI_STATE_VERSION = 4;
+
+export function workspaceFilesUiStateKey(scope: ConnectionScope, workspaceId: string | undefined): string {
+  return JSON.stringify([connectionScopeKey(scope), workspaceId]);
+}
 
 export interface WorkspaceFilesUiTabsSnapshot {
   readonly files: readonly WorkspaceFileAddress[];
@@ -10,15 +15,17 @@ export interface WorkspaceFilesUiTabsSnapshot {
 export interface WorkspaceFilesUiSnapshot {
   readonly version: typeof WORKSPACE_FILES_UI_STATE_VERSION;
   readonly tabs: WorkspaceFilesUiTabsSnapshot;
+  /** Retained HTML tabs that must reopen as text, without running scripts. */
+  readonly htmlSources?: readonly WorkspaceFileAddress[];
   readonly linkOnlyRootIds: readonly WorkspaceFileAddress["rootId"][];
   readonly activeRootId: WorkspaceFileAddress["rootId"];
   readonly treeOpen: boolean;
   readonly expandedPathsByRoot: Readonly<Record<string, readonly string[]>>;
 }
 export interface WorkspaceFilesUiStateCache {
-  get(workspaceId: string): WorkspaceFilesUiSnapshot | undefined;
-  set(workspaceId: string, snapshot: WorkspaceFilesUiSnapshot): void;
-  delete(workspaceId: string): void;
+  get(key: string): WorkspaceFilesUiSnapshot | undefined;
+  set(key: string, snapshot: WorkspaceFilesUiSnapshot): void;
+  delete(key: string): void;
   clear(): void;
 }
 export interface CreateWorkspaceFilesUiStateCacheOptions {
@@ -35,26 +42,28 @@ export function createWorkspaceFilesUiStateCache(
   const maxTabs = options.maxTabs ?? DEFAULT_MAX_TABS;
   const entries = new Map<string, WorkspaceFilesUiSnapshot>();
   return {
-    get(workspaceId) {
-      const current = entries.get(workspaceId);
+    get(key) {
+      const current = entries.get(key);
       if (!current || current.version !== WORKSPACE_FILES_UI_STATE_VERSION) {
-        entries.delete(workspaceId);
+        entries.delete(key);
         return undefined;
       }
-      entries.delete(workspaceId);
-      entries.set(workspaceId, current);
+      entries.delete(key);
+      entries.set(key, current);
       return current;
     },
-    set(workspaceId, snapshot) {
+    set(key, snapshot) {
       // Old bare-path snapshots are intentionally discarded rather than migrated.
       if (snapshot.version !== WORKSPACE_FILES_UI_STATE_VERSION) {
-        entries.delete(workspaceId);
+        entries.delete(key);
         return;
       }
-      entries.delete(workspaceId);
-      entries.set(workspaceId, {
+      entries.delete(key);
+      const tabs = capTabs(snapshot.tabs, maxTabs);
+      entries.set(key, {
         version: WORKSPACE_FILES_UI_STATE_VERSION,
-        tabs: capTabs(snapshot.tabs, maxTabs),
+        tabs,
+        ...retainedHtmlSources(snapshot, tabs),
         linkOnlyRootIds: [...snapshot.linkOnlyRootIds],
         activeRootId: snapshot.activeRootId,
         treeOpen: snapshot.treeOpen,
@@ -70,8 +79,8 @@ export function createWorkspaceFilesUiStateCache(
         entries.delete(oldest);
       }
     },
-    delete: (workspaceId) => {
-      entries.delete(workspaceId);
+    delete: (key) => {
+      entries.delete(key);
     },
     clear: () => {
       entries.clear();
@@ -154,6 +163,7 @@ export function pruneWorkspaceFilesUiSnapshot(
   return {
     version: WORKSPACE_FILES_UI_STATE_VERSION,
     tabs,
+    ...retainedHtmlSources(snapshot, tabs),
     linkOnlyRootIds: snapshot.linkOnlyRootIds.filter((rootId) =>
       retainedRootIds.has(rootId),
     ),
@@ -161,6 +171,15 @@ export function pruneWorkspaceFilesUiSnapshot(
     treeOpen: tabs.files.length === 0 ? true : snapshot.treeOpen,
     expandedPathsByRoot,
   };
+}
+function retainedHtmlSources(
+  snapshot: WorkspaceFilesUiSnapshot,
+  tabs: WorkspaceFilesUiTabsSnapshot,
+): Pick<WorkspaceFilesUiSnapshot, "htmlSources"> {
+  const htmlSources = snapshot.htmlSources?.filter((source) =>
+    tabs.files.some((file) => sameWorkspaceFileAddress(file, source)),
+  );
+  return htmlSources?.length ? { htmlSources } : {};
 }
 function normalizeTabs(
   tabs: WorkspaceFilesUiTabsSnapshot,
