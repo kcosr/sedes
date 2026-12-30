@@ -96,6 +96,20 @@ describe("desktop voice notification policy", () => {
       settings({ announceEvents: true, readAloud: "summaries" }))).toBe("Reply ready\n\nRelease review\n\nOriginal reply.");
   });
 
+  it("silences an explicitly blank reply in Speak mode while keeping other selected text and metadata-only events", () => {
+    const speak = settings({ readAloud: "messages", announceEvents: true, autoListen: true });
+    const blank = item("silent", " \u200b");
+    expect(voiceItemText(blank, speak)).toBe("");
+    expect(notificationListens(blank.notification!, speak)).toBe(false);
+    expect(notificationListens(blank.notification!, { ...speak, audioMode: "input" })).toBe(true);
+    for (const assistantResult of [{ final: null }, { final: { text: " " }, unclassified: { text: "Answer." } }]) {
+      const other = notice("other", { payload: { ...blank.notification!.payload, assistantResult } });
+      expect(voiceItemText({ ...blank, notification: other }, speak)).toBe("Thread finished\n\nRelease review" +
+        (assistantResult.unclassified ? "\n\nAnswer." : ""));
+      expect(notificationListens(other, speak)).toBe(true);
+    }
+  });
+
   it("reads a thread's full reply independently of the device's default and announcement preference", () => {
     const normal = item(), completion = normal.notification!;
     const override = { announceEvents: false, readAloud: "messages" as const };
@@ -184,6 +198,14 @@ describe("desktop voice notification policy", () => {
 });
 
 describe("desktop speech formatting", () => {
+  it.each([true, false])("skips invisible text without stripping joiners from real speech (cleanup=%s)", clean => {
+    for (const text of ["", " \t\n", "\u00a0\u2009\u3000", "\u200b", "\u200c\u200d\u2060\ufeff", " \n\u200b\t\u200f"]) {
+      expect(electronSpeechText(text, clean)).toBe("");
+    }
+    for (const text of ["می\u200cروم", "👩‍💻", "A\u200bB", "?!"]) expect(electronSpeechText(text, clean)).toBe(text);
+    expect(electronSpeechText("**\u200b**", clean)).toBe(clean ? "" : "**\u200b**");
+  });
+
   it("reads Markdown labels, code and table values without hidden link destinations", () => {
     const source = "# Heading\n\nRead [the **guide**](https://example.test/private?token=hidden) and ![a red fox](fox.png).\n\n`foo_bar(x * 2)`\n\n| Name | State |\n| --- | --- |\n| **Service** | Ready |";
     const spoken = electronSpeechText(source, true);
@@ -222,6 +244,7 @@ describe("desktop speech formatting", () => {
       expect(chunk).not.toMatch(/[\uD800-\uDFFF]/u);
     }
     expect(voiceChunks("🦦🦦🦦", 2)).toEqual(["🦦", "🦦", "🦦"]);
+    expect(voiceChunks("OK\u200b\u2060Hi", 2)).toEqual(["OK", "Hi"]);
     expect(voiceChunks("", 10)).toEqual([]);
   });
 

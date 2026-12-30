@@ -1123,6 +1123,23 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void silentCompletionResumesContinuousOnceWithoutSpeechOrAnotherFollowup() throws Exception {
+        for (boolean buffered : new boolean[]{false, true}) {
+            try (Fixture f = new Fixture(false, false)) {
+                String handoff = f.prepareContinuousWait();
+                if (!buffered) f.settleContinuous(handoff, "submit");
+                f.earlyTerminal(UUID.randomUUID().toString(), " \u200b", !buffered, false, 1);
+                if (buffered) f.settleContinuous(handoff, "submit");
+                assertNotNull(f.takeClientTarget(f.target));
+                assertEquals("validating", f.runtime.snapshot().getString("phase"));
+                assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
+                assertEquals("Only the older answer remains", 1, f.queued());
+                assertTrue(f.contexts.isEmpty());
+                assertTrue(f.speech.speechRequests.isEmpty());
+            }
+        }
+    }
+
     @Test public void firstUpdateControlsKeepTheSessionTargetAndUnrelatedPlayback() throws Exception {
         for (String action : new String[]{ "recordDuringPlayback", "stopPlayback", "headset" }) {
             try (Fixture f = new Fixture(false, false)) {
@@ -7629,6 +7646,23 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void blankReplySkipsPlaybackWithoutReportingADrop() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.policy(true, false, "speak");
+            f.settings(NativeVoiceJson.object("announceEvents", true, "autoListen", true));
+            long revision = f.runtime.snapshot().getLong("stateRevision");
+            f.receiveReply(" \u200b\u2060\n", true);
+            assertEquals(revision, f.runtime.snapshot().getLong("stateRevision"));
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertEquals(0, f.runtime.snapshot().getJSONObject("queue").getInt("droppedCount"));
+            assertTrue(f.speech.speechRequests.isEmpty());
+            f.settings(NativeVoiceJson.object("announceEvents", false));
+            f.receiveReply("Next answer", false);
+            SpeechJob job = f.speech.speechRequests.poll(10, TimeUnit.SECONDS);
+            assertNotNull(job); assertEquals("Next answer", job.text);
+        }
+    }
+
     @Test public void silentOrBlankSpeechChunksContinueTheItem() throws Exception {
         for (String reason : new String[] { "empty_pcm_stream", "playback_failed" }) {
             try (Fixture f = new Fixture(false, false)) {
@@ -7636,7 +7670,7 @@ public class NativeVoiceRuntimeTest {
                 f.onOwner(() -> {
                     Object active = field(f.runtime, "active"); set(active, "admission", null); set(active, "ttsId", request);
                     @SuppressWarnings("unchecked") List<String> chunks = (List<String>) field(active, "chunks");
-                    chunks.add("Spoken chunk"); chunks.add("\u00a0 \u3000"); set(f.runtime, "phase", "speaking");
+                    chunks.add("Spoken chunk"); chunks.add("\u00a0 \u3000"); chunks.add("\u200b"); set(f.runtime, "phase", "speaking");
                 });
                 f.runtime.failed(request, reason); f.flush();
                 assertTrue(f.runtime.snapshot().isNull("active"));

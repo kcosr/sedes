@@ -1280,11 +1280,20 @@ Steer receipt takes the immediate path. The runtime can select the first matchin
 `turn.progress` or `turn.completed` item from the local queue, including an
 early opening or an item received before the admission receipt. The match uses
 the connection, thread, input revision, turn identity and available client origin.
-The normal playback path drains that update before reopening the microphone.
-It consumes the completion's possible follow-up once. Other items retain their
+Silent progress does not end the wait. A matching silent completion reopens
+the microphone immediately. Audible updates drain before the microphone reopens.
+Both paths consume the completion's possible follow-up once. Other items retain their
 relative order. Timeout or navigation before playback returns unheard speech to
 the queue. An explicit **Listen now** skips that update and **Stop** ends the
 session without clearing other replies. No preference can start a session by itself.
+
+In Speak mode, an explicit blank completion bypasses the queue, event
+announcement, speech and automatic follow-up. At least one selected result
+section must be present. All present sections must contain only separators,
+controls or format characters, or be empty, without a truncation marker.
+Clients still remember the event ID and release dependent client commands.
+An existing first-update wait can consume the matching turn ID directly,
+including when the completion precedes the submission receipt.
 
 The snapshot keeps `queue.count` for all pending interactions. The voice bar
 uses `queue.audibleCount` during playback and listening. An early opening and
@@ -1974,8 +1983,9 @@ transcripts, and shared backend notifications are never rewritten; the speech
 server receives the prepared text without a second cleanup pass. Changing this
 setting rebuilds pending utterances from their original envelopes or replay
 requests and applies to future items without interrupting the active utterance.
-An empty result makes no speech request and retains any eligible follow-up
-listen.
+If cleanup removes all speech from nonblank Markdown such as `---`, an
+eligible follow-up listen can still run without a speech request. A reply
+that was blank before cleanup skips the entire voice event in Speak mode.
 
 HTTP TTS completion is distinct from AudioTrack drain. A logical item stays
 active through all chunks, actual drain, recognition, and input admission.

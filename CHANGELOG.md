@@ -854,6 +854,12 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- In Speak mode, Android and Electron skip announcements, playback and
+  Auto-listen for [blank replies](docs/operator/clients/voice.md#speech-text),
+  including replies made up of zero-width spaces. Hands-free resumes
+  listening immediately when a silent final reply arrives first.
+  ([#283](https://github.com/kcosr/sedes/pull/283))
+
 - The composer and voice bar move into place faster when the Android keyboard
   opens or closes in long conversations.
   ([#280](https://github.com/kcosr/sedes/pull/280))

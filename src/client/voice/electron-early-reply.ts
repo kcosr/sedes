@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { earlyReplyAnnouncement, MAX_EARLY_REPLY_BYTES, type EarlyReplyFrame } from "../../shared/protocol/early-reply.js";
 import type { VoiceNotification } from "../../shared/protocol/notification.js";
+import { hasVisibleText } from "../../shared/visible-text.js";
 import { electronSpeechText, notificationMessageParts, prepareSpeechParts, resultParts, voiceChunkRanges } from "./electron-voice-policy.js";
 import type { NativeEarlyReplyPlaybackMode, NativeVoiceSettings } from "./native-voice-plugin.js";
 
@@ -212,7 +213,7 @@ export class ElectronEarlyReply {
     const sameSpeaker = lastAudibleOwner === this.identity.replyId;
     if (settings.readAloud !== "messages") {
       if (!settings.announceEvents || !this.preambleEnd) return null;
-      if (!remainingPreamble) return [];
+      if (!hasVisibleText(remainingPreamble)) return [];
       return sameSpeaker ? [remainingPreamble] : null;
     }
     const clean = (text: string) => electronSpeechText(text, settings.cleanSpeechText);
@@ -226,7 +227,7 @@ export class ElectronEarlyReply {
       // A corrected answer restarts its body. The preamble has its own playback receipt.
       body = notificationMessageParts(notice.payload).map(clean);
     }
-    if (!settings.announceEvents || !body.some(Boolean)) return body;
+    if (!settings.announceEvents || !body.some(hasVisibleText)) return body;
     const preamble = sameSpeaker ? remainingPreamble
       : prepareSpeechParts([notice.payload.title, notice.payload.message], settings);
     return [preamble, ...body];

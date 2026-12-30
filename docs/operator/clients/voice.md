@@ -760,6 +760,28 @@ use its existing PCM protocol and does not expose Android's quality selector.
 
 ## Speech text
 
+In **Speak** mode, Android and Electron keep a blank reply out of the voice
+queue. The device skips the announcement, playback and **Auto-listen** for
+that completion, even when those options are on. A Hands-free session that
+was already waiting for this turn resumes listening.
+
+An empty reply or any combination of spaces, tabs, line breaks, other Unicode
+separators, control characters and invisible formatting characters such as a
+zero-width space counts as blank. This works with formatting cleanup on or off.
+The client also skips blank chunks of long or streamed replies. Joiners within
+words and emoji stay intact.
+
+For a flow that sometimes needs a silent final reply, give the agent this instruction.
+
+> When there is nothing to say, return only a single zero-width space (U+200B)
+> as your final answer. Output the actual character without quotes or explanation.
+
+Include the agent's final answer in the response phases selected for
+notifications. The device needs to receive the blank text to recognize it.
+If another selected section contains text, the completion follows your
+usual settings. Notifications without reply text, separate progress events
+and **Input** mode keep their existing behavior.
+
 **Settings → Voice → Playback → Clean up formatting for speech** is on by default. It reads
 Markdown as text, including link labels and code contents, with pauses between
 paragraphs and list items. Tables use cell separators; task lists retain checked
@@ -770,8 +792,9 @@ are preserved. Hidden link destinations and code-fence language labels are omitt
 Turn it off to send the original assembled text to the speech provider. The choice
 is local to this Android device, applies to queued and future speech,
 and does not interrupt a reply already playing. Displayed conversations and
-stored transcripts are unchanged. A reply containing only formatting can still
-start an eligible follow-up listen without making a speech request.
+stored transcripts are unchanged. If cleanup removes all the text from a
+Markdown reply such as `---`, the device can still start an eligible
+follow-up listen without making a speech request.
 
 ## Replay a reply
 
@@ -1263,8 +1286,9 @@ to **Speak** in Notifications, then turn on **Wait for first update** in
 
 When a message starts a new turn, the bar shows **Waiting for update**.
 The mic reopens after the first spoken progress update finishes, or after
-the final response if it comes first. If playback hasn't started after eight
-seconds, listening resumes. **Listen now** skips the wait or the current
+the final response if it comes first. A silent final response ends the wait
+immediately. Otherwise, if playback hasn't started after eight seconds,
+listening resumes. **Listen now** skips the wait or the current
 update. **Stop** ends Hands-free and leaves other replies queued.
 Switching threads before playback starts listening on the new thread. An
 unheard update stays in the queue if you switch threads or the wait expires.

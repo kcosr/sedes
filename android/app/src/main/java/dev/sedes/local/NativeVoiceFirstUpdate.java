@@ -38,9 +38,8 @@ final class NativeVoiceFirstUpdate {
 
     boolean matches(NativeVoiceQueue.Item item) {
         if (!threadId.equals(item.threadId) || item.userInputRevision != inputRevision ||
-            !item.progress() && !item.event.equals("turn.completed") ||
-            item.origin != null && !item.origin.equals(clientId) ||
-            !item.opening() && item.speech.isEmpty()) return false;
+            !(item.event.equals("turn.completed") || item.progress() && item.audible()) ||
+            item.origin != null && !item.origin.equals(clientId)) return false;
         String turnId = item.turnId();
         return turnId != null && !turnId.equals(previousTurnId);
     }

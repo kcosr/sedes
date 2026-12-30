@@ -17,6 +17,15 @@ function append(reply: ElectronEarlyReply, seq: number, text: string, paragraphE
 }
 describe("Electron early phrasing and source reconciliation", () => {
   const sentence = (count: number, word: string) => Array(count).fill(word).join(" ") + ". ";
+  it("skips invisible requests while retaining the exact early reply offsets", () => {
+    const reply = source("OK\u200b\u2060Hi\u200b");
+    reply.receive({ ...common, seq: 1, kind: "yield", reason: "item_done" }, 20);
+    expect(reply.next(settings, "responsive", 2)?.text).toBe("OK");
+    const last = reply.next(settings, "responsive", 2)!;
+    expect(last.text).toBe("Hi");
+    expect(last.frontier?.preparedEnd).toBe(6);
+    expect(reply.next(settings, "responsive", 2)).toBeUndefined();
+  });
   it("uses the shared six-word readiness cases for Responsive speech", () => {
     const corpus: { text: string; ready: boolean }[] = JSON.parse(readFileSync(
       new URL("../../../android/app/src/test/resources/early-reply-responsive.json", import.meta.url), "utf8"));

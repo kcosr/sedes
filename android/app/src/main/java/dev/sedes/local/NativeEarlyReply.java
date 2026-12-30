@@ -1,5 +1,7 @@
 package dev.sedes.local;
 
+import static dev.sedes.local.NativeSpeechText.skipSeparators;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -191,10 +193,6 @@ final class NativeEarlyReply {
         String chunk = NativeVoiceQueue.firstChunk(text, start, limit);
         return new Part(chunk, end, start + chunk.length(), headerEnd, group);
     }
-    private static int skipSeparators(String text, int start) {
-        while (start < text.length() && Character.isWhitespace(text.charAt(start))) start++;
-        return start;
-    }
     /** Choose the farthest eligible boundary that fits. The first qualifying group can span multiple requests. */
     private int readyEnd(int raw, int spoken, int owedThrough, String remainingSentence) {
         ArrayList<Integer> eligible = new ArrayList<>();
@@ -308,7 +306,8 @@ final class NativeEarlyReply {
             if (!settings.flag("announceEvents")) return "";
             if (preambleEnd > 0) {
                 String remaining = preamble.substring(preambleEnd).trim();
-                if (remaining.isEmpty() || id.equals(lastOwner)) return remaining;
+                if (NativeSpeechText.isBlank(remaining)) return "";
+                if (id.equals(lastOwner)) return remaining;
             }
             return NativeVoiceQueue.speech(payload, true, "none", settings.flag("cleanSpeechText"));
         }
@@ -342,5 +341,5 @@ final class NativeEarlyReply {
         return raw.length() >= rawEnd && authoritative.length() >= preparedEnd &&
             Arrays.equals(rawHash, hash(raw.substring(0, rawEnd))) && Arrays.equals(preparedHash, hash(authoritative.substring(0, preparedEnd)));
     }
-    private static void add(List<String> parts, String text) { if (!text.trim().isEmpty()) parts.add(text); }
+    private static void add(List<String> parts, String text) { if (!NativeSpeechText.isBlank(text)) parts.add(text); }
 }
