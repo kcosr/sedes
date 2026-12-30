@@ -64,6 +64,15 @@ public class NativeSpeechTextTest {
         for (String source : new String[] { "", " \n\t", "---", "#", "```\n```", "[ref]: https://example.test" })
             assertEquals(source, "", clean(source));
     }
+    @Test public void invisibleTextIsSilentButJoinersInRealTextSurvive() {
+        for (boolean cleanup : new boolean[] { true, false }) {
+            for (String text : new String[] { "", " \t\n", "\u00a0\u2009\u3000", "\u200b", "\u200c\u200d\u2060\ufeff", " \n\u200b\t\u200f" })
+                assertEquals("", NativeSpeechText.prepare(text, cleanup));
+            for (String text : new String[] { "می\u200cروم", "👩‍💻", "A\u200bB", "?!" })
+                assertEquals(text, NativeSpeechText.prepare(text, cleanup));
+            assertEquals(cleanup ? "" : "**\u200b**", NativeSpeechText.prepare("**\u200b**", cleanup));
+        }
+    }
     @Test public void disabledCleanupReturnsTheExactInput() {
         String source = " \t# Heading\n\n[link](https://example.test)\n```\n a_b * 2\n```\n";
         assertEquals(source, NativeSpeechText.prepare(source, false));

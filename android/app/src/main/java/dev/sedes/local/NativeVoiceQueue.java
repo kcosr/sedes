@@ -119,6 +119,9 @@ final class NativeVoiceQueue {
             if (action.equals("speakThenListen") && (event.equals("turn.progress") || event.equals("turn.partial") || event.endsWith(".requested")))
                 throw new IllegalArgumentException("voice_action_invalid");
             boolean inputOnly = settings.mode().equals("input");
+            if (settings.mode().equals("speak") && event.equals("turn.completed") && blankReply(result)) {
+                speech = ""; followUp = false; return;
+            }
             speech = !settings.mode().equals("speak") || action.equals("none") ? "" : automaticSpeech(payload, settings);
             followUp = settings.flag("autoListen") && action.equals("speakThenListen") && target != null &&
                 (!inputOnly || event.equals("turn.completed")) && followupModePermits(settings);
@@ -181,10 +184,11 @@ final class NativeVoiceQueue {
             return playbackOverride == null ? settings.flag("announceEvents") : playbackOverride.optBoolean("announceEvents");
         }
         int listenBodyChunk(List<String> chunks) {
-            int remaining = listenBodyEnd;
+            int remaining = listenBodyEnd, lastAudible = -1;
             if (remaining > 0) for (int i = 0; i < chunks.size(); i++) {
+                if (!NativeSpeechText.isBlank(chunks.get(i))) lastAudible = i;
                 remaining -= chunks.get(i).length();
-                if (remaining <= 0) return i;
+                if (remaining <= 0) return lastAudible;
             }
             return -1;
         }
@@ -532,6 +536,18 @@ final class NativeVoiceQueue {
         }
         return assemble(parts, settings.flag("cleanSpeechText"));
     }
+    /** An explicit blank reply opts out of the whole voice event. Missing sections are metadata only. */
+    private static boolean blankReply(JSONObject result) {
+        if (result == null) return false;
+        boolean present = false;
+        for (String phase : NativeVoiceProtocol.RESULT_PHASES) {
+            JSONObject section = result.optJSONObject(phase);
+            if (section == null) continue;
+            if (section.has("truncation") || !NativeSpeechText.isBlank(section.optString("text"))) return false;
+            present = true;
+        }
+        return present;
+    }
     private static void appendResult(List<String> parts, JSONObject result) {
         if (result != null) for (String phase : NativeVoiceProtocol.RESULT_PHASES) appendBounded(parts, result.optJSONObject(phase));
     }
@@ -556,7 +572,7 @@ final class NativeVoiceQueue {
         add(parts, text.optString("text", ""));
         if (text.optJSONObject("truncation") != null) parts.add(TRUNCATED_REPLY);
     }
-    private static void add(List<String> parts, String text) { if (text != null && !text.trim().isEmpty()) parts.add(text); }
+    private static void add(List<String> parts, String text) { if (text != null && !NativeSpeechText.isBlank(text)) parts.add(text); }
     static List<String> chunks(String input, int limit) {
         if (limit < 1) throw new IllegalArgumentException("voice_text_limit_invalid");
         ArrayList<String> result = new ArrayList<>();

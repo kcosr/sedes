@@ -1,6 +1,7 @@
 import type { ClassifiedAssistantResult } from "../../shared/protocol/completion-result.js";
 import type { BackendItem } from "../../shared/protocol/backend.js";
 import type { BoundedText } from "../../shared/protocol/payload.js";
+import { hasVisibleText } from "../../shared/visible-text.js";
 import { boundText } from "./payload-policy.js";
 import type { ConversationProjector, ProjectedConversationTimeline } from "./conversation-projector.js";
 
@@ -61,7 +62,7 @@ export function projectClassifiedAssistantResult(
     unclassified: null,
   };
   let remaining = 16_384;
-  const hasFinal = items.some(item => item.responsePhase === "final" && item.markdown.text.trim().length > 0);
+  const hasFinal = items.some(item => item.responsePhase === "final" && hasVisibleText(item.markdown.text));
   const priority = hasFinal
     ? ["final", "partial", "provisional", "unclassified"] as const
     : ["unclassified", "partial", "provisional", "final"] as const;
@@ -74,7 +75,12 @@ export function projectClassifiedAssistantResult(
       .map((item) => item.markdown.text)
       .filter(Boolean)
       .join("\n\n");
-    const bounded = text === "" ? { text: "" } : boundText(text, remaining);
+    const bounded = boundText(text, remaining);
+    // Keep blank text verbatim when it fits. Clipping it must not invent a truncation announcement.
+    if (bounded.truncation && !hasVisibleText(text)) {
+      result[phase] = { text: "" };
+      continue;
+    }
     result[phase] = bounded;
     remaining -= Buffer.byteLength(bounded.text, "utf8");
   }

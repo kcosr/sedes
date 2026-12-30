@@ -133,7 +133,15 @@ describe("classified completion result", () => {
       message("p".repeat(30_000), "provisional"), message("The answer."), message(" ", "final"),
     ]);
     expect(result.unclassified).toEqual({ text: "The answer." });
+    expect(result.final).toEqual({ text: "" });
     expect(result.provisional?.truncation?.truncated).toBe(true);
     expect(Object.values(result).reduce((n, part) => n + Buffer.byteLength(part?.text ?? ""), 0)).toBeLessThanOrEqual(16_384);
+  });
+  it("does not announce truncation or lose an answer to an oversized invisible final", () => {
+    const result = projectClassifiedAssistantResult([
+      message("The answer."), message(" \u200b\n".repeat(5_000), "final"),
+    ]);
+    expect(result.final).toEqual({ text: "" });
+    expect(result.unclassified).toEqual({ text: "The answer." });
   });
 });

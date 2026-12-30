@@ -173,6 +173,21 @@ describe("native voice production pipeline with loopback providers", () => {
     }
   }
 
+  it.each([["space", " "], ["zero-width space", "\u200b"]] as const)("receives a %s without sending a speech request", async (kind, text) => {
+    await withCodexPlayback(kind.replaceAll(" ", "-"), "both", "responsive", async ({ codex, desktop, frames, pcm }) => {
+      const answer = codex.startAnswer("final_answer");
+      answer.append(text);
+      answer.complete();
+      codex.completeTurn();
+      const completion = await waitForSpeech(() => frames.find(frame =>
+        frame.event === "notification" && frame.value.payload.event === "turn.completed"));
+      expect(completion.value.payload.assistantResult.final.text).toBe(text);
+      expect(await desktop.getState()).toMatchObject({ phase: "idle", active: null, queue: { count: 0, droppedCount: 0 }, errors: [] });
+      expect((await speech.observations()).speech).toEqual([]);
+      expect(pcm).toHaveLength(0);
+    });
+  });
+
   it.each(["after-drain", "while-speaking"] as const)("streams a qualified live Codex sentence through the Electron runtime and seals it %s", async timing => {
     await withCodexPlayback(timing, "messages", "responsive", async ({ threadId, codex, desktop, pcm, frames, holdDrain }) => {
       const opening = "The first sentence reaches the speaker while the response is still running.";

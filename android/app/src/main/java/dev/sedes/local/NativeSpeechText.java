@@ -19,11 +19,27 @@ final class NativeSpeechText {
         .extensions(Arrays.asList(StrikethroughExtension.create(), TablesExtension.create(), TaskListItemsExtension.create(), FootnotesExtension.create()))
         .maxOpenBlockParsers(100).maxInlineNesting(100).build();
 
+    /** Separators, controls and format characters alone are silent. Keep joiners in real text intact. */
+    static boolean isBlank(String text) {
+        return skipSeparators(text, 0) == text.length();
+    }
+
+    static int skipSeparators(String text, int start) {
+        while (start < text.length()) {
+            int point = text.codePointAt(start);
+            if (!Character.isSpaceChar(point) && !Character.isISOControl(point) && Character.getType(point) != Character.FORMAT) break;
+            start += Character.charCount(point);
+        }
+        return start;
+    }
+
     static String prepare(String markdown, boolean cleanup) {
-        if (!cleanup || markdown.isEmpty()) return markdown;
+        if (isBlank(markdown)) return "";
+        if (!cleanup) return markdown;
         SpeechWriter writer = new SpeechWriter();
         render(PARSER.parse(markdown), writer);
-        return writer.text.toString();
+        String text = writer.text.toString();
+        return isBlank(text) ? "" : text;
     }
 
     private static void render(Node node, SpeechWriter writer) {

@@ -111,6 +111,19 @@ public class NativeVoiceQueueTest {
             assertEquals(id, queue.take().id);
         assertEquals(0, queue.bytes());
     }
+    @Test public void silentCompletionButNotSilentProgressEndsTheFirstUpdateWait() {
+        NativeVoiceFirstUpdate wait = new NativeVoiceFirstUpdate("thread-a", "A", 0, "previous", "this-device");
+        NativeVoiceSettings voice = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", false, "autoListen", false));
+        for (String event : new String[]{"turn.progress", "turn.completed"}) {
+            JSONObject frame = envelope("silent", event, " \u200b", null);
+            NativeVoiceJson.put(frame.optJSONObject("payload"), "turn", NativeVoiceJson.object("id", "new-turn"));
+            assertFalse(wait.matches(new NativeVoiceQueue.Item(frame, voice)));
+            NativeVoiceJson.put(frame, "userInputRevision", 1);
+            NativeVoiceQueue.Item item = new NativeVoiceQueue.Item(frame, voice);
+            assertFalse(item.audible());
+            assertEquals(event.equals("turn.completed"), wait.matches(item));
+        }
+    }
     @Test public void summaryAnnouncementsBodiesAndListeningAreIndependent() {
         JSONObject source = envelope("summary", "turn.summary_published", "", null);
         JSONObject payload = source.optJSONObject("payload");
@@ -521,6 +534,25 @@ public class NativeVoiceQueueTest {
         NativeVoiceQueue restored = new NativeVoiceQueue(); restored.add(pending); restored.reconfigure(clean);
         assertEquals(expected, restored.take().speech);
     }
+    @Test public void blankRepliesSkipAnnouncementsAndFollowupsInSpeakModeOnly() {
+        JSONObject source = envelope("silent", "turn.completed", " \u200b\u2060\n", null);
+        assertTrue(new NativeVoiceQueue.Item(source, settings("input")).followUp);
+        for (boolean cleanup : new boolean[] { true, false }) {
+            NativeVoiceSettings speak = settings("speak").patch(1, NativeVoiceJson.object("cleanSpeechText", cleanup, "announceEvents", true));
+            NativeVoiceQueue.Item item = new NativeVoiceQueue.Item(source, speak);
+            assertFalse(item.audible()); assertEquals(0, item.bytes); assertFalse(item.followUp);
+        }
+        JSONObject result = source.optJSONObject("payload").optJSONObject("assistantResult");
+        NativeVoiceJson.put(result, "unclassified", text("Answer."));
+        assertTrue(new NativeVoiceQueue.Item(source, settings("speak")).speech.endsWith("Answer."));
+        result.remove("unclassified");
+        NativeVoiceJson.put(source, "playbackOverride", NativeVoiceJson.object("readAloud", "messages", "announceEvents", false));
+        NativeVoiceQueue.Item full = new NativeVoiceQueue.Item(source, settings("speak"));
+        assertFalse(full.audible()); assertFalse(full.followUp);
+        NativeVoiceJson.put(source.optJSONObject("payload").optJSONObject("assistantResult"), "final", text("OK\u200b\u2060"));
+        NativeVoiceQueue.Item withTail = new NativeVoiceQueue.Item(source, settings("speak"));
+        assertEquals(0, withTail.listenBodyChunk(NativeVoiceQueue.chunks(withTail.speech, 2)));
+    }
     @Test public void cleanedEmptyCompletionStillAllowsItsEligibleFollowup() {
         NativeVoiceSettings clean = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", false, "readAloud", "messages"));
         NativeVoiceQueue.Item item = new NativeVoiceQueue.Item(envelope("empty", "turn.completed", "---", null), clean);
@@ -629,7 +661,8 @@ public class NativeVoiceQueueTest {
     @Test public void replyWithoutSpeakableTextIsRejected() {
         NativeVoiceSettings clean = settings("speak");
         for (JSONObject result : new JSONObject[] { new JSONObject(), NativeVoiceJson.object("final", JSONObject.NULL),
-            NativeVoiceJson.object("unclassified", text(" \n\t ")), NativeVoiceJson.object("final", text("---")) }) {
+            NativeVoiceJson.object("unclassified", text(" \n\t ")), NativeVoiceJson.object("final", text("\u200b")),
+            NativeVoiceJson.object("final", text("---")) }) {
             RuntimeException error = assertThrows(RuntimeException.class, () -> replay("thread-a", "turn-1", result, clean));
             assertEquals(result.toString(), "voice_reply_empty", NativeVoiceRuntime.code(error));
         }

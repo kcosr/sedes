@@ -238,6 +238,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         String listenSourceTurnId;
         boolean listenProgressMuted;
         NativeVoiceFirstUpdate firstUpdate;
+        String silentCompletionTurn;
         ListenOrigin listenOrigin = ListenOrigin.EXPLICIT;
         ContinuousTarget resume, interruptedResume;
         // A navigation after speech onset belongs to the next message only.
@@ -1931,10 +1932,21 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (active != null && active.id.equals(item.id)) { traceItem(NativeVoiceDiagnostics.Event.DROPPED, item, "duplicate"); return; }
             if (clientSuppressesFollowup(item)) item.followUp = false;
             boolean sourceControlPending = item.summary() && clientActions.suppresses(item.threadId, clientTurn(item), System.currentTimeMillis());
-            if (sourceControlPending || !eligible(item) || (item.speech.isEmpty() && !item.followUp)) {
+            boolean eligible = !sourceControlPending && eligible(item);
+            if (!eligible) {
                 if (queue.remember(item.id)) queue.drop("ineligible");
                 traceItem(NativeVoiceDiagnostics.Event.DROPPED, item, "ineligible");
                 clientReplyDrained(item.id); publish(); return;
+            }
+            if (item.speech.isEmpty() && !item.followUp) {
+                if (!queue.remember(item.id)) return;
+                traceItem(NativeVoiceDiagnostics.Event.DROPPED, item, "empty_speech");
+                // Release an existing Hands-free wait without enqueueing a silent playback interaction.
+                if (awaitsCompletion(item)) {
+                    active.silentCompletionTurn = item.turnId();
+                    if (waitingForUpdate()) drain();
+                }
+                clientReplyDrained(item.id); return;
             }
             queue.add(item); scheduleEarlyDeadline(); publish(); drain();
         } catch (Exception error) {
@@ -2022,7 +2034,12 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             }
             if (!waitingForUpdate()) return;
             NativeVoiceQueue.Item matching = queue.takeFirstUpdate(active.firstUpdate);
-            if (matching != null && !startPlayback(matching, active.resume, active.firstUpdate)) finishItem(active);
+            if (matching != null) {
+                if (!startPlayback(matching, active.resume, active.firstUpdate)) finishItem(active);
+            } else if (active.silentCompletionTurn != null) {
+                closeSummaryListen(active.targetId, active.silentCompletionTurn, null);
+                finishItem(active);
+            }
             return;
         }
         if (active != null) { yieldSilentRearm(active); return; }
@@ -2066,7 +2083,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             // A switch tied to this turn still needs validatePlayback to reject stale input.
             if (audibleOnly && item.early != null &&
                 (item.progress() || !clientActions.suppresses(item.threadId, clientTurn(item), System.currentTimeMillis())) &&
-                blank(item.early.terminal(item, settings, lastOutputOwner))) {
+                NativeSpeechText.isBlank(item.early.terminal(item, settings, lastOutputOwner))) {
                 queue.remove(item); queue.completed(item.id);
                 if (item.event.equals("turn.completed")) closeSummaryListen(item);
                 clientActions.drained(item.id);
@@ -2214,7 +2231,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 item.responseBodyDrained = false;
                 item.terminalPrepared = true;
             }
-            while (item.chunk < item.chunks.size() && blank(item.chunks.get(item.chunk))) item.chunk++;
+            while (item.chunk < item.chunks.size() && NativeSpeechText.isBlank(item.chunks.get(item.chunk))) item.chunk++;
             if (item.chunk >= item.chunks.size()) { afterSpeech(item); return; }
             text = item.chunks.get(item.chunk);
         }
@@ -2264,7 +2281,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         } else {
             if (!item.terminalPrepared || item.chunk + 1 >= item.chunks.size()) return;
             text = item.chunks.get(item.chunk + 1);
-            if (blank(text)) return;
+            if (NativeSpeechText.isBlank(text)) return;
         }
         String request = UUID.randomUUID().toString();
         if (!audio.stage(request)) return;
@@ -3131,7 +3148,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         // Regular replies can have several chunks without prefetching a staged spool.
         if (item.notification != null && !item.notification.opening()) {
             for (int next = item.chunk + 1; next < item.chunks.size(); next++)
-                if (!blank(item.chunks.get(next))) return false;
+                if (!NativeSpeechText.isBlank(item.chunks.get(next))) return false;
         }
         return true;
     }
@@ -3314,15 +3331,14 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         // Revalidate the reserved destination before any buffered microphone data leaves the device.
         if (resume) {
             ContinuousTarget target = item.continuousTarget();
-            if ("submit".equals(admittedMode) && item.listenInputRevision >= 0 && !item.listenProgressMuted &&
-                shouldWaitForUpdate(item)) {
-                NativeVoiceFirstUpdate update = new NativeVoiceFirstUpdate(target.threadId, target.title, item.listenInputRevision,
-                    item.listenSourceTurnId, item.frozenOrigin);
+            NativeVoiceFirstUpdate update = "submit".equals(admittedMode) ? expectedFirstUpdate(item) : null;
+            if (update != null) {
                 Active wait = new Active(target.threadId, target.title);
                 wait.resume = new ContinuousTarget(target.threadId, target.title, update.inputRevision, false, target.speechOnly);
                 wait.speechOnlyLoop = target.speechOnly;
                 wait.listenOrigin = ListenOrigin.AFTER_SEND;
                 wait.continuous = true; wait.firstUpdate = update; wait.frozenComposerGeneration = connectionGeneration;
+                wait.silentCompletionTurn = item.silentCompletionTurn;
                 activate(wait);
                 phase = "waiting_for_update";
                 handler.postDelayed(() -> expireFirstUpdate(update), NativeVoiceFirstUpdate.WAIT_MS);
@@ -3336,6 +3352,17 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         return item.continuous && item.nextThreadId == null && !conversationalListening() &&
             item.targetId.equals(item.continuousTarget().threadId) &&
             policyKnown && NativeVoiceFirstUpdate.enabled(settings, policy, item.targetId);
+    }
+    private NativeVoiceFirstUpdate expectedFirstUpdate(Active item) {
+        if (item.listenInputRevision < 0 || item.listenProgressMuted || !shouldWaitForUpdate(item)) return null;
+        return new NativeVoiceFirstUpdate(item.targetId, item.targetTitle, item.listenInputRevision, item.listenSourceTurnId, item.frozenOrigin);
+    }
+    private boolean awaitsCompletion(NativeVoiceQueue.Item item) {
+        if (active == null || !item.event.equals("turn.completed")) return false;
+        if (waitingForUpdate()) return active.firstUpdate.matches(item);
+        // A silent completion can arrive while the send receipt is still in flight.
+        NativeVoiceFirstUpdate pending = phase.equals("submitting") ? expectedFirstUpdate(active) : null;
+        return pending != null && pending.matches(item);
     }
     private boolean waitingForUpdate() {
         return active != null && active.firstUpdate != null && active.notification == null;

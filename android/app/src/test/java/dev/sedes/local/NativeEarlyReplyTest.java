@@ -217,6 +217,16 @@ public class NativeEarlyReplyTest {
         stream.reply.accept(new NativeEarlyReply.Frame(marker), stream.seq);
         assertEquals(sentence(15), stream.take());
     }
+    @Test public void skipsInvisibleChunksWithoutLosingTheDrainedPrefix() {
+        String text = "OK\u200b\u2060Hi\u200b";
+        Sentences stream = new Sentences("responsive", 2, text, true);
+        finishLive(stream.reply, stream.seq);
+        assertEquals("OK", stream.take());
+        assertEquals("Hi", stream.take());
+        assertNull(stream.reply.next(null));
+        NativeVoiceSettings messages = settings("messages");
+        assertEquals("", stream.reply.terminal(terminal(text, null, messages), messages, ID));
+    }
     @Test public void trailingWhitespaceAtItemEndCreatesNoRequestAndAddsNothingToReconcile() {
         NativeVoiceSettings messages = settings("messages");
         String opening = sentence(6), trailing = " \n";

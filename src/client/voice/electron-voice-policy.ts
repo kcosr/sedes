@@ -4,6 +4,7 @@ import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import type { SelectedAssistantResult, VoiceNotification, NotificationPolicy } from "../../shared/protocol/notification.js";
 import type { ThreadInputContext } from "../../shared/protocol/thread-input.js";
+import { hasVisibleText } from "../../shared/visible-text.js";
 import type { NativeReplySpeech, NativeVoiceSettings } from "./native-voice-plugin.js";
 import { isSpeechMode } from "./voice-session.js";
 
@@ -15,6 +16,7 @@ const markdown = unified().use(remarkParse).use(remarkGfm);
 
 /** Formatting is local presentation. The complete original text remains unchanged in Sedes. */
 export function electronSpeechText(source: string, clean: boolean): string {
+  if (!hasVisibleText(source)) return "";
   if (!clean) return source.trim();
   let root: MarkdownNode;
   try { root = markdown.parse(source) as unknown as MarkdownNode; }
@@ -67,7 +69,8 @@ export function electronSpeechText(source: string, clean: boolean): string {
       default: children(node);
     }
   }
-  return output.join("").trim();
+  const text = output.join("").trim();
+  return hasVisibleText(text) ? text : "";
 }
 
 export const resultParts = (result?: SelectedAssistantResult, range: "all" | "beforeFinal" = "all"): string[] => {
@@ -92,6 +95,19 @@ export function notificationMessageParts(payload: VoiceNotification["payload"]):
 
 export function readsThreadFinal(notice: VoiceNotification, settings: NativeVoiceSettings): boolean {
   return settings.audioMode === "speak" && notice.payload.event === "turn.completed" && notice.playbackOverride?.readAloud === "messages";
+}
+
+/** An explicit blank reply opts out of the whole voice event. Missing sections are metadata only. */
+function blankReply(notice: VoiceNotification): boolean {
+  const { event, assistantResult } = notice.payload;
+  if (event !== "turn.completed" || !assistantResult) return false;
+  let present = false;
+  for (const section of Object.values(assistantResult)) {
+    if (!section) continue;
+    if (section.truncation || hasVisibleText(section.text)) return false;
+    present = true;
+  }
+  return present;
 }
 
 interface FinalReplyBody { speech: string; truncated: boolean }
@@ -136,7 +152,7 @@ function renderVoiceItem(item: ElectronVoiceQueueItem, settings: NativeVoiceSett
     return prepareSpeechParts(parts, settings);
   }
   const notice = item.notification;
-  if (!notice || settings.audioMode !== "speak" || notice.voice === "none") return "";
+  if (!notice || settings.audioMode !== "speak" || notice.voice === "none" || blankReply(notice)) return "";
   const payload = notice.payload;
   const { announceEvents, readAloud } = notice.playbackOverride ?? settings;
   const parts = announceEvents ? [payload.title, payload.message] : [];
@@ -188,7 +204,7 @@ export function* voiceChunkRanges(text: string, limit: number): Generator<{ text
     }
     if (end <= start) throw new Error("Invalid speech text limit.");
     const chunk = text.slice(start, end);
-    if (chunk.trim()) yield { text: chunk, end };
+    if (hasVisibleText(chunk)) yield { text: chunk, end };
     start = end;
   }
 }
@@ -207,6 +223,7 @@ export function notificationListens(notice: VoiceNotification, settings: NativeV
   if (!settings.autoListen || notice.voice !== "speakThenListen" || !notice.recognitionTarget) return false;
   const event = notice.payload.event;
   if (settings.audioMode !== "speak") return settings.audioMode === "input" && event === "turn.completed";
+  if (blankReply(notice)) return false;
   const { readAloud, announceEvents } = notice.playbackOverride ?? settings;
   if (notice.playbackOverride && readAloud === "none" && !announceEvents) return false;
   if (event === "turn.summary_published")

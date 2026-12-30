@@ -3317,7 +3317,10 @@ wrong-scope denial, event eligibility, generation fencing, and disabled-path
 avoidance of result copying. Partition before bounding with one 16 KiB text
 budget. A nonblank final gets first priority, followed by partial, provisional,
 and unclassified text. Without a nonblank final, reserve space for unclassified
-answers before partial and provisional updates. The serialized
+answers before partial and provisional updates. A section containing only
+Unicode separators, controls or format characters is blank. Preserve it when
+it fits and use empty text without a truncation notice when it exceeds the
+remaining budget. The serialized
 64 KiB notification limit can further shorten sections or omit the result
 without dropping otherwise valid metadata; live progress text is shortened the
 same way rather than dropped. When no enabled recipient-thread route, script or voice subscriber can deliver an event, skip payload construction and result copying. Voice context is needed only for voice delivery. Notification version 6 carries these
