@@ -251,6 +251,30 @@ Binary, image, malformed UTF-8, sensitive, and truncated files cannot be
 edited. A save accepts at most 16 MiB of UTF-8 text and preserves the existing
 file mode.
 
+An ordinary open of a saved `.html` or `.htm` file uses the authenticated
+`POST /api/workspaces/:workspaceId/files/html-preview` route. One authorized
+Files read supplies the source and a snapshot for the Pages renderer. The
+self-contained importer accepts complete, nonempty UTF-8 text up to 1 MiB.
+It cannot read related assets. A refused import still returns the normal
+file result for Source and Download. The server allows eight concurrent
+preparations with a 30-second timeout. If it cannot complete the initial
+read, Files offers a separate Source request or a retry.
+
+Opening a clean HTML file again from a link or the tree reads the latest
+saved version. Selecting a retained tab preserves Source or Preview.
+Switching from Source to Preview or renewing an existing preview supplies
+the displayed revision as `expectedRevision` so a changed file requires a
+refresh. The in-memory tab cache keeps Source selections by connection,
+identity, workspace, root and path. It stores no file bytes or render URLs.
+
+The server retains up to 64 unconsumed snapshots totaling at most 64 MiB of
+escaped HTML for two minutes. Each opaque `/page-render/` URL is bound to the
+request's principal, workspace, root, path, revision and original Files grant.
+HEAD checks the grant. GET checks it and consumes the snapshot. The server
+does not reread the path on redemption or create a published page. File
+frames share the client frame budget, sandbox and recovery checks with Pages
+and have no response bridge.
+
 An opened regular file can be downloaded as its exact saved bytes up to 1 GiB,
 independently of the preview and editing limits. Download requires the revision
 displayed by the open tab; a stale revision fails instead of silently returning
@@ -470,7 +494,9 @@ tree selection.
 Rendered file-read and file-change cards expose the same action. Reads target
 the first displayed source line. Applied patches target the first new-file hunk
 line, applied moves use the destination path, unapplied proposals target the
-old-file hunk line, and whole-file writes target line 1. An applied deletion
+old-file hunk line, and whole-file writes target line 1 except for HTML,
+which opens in Preview. An explicit HTML line opens Source even for line 1.
+An applied deletion
 offers no shortcut because it has no current file to authorize or display.
 
 For ordinary text and source files, the read-only Pierre viewer seeks the

@@ -1,5 +1,8 @@
+import { useMemo } from "react";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import type { PageRevision } from "../../../shared/protocol/pages.js";
-import { connectionScopeKey, type ConnectionScope } from "../../app/connection-scope.js";
+import { connectionScopeKey, useConnectionScope, type ConnectionScope } from "../../app/connection-scope.js";
 
 const STORAGE_KEY = "sedes-page-preview-pending";
 const MAX_ENTRIES = 256;
@@ -18,6 +21,31 @@ export function pageFrameRecoveryKey(
     page.pageId,
     page.revision,
   ]);
+}
+
+/** Bound storage and avoid keeping workspace paths in the recovery ledger. */
+export function useFilePreviewRecoveryKey(
+  workspaceId: string,
+  rootId: string,
+  path: string,
+  revision: string,
+): string {
+  const scope = connectionScopeKey(useConnectionScope());
+  return useMemo(
+    () => filePreviewRecoveryKey(scope, workspaceId, rootId, path, revision),
+    [scope, workspaceId, rootId, path, revision],
+  );
+}
+
+export function filePreviewRecoveryKey(
+  scope: string,
+  workspaceId: string,
+  rootId: string,
+  path: string,
+  revision: string,
+): string {
+  const identity = JSON.stringify([scope, workspaceId, rootId, path, revision]);
+  return "file:" + bytesToHex(sha256(new TextEncoder().encode(identity)));
 }
 
 interface RecoveryEntry {

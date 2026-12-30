@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileSymlink } from "lucide-react";
+import type { WorkspaceFilesOpenTarget } from "./open-intent.js";
 import {
   useWorkspaceFileLinkHandler,
   workspaceFileReferenceFromPath,
@@ -7,10 +8,10 @@ import {
 
 export function WorkspaceFileOpenButton({
   path,
-  lineNumber,
+  target,
 }: {
   readonly path: string;
-  readonly lineNumber: number;
+  readonly target: WorkspaceFilesOpenTarget;
 }): React.JSX.Element | null {
   const handler = useWorkspaceFileLinkHandler();
   const reference = useMemo(() => workspaceFileReferenceFromPath(path), [path]);
@@ -27,12 +28,14 @@ export function WorkspaceFileOpenButton({
   if (
     !handler ||
     !reference ||
-    !Number.isSafeInteger(lineNumber) ||
-    lineNumber < 1
+    (target.kind === "source_line" &&
+      (!Number.isSafeInteger(target.lineNumber) || target.lineNumber < 1))
   ) {
     return null;
   }
-  const label = `Open ${path} in Files at line ${lineNumber}`;
+  const label = target.kind === "source_line"
+    ? `Open ${path} in Files at line ${target.lineNumber}`
+    : `Open ${path} in Files`;
   return (
     <>
       <button
@@ -43,10 +46,7 @@ export function WorkspaceFileOpenButton({
           setBusy(true);
           setNotice(undefined);
           void Promise.resolve(
-            handler.openReference({
-              reference,
-              target: { kind: "source_line", lineNumber },
-            }),
+            handler.openReference({ reference, target }),
           )
             .then((opened) => {
               if (mounted.current && opened === false) {

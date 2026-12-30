@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import type { PageRevision } from "../../shared/protocol/pages.js";
 import { useConnectionScope } from "../app/connection-scope.js";
 import { Button } from "../components/ui/button.js";
+import type { WorkspacePanelHost } from "../workspace-panels/registry.js";
+import { usePreviewHeaders } from "../components/preview/preview-headers.js";
 import { PageFrame } from "../components/conversation/PageFrame.js";
 import type { PageDocumentServices } from "../lib/page-services.js";
 import { pageFrameRecoveryKey } from "../components/conversation/page-frame-recovery.js";
@@ -11,6 +13,7 @@ import { usePageResponseSubmission } from "../components/conversation/page-respo
 import "../components/conversation/page-preview.css";
 
 interface PageDocumentProps {
+  readonly host?: WorkspacePanelHost;
   readonly page: PageRevision;
   readonly services: PageDocumentServices;
   readonly visible: boolean;
@@ -27,7 +30,8 @@ export function PageDocument(props: PageDocumentProps): React.JSX.Element {
 
 const ignoreInteractionChange = () => undefined;
 
-function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey, publishedRevision }: PageDocumentProps): React.JSX.Element {
+function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey, publishedRevision, host }: PageDocumentProps): React.JSX.Element {
+  const [frameReady, setFrameReady] = useState(false);
   const [selected, setSelected] = useState(page);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [loadedLatestRevision, setLatestRevision] = useState<number>();
@@ -47,6 +51,14 @@ function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey,
   const download = usePageDownload(
     `${pageFrameRecoveryKey(connection, page)}:${downloadVersion}`, selected, true, services.preparePageDownload, connection.profileId,
   );
+  const headers = usePreviewHeaders({
+    host,
+    enabled: visible && frameReady && !error && !download.error,
+    viewKey: page.pageId,
+  });
+  // The list transfers focus before admission. Avoid focusing a Back button
+  // which may disappear as soon as the viewer is ready.
+  const focusPreview = Boolean(host) && (!frameReady || headers.hidden);
   const downloadView = useRef({ revision: selected.revision, phase: download.phase });
   downloadView.current = { revision: selected.revision, phase: download.phase };
   const response = usePageResponseSubmission(
@@ -286,17 +298,18 @@ function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey,
 
   return <div className="page-document" data-page-id={selected.pageId} data-page-revision={selected.revision}
     data-page-anchor-revision={page.revision} role="group" aria-label={selected.title} aria-busy={loading}>
-    <header className="page-document-header">
+    {!headers.hidden && <header className="page-document-header">
       <div className="page-document-heading">
-        <Button variant="ghost" size="sm" aria-label="Back to Pages" data-panel-autofocus onClick={onBack}><ArrowLeft aria-hidden="true" />Pages</Button>
+        <Button variant="ghost" size="sm" aria-label="Back to Pages" data-panel-autofocus={!focusPreview || undefined} onClick={onBack}><ArrowLeft aria-hidden="true" />Pages</Button>
         <h3 className="page-preview-name" title={selected.title}>{selected.title}</h3>
       </div>
       {headerActions}
-    </header>
+    </header>}
     {error ? <p className="page-preview-error" role="alert">{error}</p> : null}
     {download.error || download.status ? <p className={download.error ? "page-preview-error" : "page-preview-download-status"}
       role={download.error ? "alert" : "status"}>{download.error || download.status}</p> : null}
     <PageFrame key={`${selected.pageId}:${selected.revision}`} page={selected} createAdmission={services.createPageRenderAdmission}
+      zoomActions={headers.action} autoFocusTarget={focusPreview} onReadyChange={setFrameReady}
       responseServices={services.pageResponse} response={response} enabled={visible} interactive
       onActivate={ignoreInteractionChange} onDeactivate={ignoreInteractionChange} refreshVersion={refreshVersion} documentView />
   </div>;

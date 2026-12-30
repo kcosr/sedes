@@ -37,6 +37,10 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
     Buffer.from(PNG, "base64"),
   );
   await writeFile(htmlPath, mockup("one"));
+  await writeFile(
+    path.join(workspace, "report.HTM"),
+    mockup("report").replace("images/logo.png", `data:image/png;base64,${PNG}`),
+  );
   await page.setViewportSize({ width: 1440, height: 1000 });
   await openWorkspaceDirectory(page, workspace);
   const threadPath = await createDraftThread(page, "Generated page previews");
@@ -124,13 +128,16 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
     await expect(stage).toHaveAttribute("data-maximized", "pages");
     await expect(stagePanel(page, "Chat")).toHaveCount(0);
     await expect(panelAnnouncement(page)).toHaveText("Pages panel maximized.");
-    // A cold lazy tenant may focus its retained panel target before the
-    // document resolves; a warm open focuses Back. Both must leave Chat.
+    // The opening focus target must be in Pages even without the header.
     await expect.poll(() => viewer.evaluate(node => {
       const target = node.querySelector('[data-portal-target="pages"]');
       const active = document.activeElement;
       return target?.contains(active) ? "Pages" : active?.outerHTML.slice(0, 300);
     })).toBe("Pages");
+    const showHeaders = viewer.getByRole("button", { name: "Show headers", exact: true });
+    await expect(showHeaders).toBeVisible();
+    await expect(viewer.getByRole("button", { name: "Back to Pages" })).toBeHidden();
+    await showHeaders.click();
     await expect(viewer.getByLabel("Revision 1 of 2")).toHaveText("1/2");
     await expect(viewer.getByRole("button", { name: "Lock page revision", exact: true })).toHaveAttribute("aria-pressed", "false");
     const revisionFrame = pageDocument(viewer);
@@ -225,6 +232,14 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
       await expect(revisionFrame.getByLabel("Draft note")).toHaveValue("Preserved while arranging panels");
     };
     await capture(page, testInfo, "generative-ui-pages-beside-streaming-chat.png");
+    const viewHeight = () => viewer.locator(".page-frame-viewport").evaluate(el => el.clientHeight);
+    const withHeaders = await viewHeight();
+    await viewer.getByRole("button", { name: "Hide headers" }).click();
+    await expect.poll(viewHeight).toBeGreaterThan(withHeaders);
+    await expectLivePage();
+    await showHeaders.click();
+    await expect.poll(viewHeight).toBe(withHeaders);
+    await expectLivePage();
     await viewer.getByRole("button", { name: "Maximize Pages panel", exact: true }).click();
     const stageBox = (await page.locator(".workspace-panel-stage").boundingBox())!;
     await expect.poll(async () => Math.round((await viewer.boundingBox())!.width)).toBe(Math.round(stageBox.width));
@@ -373,6 +388,40 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
         .getByRole("img", { name: "Saved local logo" })
         .evaluate((image) => (image as HTMLImageElement).naturalWidth),
     ).toBe(1);
+    await test.step("Files inherits Show headers from Pages across reload and opens saved HTML interactively", async () => {
+      await openPanel(page, "Files");
+      const files = stagePanel(page, "Files");
+      const report = files.getByRole("treeitem", { name: /^report\.HTM\b/ });
+      await report.click();
+      const document = pageDocument(files);
+      await expect(document.getByText("Isolated from host")).toBeVisible();
+      await expect(files.locator(".page-frame-document")).toHaveAttribute("sandbox", "allow-scripts");
+      await document.getByRole("button", { name: "Clicks: 0" }).click();
+      await files.getByRole("button", { name: "Zoom in", exact: true }).click();
+      await files.getByRole("button", { name: "Hide headers" }).click();
+      await expect(files.getByRole("tab", { name: /report\.HTM/ })).toBeHidden();
+      await expect(files.getByRole("button", { name: /^Zoom percentage:/ })).toHaveText("125%");
+      await expect(document.getByRole("button", { name: "Clicks: 1" })).toBeVisible();
+      await capture(page, testInfo, "workspace-html-beside-chat.png");
+      await files.getByRole("button", { name: "Show headers" }).click();
+      await files.getByRole("button", { name: "Source", exact: true }).click();
+      await expect(files).toContainText("Inbox report");
+      await expect(files.getByRole("button", { name: "Preview", exact: true })).toBeVisible();
+      await expect(files.locator("iframe")).toHaveCount(0);
+      // A fresh open should include a newer save even when the tab cached Source.
+      await writeFile(
+        path.join(workspace, "report.HTM"),
+        mockup("revised report").replace("images/logo.png", `data:image/png;base64,${PNG}`),
+      );
+      await files.getByRole("button", { name: "Toggle file browser" }).click();
+      await report.click();
+      await expect(document.getByRole("heading", { name: "Inbox revised report" })).toBeVisible();
+      await expect(document.getByRole("button", { name: "Clicks: 0" })).toBeVisible();
+      await expect(files.getByRole("button", { name: /^Zoom percentage:/ })).toHaveText("100%");
+      await files.getByRole("button", { name: "Close Files panel" }).click();
+      await expect(files).toBeHidden();
+    });
+
     // Export an older saved revision after both source files are gone. Live
     // interaction stays in the preview; the download contains the publication.
     const downloadViewer = await openPage(page, secondCard);

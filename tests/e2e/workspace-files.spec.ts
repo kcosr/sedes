@@ -1203,6 +1203,10 @@ test.describe.serial("workspace file browser and editor", () => {
           name: `Download saved file ${filename}`,
         }),
       ).toBeVisible();
+      if (filename === "preview.png") {
+        await panel.getByRole("button", { name: "Show headers" }).click();
+      }
+      await expect(fileTab(panel, undefined, filename)).toBeVisible();
     }
 
     await fileTab(panel, undefined, "preview.png").click();
@@ -1252,7 +1256,12 @@ test.describe.serial("workspace file browser and editor", () => {
     expect(draggedScroll.top).toBeGreaterThan(initialScroll.top);
     expect(draggedScroll.left).toBeLessThanOrEqual(draggedScroll.maximumLeft);
     expect(draggedScroll.top).toBeLessThanOrEqual(draggedScroll.maximumTop);
+    await panel.getByRole("button", { name: "Hide headers" }).click();
+    await expect(fileTab(panel, undefined, "preview.png")).toBeHidden();
+    await expect(zoomPercentage(panel)).toHaveText(desktopZoomText);
+    await expect(panel.getByRole("button", { name: "Download saved file preview.png" })).toBeVisible();
     await capture(page, testInfo, "workspace-files-image-preview-zoomed.png");
+    await panel.getByRole("button", { name: "Show headers" }).click();
 
     await fileTab(panel, undefined, "preview.jpg").click();
     const jpegFit = await imageFitScale(

@@ -4,7 +4,7 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as renderView,
   screen,
   waitFor,
   within,
@@ -13,12 +13,23 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/ApiClient.js";
+import { connectionScope, ConnectionScopeProvider } from "../app/connection-scope.js";
 import {
   WORKSPACE_FILE_MAX_IMAGE_CONTENT_BYTES,
+  type WorkspaceHtmlPreviewResult,
   workspaceFileLinkedWorktreeRootIdSchema,
 } from "../../shared/index.js";
 import type { WorkspacePanelContext } from "../workspace-panels/registry.js";
 import type { WorkspaceFilesApi } from "./WorkspaceFilesPanel.js";
+
+const scope = connectionScope("test", window.location.origin, "test-principal");
+function render(ui: ReactNode) {
+  return renderView(ui, {
+    wrapper: ({ children }) => (
+      <ConnectionScopeProvider scope={scope}>{children}</ConnectionScopeProvider>
+    ),
+  });
+}
 
 let selectPaths: (paths: readonly string[]) => void = () => undefined;
 let fileTreeUnsafeCss: string | undefined;
@@ -82,7 +93,10 @@ import {
   createWorkspaceFilesUiStateCache,
   WORKSPACE_FILES_UI_STATE_VERSION,
   workspaceFilesUiStateCache,
+  workspaceFilesUiStateKey,
 } from "./workspace-files-ui-state.js";
+
+const workspaceCacheKey = workspaceFilesUiStateKey(scope, "workspace-1");
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -114,6 +128,7 @@ function openFileTabs(): HTMLElement[] {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   for (const frame of document.querySelectorAll(
     ".workspace-file-download-frame",
   )) {
@@ -168,6 +183,7 @@ function setupApi(overrides: Partial<WorkspaceFilesApi> = {}) {
             ],
       scanTruncated: false,
     })),
+    prepareWorkspaceHtmlPreview: vi.fn(),
     readWorkspaceFile: vi.fn(
       async (_workspaceId: string, rootId, path: string) => ({
         availability: "available" as const,
@@ -410,6 +426,7 @@ function setupContext(
   const host = {
     close: vi.fn(),
     consumeIntent: vi.fn(),
+    setChromeHidden: vi.fn(),
     setBusy: vi.fn(),
     setDirty: vi.fn(),
     setSubtitle: vi.fn(),
@@ -513,6 +530,321 @@ async function waitForListing(api: WorkspaceFilesApi): Promise<void> {
     await Promise.resolve();
   });
 }
+
+describe("HTML in Files", () => {
+  const path = "report.HTM";
+  const file = {
+    availability: "available",
+    contentKind: "text",
+    rootId: "primary",
+    path,
+    revision: "revision-1",
+    content: "<p>Report</p>",
+    sizeBytes: 13,
+    editable: true,
+  } as const;
+  const intent = {
+    kind: "open-workspace-file",
+    workspaceId: "workspace-1",
+    rootVisibility: "listed",
+    rootId: "primary",
+    path,
+    sequence: 1,
+    target: { kind: "source_line", lineNumber: 1 },
+  } as const;
+
+  it("moves keyboard focus from the disappearing Source toolbar to the live preview", async () => {
+    const { context, api } = setupHtml();
+    render(
+      <WorkspaceFilesPanel context={{ ...context, intent }} api={api} renderFile={() => null} />,
+    );
+    const preview = await screen.findByRole("button", { name: "Preview" });
+    preview.focus();
+    fireEvent.click(preview);
+    await screen.findByRole("button", { name: "Show headers" });
+    expect(screen.getByRole("region", { name: "Page preview: " + path })).toHaveFocus();
+  });
+
+  function setupHtml() {
+    const prepare = vi.fn<WorkspaceFilesApi["prepareWorkspaceHtmlPreview"]>(
+      async (_workspaceId, { expectedRevision }) => ({
+        file: { ...file, revision: expectedRevision ?? file.revision },
+        preview: {
+          kind: "ready",
+          url: "/page-render/" + "t".repeat(43),
+          expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        },
+      }),
+    );
+    const api = setupApi({
+      listWorkspaceFiles: vi.fn(async () => ({
+        availability: "available" as const,
+        rootId: "primary" as const,
+        entries: [path, "src/index.ts"],
+        scanTruncated: false,
+      })),
+      prepareWorkspaceHtmlPreview: prepare,
+    });
+    return { ...setupContext(), api, prepare };
+  }
+
+  it("opens one saved snapshot, preserves Source on tab selection and resets it on a fresh open", async () => {
+    const { context, api, prepare, host } = setupHtml();
+    const view = render(
+      <WorkspaceFilesPanel
+        context={context}
+        api={api}
+        renderFile={({ content }) => <pre>{content}</pre>}
+      />,
+    );
+    await waitForListing(api);
+    act(() => selectPaths([path]));
+    const show = await screen.findByRole("button", { name: "Show headers" });
+    const frame = view.container.querySelector("iframe");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    expect(prepare).toHaveBeenCalledExactlyOnceWith("workspace-1", {
+      path, rootId: "primary", signal: expect.any(AbortSignal),
+    });
+    expect(api.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(true);
+    expect(openFileTabs()).toHaveLength(0);
+    fireEvent.click(show);
+    expect(view.container.querySelector("iframe")).toBe(frame);
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    expect(screen.getByText(file.content)).toBeVisible();
+    expect(frame).not.toBeInTheDocument();
+
+    act(() => selectPaths(["src/index.ts"]));
+    expect(await screen.findByText("export const answer = 42;")).toBeVisible();
+    fireEvent.click(screen.getByRole("tab", { name: /report.HTM/ }));
+    expect(screen.getByText(file.content)).toBeVisible();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    prepare.mockResolvedValueOnce({
+      file: { ...file, revision: "revision-2", content: "<p>New report</p>" },
+      preview: {
+        kind: "ready",
+        url: "/page-render/" + "r".repeat(43),
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      },
+    });
+    act(() => selectPaths([path]));
+    await screen.findByRole("button", { name: "Hide headers" });
+    expect(prepare).toHaveBeenLastCalledWith("workspace-1", {
+      path, rootId: "primary", signal: expect.any(AbortSignal),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    expect(screen.getByText("<p>New report</p>")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await screen.findByRole("button", { name: "Hide headers" });
+    fireEvent.click(screen.getByRole("tab", { name: /index.ts/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /report.HTM/ }));
+    await screen.findByRole("button", { name: "Hide headers" });
+    expect(prepare.mock.calls.slice(2).map(([, input]) => input.expectedRevision))
+      .toEqual(["revision-2", "revision-2"]);
+  });
+
+  it("supersedes an in-flight read when opening the same HTML path again", async () => {
+    const { context, api, prepare } = setupHtml();
+    const stale = deferred<WorkspaceHtmlPreviewResult>();
+    prepare.mockReturnValueOnce(stale.promise);
+    render(<WorkspaceFilesPanel context={context} api={api} />);
+    await waitForListing(api);
+    act(() => selectPaths([path]));
+    act(() => selectPaths([path]));
+    expect(prepare.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+    await screen.findByRole("button", { name: "Show headers" });
+    await act(async () => {
+      stale.resolve({ file, preview: { kind: "unavailable", reason: "empty", message: "Stale." } });
+    });
+    expect(screen.getByRole("button", { name: "Show headers" })).toBeEnabled();
+    expect(prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["profileId", "serverKey", "identity"] as const)(
+    "keeps same-ID HTML tabs isolated when %s changes",
+    async (field) => {
+      const { context, api, prepare } = setupHtml();
+      const panel = (current: typeof scope) => (
+        <ConnectionScopeProvider scope={current}>
+          <WorkspaceFilesPanel context={context} api={api} />
+        </ConnectionScopeProvider>
+      );
+      const view = render(panel(scope));
+      await waitForListing(api);
+      act(() => selectPaths([path]));
+      await screen.findByRole("button", { name: "Show headers" });
+      view.rerender(panel({ ...scope, [field]: "other" }));
+      await waitForListing(api);
+      expect(fileBrowser()).toHaveClass("workspace-files-tree-open");
+      expect(view.container.querySelector("iframe")).toBeNull();
+      expect(prepare).toHaveBeenCalledOnce();
+      view.rerender(panel(scope));
+      await screen.findByRole("button", { name: "Show headers" });
+      expect(prepare).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("restores Source with retained tabs when returning to a workspace", async () => {
+    const { context, api, prepare } = setupHtml();
+    const panel = (workspaceId: string) => (
+      <WorkspaceFilesPanel
+        context={{ ...context, workspaceId }}
+        api={api}
+        renderFile={({ content }) => <pre>{content}</pre>}
+      />
+    );
+    const view = render(panel("workspace-1"));
+    await waitForListing(api);
+    act(() => selectPaths([path]));
+    fireEvent.click(await screen.findByRole("button", { name: "Show headers" }));
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    view.rerender(panel("workspace-2"));
+    expect(workspaceFilesUiStateCache.get(workspaceCacheKey)?.htmlSources).toEqual([
+      { rootId: "primary", path },
+    ]);
+    await waitForListing(api);
+    view.rerender(panel("workspace-1"));
+    expect(await screen.findByText("export const answer = 42;")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Preview" })).toBeEnabled();
+    expect(prepare).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Source", "Retry preview"])("offers %s after a busy initial request without another automatic read", async (action) => {
+    const { context, api, prepare } = setupHtml();
+    const message = "HTML preview is busy. Retry in a moment.";
+    prepare.mockRejectedValueOnce(new ApiError(503, "runtime_unavailable", message, true));
+    const panel = (visible: boolean) => (
+      <WorkspaceFilesPanel
+        context={{ ...context, visible }}
+        api={api}
+        renderFile={({ content }) => <pre>{content}</pre>}
+      />
+    );
+    const view = render(panel(true));
+    await waitForListing(api);
+    act(() => selectPaths([path]));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    view.rerender(panel(false));
+    view.rerender(panel(true));
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(api.readWorkspaceFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    if (action === "Source") {
+      expect(await screen.findByText("export const answer = 42;")).toBeVisible();
+      expect(prepare).toHaveBeenCalledOnce();
+    } else {
+      await screen.findByRole("button", { name: "Show headers" });
+      expect(prepare).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("opens explicit line 1 through the text read and resolves a source request before resuming a hidden preview", async () => {
+    const { context, api, prepare } = setupHtml();
+    const panel = (next: WorkspacePanelContext) => (
+      <WorkspaceFilesPanel
+        context={next}
+        api={api}
+        renderFile={({ seek }) => <div>Line {seek?.lineNumber}</div>}
+      />
+    );
+    const view = render(panel({ ...context, intent }));
+    expect(await screen.findByText("Line 1")).toBeInTheDocument();
+    expect(api.readWorkspaceFile).toHaveBeenCalledOnce();
+    expect(prepare).not.toHaveBeenCalled();
+    view.rerender(panel({ ...context, intent: { ...intent, sequence: 2, target: { kind: "file" } } }));
+    await screen.findByRole("button", { name: "Show headers" });
+    expect(prepare).toHaveBeenCalledOnce();
+    view.rerender(panel({ ...context, visible: false }));
+    expect(view.container.querySelector("iframe")).toBeNull();
+    view.rerender(panel({ ...context, intent: { ...intent, sequence: 3 } }));
+    expect(await screen.findByText("Line 1")).toBeInTheDocument();
+    expect(prepare).toHaveBeenCalledOnce();
+  });
+
+  it("keeps drafts in Source and previews the saved revision after Save", async () => {
+    const { context, api, prepare } = setupHtml();
+    render(
+      <WorkspaceFilesPanel
+        context={context}
+        api={api}
+        renderFile={({ content, editing, onChange }) =>
+          editing ? <button onClick={() => onChange("draft")}>Change draft</button> : <pre>{content}</pre>
+        }
+      />,
+    );
+    await waitForListing(api);
+    act(() => selectPaths([path]));
+    fireEvent.click(await screen.findByRole("button", { name: "Show headers" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    act(() => selectPaths([path]));
+    fireEvent.click(screen.getByRole("button", { name: "Change draft" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    act(() => selectPaths([path]));
+    expect(screen.getByText("Save changes to preview this file.")).toBeVisible();
+    expect(screen.getByText("draft")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Preview" })).toBeDisabled();
+    expect(api.saveWorkspaceFile).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("button", { name: "Hide headers" });
+    expect(prepare).toHaveBeenLastCalledWith("workspace-1", {
+      path, rootId: "primary", expectedRevision: "revision-2", signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("retains Source and Download on a refusal and asks for Refresh on revision mismatch", async () => {
+    const { context, api, prepare } = setupHtml();
+    const message = "Preview can’t load a separate stylesheet. Include styles in the HTML file.";
+    prepare.mockResolvedValueOnce({
+      file: { ...file, editable: false },
+      preview: { kind: "unavailable", reason: "unsupported", message },
+    });
+    prepare.mockRejectedValueOnce(new ApiError(409, "workspace_file_revision_conflict", "stale", false));
+    render(
+      <WorkspaceFilesPanel
+        context={context}
+        api={api}
+        renderFile={({ content }) => <pre>{content}</pre>}
+      />,
+    );
+    await waitForListing(api);
+    act(() => selectPaths([path]));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByRole("button", { name: "Edit" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download saved file " + path })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    expect(screen.getByText(file.content)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refresh it to preview the latest version.");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh workspace files" }));
+    await screen.findByRole("button", { name: "Show headers" });
+    expect(prepare).toHaveBeenLastCalledWith("workspace-1", {
+      path, rootId: "primary", signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("cancels preparation in Changes and renews a temporary refusal on retry", async () => {
+    const { context, api, prepare } = setupHtml();
+    const pending = deferred<WorkspaceHtmlPreviewResult>();
+    prepare.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({
+      file,
+      preview: { kind: "unavailable", reason: "busy", message: "Try later." },
+    });
+    render(<WorkspaceFilesPanel context={context} api={api} />);
+    await waitForListing(api);
+    act(() => selectPaths([path]));
+    expect(prepare).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("radio", { name: "Changes" }));
+    expect(prepare.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+    pending.resolve({ file, preview: { kind: "unavailable", reason: "empty", message: "Empty." } });
+    fireEvent.click(screen.getByRole("radio", { name: "Browse" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Try later.");
+    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    await screen.findByRole("button", { name: "Show headers" });
+    expect(prepare).toHaveBeenCalledTimes(3);
+  });
+});
 
 describe("WorkspaceFilesPanel", () => {
   it("routes the single Files refresh action to the active mode", async () => {
@@ -2527,7 +2859,7 @@ describe("WorkspaceFilesPanel", () => {
     });
     const { context, host } = setupContext();
     const uiStateCache = createWorkspaceFilesUiStateCache();
-    uiStateCache.set("workspace-1", {
+    uiStateCache.set(workspaceCacheKey, {
       version: WORKSPACE_FILES_UI_STATE_VERSION,
       linkOnlyRootIds: [],
       activeRootId: "primary",
@@ -2957,7 +3289,7 @@ describe("WorkspaceFilesPanel", () => {
     const linkedRootId =
       workspaceFileLinkedWorktreeRootIdSchema.parse("linked-worktree-a");
     const uiStateCache = createWorkspaceFilesUiStateCache();
-    uiStateCache.set("workspace-1", {
+    uiStateCache.set(workspaceCacheKey, {
       version: WORKSPACE_FILES_UI_STATE_VERSION,
       linkOnlyRootIds: [],
       activeRootId: "primary",
@@ -3759,6 +4091,10 @@ describe("WorkspaceFilesPanel", () => {
     const firstCanvas = firstViewport.querySelector(
       ".zoomable-preview-canvas",
     ) as HTMLElement;
+    expect(firstViewport).toHaveAttribute("data-panel-autofocus");
+    openFileTabs()[0]!.focus();
+    fireEvent.load(screen.getByRole("img", { name: "first.png" }));
+    expect(firstViewport).toHaveFocus();
     Object.defineProperties(firstViewport, {
       clientHeight: { configurable: true, value: 200 },
       clientWidth: { configurable: true, value: 300 },
@@ -3789,6 +4125,13 @@ describe("WorkspaceFilesPanel", () => {
     expect(firstViewport.scrollTop).toBe(25);
 
     fireEvent.keyDown(firstViewport, { key: "ArrowRight" });
+    expect(firstViewport.scrollLeft).toBe(77.5);
+    fireEvent.click(screen.getByRole("button", { name: "Show headers" }));
+    expect(openFileTabs()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("radio", { name: "Changes" }));
+    expect(firstViewport).not.toHaveAttribute("data-panel-autofocus");
+    fireEvent.click(screen.getByRole("radio", { name: "Browse" }));
+    expect(firstViewport).toHaveAttribute("data-panel-autofocus");
     expect(firstViewport.scrollLeft).toBe(77.5);
     expect(fireEvent.keyDown(firstViewport, { ctrlKey: true, key: "+" })).toBe(
       true,
@@ -4040,7 +4383,7 @@ describe("WorkspaceFilesPanel", () => {
     "does not flash the %s tree when an intent opens a cached file",
     async (presentation) => {
       const uiStateCache = createWorkspaceFilesUiStateCache();
-      uiStateCache.set("workspace-1", {
+      uiStateCache.set(workspaceCacheKey, {
         version: WORKSPACE_FILES_UI_STATE_VERSION,
         linkOnlyRootIds: [],
         activeRootId: "primary",
@@ -4154,7 +4497,7 @@ describe("WorkspaceFilesPanel", () => {
     const api = setupApi();
     const { context, host } = setupContext();
     const uiStateCache = createWorkspaceFilesUiStateCache();
-    uiStateCache.set("workspace-1", {
+    uiStateCache.set(workspaceCacheKey, {
       version: WORKSPACE_FILES_UI_STATE_VERSION,
       linkOnlyRootIds: [],
       activeRootId: "primary",
@@ -4358,7 +4701,7 @@ describe("WorkspaceFilesPanel", () => {
     );
 
     view.unmount();
-    expect(uiStateCache.get("workspace-1")?.linkOnlyRootIds).toEqual([
+    expect(uiStateCache.get(workspaceCacheKey)?.linkOnlyRootIds).toEqual([
       linkRootId,
     ]);
     render(
@@ -4550,7 +4893,7 @@ describe("WorkspaceFilesPanel", () => {
   it("removes every open tab owned by a deleted supplemental root", async () => {
     const supplementalRootId = "context-root" as never;
     const uiStateCache = createWorkspaceFilesUiStateCache();
-    uiStateCache.set("workspace-1", {
+    uiStateCache.set(workspaceCacheKey, {
       version: WORKSPACE_FILES_UI_STATE_VERSION,
       linkOnlyRootIds: [],
       activeRootId: supplementalRootId,
@@ -4769,7 +5112,7 @@ describe("WorkspaceFilesPanel", () => {
 
   it("prunes restored tabs after an explicit full-tree listing", async () => {
     const uiStateCache = createWorkspaceFilesUiStateCache();
-    uiStateCache.set("workspace-1", {
+    uiStateCache.set(workspaceCacheKey, {
       version: WORKSPACE_FILES_UI_STATE_VERSION,
       linkOnlyRootIds: [],
       activeRootId: "primary",
@@ -4822,7 +5165,7 @@ describe("WorkspaceFilesPanel", () => {
 
   it("finishes cached-tab restoration when the listing settles with an error", async () => {
     const uiStateCache = createWorkspaceFilesUiStateCache();
-    uiStateCache.set("workspace-1", {
+    uiStateCache.set(workspaceCacheKey, {
       version: WORKSPACE_FILES_UI_STATE_VERSION,
       linkOnlyRootIds: [],
       activeRootId: "primary",
@@ -4865,7 +5208,7 @@ describe("WorkspaceFilesPanel", () => {
 
   it("preserves a pending cached snapshot across an unknown topology failure", async () => {
     const uiStateCache = createWorkspaceFilesUiStateCache();
-    uiStateCache.set("workspace-1", {
+    uiStateCache.set(workspaceCacheKey, {
       version: WORKSPACE_FILES_UI_STATE_VERSION,
       linkOnlyRootIds: [],
       activeRootId: "primary",
@@ -4932,7 +5275,7 @@ describe("WorkspaceFilesPanel", () => {
 
   it("merges cached tabs with replacement Markdown intents while restore is pending", async () => {
     const uiStateCache = createWorkspaceFilesUiStateCache();
-    uiStateCache.set("workspace-1", {
+    uiStateCache.set(workspaceCacheKey, {
       version: WORKSPACE_FILES_UI_STATE_VERSION,
       linkOnlyRootIds: [],
       activeRootId: "primary",
@@ -5068,7 +5411,7 @@ describe("WorkspaceFilesPanel", () => {
 
   it("keeps restored tabs when the listing is truncated", async () => {
     const uiStateCache = createWorkspaceFilesUiStateCache();
-    uiStateCache.set("workspace-1", {
+    uiStateCache.set(workspaceCacheKey, {
       version: WORKSPACE_FILES_UI_STATE_VERSION,
       linkOnlyRootIds: [],
       activeRootId: "primary",

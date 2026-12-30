@@ -14,9 +14,15 @@
   margin-right: var(--space-1);
 }
 .workspace-files-tabs[hidden],
+.workspace-files-editor-toolbar[hidden],
 .workspace-files-viewer[hidden],
 .workspace-files-compare-surface[hidden] {
   display: none;
+}
+@media (max-width: 819px), (pointer: coarse) {
+  .workspace-files-view-label {
+    display: none;
+  }
 }
 .workspace-files-compare-surface {
   position: relative;

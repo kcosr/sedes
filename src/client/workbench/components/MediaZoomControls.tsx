@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { cx } from "../lib/cx";
 
 export interface MediaZoomControlsProps {
@@ -13,6 +14,8 @@ export interface MediaZoomControlsProps {
   onActualSize: () => void;
   /** Enables the percentage button's preset popover. The caller applies limits. */
   onZoomToPercent?: ((percent: number) => void) | undefined;
+  /** Viewer actions placed after the actual-size button in the control group. */
+  trailingActions?: ReactNode;
   className?: string | undefined;
 }
 
@@ -29,6 +32,7 @@ export function MediaZoomControls({
   onFit,
   onActualSize,
   onZoomToPercent,
+  trailingActions,
   className,
 }: MediaZoomControlsProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -154,6 +158,7 @@ export function MediaZoomControls({
       >
         1:1
       </button>
+      {trailingActions}
       {presetsOpen ? (
         <div
           id={presetsId}

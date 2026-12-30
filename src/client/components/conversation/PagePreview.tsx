@@ -23,14 +23,16 @@ export function PagePreview({ page, services, onOpenPage }: {
   const response = usePageResponseSubmission(pageFrameRecoveryKey(connection, page), page, services.pageResponse);
   useEffect(deactivate, [deactivate, page.pageId, page.revision]);
 
-  return <MediaFrame className="page-preview" data-page-id={page.pageId} data-page-revision={page.revision}
-    data-interacting={interacting ? "true" : undefined} role="group" aria-label={page.title}>
+  const inlineActions = (
     <div className="page-preview-controls">
       <Button size="icon-xs" variant="outline"
         aria-label={interacting ? "Done interacting with preview" : "Interact with preview"}
         title={interacting ? "Done interacting with preview" : "Interact with preview"}
         aria-pressed={interacting} className="page-preview-interact"
-        onClick={() => setInteracting(value => !value)}>
+        onClick={(event) => {
+          if (interacting) event.currentTarget.focus({ preventScroll: true });
+          setInteracting(value => !value);
+        }}>
         {interacting ? <Check /> : <Pointer />}
       </Button>
       <Button size="icon-xs" variant="outline" aria-label={`Open in Pages: ${page.title}`} title="Open in Pages"
@@ -38,7 +40,11 @@ export function PagePreview({ page, services, onOpenPage }: {
         <PanelRightOpen />
       </Button>
     </div>
-    <PageFrame key={`${page.pageId}:${page.revision}`} page={page} createAdmission={services.createPageRenderAdmission}
+  );
+  return <MediaFrame className="page-preview" data-page-id={page.pageId} data-page-revision={page.revision}
+    data-interacting={interacting ? "true" : undefined} role="group" aria-label={page.title}>
+    <PageFrame key={`${page.pageId}:${page.revision}`} page={page} inlineActions={inlineActions}
+      createAdmission={services.createPageRenderAdmission}
       responseServices={services.pageResponse} response={response} enabled interactive={interacting}
       onActivate={() => setInteracting(true)} onDeactivate={deactivate} refreshVersion={0} />
   </MediaFrame>;

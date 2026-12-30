@@ -24,6 +24,7 @@ const SINGLE_PANE_QUERY = "(max-width: 819px)";
 export interface PanelChromeStatus {
   readonly busy?: boolean;
   readonly dirty?: boolean;
+  readonly chromeHidden?: boolean;
   readonly subtitle?: string;
 }
 

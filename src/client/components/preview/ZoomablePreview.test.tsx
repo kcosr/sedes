@@ -48,6 +48,54 @@ describe("ZoomablePreview", () => {
     expect(container.querySelector("header")).toBeNull();
   });
 
+  it("preserves explicit image scale when headers change viewport height, while Fit adapts", () => {
+    render(
+      <ZoomablePreview
+        controlsLabel="Image controls"
+        resetLabel="Reset image"
+        title="Image"
+        viewportLabel="File image"
+        autoFocusTarget
+        zoomActions={<button type="button">Show headers</button>}
+      >
+        <img alt="Tall image" />
+      </ZoomablePreview>,
+    );
+    const viewport = screen.getByRole("region", { name: "File image" });
+    const image = screen.getByRole("img", { name: "Tall image" });
+    let height = 400;
+    Object.defineProperties(viewport, {
+      clientWidth: { value: 500 },
+      clientHeight: { get: () => height },
+      scrollWidth: { value: 500 },
+      scrollHeight: { get: () => Math.max(height, parseFloat(image.parentElement!.style.height) || 0) },
+    });
+    Object.defineProperties(image, {
+      naturalWidth: { value: 500 },
+      naturalHeight: { value: 800 },
+    });
+    fireEvent.load(image);
+    expect(screen.getByRole("button", { name: "Show headers" })).toBeVisible();
+    expect(viewport).toHaveAttribute("data-panel-autofocus");
+    expect(screen.getByRole("button", { name: "Zoom percentage: 50%" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Actual size (100%)" }));
+    expect(viewport.scrollTop).toBe(200);
+    viewport.scrollTop = 125;
+    fireEvent.scroll(viewport);
+    height = 320;
+    fireEvent.resize(window);
+    expect(screen.getByRole("button", { name: "Zoom percentage: 100%" })).toBeVisible();
+    expect(viewport.scrollTop).toBe(165);
+    fireEvent.click(screen.getByRole("button", { name: "Fit to view" }));
+    expect(screen.getByRole("button", { name: "Zoom percentage: 40%" })).toBeVisible();
+    height = 800;
+    fireEvent.resize(window);
+    fireEvent.click(screen.getByRole("button", { name: "Actual size (100%)" }));
+    height = 400;
+    fireEvent.resize(window);
+    expect(screen.getByRole("button", { name: "Zoom percentage: 100%" })).toBeVisible();
+  });
+
   it("restores a natural-size image view even when it is more than four times fit", () => {
     render(
       <ZoomablePreview

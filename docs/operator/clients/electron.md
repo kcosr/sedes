@@ -15,9 +15,9 @@ application inventory then arrives through its SSE snapshot and replay stream.
 See [Packaged clients](index.md) for the shared architecture, connection
 comparison, compatibility policy, and security boundary.
 
-Generated HTML page revisions run in opaque-origin sandboxed `srcdoc` iframes
-inside trusted wrappers. They
-receive an expiring URL for one saved revision, never the paired credential,
+Files HTML previews and published page revisions run in opaque-origin sandboxed
+`srcdoc` iframes inside trusted wrappers. They receive an expiring URL for
+one saved file snapshot or page revision, never the paired credential,
 and cannot call Electron plugins or access application storage. The document
 policy blocks network resources, workers, forms, network frames, and browser
 permissions. The wrapper's `frame-src 'none'` blocks its child from navigating
@@ -33,8 +33,9 @@ Saved revisions contain authored content rather than a frozen copy of the
 trusted wrapper; the server applies current host security code when serving
 them. All clients load page previews automatically when in or near view unless
 that local browser recorded a failed render or an attempt interrupted before
-cleanup for the same connection profile, server, signed-in identity, thread,
-page, and revision. Managed Local uses a stable server identity, so changing
+cleanup for the same connection profile, server and signed-in identity.
+Recovery distinguishes each thread, page and revision or each workspace,
+root, file and saved version. Managed Local uses a stable server identity, so changing
 its local port on restart preserves this protection. Such a card requires a
 manual **Retry** action, as does unavailable recovery storage.
 Closing or unloading a responsive preview clears that attempt's pending marker.

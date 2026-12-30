@@ -485,7 +485,8 @@ function PanelLayoutReady({
   const updateStatus = (kind: PanelKind, status: PanelChromeStatus) => {
     setStatuses((current) => {
       const next = new Map(current);
-      if (status.busy || status.dirty || status.subtitle) next.set(kind, status);
+      if (status.busy || status.dirty || status.subtitle || status.chromeHidden)
+        next.set(kind, status);
       else next.delete(kind);
       return next;
     });
@@ -771,12 +772,13 @@ function PanelLayoutReady({
       workspace: threadSnapshot?.workspace,
     });
     const actionsTarget = actionsTargets[kind];
+    const status = statuses.get(kind);
     return (
       <>
-        {tenant.header === "tenant" ? null : (
+        {tenant.header === "tenant" || (availability.available && status?.chromeHidden) ? null : (
           <PanelChrome
             tenant={tenant}
-            status={statuses.get(kind)}
+            status={status}
             environmentTintStyle={tint}
             panelActions={
               <StablePaneSlot

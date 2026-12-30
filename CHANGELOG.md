@@ -19,7 +19,7 @@ User-facing changes are collected here before release. See the
   [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
-- Upgrade server and clients together for client protocol **227**, native voice bridge **35** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **228**, native voice bridge **35** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231), [#255](https://github.com/kcosr/sedes/pull/255), [#256](https://github.com/kcosr/sedes/pull/256))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -147,6 +147,11 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81), [#83](https://github.com/kcosr/sedes/pull/83), [#87](https://github.com/kcosr/sedes/pull/87), [#88](https://github.com/kcosr/sedes/pull/88), [#92](https://github.com/kcosr/sedes/pull/92), [#95](https://github.com/kcosr/sedes/pull/95), [#111](https://github.com/kcosr/sedes/pull/111))
 
 ### Added
+
+- [Open self-contained HTML](docs/user/html-previews.md) directly in Files.
+  Headers start hidden for HTML, images in Files and Pages documents.
+  **Show headers** remembers your choice across both panels. In Chat,
+  pinch and drag an inline page before entering interaction mode.
 
 - In [Notifications](docs/user/settings.md#notifications), **Main only** limits
   **Send to thread** per event to ungrouped threads and each group’s main

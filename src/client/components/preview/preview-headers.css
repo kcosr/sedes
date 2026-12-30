@@ -1,0 +1,28 @@
+.page-frame-document-view .page-frame-stage,
+.zoomable-preview-shell[data-mode="standard"] {
+  container: preview-panel / inline-size;
+  --wb-media-controls-offset: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+.preview-header-toggle {
+  gap: var(--space-1);
+  min-width: 7.5rem;
+  white-space: nowrap;
+}
+
+@container preview-panel (width < 24rem) {
+  .preview-header-toggle {
+    min-width: 2rem;
+  }
+
+  .preview-header-toggle > span {
+    display: none;
+  }
+}
+
+@container preview-panel (width < 18rem) {
+  .wb-media-zoom {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}

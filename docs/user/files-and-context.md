@@ -110,7 +110,7 @@ input budget. Use Chat to send a thread reference.
 Sedes can:
 
 - read and edit existing UTF-8 text files;
-- render Markdown previews;
+- render Markdown and [self-contained HTML](html-previews.md#open-an-html-file) previews;
 - preview recognized raster images;
 - show supported file metadata and Git status; and
 - download an opened regular file as its exact saved bytes.
@@ -119,6 +119,15 @@ Text reads and saves are bounded to 16 MiB. Larger text is reported as
 truncated rather than opened as a complete editable file. Recognized images
 larger than the preview limit are identified but not previewed. Exact download
 is separate from preview and supports saved files up to 1 GiB.
+
+Open an HTML file to see **Preview**. To read its code, choose **Show headers**
+in the floating zoom bar, then **Source**. **Edit** opens the source editor.
+Links to a specific line open the source there. Save any edits before
+previewing the new version.
+
+HTML and image previews start with headers hidden. **Show headers** restores
+the tabs and file controls. Files and Pages remember this choice together
+on this device. Zoom starts at **Fit** each time you open a new preview.
 
 Creating, renaming, and deleting files are not currently implemented in the
 Files panel.

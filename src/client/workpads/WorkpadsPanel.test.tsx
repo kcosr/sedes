@@ -56,6 +56,7 @@ function panelContext(store: ApplicationClientStore) {
     close: vi.fn(), consumeIntent: vi.fn(),
     setBusy: vi.fn((busy: boolean) => publish({ busy })),
     setDirty: vi.fn((dirty: boolean) => publish({ dirty })),
+    setChromeHidden: vi.fn((chromeHidden: boolean) => publish({ chromeHidden })),
     setSubtitle: vi.fn((subtitle?: string) => publish({ subtitle })),
   };
   published.set(host, { get: () => status, subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; } });

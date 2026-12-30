@@ -28,7 +28,7 @@ import {
 import { ToolResult } from "../ToolResult";
 import type { ConversationItemRenderer } from "../types";
 import { WorkspaceFileOpenButton } from "../../../workspace-files/WorkspaceFileOpenButton.js";
-import { fileChangeNavigation } from "../file-operation-navigation.js";
+import { fileChangeNavigation, type FileOperationNavigation } from "../file-operation-navigation.js";
 
 const LazyPierreFileChangeDiff = lazy(async () => {
   const module = await import("../../diff/pierre-file-change-diff.js");
@@ -113,7 +113,7 @@ export const fileReadRenderer: ConversationItemRenderer<FileReadItem> = {
             emptyText="No content preview."
             navigation={{
               path: item.path.text,
-              lineNumber: item.range?.startLine ?? 1,
+              target: { kind: "source_line", lineNumber: item.range?.startLine ?? 1 },
             }}
             value={item.contentPreview}
           />
@@ -196,18 +196,13 @@ function FilePreviewBlock({
   emptyText,
 }: {
   readonly value?: BoundedText;
-  readonly navigation?: { readonly path: string; readonly lineNumber: number };
+  readonly navigation?: FileOperationNavigation;
   readonly emptyText?: string;
 }): React.JSX.Element {
   return (
     <div className="file-preview-block">
       <div className="file-block-controls">
-        {navigation && (
-          <WorkspaceFileOpenButton
-            lineNumber={navigation.lineNumber}
-            path={navigation.path}
-          />
-        )}
+        {navigation && <WorkspaceFileOpenButton {...navigation} />}
       </div>
       <BoundedTextBlock emptyText={emptyText} value={value} />
     </div>
@@ -323,7 +318,7 @@ function DiffBlock({
   itemId: string;
   itemRevision: number;
   itemStatus: FileChangeItem["status"];
-  navigation?: ReturnType<typeof fileChangeNavigation>;
+  navigation?: FileOperationNavigation;
   pierreCandidate?: PierreFileChangeCandidate;
 }): React.JSX.Element {
   const [wrap, setWrap] = useState(getDiffLineWrap);
@@ -331,12 +326,7 @@ function DiffBlock({
   return (
     <div className="bounded-text diff" data-testid="bounded-text">
       <div className="file-block-controls diff-controls">
-        {navigation && (
-          <WorkspaceFileOpenButton
-            lineNumber={navigation.lineNumber}
-            path={navigation.path}
-          />
-        )}
+        {navigation && <WorkspaceFileOpenButton {...navigation} />}
         <button
           aria-label={
             wrap

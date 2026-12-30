@@ -177,6 +177,7 @@ function ThreadPagesPanel({ context, threadId, consumedSequence }: {
       {selected ? (
         <PageDocument
           key={selected.occurrence}
+          host={host}
           page={selected.page}
           services={services}
           visible={visible}

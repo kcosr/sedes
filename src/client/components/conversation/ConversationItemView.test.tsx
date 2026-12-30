@@ -1611,6 +1611,31 @@ describe("normalized conversation renderers", () => {
     expect(screen.queryByTestId("pierre-file-change-diff")).toBeNull();
   });
 
+  it("opens a complete HTML write as a whole file", () => {
+    const openReference = vi.fn(() => true);
+    render(
+      <WorkspaceFileLinkProvider handler={{ openReference }}>
+        <ConversationItemView
+          item={{
+            ...common,
+            kind: "file_change",
+            phase: "completed",
+            operation: "write",
+            effect: "applied",
+            path: { text: "report.html" },
+            contentPreview: { text: "<p>Report</p>" },
+          }}
+        />
+      </WorkspaceFileLinkProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Write/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Open report.html in Files" }));
+    expect(openReference).toHaveBeenCalledExactlyOnceWith({
+      reference: { kind: "workspace_relative", path: "report.html" },
+      target: { kind: "file" },
+    });
+  });
+
   it("keeps file navigation on a content-preview-only file change", () => {
     const openReference = vi.fn(() => true);
     render(

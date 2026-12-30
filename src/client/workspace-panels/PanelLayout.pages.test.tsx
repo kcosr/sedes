@@ -31,6 +31,8 @@ function pagesFixture() {
         <span data-testid="pages-thread">{context.threadId}</span>
         <span data-testid="pages-visible">{String(context.visible)}</span>
         <button onClick={() => setSelection("Second page")}>Select second page</button>
+        <button onClick={() => context.host.setChromeHidden(true)}>Hide headers</button>
+        <button onClick={() => context.host.setChromeHidden(false)}>Show headers</button>
         <span data-testid="pages-selection">{selection}</span>
         {context.visible ? <iframe title="Page document" /> : null}
       </div>
@@ -49,6 +51,20 @@ function pagesFixture() {
 }
 
 describe("Pages panel host", () => {
+  it("hides just the header and restores its controls without moving the frame", () => {
+    const { tenant } = pagesFixture();
+    const store = setup({ extraTenants: [tenant] });
+    act(() => store.open("pages", { focus: false }));
+    const frame = screen.getByTitle("Page document");
+    const original = (frame as HTMLIFrameElement).contentWindow;
+    fireEvent.click(screen.getByRole("button", { name: "Hide headers" }));
+    expect(screen.queryByRole("button", { name: "Close Pages panel" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Pages panel" })).toContainElement(frame);
+    fireEvent.click(screen.getByRole("button", { name: "Show headers" }));
+    expect(screen.getByRole("button", { name: "Close Pages panel" })).toBeVisible();
+    expect((screen.getByTitle("Page document") as HTMLIFrameElement).contentWindow).toBe(original);
+  });
+
   it("keeps the visible document in the same DOM slot through maximize, restore, move and resize", () => {
     const { tenant, mounted, unmounted } = pagesFixture();
     const store = setup({ extraTenants: [tenant] });

@@ -186,7 +186,41 @@ async function waitForFrame(container: HTMLElement) {
   }
 
 
+function documentHost() {
+  return {
+    close: vi.fn(), consumeIntent: vi.fn(), setBusy: vi.fn(),
+    setDirty: vi.fn(), setSubtitle: vi.fn(), setChromeHidden: vi.fn(),
+  };
+}
+
 describe("Pages document", () => {
+  it("hides panel and page rows on first open, preserves the live frame and remembers Show", async () => {
+    const api = services();
+    const host = documentHost();
+    const viewer = <PageDocument page={original} services={api} visible onBack={vi.fn()} host={host} />;
+    const first = render(viewer);
+    const frame = await waitForFrame(first.container);
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(true);
+    expect(first.container.querySelector("[data-panel-autofocus]")).toContainElement(frame);
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show headers" }));
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(false);
+    expect(screen.getByRole("button", { name: "Back to Pages" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Zoom percentage: 125%" })).toBeInTheDocument();
+    expect(first.container.querySelector("iframe")).toBe(frame);
+    expect(api.createPageRenderAdmission).toHaveBeenCalledTimes(1);
+    first.unmount();
+    const next = render(viewer);
+    const second = await waitForFrame(next.container);
+    expect(screen.getByRole("button", { name: "Zoom percentage: 100%" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hide headers" }));
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(true);
+    sendFrameMessage(second, "sedes:page-error");
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(false);
+    expect(screen.getByRole("button", { name: "Back to Pages" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry preview" })).toBeInTheDocument();
+  });
+
   it("opens the exact published revision and returns to that anchor after browsing", async () => {
     const api = services(), back = vi.fn();
     api.listPageRevisions.mockResolvedValue({ items: [{ ...original, revision: 3, title: "Third" }] });
@@ -310,18 +344,24 @@ describe("Pages document", () => {
   });
 
   it("retains the displayed document after a failed update and retries on focus", async () => {
-    const api = services();
+    const api = services(), host = documentHost();
     api.listPageRevisions.mockResolvedValue({ items: [original] });
-    const ui = (revisionRefreshKey: string) => <PageDocument page={original} services={api} visible onBack={() => {}} revisionRefreshKey={revisionRefreshKey} />;
+    const ui = (revisionRefreshKey: string) => <PageDocument page={original} host={host} services={api} visible onBack={() => {}} revisionRefreshKey={revisionRefreshKey} />;
     const view = render(ui("first"));
     const frame = await waitForFrame(view.container);
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(true);
     api.listPageRevisions.mockRejectedValueOnce(new Error("offline"));
     view.rerender(ui("second"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load page revisions.");
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(false);
     expect(view.container.querySelector("iframe")).toBe(frame);
     api.listPageRevisions.mockResolvedValue({ items: [{ ...original, revision: 2 }] });
     fireEvent(window, new Event("focus"));
-    await screen.findByText("2/2");
+    await waitFor(() => expect(view.container.querySelector(".page-document")).toHaveAttribute("data-page-revision", "2"));
+    await waitForFrame(view.container);
+    expect(host.setChromeHidden).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole("button", { name: "Show headers" }));
+    expect(screen.getByText("2/2")).toBeVisible();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

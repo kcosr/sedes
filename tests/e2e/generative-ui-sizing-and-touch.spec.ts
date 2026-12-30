@@ -1,9 +1,11 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import type { Locator } from "@playwright/test";
 import { test, expect } from "./fixtures.js";
 import {
   capture,
   createDraftThread,
+  expectNoPageOverflow,
   fillAndPersistDraft,
   openWorkspaceDirectory,
   sendCurrentDraft,
@@ -178,7 +180,7 @@ test.describe("mobile inline preview interaction", () => {
     hasTouch: true,
   });
 
-  test("HTML hands swipes to chat until interaction is enabled and diagrams pinch inline", async ({
+  test("inline diagrams and HTML pinch, enlarged pages pan and fitted pages scroll Chat", async ({
     page,
   }, testInfo) => {
     const workspace = path.join(
@@ -208,37 +210,26 @@ test.describe("mobile inline preview interaction", () => {
       const diagram = page.locator(".mermaid-diagram .zoomable-preview-shell");
       await expect(diagram).toBeVisible();
       const touch = await page.context().newCDPSession(page);
+      const gesture = async (points: (progress: number) => { id: number; x: number; y: number }[]) => {
+        await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(0) });
+        for (let step = 1; step <= 6; step++) {
+          await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(step / 6) });
+          await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+        }
+        await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      const pinch = async (region: Locator, from: number, to: number) => {
+        const box = (await region.boundingBox())!;
+        const y = box.y + box.height / 2;
+        const center = box.x + box.width / 2;
+        await gesture(progress => {
+          const spread = from + (to - from) * progress;
+          return [{ id: 1, x: center - spread, y }, { id: 2, x: center + spread, y }];
+        });
+      };
       await diagram.scrollIntoViewIfNeeded();
       const viewport = diagram.locator(".zoomable-preview-viewport");
-      const box = (await viewport.boundingBox())!;
-      const y = box.y + box.height / 2;
-      const center = box.x + box.width / 2;
-      await touch.send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [
-          { id: 1, x: center - 28, y },
-          { id: 2, x: center + 28, y },
-        ],
-      });
-      for (let step = 1; step <= 6; step++) {
-        await touch.send("Input.dispatchTouchEvent", {
-          type: "touchMove",
-          touchPoints: [
-            { id: 1, x: center - 28 - step * 8, y },
-            { id: 2, x: center + 28 + step * 8, y },
-          ],
-        });
-        await page.evaluate(
-          () =>
-            new Promise<void>((resolve) =>
-              requestAnimationFrame(() => resolve()),
-            ),
-        );
-      }
-      await touch.send("Input.dispatchTouchEvent", {
-        type: "touchEnd",
-        touchPoints: [],
-      });
+      await pinch(viewport, 28, 76);
       await expect(viewport).toHaveAttribute("data-gesture-zoom", "true");
       await expect(page.getByRole("dialog")).toHaveCount(0);
       // Cross natural size: Mermaid's generated inline max-width must not cap
@@ -253,12 +244,65 @@ test.describe("mobile inline preview interaction", () => {
       })).toBe(true);
       await capture(page, testInfo, "generative-ui-inline-diagram-zoom.png");
 
+      const messages = page.getByRole("region", { name: "Messages" });
+      const short = await publish(page, threadId, {
+        title: "Inline counter",
+        html: '<!doctype html><style>body{margin:0;height:160px;display:grid;place-items:center;background:#eceef8}button{width:140px;height:62px}</style><button>Count 0</button><script>let count=0;document.querySelector("button").onclick=e=>e.target.textContent="Count "+(++count)</script>',
+      });
+      const counter = pageCard(page, short.title, 1);
+      const view = counter.locator(".page-frame-viewport");
+      const counterFrame = counter.locator("iframe");
+      const count = pageDocument(counter).getByRole("button");
+      await counter.scrollIntoViewIfNeeded();
+      await expect(count).toHaveText("Count 0");
+      await expect.poll(async () => (await view.boundingBox())?.height).toBe(160);
+      const jump = page.getByRole("button", { name: "Jump to latest" });
+      await messages.press("End");
+      await expect(jump).toBeHidden();
+      const fitted = (await view.boundingBox())!;
+      const hand = counter.getByRole("button", { name: "Interact with preview", exact: true });
+      const handBox = await hand.boundingBox();
+      const centerX = fitted.x + fitted.width / 2;
+      const centerY = fitted.y + fitted.height / 2;
+      const offsets = () => view.evaluate(el => ({ x: el.scrollLeft, y: el.scrollTop }));
+      const paintedWidth = async () => (await counterFrame.boundingBox())!.width;
+      await pinch(view, 28, 56);
+      await expect.poll(paintedWidth).toBeGreaterThan(fitted.width * 1.8);
+      await expect(jump).toBeVisible();
+      const zoomed = await offsets();
+      await gesture(t => [{ id: 1, x: centerX - 36 * t, y: centerY - 24 * t }]);
+      const panned = await offsets();
+      expect(panned.x).toBeGreaterThan(zoomed.x + 20);
+      expect(panned.y).toBeGreaterThan(zoomed.y + 10);
+      expect(await hand.boundingBox()).toEqual(handBox);
+      expect(await view.boundingBox()).toEqual(fitted);
+      await expect(counterFrame).toHaveAttribute("inert", "");
+      await capture(page, testInfo, "generative-ui-mobile-inline-zoom.png");
+
+      // The pinch paused Chat follow. New output must leave the counter under the finger.
       const saved = await publish(page, threadId, {
         title: "Mobile touch preview with a longer heading",
         viewport: { width: 360, height: 1100 },
-        html: '<!doctype html><html><body style="margin:0;padding:24px;background:#eceef8;min-height:1100px;font:16px system-ui"><h1>Touch preview</h1><button id="tap" style="padding:18px">Taps: 0</button><p>Swipe this preview to scroll the conversation.</p><script>let taps=0;document.querySelector("#tap").onclick=()=>document.querySelector("#tap").textContent="Taps: "+(++taps)</script></body></html>',
+        html: '<!doctype html><html><body style="margin:0;padding:24px;background:#eceef8;min-height:1100px;font:16px system-ui"><h1>Touch preview</h1><button id="tap" style="padding:18px">Taps: 0</button><p>Swipe this preview to scroll the conversation.</p><input style="display:block;margin-top:720px" aria-label="Notes"><script>let taps=0;document.querySelector("#tap").onclick=()=>document.querySelector("#tap").textContent="Taps: "+(++taps)</script></body></html>',
       });
       const card = pageCard(page, saved.title, 1);
+      await expect(card).toBeAttached();
+      await expect(jump).toBeVisible();
+      expect(await view.boundingBox()).toEqual(fitted);
+      await page.touchscreen.tap(centerX, centerY);
+      await expect(counterFrame).not.toHaveAttribute("inert", "");
+      await expect(count).toHaveText("Count 0");
+      expect(await offsets()).toEqual(panned);
+      await page.touchscreen.tap(centerX, centerY);
+      await expect(count).toHaveText("Count 1");
+      await counter.getByRole("button", { name: "Done interacting with preview" }).tap();
+      expect(await offsets()).toEqual(panned);
+      await pinch(view, 76, 20);
+      await expect.poll(paintedWidth).toBeCloseTo(fitted.width, 0);
+      expect(await offsets()).toEqual({ x: 0, y: 0 });
+      await expect(count).toHaveText("Count 1");
+      await jump.tap();
+      await expect(jump).toBeHidden();
       await card.scrollIntoViewIfNeeded();
       const frame = card.locator("iframe");
       await expect(frame).toBeVisible();
@@ -266,8 +310,11 @@ test.describe("mobile inline preview interaction", () => {
       await page.evaluate(() => {
         document.documentElement.dataset.theme = "dark";
       });
+      // The preceding card's sticky controls must stop at its own bottom edge.
+      const previous = (await view.boundingBox())!;
+      const controls = (await hand.boundingBox())!;
+      expect(controls.y + controls.height).toBeLessThanOrEqual(previous.y + previous.height + 1);
       await capture(page, testInfo, "generative-ui-mobile-passive.png");
-      const messages = page.getByRole("region", { name: "Messages" });
       await messages.evaluate((element) => {
         element.scrollTop = Math.max(0, element.scrollTop - 100);
       });
@@ -276,26 +323,7 @@ test.describe("mobile inline preview interaction", () => {
       const frameBox = (await frame.boundingBox())!;
       const x = frameBox.x + frameBox.width / 2;
       const start = Math.max(area.y + 130, frameBox.y + 110);
-      await touch.send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [{ x, y: start }],
-      });
-      for (let step = 1; step <= 6; step++) {
-        await touch.send("Input.dispatchTouchEvent", {
-          type: "touchMove",
-          touchPoints: [{ x, y: start - 12 * step }],
-        });
-        await page.evaluate(
-          () =>
-            new Promise<void>((resolve) =>
-              requestAnimationFrame(() => resolve()),
-            ),
-        );
-      }
-      await touch.send("Input.dispatchTouchEvent", {
-        type: "touchEnd",
-        touchPoints: [],
-      });
+      await gesture(t => [{ id: 1, x, y: start - 72 * t }]);
       await expect
         .poll(() => messages.evaluate((element) => element.scrollTop))
         .toBeGreaterThan(before + 20);
@@ -316,11 +344,29 @@ test.describe("mobile inline preview interaction", () => {
       await card.locator(".page-frame-viewport").tap({ position: { x: 20, y: 20 } });
       await expect(frame).not.toHaveAttribute("inert", "");
       await expect(pageDocument(card).getByRole("button", { name: "Taps: 1" })).toBeVisible();
-      await card.getByRole("button", { name: "Done interacting with preview" }).tap();
+
+      // Constrain the available height with an input near the bottom focused.
+      // The browser fixture can resize the viewport but has no native keyboard.
+      const notes = pageDocument(card).getByRole("textbox", { name: "Notes" });
+      await notes.fill("keep this");
+      await page.setViewportSize({ width: 390, height: 470 });
+      const done = card.getByRole("button", { name: "Done interacting with preview" });
+      await expect(done).toBeInViewport();
+      await done.tap();
+      await page.setViewportSize({ width: 760, height: 390 });
+      await card.scrollIntoViewIfNeeded();
+      await expect(notes).toHaveValue("keep this");
+      await expect(card.getByRole("button", { name: "Open in Pages", exact: false })).toBeInViewport();
+      await expectNoPageOverflow(page);
+      await capture(page, testInfo, "generative-ui-mobile-landscape.png");
+      await page.setViewportSize({ width: 390, height: 844 });
       const mobileViewer = await openPage(page, card);
+      await mobileViewer.getByRole("button", { name: "Show headers", exact: true }).tap();
+      await expect(mobileViewer.getByRole("toolbar", { name: "Page actions" })).toBeVisible();
       const headerBox = (await mobileViewer.locator(".page-document-header").boundingBox())!;
       const actionsBox = (await mobileViewer.getByRole("toolbar", { name: "Page actions" }).boundingBox())!;
       expect(actionsBox.x).toBeGreaterThan(headerBox.x + headerBox.width / 2);
+      await expectNoPageOverflow(page);
       await capture(page, testInfo, "generative-ui-mobile-details.png");
     } finally {
       await page.request.post("/__e2e/pi/mermaid/release/closed");

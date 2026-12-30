@@ -4,6 +4,7 @@ import { connectionScope } from "../../app/connection-scope.js";
 import { ELECTRON_LOCAL_CONNECTION_PROFILE_ID } from "../../app/electron-connections.js";
 import {
   PageFrameRecoveryAttempt,
+  filePreviewRecoveryKey,
   pageFrameNeedsActivation,
   pageFrameRecoveryKey,
 } from "./page-frame-recovery.js";
@@ -27,6 +28,20 @@ describe("page preview recovery", () => {
     expect(pageFrameNeedsActivation(pageFrameRecoveryKey(scope, { ...page, revision: 2 }))).toBe(false);
     attempt.complete();
     expect(pageFrameNeedsActivation(key)).toBe(false);
+  });
+
+  it("keeps a failed file scoped to the saved version without storing its path", () => {
+    const file: [string, string, string, string, string] =
+      ["profile/identity", "workspace", "root", "reports/cashflow.html", "rev-1"];
+    const key = filePreviewRecoveryKey(...file);
+    new PageFrameRecoveryAttempt(key).fail();
+    expect(pageFrameNeedsActivation(filePreviewRecoveryKey(...file))).toBe(true);
+    expect(localStorage.getItem("sedes-page-preview-pending")).not.toContain("cashflow");
+    for (let index = 0; index < file.length; ++index) {
+      const other: typeof file = [...file];
+      other[index] += "-other";
+      expect(pageFrameNeedsActivation(filePreviewRecoveryKey(...other))).toBe(false);
+    }
   });
 
   it("retains interrupted Managed Local renders across transport port changes", async () => {

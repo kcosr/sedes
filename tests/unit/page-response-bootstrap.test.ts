@@ -30,10 +30,10 @@ function targetFrame() {
   return { target, messages, emit };
 }
 
-function bootstrap() {
+function bootstrap(kind: "page" | "file" = "page") {
   const h = targetFrame();
   const wrapper = new DOMParser().parseFromString(
-    renderPageDocument(capturePageDocument(parse("<p>Arbitrary controls</p>"))), "text/html",
+    renderPageDocument(capturePageDocument(parse("<p>Arbitrary controls</p>")), kind), "text/html",
   );
   const html = JSON.parse(wrapper.querySelector("#sedes-page-document")!.textContent!) as string;
   h.target.document.documentElement.innerHTML = html;
@@ -46,10 +46,10 @@ function bootstrap() {
   return { ...h, api, request };
 }
 
-function wrapper(withHostChannel = true) {
+function wrapper(withHostChannel = true, kind: "page" | "file" = "page") {
   const h = targetFrame();
   if (!withHostChannel) h.target.location.hash = "";
-  h.target.document.documentElement.innerHTML = renderPageDocument(capturePageDocument(parse("<p>Page</p>")));
+  h.target.document.documentElement.innerHTML = renderPageDocument(capturePageDocument(parse("<p>Page</p>")), kind);
   const frameListeners = new Map<string, EventListener>();
   vi.spyOn(h.target.HTMLIFrameElement.prototype, "addEventListener").mockImplementation((name, handler) => {
     frameListeners.set(name, handler as EventListener);
@@ -66,6 +66,23 @@ function wrapper(withHostChannel = true) {
 }
 
 describe("page response bootstrap", () => {
+  it("keeps Files sizing and navigation guards but omits Page response registration and relay", () => {
+    expect(bootstrap("file").api).toBeUndefined();
+    const h = wrapper(true, "file");
+    h.fromChild({ type: "sedes:page-submit-ready" });
+    h.fromHost();
+    h.fromChild({ type: "sedes:page-submit-response", requestId, text: "ignored" });
+    h.fromChild({ type: "sedes:page-size", height: 123 });
+    expect(h.childPost).not.toHaveBeenCalled();
+    expect(h.messages).toEqual([
+      { type: "sedes:page-wrapper-ready", channel },
+      { type: "sedes:page-size", channel, height: 123 },
+    ]);
+    h.load();
+    h.load();
+    expect(h.messages.at(-1)).toEqual({ type: "sedes:page-error", channel });
+  });
+
   it("installs a frozen registration API and evaluates only a host capture once", () => {
     const h = bootstrap(), producer = vi.fn(() => "  User selections\n");
     expect(Object.isFrozen(h.api)).toBe(true);

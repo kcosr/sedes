@@ -282,6 +282,33 @@ describe("published page preview", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps the inline card and iframe size fixed while zooming and handing off keyboard input", async () => {
+    const api = services();
+    const { container } = render(<PagePreview page={original} services={api} />);
+    const frame = await waitForFrame(container);
+    const viewport = screen.getByRole("region", { name: "Page preview: Phone" });
+    const height = viewport.style.height;
+    const originalWidth = frame.style.width;
+    viewport.focus();
+    fireEvent.keyDown(viewport, { key: "+" });
+    expect(frame.style.transform).toBe("scale(1.25)");
+    expect(viewport.style.height).toBe(height);
+    expect(frame.style.width).toBe(originalWidth);
+    fireEvent.keyDown(viewport, { key: "Enter" });
+    expect(frame).toHaveFocus();
+    expect(frame).not.toHaveAttribute("inert");
+    fireEvent.keyDown(viewport, { key: "0" });
+    expect(frame.style.transform).toBe("scale(1.25)");
+    fireEvent.click(screen.getByRole("button", { name: "Done interacting with preview" }));
+    expect(frame).toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "Interact with preview" })).toHaveFocus();
+    expect(frame.style.transform).toBe("scale(1.25)");
+    fireEvent.keyDown(viewport, { key: "0" });
+    expect(frame.style.transform).toBe("scale(1)");
+    expect(container.querySelector("iframe")).toBe(frame);
+    expect(api.createPageRenderAdmission).toHaveBeenCalledTimes(1);
+  });
+
   it("activates only on the browser click after a short stationary pointer sequence", async () => {
     const { container } = render(<PagePreview page={original} services={services()} />);
     const frame = await waitForFrame(container);
@@ -414,10 +441,12 @@ describe("published page preview", () => {
     view = render(<PagePreview page={original} services={api} />);
     const retry = await screen.findByRole("button", { name: "Retry preview" });
     expect(view.container.querySelector("iframe")).toBeNull();
+    expect(api.createPageRenderAdmission).toHaveBeenCalledTimes(1);
     fireEvent.click(retry);
     sendFrameMessage(await waitForFrame(view.container), "sedes:page-size", {
       height: 100,
     });
+    expect(api.createPageRenderAdmission).toHaveBeenCalledTimes(2);
     view.unmount();
     view = render(<PagePreview page={original} services={api} />);
     await waitForFrame(view.container);

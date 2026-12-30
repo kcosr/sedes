@@ -71,6 +71,34 @@ async function mint(app: express.Express): Promise<string> {
 }
 
 describe("page render document authority", () => {
+  it("bounds short-lived Files snapshots separately and frees them on use, expiry or grant failure", () => {
+    let now = 1_000_000;
+    const tokens = new PageRenderTokens(() => now);
+    let revoked = false;
+    const authority = {
+      scope, workspaceId: "w", rootId: "primary", path: "report.htm", revision: "v1",
+      assertCurrent: () => { if (revoked) throw new Error("grant withdrawn"); },
+    };
+    const pageToken = tokens.mint({ scope, threadId, pageId, revision: 1 }).url.split("/").at(-1)!;
+    const document = { escapedHtml: "a".repeat(2 * 1024 * 1024), bootstrapOffset: 0 };
+    const mint = () => tokens.mintFile(authority, document)?.url.split("/").at(-1);
+    const issued = Array.from({ length: 32 }, mint);
+    expect(issued.every(Boolean)).toBe(true);
+    expect(mint()).toBeUndefined();
+    expect(tokens.resolve(pageToken)).toBeDefined();
+    expect(tokens.resolve(issued[0]!)).toBeUndefined();
+    expect(tokens.resolveFile(issued[0]!, true)).toEqual(document);
+    expect(mint()).toBeDefined();
+    revoked = true;
+    expect(tokens.resolveFile(issued[1]!, false)).toBeUndefined();
+    revoked = false;
+    expect(tokens.resolveFile(issued[1]!, true)).toBeUndefined();
+    expect(mint()).toBeDefined();
+    now += PAGE_RENDER_TOKEN_LIFETIME_MS;
+    expect(tokens.resolveFile(issued[2]!, true)).toBeUndefined();
+    expect(mint()).toBeDefined();
+  });
+
   it("mints only authenticated scoped revisions and serves only that immutable document", async () => {
     const { app, reads } = fixture();
     await request(app).post(mintPath).expect(401);

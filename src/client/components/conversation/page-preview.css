@@ -11,12 +11,21 @@
 .page-preview > .wb-media-frame-body {
   overflow: visible;
 }
+/* Overlay the controls without letting them stick past their own page
+   into a response row or the next preview in Chat. */
+.page-preview .page-frame-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.page-preview .page-frame-stage > * {
+  grid-area: 1 / 1;
+}
 .page-preview-controls {
   position: sticky;
   top: var(--space-2);
   z-index: calc(var(--z-sticky) + 1);
   display: flex;
-  height: 0;
+  align-self: start;
   justify-content: flex-end;
   align-items: flex-start;
   gap: var(--space-1);
@@ -145,18 +154,40 @@
 .page-response-status[role="alert"] {
   color: var(--destructive);
 }
+.page-frame-stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
 .page-frame-viewport {
   width: 100%;
   min-width: 0;
-  max-height: 640px;
+  max-height: min(640px, max(160px, calc(100cqh - 96px)));
   overflow: auto;
   overscroll-behavior: contain;
 }
+.page-preview .page-frame-viewport[data-fit="true"] {
+  overflow-x: hidden;
+}
 .page-frame-viewport[data-interactive="false"] {
-  /* clip is not a nested scroll container: Android must scroll the transcript. */
-  overflow: clip;
+  /* Panning and Done both need scroll offsets to survive the mode switch. */
+  overflow: hidden;
   overscroll-behavior: auto;
-  touch-action: pan-y;
+}
+.page-frame-viewport[data-gesture-zoom="true"] {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.page-frame-viewport[data-pannable="true"] {
+  cursor: grab;
+}
+.page-frame-viewport[data-dragging="true"] {
+  cursor: grabbing;
+}
+.page-frame-viewport:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .page-frame-viewport[data-interactive="false"] .page-frame-document {
   pointer-events: none;
@@ -164,6 +195,8 @@
 .page-frame-canvas {
   position: relative;
   margin-inline: auto;
+  /* The unscaled iframe box must not enlarge the scroll range at small scales. */
+  overflow: clip;
 }
 .page-frame-document {
   display: block;
@@ -195,10 +228,15 @@
   height: 100%;
   flex-direction: column;
 }
+.page-frame-document-view .page-frame-stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
 .page-frame-document-view .page-frame-viewport {
   flex: 1;
   max-height: none;
-  padding-bottom: 64px;
+  padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
 }
 @media (pointer: coarse) {
   .page-preview-controls > button {

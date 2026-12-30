@@ -162,6 +162,10 @@ import {
   updateThreadTemplateRequestSchema,
 } from "../shared/protocol/thread-templates.js";
 import {
+  workspaceHtmlPreviewRequestSchema,
+  workspaceHtmlPreviewResultSchema,
+} from "../shared/protocol/workspace-html-preview.js";
+import {
   workspaceFileContentQuerySchema,
   workspaceFileContentResultSchema,
   workspaceFileDirectoryQuerySchema,
@@ -238,6 +242,8 @@ import type { TaskService } from "./domain/task-service.js";
 import type { WorkpadService } from "./domain/workpad-service.js";
 import type { PageService } from "./pages/page-service.js";
 import { createPageRenderRoutes } from "./pages/render-routes.js";
+import { PageRenderTokens } from "./pages/render-tokens.js";
+import { WorkspaceHtmlPreviews } from "./pages/workspace-html-preview.js";
 import { downloadPageDocument } from "./pages/html-download.js";
 import { pageRevisionSchema, pageRevisionPageSchema } from "../shared/protocol/pages.js";
 import { registerWorkpadRoutes } from "./http/workpad-routes.js";
@@ -736,17 +742,18 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
   app.use(securityHeaders);
   app.use(hostOriginGuard(dependencies.config));
   app.use(packagedClientCors(dependencies.config));
-  const pageRoutes = dependencies.pages ? createPageRenderRoutes({
-    pages: dependencies.pages,
+  const tokens = new PageRenderTokens();
+  const htmlPreviews = new WorkspaceHtmlPreviews(dependencies.workspaceFiles, tokens);
+  const pageRoutes = createPageRenderRoutes({
+    ...(dependencies.pages && { pages: dependencies.pages }),
+    tokens,
     identity: dependencies.identity, config: dependencies.config,
-  }) : undefined;
-  if (pageRoutes) {
-    app.get("/page-render/:token", (request, response, next) =>
-      dependencies.requestOperations
-        ? dependencies.requestOperations.run(() => pageRoutes.renderHandler(request, response, next))
-        : pageRoutes.renderHandler(request, response, next),
-    );
-  }
+  });
+  app.get("/page-render/:token", (request, response, next) =>
+    dependencies.requestOperations
+      ? dependencies.requestOperations.run(() => pageRoutes.renderHandler(request, response, next))
+      : pageRoutes.renderHandler(request, response, next),
+  );
   if (dependencies.authentication) {
     app.use("/api/auth", dependencies.authentication.router());
     app.use(dependencies.authentication.middleware());
@@ -2310,6 +2317,20 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
     },
   );
 
+  routes.post(
+    "/api/workspaces/:workspaceId/files/html-preview",
+    async (request, response) => {
+      response.setHeader("Cache-Control", "no-store");
+      const requestScope = await scope(request);
+      const { workspaceId } = workspaceFileRouteParametersSchema.parse(request.params);
+      const result = await htmlPreviews.prepare(
+        requestScope, workspaceId, workspaceHtmlPreviewRequestSchema.parse(request.body),
+        workspaceFileRequestSignal(request, response),
+      );
+      await sendJson(request, response, workspaceHtmlPreviewResultSchema.parse(result));
+    },
+  );
+
   routes.get(
     "/api/workspaces/:workspaceId/files/content",
     async (request, response) => {
@@ -2788,7 +2809,7 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
     response.status(201).json(taskMutationResultSchema.parse({ task }));
   });
   registerWorkpadRoutes(routes, scope, dependencies.workpads, sendJson);
-  if (pageRoutes && dependencies.pages) {
+  if (dependencies.pages) {
     const pageParameters = z.object({ threadId: z.string().uuid(), pageId: z.string().uuid().optional(), revision: z.coerce.number().int().positive().safe().optional() });
     const pageQuery = z.strictObject({ limit: z.coerce.number().int().min(1).max(100).optional(), cursor: z.string().max(256).optional() });
     routes.post("/api/threads/:threadId/pages/:pageId/revisions/:revision/render-token", pageRoutes.mintHandler);

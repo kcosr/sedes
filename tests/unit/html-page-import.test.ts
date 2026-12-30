@@ -31,7 +31,7 @@ describe("HTML page capture", () => {
     const result = await importInlineHtmlPage(inline);
     expect(inner(result)).toContain("Inline mockup");
     expect(inner(result)).toContain("data:image/png;base64,");
-    await expect(importInlineHtmlPage('<img src="/secrets/image.png">')).rejects.toThrow("self-contained");
+    await expect(importInlineHtmlPage('<img src="/secrets/image.png">')).rejects.toThrow("publish a file to capture local image references");
     await expect(importInlineHtmlPage('<img src="https://example.test/image.png">')).rejects.toThrow("self-contained");
   });
   it("captures HTML image attributes and escaped CSS URLs while preserving inline interaction", async () => {
