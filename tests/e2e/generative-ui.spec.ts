@@ -563,8 +563,13 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
         title: "Workspace inventory",
         html: `<!doctype html><style>
           body{margin:0;overflow:hidden}main{height:100dvh;overflow:auto}
-          article{height:1800px;display:grid;align-content:space-between}
-        </style><main><article><input aria-label="Filter"><footer>Last workspace</footer></article></main>`,
+          article{height:1800px;display:grid;align-content:space-between;background:#e8f1fd}
+          section{padding:14px;font:16px system-ui;border-bottom:1px solid #ccd9eb;color:#183c43}
+        </style><main><article><input aria-label="Filter">
+          ${Array.from({ length: 30 }, (_, i) => `<section>Workspace ${i + 1}</section>`).join("")}
+          <footer>Last workspace</footer>
+        </article></main>
+        <script>window.sedes.onSubmit(() => document.querySelector("input").value)</script>`,
       });
       const card = pageCard(page, app.title, 1);
       await card.scrollIntoViewIfNeeded();
@@ -588,19 +593,37 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
           return Math.abs(actual - available);
         }).toBeLessThanOrEqual(1);
       };
+      const controls = panel.getByRole("group", { name: "Page zoom controls" });
+      const send = controls.getByRole("button", { name: "Send page response" });
+      const expectFloatingControls = async () => {
+        await expect(send).toBeEnabled();
+        await view.evaluate(el => { el.scrollTop = 0; });
+        const frame = (await panel.locator(".page-frame-document").boundingBox())!;
+        const toolbar = (await controls.boundingBox())!;
+        expect(toolbar.y + toolbar.height).toBeLessThan(frame.y + frame.height);
+        const panelBox = (await panel.locator(".page-document").boundingBox())!;
+        expect(Math.abs(panelBox.y + panelBox.height - frame.y - frame.height)).toBeLessThanOrEqual(1);
+        expect(toolbar.x).toBeGreaterThanOrEqual(frame.x);
+        expect(toolbar.x + toolbar.width).toBeLessThanOrEqual(frame.x + frame.width);
+        await expect(send).toBeInViewport({ ratio: 1 });
+      };
       for (const height of [1000, 780, 960]) {
         await page.setViewportSize({ width: 1440, height });
         await expectFullHeight();
       }
       await expect(inner.getByRole("textbox")).toHaveValue("Keep this filter");
+      await expectFloatingControls();
+      await capture(page, testInfo, "generative-ui-page-controls-desktop.png");
       await inner.locator("main").evaluate(el => { el.scrollTop = el.scrollHeight; });
       await view.evaluate(el => { el.scrollTop = el.scrollHeight; });
       const bottom = await inner.locator("footer").boundingBox();
-      const toolbar = await panel.getByRole("group", { name: "Page zoom controls" }).boundingBox();
+      const toolbar = await controls.boundingBox();
       expect(bottom!.y + bottom!.height).toBeLessThanOrEqual(toolbar!.y);
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(stage).toHaveAttribute("data-layout", "single");
       await expectFullHeight();
+      await expectFloatingControls();
+      await capture(page, testInfo, "generative-ui-page-controls-phone.png");
       await page.setViewportSize({ width: 1440, height: 1000 });
       await panel.getByRole("button", { name: "Close Pages panel", exact: true }).click();
     });

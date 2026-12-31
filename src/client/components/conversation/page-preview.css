@@ -134,7 +134,7 @@
   display: flex;
   flex-direction: column;
 }
-.page-response-controls {
+.page-preview .page-response-controls {
   order: 2;
   flex: 0 0 auto;
   display: flex;
@@ -144,6 +144,53 @@
   padding: var(--space-2);
   border-top: 1px solid var(--border-soft);
   background: var(--background);
+}
+.page-document-controls:has(.page-response-controls) {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.page-document-controls .page-response-controls {
+  display: contents;
+}
+.page-document-controls .page-response-controls > button {
+  margin-inline: var(--space-1);
+}
+.page-document-controls .page-response-status {
+  order: -1;
+  flex: 0 0 100%;
+  width: 0;
+  max-height: 6rem;
+  overflow-y: auto;
+  padding: var(--space-1);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.page-document-controls .page-response-status:empty {
+  position: absolute;
+  padding: 0;
+}
+@container preview-panel (width < 31rem) {
+  .page-document-controls:has(.page-response-controls) .preview-header-toggle {
+    min-width: 2rem;
+  }
+  .page-document-controls:has(.page-response-controls) .preview-header-toggle > span {
+    display: none;
+  }
+}
+@container preview-panel (width < 24rem) {
+  .page-document-controls:has(.page-response-controls) {
+    gap: 0;
+  }
+  .page-document-controls .page-response-controls > button {
+    width: 2rem;
+    height: 2rem;
+    margin-inline: var(--space-0-5);
+    padding: 0;
+  }
+  .page-document-controls .page-response-controls > button > span {
+    display: none;
+  }
 }
 .page-response-status {
   min-width: 0;
@@ -237,7 +284,7 @@
   flex: 1;
   max-height: none;
   scrollbar-gutter: stable;
-  padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(var(--page-controls-height, 2rem) + var(--wb-media-controls-offset) + var(--space-1));
 }
 @media (pointer: coarse) {
   .page-preview-controls > button {

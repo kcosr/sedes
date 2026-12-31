@@ -64,7 +64,7 @@ function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey,
   const downloadView = useRef({ revision: selected.revision, phase: download.phase });
   downloadView.current = { revision: selected.revision, phase: download.phase };
   const response = usePageResponseSubmission(
-    pageFrameRecoveryKey(connection, selected), selected, services.pageResponse,
+    pageFrameRecoveryKey(connection, selected), selected, services.pageResponse, 4_000,
   );
 
   useEffect(() => {
@@ -311,7 +311,7 @@ function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey,
     {download.error || download.status ? <p className={download.error ? "page-preview-error" : "page-preview-download-status"}
       role={download.error ? "alert" : "status"}>{download.error || download.status}</p> : null}
     <PageFrame key={`${selected.pageId}:${selected.revision}`} page={selected} createAdmission={services.createPageRenderAdmission}
-      zoomActions={<>{headers.action}{exit.button}</>} onEscape={exit.onEscape}
+      zoomActions={headers.action} exitAction={exit.button} onEscape={exit.onEscape}
       autoFocusTarget={focusPreview} onReadyChange={setFrameReady}
       responseServices={services.pageResponse} response={response} enabled={visible} interactive
       onActivate={ignoreInteractionChange} onDeactivate={ignoreInteractionChange} refreshVersion={refreshVersion} documentView />

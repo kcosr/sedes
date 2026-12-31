@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { PAGE_RESPONSE_MAX_BYTES, type PageRevision } from "../../../shared/protocol/pages.js";
 import { ApiError } from "../../api/ApiClient.js";
 import type { PageResponseBridge } from "../../lib/page-response-bridge.js";
@@ -28,6 +28,7 @@ export function usePageResponseSubmission(
   scopeKey: string,
   page: PageRevision,
   services: PageResponseServices | undefined,
+  successDurationMs?: number,
 ): ResponseView & {
   send: (bridge: PageResponseBridge | undefined) => Promise<void>;
   reset: () => void;
@@ -44,6 +45,14 @@ export function usePageResponseSubmission(
       session.attempt = undefined;
     };
   }, [session]);
+
+  useEffect(() => {
+    if (!view.status || successDurationMs === undefined) return;
+    const timer = window.setTimeout(() => {
+      setView(current => current === view ? { ...view, status: "" } : current);
+    }, successDurationMs);
+    return () => window.clearTimeout(timer);
+  }, [view, successDurationMs]);
 
   const reset = () => {
     session.attempt = undefined;

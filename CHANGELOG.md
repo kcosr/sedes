@@ -153,8 +153,9 @@ User-facing changes are collected here before release. See the
   **Show headers** remembers your choice across both panels. Leave an
   HTML preview with **Escape** or the floating exit button. Full-window
   pages fill the viewer and get a taller inline preview in Chat, where
-  you can pinch and drag before entering interaction mode.
-  ([#284](https://github.com/kcosr/sedes/pull/284))
+  you can pinch and drag before entering interaction mode. In Pages, **Send**
+  follows the header toggle in the floating zoom bar on desktop and mobile.
+  ([#284](https://github.com/kcosr/sedes/pull/284), [#287](https://github.com/kcosr/sedes/pull/287))
 
 - In [Notifications](docs/user/settings.md#notifications), **Main only** limits
   **Send to thread** per event to ungrouped threads and each group’s main
