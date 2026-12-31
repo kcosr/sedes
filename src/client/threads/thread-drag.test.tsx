@@ -139,9 +139,38 @@ describe("thread grouping drag", () => {
     expect(createThreadGroup.mock.calls[0]).toEqual(createThreadGroup.mock.calls[1]);
   });
 
-  it("ignores same-thread, same-group, and project-stack drops", async () => {
-    const { start, assignThreadGroup, createThreadGroup } = setup([{ ...source, groupId: "group-1" }, target]);
-    for (const testId of ["self", "group", "project"]) {
+  it("rejects a drag over the source itself even when it has no group", () => {
+    const { start } = setup();
+    const transfer = start();
+    const self = screen.getByTestId("self");
+    transfer.dropEffect = "move";
+    expect(fireEvent.dragOver(self, { dataTransfer: transfer })).toBe(true);
+    expect(self).not.toHaveAttribute("data-thread-drop-target");
+    expect(transfer.dropEffect).toBe("none");
+    fireEvent.drop(self, { dataTransfer: transfer });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("stops highlighting a stack and its members when the source joins it during a drag", () => {
+    const member = { ...target, groupId: "group-1" };
+    const { start, state } = setup([source, member]);
+    const transfer = start();
+    const group = screen.getByTestId("group");
+    fireEvent.dragOver(group, { dataTransfer: transfer });
+    expect(group).toHaveAttribute("data-thread-drop-target", "true");
+    expect(transfer.dropEffect).toBe("move");
+    state.snapshot = { ...state.snapshot, threads: [{ ...source, groupId: "group-1" }, member] };
+    for (const row of [group, screen.getByTestId("target")]) {
+      transfer.dropEffect = "move";
+      expect(fireEvent.dragOver(row, { dataTransfer: transfer })).toBe(true);
+      expect(row).not.toHaveAttribute("data-thread-drop-target");
+      expect(transfer.dropEffect).toBe("none");
+    }
+  });
+
+  it("ignores same-group and project-stack drops", () => {
+    const { start, assignThreadGroup, createThreadGroup } = setup([{ ...source, groupId: "group-1" }, { ...target, groupId: "group-1" }]);
+    for (const testId of ["group", "target", "project"]) {
       const transfer = start();
       fireEvent.drop(screen.getByTestId(testId), { dataTransfer: transfer });
       fireEvent.dragEnd(screen.getByRole("button", { name: "Drag source" }), { dataTransfer: transfer });

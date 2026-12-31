@@ -372,6 +372,15 @@ async function chooseThreadGroups(page: Page, sidebar: Locator): Promise<void> {
   await expect(sidebar.getByTestId("view-options-trigger")).toBeVisible();
 }
 
+async function dragThreadOver(page: Page, source: Locator, target: Locator): Promise<void> {
+  await source.hover();
+  await page.mouse.down();
+  await target.hover();
+  await target.hover(); // A second move delivers dragover after dragstart.
+  await expect(target).toHaveAttribute("data-thread-drop-target", "true");
+  await expect(target.getByTestId("flat-thread-row")).toHaveCSS("outline-width", "2px");
+}
+
 test("dragging individual threads creates a group and adds to its stack", async ({ page, browserDiagnostics }, testInfo) => {
   const groupChanges: Extract<NormalizedApplicationEvent, { type: "thread_groups_changed" }>[] = [];
   // Start each observation at its PATCH. A client that rejects the delta
@@ -494,7 +503,8 @@ test("dragging individual threads creates a group and adds to its stack", async 
     await message.press("Enter");
     await expect(message.locator(`[data-thread-reference-id="${targetId}"]`)).toContainText("Drag target group");
     await capture(page, testInfo, "thread-reference-composer.png");
-    await source.dragTo(target);
+    await dragThreadOver(page, source, target);
+    await page.mouse.up();
     const dialog = page.getByRole("dialog", { name: "New group", exact: true });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("textbox", { name: "Group name" })).toHaveValue("Drag target group");
@@ -528,9 +538,13 @@ test("dragging individual threads creates a group and adds to its stack", async 
         } }),
       });
     });
+    const third = sidebar.locator(`[data-thread-id="${thirdId}"]`);
+    await dragThreadOver(page, third, stack);
+    await capture(page, testInfo, "thread-drag-stack-target.png");
     const conflict = page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().endsWith(`/api/threads/${thirdId}/group`) && response.status() === 409);
-    await sidebar.locator(`[data-thread-id="${thirdId}"]`).dragTo(stack);
+    await page.mouse.up();
     await conflict;
+    await expect(stack).not.toHaveAttribute("data-thread-drop-target", "true");
     const dropError = page.getByRole("alert", { name: "Thread drop failed" });
     await expect(dropError).toContainText("The thread group changed in another client.");
     expect((await currentSnapshot(page)).threads.find(({ id }) => id === thirdId)?.groupId).toBeNull();
@@ -549,7 +563,7 @@ test("dragging individual threads creates a group and adds to its stack", async 
     await expect(dropError).toBeHidden();
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.unroute(assignmentRoute);
-    await sidebar.locator(`[data-thread-id="${thirdId}"]`).dragTo(stack);
+    await third.dragTo(stack);
     await expect.poll(() => groupChanges[1]).toMatchObject({
       groups: [{ id: groupId, memberCount: 3 }],
       memberships: [{ threadId: thirdId, groupId }],
