@@ -806,6 +806,20 @@ function inlineReferenceNodes() {
   return Array.from(screen.getByRole("textbox").querySelectorAll("[data-thread-reference-id]"));
 }
 
+function startThreadDrag() {
+  const values = new Map<string, string>();
+  const transfer = {
+    get types() { return [...values.keys()]; },
+    items: [],
+    files: [],
+    setDragImage: vi.fn(),
+    setData(type: string, value: string) { values.set(type, value); },
+    getData(type: string) { return values.get(type) ?? ""; },
+  };
+  fireEvent.dragStart(screen.getByRole("button", { name: "Drag thread" }), { dataTransfer: transfer });
+  return transfer;
+}
+
 function ThreadDragTestSource() {
   const drag = useThreadDrag();
   return <button draggable onDragStart={(event) => drag?.beginThreadDrag(referencedThread.id, event.dataTransfer)}
@@ -1281,10 +1295,7 @@ describe("thread references", () => {
     render(<ThreadDragProvider store={application.store} snapshot={application.snapshot}>
       <ThreadDragTestSource /><Composer store={store as unknown as ThreadClientStore} applicationStore={application.store} />
     </ThreadDragProvider>);
-    const values = new Map<string, string>();
-    const types: string[] = [];
-    const transfer = { types, items: [], files: [], setData: (type: string, value: string) => { types.push(type); values.set(type, value); }, getData: (type: string) => values.get(type) ?? "" } as unknown as DataTransfer;
-    fireEvent.dragStart(screen.getByRole("button", { name: "Drag thread" }), { dataTransfer: transfer });
+    const transfer = startThreadDrag();
     const composer = screen.getByTestId("composer");
     fireEvent.dragEnter(composer, { dataTransfer: transfer });
     expect(composer).toHaveClass("thread-drag-active");
@@ -1304,10 +1315,7 @@ describe("thread references", () => {
     render(<ThreadDragProvider store={application.store} snapshot={application.snapshot}>
       <ThreadDragTestSource /><Composer store={store as unknown as ThreadClientStore} applicationStore={application.store} />
     </ThreadDragProvider>);
-    const values = new Map<string, string>();
-    const types: string[] = [];
-    const transfer = { types, items: [], files: [], setData: (type: string, value: string) => { types.push(type); values.set(type, value); }, getData: (type: string) => values.get(type) ?? "" } as unknown as DataTransfer;
-    fireEvent.dragStart(screen.getByRole("button", { name: "Drag thread" }), { dataTransfer: transfer });
+    const transfer = startThreadDrag();
     const state = application.store.getSnapshot();
     vi.spyOn(application.store, "getSnapshot").mockReturnValue({ ...state, snapshot: { ...application.snapshot, threads: [] } });
     const composer = screen.getByTestId("composer");

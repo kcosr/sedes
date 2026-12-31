@@ -498,10 +498,11 @@ describe("sidebar disclosure persistence", () => {
     expect(setData).not.toHaveBeenCalled();
   });
 
-  it.each(["time", "project", "default"] as const)("retains HTML thread drag on desktop for %s rows", (mode) => {
+  it.each(["time", "project", "default"] as const)("previews only the dragged thread on desktop for %s rows", async (mode) => {
     seedViewPreferences({ groupBy: mode === "default" ? "time" : mode });
     const thread = makeThread("desktop-thread", "Desktop thread");
-    const view = renderSidebar([thread], {
+    const other = makeThread("other", "Another thread", { lastActivityAt: isoAtNoon(-1) });
+    const view = renderSidebar([thread, other], {
       withThreadDragProvider: true,
       ...(mode === "default" ? { defaultThreadId: thread.id } : {}),
     });
@@ -509,6 +510,14 @@ describe("sidebar disclosure persistence", () => {
       '[data-thread-drop-id="desktop-thread"], [data-thread-id="desktop-thread"][draggable]',
     );
     expect(row).toHaveAttribute("draggable", "true");
+    expect(screen.getByText(other.title.text)).toBeVisible();
+    const setDragImage = vi.fn<DataTransfer["setDragImage"]>();
+    fireEvent.dragStart(row!, { dataTransfer: { setData: vi.fn(), setDragImage } });
+    expect(setDragImage).toHaveBeenCalledOnce();
+    const [preview] = setDragImage.mock.calls[0]!;
+    expect(preview).toBeInTheDocument();
+    expect(preview.textContent).toBe(thread.title.text);
+    await waitFor(() => expect(preview).not.toBeInTheDocument());
   });
 
   it.each(["time", "state", "none", "project"] as const)("keeps Add project visible in %s with scope collapsed", async (groupBy) => {

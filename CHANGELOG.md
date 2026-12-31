@@ -863,6 +863,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Dragging a sidebar thread now previews only its title, without picking up
+  other rows or the footer below it.
+
 - In Speak mode, Android and Electron skip announcements, playback and
   Auto-listen for [blank replies](docs/operator/clients/voice.md#speech-text),
   including replies made up of zero-width spaces. Hands-free resumes

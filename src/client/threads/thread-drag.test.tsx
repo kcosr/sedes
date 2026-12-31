@@ -15,6 +15,7 @@ function dataTransfer(): DataTransfer {
   const types: string[] = [];
   return {
     effectAllowed: "none", dropEffect: "none", types,
+    setDragImage: vi.fn(),
     setData(type: string, value: string) { values.set(type, value); if (!types.includes(type)) types.push(type); },
     getData(type: string) { return values.get(type) ?? ""; },
   } as unknown as DataTransfer;
