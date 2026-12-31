@@ -1470,12 +1470,60 @@ describe("NormalizedThreadStore", () => {
       "turn-2": { sourceTurnId: "turn-2", expectedTurnRevision: 0, available: false, unavailableReason: reason },
     };
     store.apply(envelope(0, { type: "snapshot", generation: "projection-1", snapshot: initial }));
+    const prior = store.state.snapshot!.forksByTurnId;
     store.apply(envelope(1, { type: "fork_source_state_changed", generation: "projection-1", forkSource: {
       selectedCompletedTurn: { available: true }, latestProviderSnapshot: { available: true },
     } }));
     const forks = store.state.snapshot!.forksByTurnId;
     expect(forks["turn-1"]).toMatchObject({ available: true });
+    expect(forks["turn-2"]).toBe(prior["turn-2"]);
     expect(forks["turn-2"]).toEqual({ sourceTurnId: "turn-2", expectedTurnRevision: 0, available: false, unavailableReason: reason });
+  });
+
+  it("retains unchanged turn rendering inputs across capability and application updates", () => {
+    const store = new NormalizedThreadStore();
+    const initial = snapshot();
+    const generation = "projection-1";
+    const ref = { featureId: "codex.goal", schemaVersion: 1 };
+    initial.capabilities.providerFeatures = [{
+      ref, revision: 1, mutationRevision: 1, label: { text: "Goal" },
+      availability: "available", operations: [], presentationSlots: ["composer_action"],
+    }];
+    initial.providerFeatures = [{ ref, revision: 1, state: null }];
+    store.apply(envelope(0, { type: "snapshot", generation, snapshot: initial }));
+    const before = store.state.snapshot!;
+
+    expect(store.apply(envelope(1, {
+      type: "capabilities_changed", generation, threadRevision: 1,
+      capabilities: { ...initial.capabilities, revision: "cap-2" },
+      providerFeatures: initial.providerFeatures,
+    }))).toEqual({ kind: "applied" });
+    const current = store.state.snapshot!;
+    expect(current.capabilities.revision).toBe("cap-2");
+    expect(current.capabilities.providerFeatures).toBe(before.capabilities.providerFeatures);
+
+    expect(store.apply(envelope(2, {
+      type: "application_state_changed", generation, state: applicationState(current),
+    }))).toEqual({ kind: "applied" });
+    const after = store.state.snapshot!;
+    expect(after.capabilities.providerFeatures).toBe(before.capabilities.providerFeatures);
+
+    const readOnly = {
+      ...after.capabilities.providerFeatures[0]!,
+      availability: "read_only" as const,
+      unavailableReason: { text: "The thread is currently busy." },
+    };
+    expect(store.apply(envelope(3, {
+      type: "application_state_changed", generation,
+      state: {
+        ...applicationState(after),
+        capabilities: { ...after.capabilities, providerFeatures: [readOnly] },
+      },
+    }))).toEqual({ kind: "applied" });
+    const changed = store.state.snapshot!;
+    expect(changed.capabilities.providerFeatures).toEqual([readOnly]);
+    expect(changed.forksByTurnId["turn-1"]).toBe(after.forksByTurnId["turn-1"]);
+    expect(store.snapshotSerializedBytes).toBe(serializedUtf8Bytes(changed));
   });
 
   it("keeps exact metadata byte counts across growth, shrinkage and optional fields", () => {

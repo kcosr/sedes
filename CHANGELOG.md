@@ -868,8 +868,9 @@ User-facing changes are collected here before release. See the
   listening immediately when a silent final reply arrives first.
   ([#283](https://github.com/kcosr/sedes/pull/283))
 
-- The composer and voice bar respond faster when the Android keyboard opens
-  or closes, especially while replies stream in long conversations.
+- Long conversations stay more responsive when a reply finishes. The composer
+  and voice bar move into place faster when the Android keyboard opens or
+  closes, especially while replies stream.
   Switching away from a large Chat also uses less memory and avoids a
   freeze when opening another panel.
   ([#280](https://github.com/kcosr/sedes/pull/280), [#286](https://github.com/kcosr/sedes/pull/286))
