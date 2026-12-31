@@ -20,6 +20,7 @@ import "./page-preview.css";
 
 interface FrameChrome {
   readonly zoomActions?: ReactNode;
+  readonly exitAction?: ReactNode;
   readonly inlineActions?: ReactNode;
   readonly onReadyChange?: (ready: boolean) => void;
   readonly onEscape?: () => void;
@@ -150,6 +151,7 @@ export function HtmlPreviewFrame({
   refreshVersion = 0,
   documentView = true,
   zoomActions,
+  exitAction,
   inlineActions,
   autoFocusTarget,
   onReadyChange,
@@ -457,7 +459,7 @@ export function HtmlPreviewFrame({
           <MediaZoomControls
             label="Page zoom controls"
             className="page-document-controls"
-            trailingActions={<>{children}{zoomActions}</>}
+            trailingActions={<>{zoomActions}{children}{exitAction}</>}
             zoomPercent={Math.round(scale * 100)}
             canZoomOut={scale > 0.1}
             canZoomIn={scale < 4}

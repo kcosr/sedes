@@ -159,7 +159,8 @@ page's owning thread. Sedes captures the text once at that click. If the agent
 is busy, the response enters the thread's normal queue; it never interrupts
 the current turn with Steer. The same application flow works with all compiled backends.
 
-In Pages, **Send** floats alongside the zoom controls on desktop and mobile.
+In Pages, **Send** sits just after **Show headers** or **Hide headers** in
+the floating zoom bar on desktop and mobile.
 On narrow panels, look for the paper plane icon.
 In an inline preview, tapping **Send** also turns off interaction mode so
 gestures scroll the conversation again. The page stays loaded.

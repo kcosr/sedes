@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PageRevision, PageRevisionPage } from "../../shared/protocol/pages.js";
 import { PageDocument } from "./PageDocument.js";
+import { PreviewExitContext } from "../components/preview/preview-exit.js";
 import { connectionScope, ConnectionScopeProvider } from "../app/connection-scope.js";
 
 const scope = connectionScope("test", window.location.origin, "test-principal");
@@ -796,6 +797,27 @@ describe("Pages document", () => {
 });
 
 describe("Pages document responses", () => {
+  it("tabs from the header toggle to Send, then to the exit button when headers are hidden", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <PreviewExitContext.Provider value={{ label: "Close Pages", run: vi.fn() }}>
+        <PageDocument page={original} services={responseServices()} visible onBack={vi.fn()} host={documentHost()} />
+      </PreviewExitContext.Provider>,
+    );
+    producer(await waitForFrame(view.container), () => "a response");
+    const show = screen.getByRole("button", { name: "Show headers" });
+    const send = screen.getByRole("button", { name: "Send page response" });
+    show.focus();
+    await user.tab();
+    expect(send).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Close Pages" })).toHaveFocus();
+    await user.click(show);
+    expect(screen.getByRole("button", { name: "Hide headers" })).toHaveFocus();
+    await user.tab();
+    expect(send).toHaveFocus();
+  });
+
   it("clears floating success feedback while keeping retry instructions visible", async () => {
     const api = responseServices();
     const view = render(<PageDocument page={original} services={api} visible onBack={() => {}} />);

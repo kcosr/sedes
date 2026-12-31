@@ -154,7 +154,7 @@ User-facing changes are collected here before release. See the
   HTML preview with **Escape** or the floating exit button. Full-window
   pages fill the viewer and get a taller inline preview in Chat, where
   you can pinch and drag before entering interaction mode. In Pages, **Send**
-  floats alongside the zoom controls on desktop and mobile.
+  follows the header toggle in the floating zoom bar on desktop and mobile.
   ([#284](https://github.com/kcosr/sedes/pull/284), [#287](https://github.com/kcosr/sedes/pull/287))
 
 - In [Notifications](docs/user/settings.md#notifications), **Main only** limits
