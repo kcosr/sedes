@@ -1,5 +1,6 @@
 import {
   createContext,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -18,7 +19,7 @@ import type { ApiClient } from "../api/ApiClient.js";
 import type { ThreadClientStore } from "../stores/ThreadClientStore.js";
 import { Button } from "../components/ui/button.js";
 import { ChatViewVisibilityContext } from "../components/thread/chat-view-visibility.js";
-import { VoiceComposerTargetContext } from "../voice/voice-composer-target.js";
+import { VoiceComposerTargetContext, VoiceDockLayoutContext } from "../voice/voice-composer-target.js";
 import { MobileChatHistoryThumbstick } from "../components/thread/MobileChatHistoryThumbstick.js";
 import type { ChatHistoryEntry } from "../components/thread/ChatHistoryRail.js";
 
@@ -268,6 +269,17 @@ export function CodexTuiThreadPresentation({
   };
 
   const showTui = available && selection === "tui";
+  const setDockLayout = useContext(VoiceDockLayoutContext);
+  const hasComposer = Boolean(composer);
+  useLayoutEffect(() => {
+    if (!visible || !setDockLayout) return;
+    setDockLayout({
+      chatVisible: !showTui,
+      composer: hasComposer ? (showTui ? "tui" : "chat") : undefined,
+    });
+    return () => setDockLayout(undefined);
+  }, [visible, setDockLayout, showTui, hasComposer]);
+
   const presentedState =
     localStartFailure &&
     resolved &&

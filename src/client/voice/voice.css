@@ -19,17 +19,15 @@
 
 /* Under a rendered composer the dock continues the composer-wrap's band; the
    composer-wrap's bottom padding (safe area included) is the gap above the
-   card. Settings keeps the inactive workspace mounted and a collapsed chat
-   stays parked, so only a composer in the active workspace's layout counts.
-   The open mobile drawer covers the composer, so the card stands alone. */
-.application-view:not([data-drawer-open]):has(> .application-workspace[data-active="true"] .composer-wrap:not(.workspace-panel-parking *)) + .voice-dock {
+   card. The open mobile drawer covers the composer, so the card stands alone. */
+.application-view:not([data-drawer-open])[data-visible-composer] + .voice-dock {
   padding-top: 0;
   padding-bottom: 8px;
   border-top: 0;
 }
 
 /* A TUI composer's band is the terminal background. */
-.application-view:not([data-drawer-open]):has(> .application-workspace[data-active="true"] .composer-wrap.tui-dock:not(.workspace-panel-parking *)) + .voice-dock {
+.application-view:not([data-drawer-open])[data-visible-composer="tui"] + .voice-dock {
   background: var(--terminal-background);
 }
 
@@ -59,7 +57,7 @@
 
 /* Hands-free keeps its color across phases on both clients. A different or
    covered Chat keeps the red destination warning, even during a reply. */
-.application-view:not([data-drawer-open]):has(> .application-workspace[data-active="true"] .workspace-panel-chat .chat-thread-panel:not([hidden])) + .voice-dock .voice-card[data-voice-thread-matches-route] {
+.application-view:not([data-drawer-open])[data-chat-visible] + .voice-dock .voice-card[data-voice-thread-matches-route] {
   --voice-active-color: var(--info);
   --voice-active-soft: var(--info-soft);
   --voice-active-border: var(--info-border);

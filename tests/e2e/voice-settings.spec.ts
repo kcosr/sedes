@@ -311,13 +311,26 @@ test("Android voice controls keep the thread drawer open until the card body is 
   await expect(drawer).toBeVisible();
   await expectVoiceColor(card, "Listening", "destructive");
   const closeDrawer = page.getByRole("button", { name: "Close thread navigation", exact: true });
+  const dock = page.locator(".voice-dock");
+  await expect(dock).toHaveCSS("padding-top", "8px");
   await closeDrawer.tap();
   await expectVoiceColor(card, "Listening", "info");
+  await expect(dock).toHaveCSS("padding-top", "0px");
+  for (const height of [500, 844]) {
+    await page.setViewportSize({ width: 390, height });
+    await expect.poll(() => page.evaluate(() => {
+      const composer = document.querySelector(".composer-wrap")!.getBoundingClientRect();
+      const dock = document.querySelector(".voice-dock")!.getBoundingClientRect();
+      return [Math.round(composer.bottom - dock.top), Math.round(dock.bottom)];
+    })).toEqual([0, height]);
+  }
 
   await openPanel(page, "Tasks");
   await expectVoiceColor(card, "Listening", "destructive");
+  await expect(dock).toHaveCSS("padding-top", "8px");
   await quickButton(page, "Chat").tap();
   await expectVoiceColor(card, "Listening", "info");
+  await expect(dock).toHaveCSS("padding-top", "0px");
   await capture(page, testInfo, "android-voice-recording-in-destination-chat.png");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   const ordinary = await page.evaluate(() => window.__voiceFixture.state.active!);

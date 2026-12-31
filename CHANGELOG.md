@@ -869,7 +869,7 @@ User-facing changes are collected here before release. See the
   ([#283](https://github.com/kcosr/sedes/pull/283))
 
 - The composer and voice bar respond faster when the Android keyboard opens
-  or closes, especially with many earlier replies loaded.
+  or closes, especially while replies stream in long conversations.
   ([#280](https://github.com/kcosr/sedes/pull/280), [#286](https://github.com/kcosr/sedes/pull/286))
 
 - Selecting text across message boundaries no longer makes the chat go

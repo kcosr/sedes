@@ -5809,6 +5809,7 @@ textarea:disabled {
 .turn-notify-feedback { font-size: var(--text-meta); overflow-wrap: anywhere; }
 
 .turn-fork-footer {
+  position: relative;
   display: flex;
   min-height: 38px;
   flex-wrap: wrap;
@@ -5964,8 +5965,8 @@ textarea:disabled {
 /* ── Transcript items (Phase 3): assistant text is unframed on the surface;
    only user messages get the quiet raised bubble. No speaker labels. ── */
 .message-row {
-  /* Keep each absolute speaker label local to its row. The scrollport
-     resizes with the keyboard and the transcript grows during streaming. */
+  /* Keep absolute labels local to rows, turn footers and tool headers as the
+     scrollport resizes with the keyboard and streamed replies grow. */
   position: relative;
   min-width: 0;
   scroll-margin-top: 22px;
@@ -7017,6 +7018,7 @@ button.activity-group-summary:hover {
 }
 
 .op-head {
+  position: relative;
   display: flex;
   width: 100%;
   min-width: 0;
