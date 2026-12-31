@@ -866,7 +866,7 @@ User-facing changes are collected here before release. See the
 - Dragging a sidebar thread now previews only its title, without picking up
   other rows or the footer below it. You can see an outline on the front
   card of a stack that accepts the thread. Its current group stays unmarked.
-  ([#288](https://github.com/kcosr/sedes/pull/288))
+  ([#288](https://github.com/kcosr/sedes/pull/288), [#289](https://github.com/kcosr/sedes/pull/289))
 
 - In Speak mode, Android and Electron skip announcements, playback and
   Auto-listen for [blank replies](docs/operator/clients/voice.md#speech-text),
