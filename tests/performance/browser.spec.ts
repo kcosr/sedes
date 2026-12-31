@@ -1,18 +1,40 @@
 import { writeFile } from "node:fs/promises";
+import type { Page } from "@playwright/test";
 import { test, expect } from "../e2e/fixtures";
 import { openSedesWorkspace, capture, openSettingsPage } from "../e2e/helpers";
+import { installVoiceFixture } from "../e2e/voice-controls-fixture";
 import { benchmarkTurns, benchmarkMessageCharacters, benchmarkStreamItems } from "./codex-browser-fixture";
 
 // Recording every DOM mutation substantially perturbs long-history timings.
 // Keep normal E2E recording enabled; only this opt-in benchmark disables it.
 test.use({ trace: "off", video: "off", screenshot: "off" });
 
+async function resizeWithVoiceDock(page: Page, viewport: { width: number; height: number }) {
+  await page.locator(".conversation-turn[data-turn-id]").nth(benchmarkTurns).waitFor({ state: "attached" });
+  let resizesDuringStream = 0;
+  for (const height of [500, viewport.height]) {
+    await page.setViewportSize({ width: viewport.width, height });
+    const status = await page.waitForFunction(height => {
+      const composer = document.querySelector(".composer-wrap")?.getBoundingClientRect();
+      const dock = document.querySelector(".voice-dock")?.getBoundingClientRect();
+      return composer && dock && innerHeight === height &&
+        Math.abs(composer.bottom - dock.top) <= 1 && Math.abs(dock.bottom - height) <= 1 &&
+        document.querySelector(".conversation-turn:last-child")?.getAttribute("data-turn-status");
+    }, height);
+    if (await status.jsonValue() === "in_progress") resizesDuringStream++;
+  }
+  return { resizesDuringStream };
+}
+
 for (const profile of [
   { name: "desktop", width: 1440, height: 1000, cpu: 1 },
   { name: "mobile", width: 390, height: 844, cpu: 4 },
+  { name: "mobile-voice", width: 390, height: 844, cpu: 4 },
 ]) {
   test(`browser performance ${profile.name}`, async ({ page }, testInfo) => {
     test.setTimeout(180_000);
+    const voice = profile.name === "mobile-voice";
+    if (voice) await installVoiceFixture(page);
     await openSedesWorkspace(page);
     const row = page.getByTestId("desktop-sidebar").getByTestId("thread-row-link").filter({ hasText: "Imported Codex history" }).first();
     await expect(row).toBeVisible();
@@ -80,7 +102,7 @@ for (const profile of [
     });
     const metrics = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map(({ name, value }) => [name, value]));
     const samples: unknown[] = [];
-    const summarize = async (phase: string, started: number, before: Record<string, number>) => {
+    const summarize = async (phase: string, started: number, before: Record<string, number>, extra?: Record<string, number>) => {
       const after = await metrics();
       const browser = await page.evaluate(() => {
         const data = (window as unknown as { __browserBenchmark: { entries: number[]; frames: number[] } }).__browserBenchmark;
@@ -88,9 +110,10 @@ for (const profile of [
         const frames = data.frames.splice(0).sort((a, b) => a - b);
         return { longTaskCount: tasks.length, longTaskMilliseconds: tasks.reduce((a, b) => a + b, 0), maxLongTaskMilliseconds: Math.max(0, ...tasks), frameGapP95Milliseconds: frames[Math.floor(frames.length * 0.95)] ?? 0, domNodes: document.querySelectorAll("*").length, renderedTurns: document.querySelectorAll('[data-turn-id]').length };
       });
-      samples.push({ phase, wallMilliseconds: performance.now() - started, ...browser,
+      samples.push({ phase, wallMilliseconds: performance.now() - started, ...browser, ...extra,
         taskMilliseconds: ((after.TaskDuration ?? 0) - (before.TaskDuration ?? 0)) * 1000,
         layoutMilliseconds: ((after.LayoutDuration ?? 0) - (before.LayoutDuration ?? 0)) * 1000,
+        styleMilliseconds: ((after.RecalcStyleDuration ?? 0) - (before.RecalcStyleDuration ?? 0)) * 1000,
         scriptMilliseconds: ((after.ScriptDuration ?? 0) - (before.ScriptDuration ?? 0)) * 1000,
         heapBytes: after.JSHeapUsedSize });
     };
@@ -103,20 +126,38 @@ for (const profile of [
     await startProfile();
     before = await metrics(); started = performance.now();
     await page.getByRole("button", { name: "Load all", exact: true }).click();
-    await expect(page.locator(".conversation-turn[data-turn-id]")).toHaveCount(100, { timeout: 60_000 });
+    await expect(page.locator(".conversation-turn[data-turn-id]")).toHaveCount(benchmarkTurns, { timeout: 60_000 });
     await page.locator('[data-turn-id]').last().scrollIntoViewIfNeeded();
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await summarize("loadAllHistory", started, before);
     await stopProfile("load-all-history");
+    if (voice) {
+      await expect(page.locator(".voice-dock")).toBeVisible();
+      await page.getByTestId("composer").getByRole("textbox").first().focus();
+      await page.locator(".message-viewport").evaluate(view => {
+        view.scrollTop = view.scrollHeight;
+        return new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      });
+    }
     await startProfile();
     before = await metrics(); started = performance.now();
-    expect((await page.request.post(`/__e2e/browser-benchmark/${threadId}/stream`)).ok()).toBe(true);
+    const [stream, resizes] = await Promise.all([
+      page.request.post(`/__e2e/browser-benchmark/${threadId}/stream`),
+      voice ? resizeWithVoiceDock(page, profile) : undefined,
+    ]);
+    expect(stream.ok()).toBe(true);
     // Poll only the newest turn. Full-document text locators traverse the old
     // history on every retry and can dominate the work being measured.
     await page.waitForFunction(() => document.querySelector(".conversation-turn:last-child")?.textContent?.includes("Browser benchmark stream complete."), undefined, { timeout: 60_000 });
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    await summarize("stream", started, before);
+    await summarize("stream", started, before, resizes);
     await stopProfile("stream");
+    if (voice) {
+      await expect(page.locator(".conversation-turn[data-turn-id]")).toHaveCount(benchmarkTurns + 1);
+      await expect.poll(() => page.locator(".message-viewport").evaluate(
+        view => Math.abs(view.scrollHeight - view.clientHeight - view.scrollTop),
+      )).toBeLessThanOrEqual(2);
+    }
     before = await metrics(); started = performance.now();
     const composer = page.getByTestId("composer").getByRole("textbox").first();
     await composer.fill("Measure interaction after a long conversation");
@@ -125,7 +166,8 @@ for (const profile of [
     await page.mouse.wheel(0, -2000);
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await summarize("interaction", started, before);
-    // Screenshots deliberately run outside all measured phases.
+    // Screenshots and the lazy-loaded Settings export are outside the workload.
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
     await capture(page, testInfo, `benchmark-${profile.name}-stream-observation.png`);
     await page.locator(".conversation-turn").nth(99).locator("h2").scrollIntoViewIfNeeded();
     await capture(page, testInfo, `benchmark-${profile.name}-history.png`);
@@ -140,6 +182,7 @@ for (const profile of [
     });
     await openSettingsPage(page, "diagnostics");
     await page.getByRole("button", { name: /^Copy log/ }).click();
+    await expect(page.getByText("Log copied.", { exact: true })).toBeVisible();
     const diagnostics = await page.evaluate(() => (window as unknown as { __benchmarkDiagnostics: string }).__benchmarkDiagnostics);
     await writeFile(testInfo.outputPath("client-diagnostics.json"), diagnostics);
     await testInfo.attach("client-diagnostics.json", { path: testInfo.outputPath("client-diagnostics.json"), contentType: "application/json" });

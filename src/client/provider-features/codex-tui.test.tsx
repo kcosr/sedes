@@ -25,7 +25,7 @@ import type { CodexTuiTransport } from "./codex-tui-transport.js";
 import { CodexTuiThreadPresentation } from "./codex-tui.js";
 import type { ChatHistoryEntry } from "../components/thread/ChatHistoryRail.js";
 import { ChatViewVisibilityContext } from "../components/thread/chat-view-visibility.js";
-import { VoiceComposerTargetContext } from "../voice/voice-composer-target.js";
+import { VoiceComposerTargetContext, VoiceDockLayoutContext } from "../voice/voice-composer-target.js";
 import { CodexTuiTerminalControlContext } from "./codex-tui.js";
 
 beforeEach(() => {
@@ -132,6 +132,36 @@ describe("CodexTuiThreadPresentation", () => {
     expect(screen.getByTestId("chat-view-visibility")).toHaveTextContent("false");
     expect(screen.getByTestId("terminal-control-state")).toHaveTextContent("inactive");
     expect(screen.getByTestId("voice-composer-target")).toHaveTextContent(String(eligible));
+  });
+
+  it("updates the voice dock only when the visible Chat or composer changes", () => {
+    const publish = vi.fn();
+    const terminal = {
+      rendererFactory: () => fakeRenderer().value,
+      transportFactory: () => fakeTransport().value,
+    };
+    const presentation = (options: Options = {}) => (
+      <VoiceDockLayoutContext.Provider value={publish}>
+        {element(snapshot("available", { lifecycle: "running" }), { ...terminal, ...options })}
+      </VoiceDockLayoutContext.Provider>
+    );
+    const view = render(presentation());
+    expect(publish).toHaveBeenLastCalledWith({ chatVisible: true, composer: "chat" });
+    publish.mockClear();
+    view.rerender(presentation({ status: <div>New activity</div> }));
+    expect(publish).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "TUI" }));
+    expect(publish).toHaveBeenLastCalledWith({ chatVisible: false, composer: "tui" });
+    view.rerender(presentation({ visible: false }));
+    expect(publish).toHaveBeenLastCalledWith(undefined);
+    view.rerender(presentation());
+    expect(publish).toHaveBeenLastCalledWith({ chatVisible: false, composer: "tui" });
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    view.rerender(presentation({ withoutComposer: true }));
+    expect(publish).toHaveBeenLastCalledWith({ chatVisible: true, composer: undefined });
+    view.unmount();
+    expect(publish).toHaveBeenLastCalledWith(undefined);
   });
 
   it("docks an interaction panel above a still-available Chat, TUI, and composer", () => {
@@ -754,6 +784,7 @@ function TerminalControlProbe() {
 }
 
 interface Options {
+  readonly withoutComposer?: boolean;
   readonly threadActive?: boolean;
   readonly visible?: boolean;
   readonly historicalFocus?: boolean;
@@ -787,12 +818,12 @@ function element(value: NormalizedThreadSnapshot, options: Options = {}) {
           <ChatVisibilityProbe />
         </>
       }
-      composer={
+      composer={options.withoutComposer ? undefined : (
         <>
           <div data-testid="composer-content">Composer</div>
           <TerminalControlProbe />
         </>
-      }
+      )}
       status={options.status}
       takeover={options.takeover}
       mobileHistory={options.mobileHistory}

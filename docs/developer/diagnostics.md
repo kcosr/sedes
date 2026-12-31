@@ -975,8 +975,15 @@ CPU-heavy checks while collecting samples. The benchmark is separate from the
 default E2E suite and uses synthetic provider-shaped Codex history; it does not
 start a live provider or read personal sessions. Desktop and narrow-screen
 Chromium profiles exercise initial loading, expanded history, streaming, and
-composer/scroll interaction. The narrow-screen profile uses CPU throttling as
-a reproducible stress case, not a claim about any particular phone.
+composer/scroll interaction. Both narrow-screen profiles use CPU throttling.
+The `mobile-voice` profile also mounts the Android voice fixture and changes the
+viewport height from 844 to 500 pixels and back as a reply streams. It checks
+that the composer meets the dock and the dock stays at the viewport bottom.
+The stream sample records how many of the two resizes settled while the newest
+turn was still in progress (`resizesDuringStream`). Its style, layout and longest
+task times include those checks. Compare this profile across builds with the
+same number of overlapping resizes.
+Measuring actual keyboard animation and input latency requires Android.
 
 Each invocation prints its isolated `test-results/e2e-runs/run-*` directory.
 Summarize repeated trials, or compare two runs, with:

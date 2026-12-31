@@ -81,6 +81,7 @@ import { useThreadPickerLocations } from "../app/thread-picker-locations.js";
 import { createApplicationPreferenceControls } from "./settings/use-account-preferences.js";
 import { VoiceControls, VOICE_TARGET_PICKER_ID } from "../voice/VoiceControls.js";
 import { useNativeVoice } from "../voice/VoiceProvider.js";
+import { VoiceDockLayoutContext, type VoiceDockLayout } from "../voice/voice-composer-target.js";
 import { shownAutomationUp } from "./automation/automation-navigation.js";
 import { useAutomationThreadId } from "./automation/automation-route-thread.js";
 import { ThreadSearchSession } from "../thread-search/thread-search-session.js";
@@ -603,32 +604,28 @@ function ApplicationShellContent({
         }}>
           {/* The voice card docks under the view on every route; the drawer
               covers the view only and ends on the card. */}
-          <div
-            ref={publishVoiceDockHeight}
-            className="application-view"
-            data-drawer-open={(drawerOpen && mobileLayout) || undefined}
-          >
-          <div
-            ref={workspaceElement}
-            className="application-workspace"
-            tabIndex={-1}
-            data-active={!settingsActive}
-            inert={settingsActive}
-            aria-hidden={settingsActive || undefined}
-          >
-            {composerRoutedContent}
-          </div>
-          {route.name === "settings" ? (
-            <SettingsView
-              {...settingsSources}
-              page={route.page}
-              onReturn={settingsReturn}
-              returnLabel={settingsReturnLabel}
-              applicationPreferences={applicationPreferences}
-              toolClients={toolClients}
-            />
-          ) : null}
-          </div>
+          <ApplicationView drawerOpen={drawerOpen && mobileLayout}>
+            <div
+              ref={workspaceElement}
+              className="application-workspace"
+              tabIndex={-1}
+              data-active={!settingsActive}
+              inert={settingsActive}
+              aria-hidden={settingsActive || undefined}
+            >
+              {composerRoutedContent}
+            </div>
+            {route.name === "settings" ? (
+              <SettingsView
+                {...settingsSources}
+                page={route.page}
+                onReturn={settingsReturn}
+                returnLabel={settingsReturnLabel}
+                applicationPreferences={applicationPreferences}
+                toolClients={toolClients}
+              />
+            ) : null}
+          </ApplicationView>
           <VoiceControls threads={defaultThreadChoices(state.snapshot?.threads ?? [], defaultThread?.thread)} applicationStore={applicationStore}
             locations={voiceLocations} backgroundWorkCurrent={state.authoritative && state.connection === "connected"}
             closeDrawer={drawerOpen && mobileLayout ? () => setDrawerOpen(false) : undefined} />
@@ -790,9 +787,14 @@ export function installVoiceDockHeight(
   view: HTMLElement,
   root: HTMLElement = document.documentElement,
 ): () => void {
+  let publishedHeight: number | undefined;
   const publish = () => {
-    const height = main.getBoundingClientRect().bottom - view.getBoundingClientRect().bottom;
-    root.style.setProperty("--voice-dock-height", `${Math.max(0, height)}px`);
+    const height = Math.max(0, main.getBoundingClientRect().bottom - view.getBoundingClientRect().bottom);
+    // A keyboard resize can move both edges by slightly different fractions
+    // in WebView. Changing this inherited value restyles the whole transcript.
+    if (publishedHeight !== undefined && Math.abs(height - publishedHeight) < 0.01) return;
+    publishedHeight = height;
+    root.style.setProperty("--voice-dock-height", `${height}px`);
   };
   // The view shrinks as the card appears or grows; both resize with the viewport.
   const observer = new ResizeObserver(publish);
@@ -803,6 +805,27 @@ export function installVoiceDockHeight(
     observer.disconnect();
     root.style.removeProperty("--voice-dock-height");
   };
+}
+
+// Keep these attributes local to the view. Matching the adjacent voice dock
+// with :has() across the workspace makes WebView restyle the entire transcript
+// on streaming updates. The children stay mounted when the dock changes.
+function ApplicationView({ drawerOpen, children }: { drawerOpen: boolean; children: React.ReactNode }) {
+  const voice = useNativeVoice();
+  const [layout, setLayout] = useState<VoiceDockLayout>();
+  return (
+    <div
+      ref={publishVoiceDockHeight}
+      className="application-view"
+      data-drawer-open={drawerOpen || undefined}
+      data-visible-composer={layout?.composer}
+      data-chat-visible={layout?.chatVisible || undefined}
+    >
+      <VoiceDockLayoutContext.Provider value={voice ? setLayout : null}>
+        {children}
+      </VoiceDockLayoutContext.Provider>
+    </div>
+  );
 }
 
 function publishVoiceDockHeight(view: HTMLDivElement | null): (() => void) | undefined {

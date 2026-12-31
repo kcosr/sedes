@@ -2,6 +2,7 @@ import { emulateWindowsTerminalClient, expectIdleTerminalCanvas } from "./termin
 import type { Page } from "@playwright/test";
 import path from "node:path";
 import { expect, test } from "./fixtures";
+import { installVoiceFixture } from "./voice-controls-fixture.js";
 import {
   capture,
   createDraftThread,
@@ -669,8 +670,14 @@ test.describe.serial("managed Codex TUI browser journeys", () => {
       isMobile: true,
     });
     const mobilePage = await mobile.newPage();
+    await installVoiceFixture(mobilePage);
     await mobilePage.goto(codexThreadPath);
     await selectTuiAndWaitUntilRunning(mobilePage);
+    const dock = mobilePage.locator(".voice-dock");
+    await expect(dock).toHaveCSS("padding-top", "0px");
+    const terminalBackground = await mobilePage.locator(".codex-tui-surface")
+      .evaluate(element => getComputedStyle(element).backgroundColor);
+    await expect(dock).toHaveCSS("background-color", terminalBackground);
     await expectFloatingViewChip(mobilePage);
     await expectTerminalActionContrast(mobilePage, [
       "Refit terminal",

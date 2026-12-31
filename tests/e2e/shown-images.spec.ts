@@ -98,6 +98,10 @@ test("shown images stay inline and retained after source deletion, completion, a
 
     await page.setViewportSize({ width: 1220, height: 1000 });
     await expect.poll(() => transcript.evaluate(element => element.clientWidth)).toBeLessThan(preferredWidth);
+    // A saved wide column still fits a phone and returns at its preferred width.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(transcript).toHaveCSS("--transcript-measure", `${standardWidth}px`);
+    await expectNoPageOverflow(page);
     expect(await page.evaluate(() => localStorage.getItem("sedes-chat-width"))).toBe(String(preferredWidth));
     await page.setViewportSize(desktopViewport);
     await expect.poll(() => transcript.evaluate(element => element.clientWidth)).toBe(preferredWidth);

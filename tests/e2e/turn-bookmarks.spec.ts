@@ -261,6 +261,15 @@ test("turn bookmarks persist, preview both sides, navigate, and synchronize", as
     );
     await expect(mobilePage.locator(".source-turn-highlight")).toBeFocused();
     await expectResponsePosition(mobilePage, firstTurnId!);
+    // Opening and closing the keyboard must keep the bookmarked reply pinned.
+    const messages = mobilePage.getByRole("region", { name: "Messages", exact: true });
+    const viewportHeight = () => messages.evaluate(element => element.clientHeight);
+    for (const height of [500, 844]) {
+      const previousHeight = await viewportHeight();
+      await mobilePage.setViewportSize({ width: 390, height });
+      await expect.poll(viewportHeight).not.toBe(previousHeight);
+      await expectResponsePosition(mobilePage, firstTurnId!);
+    }
     const footerBookmarkBox = await mobilePage.locator(".source-turn-highlight footer").getByRole("button", { name: "Remove response bookmark" }).boundingBox();
     expect(footerBookmarkBox!.width).toBeGreaterThanOrEqual(44);
     expect(footerBookmarkBox!.height).toBeGreaterThanOrEqual(44);

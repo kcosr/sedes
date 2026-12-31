@@ -1096,6 +1096,7 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await capture(page, testInfo, "voice-realtime-inactivity-narrow.png");
 
   const voiceSettings = await openSettingsPage(page, "voice");
+  await expect(page.locator(".voice-dock")).toHaveCSS("padding-top", "8px");
   await openVoiceGroup(page, "Realtime calls");
   await expect(voiceSettings.getByRole("switch", { name: "Video support" })).toBeChecked();
   const screenOff = voiceSettings.getByRole("switch", { name: "Keep sharing with screen off" });

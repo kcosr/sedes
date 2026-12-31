@@ -61,6 +61,12 @@ function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+// These capabilities are props of memoized turns. Keep equal values stable
+// when a run transition republishes them alongside other changes.
+function reuseCapability<T>(previous: T | undefined, next: T): T {
+  return previous !== undefined && sameValue(previous, next) ? previous : next;
+}
+
 const entitySerializedBytes = new WeakMap<object, number>();
 
 function cachedEntityBytes(value: object): number {
@@ -599,6 +605,7 @@ export class NormalizedThreadStore {
           snapshot.turnsById,
           snapshot.itemsById,
           event.forkSource,
+          snapshot.forksByTurnId,
         );
         return this.#setSnapshot({
           ...snapshot,
@@ -688,7 +695,14 @@ export class NormalizedThreadStore {
               event.threadRevision,
             ),
           },
-          capabilities: { ...event.capabilities, runState: snapshot.runState },
+          capabilities: {
+            ...event.capabilities,
+            runState: snapshot.runState,
+            providerFeatures: reuseCapability(
+              snapshot.capabilities.providerFeatures,
+              event.capabilities.providerFeatures,
+            ),
+          },
           providerFeatures: event.providerFeatures,
         });
       }
@@ -825,6 +839,13 @@ export class NormalizedThreadStore {
         return this.#setSnapshot({
           ...snapshot,
           ...event.state,
+          capabilities: {
+            ...event.state.capabilities,
+            providerFeatures: reuseCapability(
+              snapshot.capabilities.providerFeatures,
+              event.state.capabilities.providerFeatures,
+            ),
+          },
           ...(event.state.recovery
             ? { recovery: event.state.recovery }
             : { recovery: undefined }),
@@ -832,6 +853,7 @@ export class NormalizedThreadStore {
             snapshot.turnsById,
             snapshot.itemsById,
             event.state.forkSource,
+            snapshot.forksByTurnId,
           ),
         });
       }
@@ -1446,6 +1468,7 @@ function forkCapabilitiesForTurns(
   turnsById: NormalizedThreadSnapshot["turnsById"],
   itemsById: NormalizedThreadSnapshot["itemsById"],
   forkSource: NormalizedThreadSnapshot["forkSource"],
+  previous?: NormalizedThreadSnapshot["forksByTurnId"],
 ): NormalizedThreadSnapshot["forksByTurnId"] {
   return Object.fromEntries(
     Object.entries(turnsById).map(([turnId, turn]) => {
@@ -1459,12 +1482,12 @@ function forkCapabilitiesForTurns(
             : forkSource.selectedCompletedTurn.unavailableReason!));
       return [
         turnId,
-        {
+        reuseCapability(previous?.[turnId], {
           sourceTurnId: turnId,
           expectedTurnRevision: conversationTurnSourceRevision(turn, itemsById),
           available: unavailableReason === undefined,
           ...(unavailableReason ? { unavailableReason } : {}),
-        },
+        }),
       ];
     }),
   );

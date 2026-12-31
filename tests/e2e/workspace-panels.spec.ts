@@ -213,9 +213,14 @@ test.describe("panel workbench", () => {
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
     await capture(page, testInfo, "panels-streaming.png");
     const requestsBeforeHiding = threadEventRequests;
+    const transcript = chat.locator(".message-viewport");
+    await expect(transcript).toBeVisible();
     await quickButton(page, "Chat").click();
     await expect(chat).toBeHidden();
+    // A visibility-hidden transcript can still wrap all of its text at zero width.
+    expect(await transcript.evaluate((element) => element.getClientRects().length)).toBe(0);
     await quickButton(page, "Chat").click();
+    await expect(transcript).toBeVisible();
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
     expect(threadEventRequests).toBe(requestsBeforeHiding);
     expect(await isRetained(chat, "__chat")).toBe(true);
@@ -335,10 +340,8 @@ test.describe("panel workbench", () => {
   test("composer shrinks back to its empty height under reduced motion after Chat is hidden beside Files", async ({
     page,
   }) => {
-    // A hidden Chat keeps the composer laid out with no content width, so the
-    // placeholder can wrap to the maximum editor height. Reduced
-    // motion gives every element a 0.01ms transition, which must not hold the
-    // old height when Chat becomes visible again.
+    // Reduced motion gives every element a 0.01ms transition. The editor
+    // must recover its empty height when Chat returns to the stage.
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width: 1440, height: 900 });
     await openSedesWorkspace(page);

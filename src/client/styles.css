@@ -2580,13 +2580,11 @@ textarea:disabled {
   outline: none;
 }
 
-/* Loaded panels off stage (hidden, replaced in their region, made room for,
-   or behind a maximized panel) stay mounted in this detached parking lot so
-   drafts, internal file tabs, streaming state, and scroll positions survive.
-   The parking lot itself must never enter layout, paint, accessibility, or
-   focus order. */
+/* Panels off stage stay mounted to retain drafts, file tabs and streaming
+   state. Keep them out of the visible layout and focus order. */
 .workspace-panel-parking {
   position: fixed;
+  inset: 0 auto auto 0;
   width: 0;
   height: 0;
   overflow: hidden;
@@ -2594,8 +2592,10 @@ textarea:disabled {
   visibility: hidden;
 }
 
-.workspace-panel-parking {
-  inset: 0 auto auto 0;
+/* A zero-width Chat would otherwise wrap the entire retained transcript
+   almost one character per line, even with visibility hidden. */
+.workspace-panel-parking [data-portal-target="chat"] {
+  display: none;
 }
 
 .workspace-workbench-actions {
@@ -3710,12 +3710,16 @@ textarea:disabled {
   initial-value: 768px;
 }
 
-/* Resolve the length once for the transcript and the activity rows below it. */
-.thread-presentation-content {
-  --transcript-measure: min(
-    var(--preferred-transcript-measure, var(--measure)),
-    max(var(--measure), calc(100cqw - var(--transcript-gutters, 0px)))
-  );
+/* A wider column needs the standard 768px plus 96px of gutters (chat-width.ts).
+   Below that, inherit the standard measure so a keyboard resize doesn't
+   make the browser resolve a container-relative length across the chat. */
+@container chat-thread (width > 864px) {
+  .thread-presentation-content {
+    --transcript-measure: min(
+      var(--preferred-transcript-measure, var(--measure)),
+      max(var(--measure), calc(100cqw - var(--transcript-gutters, 0px)))
+    );
+  }
 }
 
 .chat-thread-panel > :not(.chat-atmosphere) {
@@ -5699,8 +5703,8 @@ textarea:disabled {
 }
 
 .message-viewport {
-  /* Keep absolutely positioned screen-reader labels with their messages so
-     extending a selection to a label reveals the correct line. */
+  /* Keep absolutely positioned descendants inside the scrolling transcript
+     when the browser reveals a text selection. */
   position: relative;
   /* Inline media uses this scrollport's height directly. Updating an inherited
      custom property on resize restyles the entire loaded conversation during
@@ -5805,6 +5809,7 @@ textarea:disabled {
 .turn-notify-feedback { font-size: var(--text-meta); overflow-wrap: anywhere; }
 
 .turn-fork-footer {
+  position: relative;
   display: flex;
   min-height: 38px;
   flex-wrap: wrap;
@@ -5960,6 +5965,9 @@ textarea:disabled {
 /* ── Transcript items (Phase 3): assistant text is unframed on the surface;
    only user messages get the quiet raised bubble. No speaker labels. ── */
 .message-row {
+  /* Keep absolute labels local to rows, turn footers and tool headers as the
+     scrollport resizes with the keyboard and streamed replies grow. */
+  position: relative;
   min-width: 0;
   scroll-margin-top: 22px;
 }
@@ -7010,6 +7018,7 @@ button.activity-group-summary:hover {
 }
 
 .op-head {
+  position: relative;
   display: flex;
   width: 100%;
   min-width: 0;
