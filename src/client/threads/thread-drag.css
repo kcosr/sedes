@@ -18,7 +18,9 @@
   pointer-events: none;
 }
 
-[data-thread-drop-target="true"] {
+/* A stack's opaque front card covers an inset outline on the list item. */
+[data-thread-drop-target="true"]:not(.flat-list-item),
+.flat-list-item[data-thread-drop-target="true"] .flat-row {
   outline: 2px solid var(--primary);
   outline-offset: -2px;
   border-radius: var(--radius-ctl);

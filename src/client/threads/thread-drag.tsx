@@ -147,10 +147,16 @@ export function ThreadDragProvider({ store, snapshot, children }: ThreadDragProv
       const thread = currentThread(row.dataset.threadDropId ?? row.dataset.threadId ?? "");
       return thread ? { row, thread, groupId: thread.groupId } : undefined;
     };
+    const canDrop = (
+      source: NormalizedApplicationThreadSummary,
+      target: NonNullable<ReturnType<typeof findTarget>>,
+    ) => source.id !== target.thread?.id && (target.groupId === null || target.groupId !== source.groupId);
     const onDragOver = (event: DragEvent) => {
       if (!event.dataTransfer || !isThreadDrag(event.dataTransfer)) return;
       const target = findTarget(event.target);
-      if (!target || target.thread?.id === activeRef.current?.threadId) {
+      const source = target && currentThread(active.threadId);
+      if (!target || !source || !canDrop(source, target)) {
+        if (target) event.dataTransfer.dropEffect = "none";
         highlight();
         return;
       }
@@ -170,7 +176,7 @@ export function ThreadDragProvider({ store, snapshot, children }: ThreadDragProv
         announce("That thread is no longer available. Refresh the inventory and try again.", true);
         return;
       }
-      if (source.id === target.thread?.id || (target.groupId !== null && target.groupId === source.groupId)) return;
+      if (!canDrop(source, target)) return;
       if (target.groupId) {
         const key = JSON.stringify(["assign", source.id, source.groupAssignmentRevision, target.groupId]);
         void mutate(key, (id) => store.assignThreadGroup(source, target.groupId!, id)).then(

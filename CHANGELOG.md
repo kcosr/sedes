@@ -864,7 +864,8 @@ User-facing changes are collected here before release. See the
 ### Fixed
 
 - Dragging a sidebar thread now previews only its title, without picking up
-  other rows or the footer below it.
+  other rows or the footer below it. You can see an outline on the front
+  card of a stack that accepts the thread. Its current group stays unmarked.
   ([#288](https://github.com/kcosr/sedes/pull/288))
 
 - In Speak mode, Android and Electron skip announcements, playback and
