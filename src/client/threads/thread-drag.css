@@ -1,7 +1,8 @@
 .thread-drag-preview {
   position: fixed;
   top: 0;
-  right: 100%;
+  /* Keep one pixel in the viewport so Safari can capture the drag image. */
+  right: calc(100% - 1px);
   width: max-content;
   max-width: min(320px, 80vw);
   padding: var(--space-1-5) var(--space-3);
