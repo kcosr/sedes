@@ -787,9 +787,14 @@ export function installVoiceDockHeight(
   view: HTMLElement,
   root: HTMLElement = document.documentElement,
 ): () => void {
+  let publishedHeight: number | undefined;
   const publish = () => {
-    const height = main.getBoundingClientRect().bottom - view.getBoundingClientRect().bottom;
-    root.style.setProperty("--voice-dock-height", `${Math.max(0, height)}px`);
+    const height = Math.max(0, main.getBoundingClientRect().bottom - view.getBoundingClientRect().bottom);
+    // A keyboard resize can move both edges by slightly different fractions
+    // in WebView. Changing this inherited value restyles the whole transcript.
+    if (publishedHeight !== undefined && Math.abs(height - publishedHeight) < 0.01) return;
+    publishedHeight = height;
+    root.style.setProperty("--voice-dock-height", `${height}px`);
   };
   // The view shrinks as the card appears or grows; both resize with the viewport.
   const observer = new ResizeObserver(publish);

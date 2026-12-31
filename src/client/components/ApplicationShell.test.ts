@@ -338,6 +338,22 @@ describe("voice dock height", () => {
       bottoms.set(main, 600).set(view, 523.5);
       resized();
       expect(height()).toBe("76.5px");
+      // Android WebView reported these bounds for the same 68px dock
+      // before opening the keyboard, while open, and after Back.
+      const setClosedBounds = () => bottoms.set(main, 842.2857055664062).set(view, 774.2857055664062);
+      setClosedBounds();
+      resized();
+      expect(height()).toBe("68px");
+      const write = vi.spyOn(root.style, "setProperty");
+      bottoms.set(main, 530.2857055664062).set(view, 462.2857360839844);
+      resized();
+      expect(height()).toBe("68px");
+      setClosedBounds();
+      resized();
+      expect(write).not.toHaveBeenCalled();
+      bottoms.set(main, 842).set(view, 773.5);
+      resized();
+      expect(height()).toBe("68.5px");
       remove();
       expect(disconnect).toHaveBeenCalledOnce();
       expect(height()).toBe("");
