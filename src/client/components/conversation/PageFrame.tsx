@@ -1,4 +1,4 @@
-import { Send } from "lucide-react";
+import { LoaderCircle, RotateCw, Send } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { PageRenderAdmission } from "../../api/ApiClient.js";
 import type { PageRevision, PageViewport } from "../../../shared/protocol/pages.js";
@@ -101,7 +101,8 @@ export function PageFrame({
             variant="outline"
             aria-label={response.phase === "retry" ? "Retry page response" : "Send page response"}
             disabled={response.phase === "sending" || (response.phase !== "retry" && (!responseReady || Boolean(responseServices.unavailableReason)))}
-            title={responseServices.unavailableReason ?? "Send this page response to the conversation"}
+            title={response.phase === "retry" ? "Retry page response"
+              : responseServices.unavailableReason ?? "Send this page response to the conversation"}
             onClick={(event) => {
               if (!documentView) {
                 onDeactivate();
@@ -112,8 +113,10 @@ export function PageFrame({
               void response.send(responseBridge.current);
             }}
           >
-            <Send aria-hidden="true" />
-            {response.phase === "retry" ? "Retry" : response.phase === "sending" ? "Sending…" : "Send"}
+            {documentView && response.phase === "sending" ? <LoaderCircle aria-hidden="true" className="animate-spin" />
+              : documentView && response.phase === "retry" ? <RotateCw aria-hidden="true" />
+              : <Send aria-hidden="true" />}
+            <span>{response.phase === "retry" ? "Retry" : response.phase === "sending" ? "Sending…" : "Send"}</span>
           </Button>
         </div>
       ) : null}
@@ -249,9 +252,13 @@ export function HtmlPreviewFrame({
   useLayoutEffect(() => {
     const element = host.current;
     if (!element) return;
+    const controls = documentView && element.parentElement?.querySelector<HTMLElement>(".page-document-controls");
     const measure = () => {
       const width = documentView ? element.clientWidth : element.offsetWidth;
       if (!width) return;
+      // Only the end of the scroll range needs clearance for the floating
+      // controls, including wrapped actions and response feedback.
+      if (controls) element.style.setProperty("--page-controls-height", `${controls.offsetHeight}px`);
       // Ignore horizontal scrollbars introduced by zoom. Only Chat has
       // a CSS height cap independent of the card's current content.
       const height = documentView ? element.offsetHeight : parseFloat(getComputedStyle(element).maxHeight) || 0;
@@ -271,6 +278,7 @@ export function HtmlPreviewFrame({
     }
     const observer = new ResizeObserver(measure);
     observer.observe(element, { box: "border-box" });
+    if (controls) observer.observe(controls, { box: "border-box" });
     // The cap uses cqh. A growing conversation can leave the card itself
     // unchanged until the new height is applied.
     const conversation = !documentView && element.closest(".message-viewport");
@@ -441,13 +449,14 @@ export function HtmlPreviewFrame({
     <div
       className={`page-frame-shell${documentView ? " page-frame-document-view" : ""}`}
     >
-      {children}
+      {!documentView && children}
       <div className="page-frame-stage">
         {inlineActions}
         {documentView ? (
           <MediaZoomControls
             label="Page zoom controls"
-            trailingActions={zoomActions}
+            className="page-document-controls"
+            trailingActions={<>{zoomActions}{children}</>}
             zoomPercent={Math.round(scale * 100)}
             canZoomOut={scale > 0.1}
             canZoomIn={scale < 4}

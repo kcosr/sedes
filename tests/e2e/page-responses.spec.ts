@@ -240,6 +240,11 @@ test("page responses capture once, queue while busy, and retain exact text and s
     await viewer.getByRole("button", { name: "Send page response", exact: true }).click();
     const idleSent = await idleRequest;
     await expect(viewer.getByRole("button", { name: "Retry page response", exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 640 });
+    const controls = viewer.getByRole("group", { name: "Page zoom controls" });
+    await expect(controls.getByRole("button", { name: "Retry page response" })).toBeInViewport({ ratio: 1 });
+    await expect(controls.getByRole("alert")).toContainText("Delivery could not be confirmed");
+    await capture(page, testInfo, "page-response-retry-phone.png");
     browserDiagnostics.allowNetworkFailures = false;
     await expect(viewerFrame.locator("#captures")).toHaveText("Captures: 1");
     expect(submittedBody).toMatchObject({ text: expectedText, pageResponse: { pageId: source.pageId, revision: 1 } });
