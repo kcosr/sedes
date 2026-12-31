@@ -13,6 +13,18 @@ import "./thread-drag.css";
 
 export const THREAD_DRAG_MIME = "application/x-sedes-thread+json";
 
+function setThreadDragImage(transfer: DataTransfer, title: string): void {
+  // The browser's default snapshot can include rows below the dragged thread.
+  const preview = document.createElement("div");
+  preview.className = "thread-drag-preview";
+  preview.setAttribute("aria-hidden", "true");
+  preview.textContent = title.trim() || "Untitled thread";
+  document.body.append(preview);
+  // Keep it rendered until the browser captures the image after dragstart.
+  requestAnimationFrame(() => preview.remove());
+  transfer.setDragImage(preview, 12, 16);
+}
+
 interface ThreadDragPayload {
   readonly version: 1;
   readonly threadId: string;
@@ -87,11 +99,12 @@ export function ThreadDragProvider({ store, snapshot, children }: ThreadDragProv
     const thread = currentThread(threadId);
     if (!thread) return;
     const payload = { version: 1, threadId, token: crypto.randomUUID() } as const;
-    activeRef.current = payload;
-    setActive(payload);
     transfer.effectAllowed = "copyMove";
     transfer.setData(THREAD_DRAG_MIME, JSON.stringify(payload));
     transfer.setData("text/plain", thread.title.text);
+    setThreadDragImage(transfer, thread.title.text);
+    activeRef.current = payload;
+    setActive(payload);
   }, [currentThread]);
 
   const resolveDraggedThread = useCallback((transfer: DataTransfer) => {

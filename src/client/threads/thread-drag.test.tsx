@@ -15,6 +15,7 @@ function dataTransfer(): DataTransfer {
   const types: string[] = [];
   return {
     effectAllowed: "none", dropEffect: "none", types,
+    setDragImage: vi.fn(),
     setData(type: string, value: string) { values.set(type, value); if (!types.includes(type)) types.push(type); },
     getData(type: string) { return values.get(type) ?? ""; },
   } as unknown as DataTransfer;
@@ -54,6 +55,15 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("thread grouping drag", () => {
+  it("labels a blank drag preview without changing the transferred title", () => {
+    const { start } = setup([{ ...source, title: { text: "   " } }, target]);
+    const transfer = start();
+    const [preview] = vi.mocked(transfer.setDragImage).mock.calls[0]!;
+    expect(preview).toHaveTextContent("Untitled thread");
+    expect(preview).toHaveAttribute("aria-hidden", "true");
+    expect(transfer.getData("text/plain")).toBe("   ");
+  });
+
   it("moves one thread onto an existing group and clears the drop highlight", async () => {
     const { start, assignThreadGroup, createThreadGroup } = setup();
     const transfer = start();
