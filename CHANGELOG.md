@@ -152,9 +152,9 @@ User-facing changes are collected here before release. See the
   Headers start hidden for HTML, images in Files and Pages documents.
   **Show headers** remembers your choice across both panels. Leave an
   HTML preview with **Escape** or the floating exit button. Full-window
-  pages fill the viewer. In Pages, **Send** floats alongside the zoom controls
-  on desktop and mobile. Pages get a taller inline preview in Chat, where
-  you can pinch and drag before entering interaction mode.
+  pages fill the viewer and get a taller inline preview in Chat, where
+  you can pinch and drag before entering interaction mode. In Pages, **Send**
+  floats alongside the zoom controls on desktop and mobile.
   ([#284](https://github.com/kcosr/sedes/pull/284))
 
 - In [Notifications](docs/user/settings.md#notifications), **Main only** limits

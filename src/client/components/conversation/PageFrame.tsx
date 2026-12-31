@@ -100,6 +100,7 @@ export function PageFrame({
             size="sm"
             variant="outline"
             aria-label={response.phase === "retry" ? "Retry page response" : "Send page response"}
+            aria-busy={response.phase === "sending"}
             disabled={response.phase === "sending" || (response.phase !== "retry" && (!responseReady || Boolean(responseServices.unavailableReason)))}
             title={response.phase === "retry" ? "Retry page response"
               : responseServices.unavailableReason ?? "Send this page response to the conversation"}
@@ -116,7 +117,7 @@ export function PageFrame({
             {documentView && response.phase === "sending" ? <LoaderCircle aria-hidden="true" className="animate-spin" />
               : documentView && response.phase === "retry" ? <RotateCw aria-hidden="true" />
               : <Send aria-hidden="true" />}
-            <span>{response.phase === "retry" ? "Retry" : response.phase === "sending" ? "Sending…" : "Send"}</span>
+            <span>{response.phase === "retry" ? "Retry" : !documentView && response.phase === "sending" ? "Sending…" : "Send"}</span>
           </Button>
         </div>
       ) : null}
@@ -456,7 +457,7 @@ export function HtmlPreviewFrame({
           <MediaZoomControls
             label="Page zoom controls"
             className="page-document-controls"
-            trailingActions={<>{zoomActions}{children}</>}
+            trailingActions={<>{children}{zoomActions}</>}
             zoomPercent={Math.round(scale * 100)}
             canZoomOut={scale > 0.1}
             canZoomIn={scale < 4}

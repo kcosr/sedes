@@ -64,7 +64,7 @@ function PageDocumentView({ page, services, visible, onBack, revisionRefreshKey,
   const downloadView = useRef({ revision: selected.revision, phase: download.phase });
   downloadView.current = { revision: selected.revision, phase: download.phase };
   const response = usePageResponseSubmission(
-    pageFrameRecoveryKey(connection, selected), selected, services.pageResponse,
+    pageFrameRecoveryKey(connection, selected), selected, services.pageResponse, 4_000,
   );
 
   useEffect(() => {

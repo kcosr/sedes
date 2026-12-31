@@ -178,7 +178,7 @@
     display: none;
   }
 }
-@container preview-panel (width < 23rem) {
+@container preview-panel (width < 24rem) {
   .page-document-controls:has(.page-response-controls) {
     gap: 0;
   }

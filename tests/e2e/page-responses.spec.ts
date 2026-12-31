@@ -222,12 +222,21 @@ test("page responses capture once, queue while busy, and retain exact text and s
     const viewerFrame = pageDocument(viewer);
     await fillChoices(viewerFrame);
     await expect(viewerFrame.locator("#captures")).toHaveText("Captures: 0");
+    const controls = viewer.getByRole("group", { name: "Page zoom controls" });
+    const send = controls.getByRole("button", { name: "Send page response", exact: true });
+    await expect(controls.getByRole("button", { name: "Show headers" })).toBeVisible();
+    await expect(send).toBeEnabled();
+    const toolbarHeight = () => controls.evaluate(el => el.clientHeight);
+    const idleHeight = await toolbarHeight();
     await capture(page, testInfo, "page-response-form-phone.png");
     let submittedBody: unknown;
     let inputPosts = 0;
     const inputUrl = `**/api/threads/${threadId}/inputs`;
     browserDiagnostics.allowNetworkFailures = true;
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>(resolve => { releaseSend = resolve; });
     await page.route(inputUrl, async route => {
+      await sendGate;
       inputPosts += 1;
       submittedBody = route.request().postDataJSON();
       const accepted = await route.fetch();
@@ -237,14 +246,31 @@ test("page responses capture once, queue while busy, and retain exact text and s
     });
     const idleRequest = page.waitForRequest(candidate => candidate.method() === "POST"
       && candidate.url().endsWith(`/api/threads/${threadId}/inputs`));
-    await viewer.getByRole("button", { name: "Send page response", exact: true }).click();
+    await send.click();
     const idleSent = await idleRequest;
+    try {
+      await expect(send).toHaveAttribute("aria-busy", "true");
+      const zoom = (await controls.getByRole("button", { name: "Zoom out" }).boundingBox())!;
+      const button = (await send.boundingBox())!;
+      expect(Math.abs(zoom.y + zoom.height / 2 - button.y - button.height / 2)).toBeLessThan(1);
+      expect(await toolbarHeight()).toBe(idleHeight);
+    } finally {
+      releaseSend();
+    }
     await expect(viewer.getByRole("button", { name: "Retry page response", exact: true })).toBeVisible();
     await page.setViewportSize({ width: 320, height: 640 });
-    const controls = viewer.getByRole("group", { name: "Page zoom controls" });
     await expect(controls.getByRole("button", { name: "Retry page response" })).toBeInViewport({ ratio: 1 });
     await expect(controls.getByRole("alert")).toContainText("Delivery could not be confirmed");
     await capture(page, testInfo, "page-response-retry-phone.png");
+    // At actual size the form extends below the phone. Even a wrapped
+    // delivery warning must leave the bottom of the form reachable.
+    await controls.getByRole("button", { name: "Actual size (100%)" }).click();
+    const viewport = viewer.locator(".page-frame-viewport");
+    await expect.poll(async () => {
+      await viewport.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      const frame = (await viewer.locator(".page-frame-document").boundingBox())!;
+      return frame.y + frame.height - (await controls.boundingBox())!.y;
+    }).toBeLessThanOrEqual(0);
     browserDiagnostics.allowNetworkFailures = false;
     await expect(viewerFrame.locator("#captures")).toHaveText("Captures: 1");
     expect(submittedBody).toMatchObject({ text: expectedText, pageResponse: { pageId: source.pageId, revision: 1 } });

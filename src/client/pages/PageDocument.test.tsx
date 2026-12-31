@@ -796,6 +796,23 @@ describe("Pages document", () => {
 });
 
 describe("Pages document responses", () => {
+  it("clears floating success feedback while keeping retry instructions visible", async () => {
+    const api = responseServices();
+    const view = render(<PageDocument page={original} services={api} visible onBack={() => {}} />);
+    producer(await waitForFrame(view.container), () => "a response");
+    const send = screen.getByRole("button", { name: "Send page response" });
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.click(send); });
+    expect(screen.getByText("Response queued.")).toBeVisible();
+    act(() => vi.advanceTimersByTime(4_000));
+    expect(screen.queryByText("Response queued.")).toBeNull();
+    api.pageResponse.submit.mockRejectedValueOnce(new Error("Lost receipt"));
+    await act(async () => { fireEvent.click(send); });
+    act(() => vi.advanceTimersByTime(4_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("Delivery could not be confirmed");
+    expect(screen.getByRole("button", { name: "Retry page response" })).toBeEnabled();
+  });
+
   it("switches during a captured send without cancelling it or reusing its status for the new revision", async () => {
     const api = responseServices(), submission = pendingSubmission(api);
     api.listPageRevisions.mockResolvedValue({ items: [original] });
