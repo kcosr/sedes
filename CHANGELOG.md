@@ -870,6 +870,8 @@ User-facing changes are collected here before release. See the
 
 - The composer and voice bar respond faster when the Android keyboard opens
   or closes, especially while replies stream in long conversations.
+  Switching away from a large Chat also uses less memory and avoids a
+  freeze when opening another panel.
   ([#280](https://github.com/kcosr/sedes/pull/280), [#286](https://github.com/kcosr/sedes/pull/286))
 
 - Selecting text across message boundaries no longer makes the chat go

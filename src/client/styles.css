@@ -2580,13 +2580,11 @@ textarea:disabled {
   outline: none;
 }
 
-/* Loaded panels off stage (hidden, replaced in their region, made room for,
-   or behind a maximized panel) stay mounted in this detached parking lot so
-   drafts, internal file tabs, streaming state, and scroll positions survive.
-   The parking lot itself must never enter layout, paint, accessibility, or
-   focus order. */
+/* Panels off stage stay mounted to retain drafts, file tabs and streaming
+   state. Keep them out of the visible layout and focus order. */
 .workspace-panel-parking {
   position: fixed;
+  inset: 0 auto auto 0;
   width: 0;
   height: 0;
   overflow: hidden;
@@ -2594,8 +2592,10 @@ textarea:disabled {
   visibility: hidden;
 }
 
-.workspace-panel-parking {
-  inset: 0 auto auto 0;
+/* A zero-width Chat would otherwise wrap the entire retained transcript
+   almost one character per line, even with visibility hidden. */
+.workspace-panel-parking [data-portal-target="chat"] {
+  display: none;
 }
 
 .workspace-workbench-actions {
