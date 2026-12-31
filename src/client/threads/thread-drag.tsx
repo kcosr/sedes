@@ -18,11 +18,11 @@ function setThreadDragImage(transfer: DataTransfer, title: string): void {
   const preview = document.createElement("div");
   preview.className = "thread-drag-preview";
   preview.setAttribute("aria-hidden", "true");
-  preview.textContent = title || "Untitled thread";
+  preview.textContent = title.trim() || "Untitled thread";
   document.body.append(preview);
-  transfer.setDragImage(preview, 12, 16);
   // Keep it rendered until the browser captures the image after dragstart.
   requestAnimationFrame(() => preview.remove());
+  transfer.setDragImage(preview, 12, 16);
 }
 
 interface ThreadDragPayload {
@@ -99,12 +99,12 @@ export function ThreadDragProvider({ store, snapshot, children }: ThreadDragProv
     const thread = currentThread(threadId);
     if (!thread) return;
     const payload = { version: 1, threadId, token: crypto.randomUUID() } as const;
-    activeRef.current = payload;
-    setActive(payload);
     transfer.effectAllowed = "copyMove";
     transfer.setData(THREAD_DRAG_MIME, JSON.stringify(payload));
     transfer.setData("text/plain", thread.title.text);
     setThreadDragImage(transfer, thread.title.text);
+    activeRef.current = payload;
+    setActive(payload);
   }, [currentThread]);
 
   const resolveDraggedThread = useCallback((transfer: DataTransfer) => {
