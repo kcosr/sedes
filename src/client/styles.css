@@ -3710,12 +3710,16 @@ textarea:disabled {
   initial-value: 768px;
 }
 
-/* Resolve the length once for the transcript and the activity rows below it. */
-.thread-presentation-content {
-  --transcript-measure: min(
-    var(--preferred-transcript-measure, var(--measure)),
-    max(var(--measure), calc(100cqw - var(--transcript-gutters, 0px)))
-  );
+/* A wider column needs the standard 768px plus 96px of gutters (chat-width.ts).
+   Below that, inherit the standard measure so a keyboard resize doesn't
+   make the browser resolve a container-relative length across the chat. */
+@container chat-thread (width > 864px) {
+  .thread-presentation-content {
+    --transcript-measure: min(
+      var(--preferred-transcript-measure, var(--measure)),
+      max(var(--measure), calc(100cqw - var(--transcript-gutters, 0px)))
+    );
+  }
 }
 
 .chat-thread-panel > :not(.chat-atmosphere) {
@@ -5699,8 +5703,8 @@ textarea:disabled {
 }
 
 .message-viewport {
-  /* Keep absolutely positioned screen-reader labels with their messages so
-     extending a selection to a label reveals the correct line. */
+  /* Keep absolutely positioned descendants inside the scrolling transcript
+     when the browser reveals a text selection. */
   position: relative;
   /* Inline media uses this scrollport's height directly. Updating an inherited
      custom property on resize restyles the entire loaded conversation during
@@ -5960,6 +5964,9 @@ textarea:disabled {
 /* ── Transcript items (Phase 3): assistant text is unframed on the surface;
    only user messages get the quiet raised bubble. No speaker labels. ── */
 .message-row {
+  /* Keep each absolute speaker label local to its row. The scrollport
+     resizes with the keyboard and the transcript grows during streaming. */
+  position: relative;
   min-width: 0;
   scroll-margin-top: 22px;
 }

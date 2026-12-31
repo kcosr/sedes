@@ -868,8 +868,8 @@ User-facing changes are collected here before release. See the
   listening immediately when a silent final reply arrives first.
   ([#283](https://github.com/kcosr/sedes/pull/283))
 
-- The composer and voice bar move into place faster when the Android keyboard
-  opens or closes in long conversations.
+- The composer and voice bar respond faster when the Android keyboard opens
+  or closes, especially with many earlier replies loaded.
   ([#280](https://github.com/kcosr/sedes/pull/280))
 
 - Selecting text across message boundaries no longer makes the chat go
