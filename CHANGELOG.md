@@ -155,7 +155,7 @@ User-facing changes are collected here before release. See the
   pages fill the viewer and get a taller inline preview in Chat, where
   you can pinch and drag before entering interaction mode. In Pages, **Send**
   floats alongside the zoom controls on desktop and mobile.
-  ([#284](https://github.com/kcosr/sedes/pull/284))
+  ([#284](https://github.com/kcosr/sedes/pull/284), [#287](https://github.com/kcosr/sedes/pull/287))
 
 - In [Notifications](docs/user/settings.md#notifications), **Main only** limits
   **Send to thread** per event to ungrouped threads and each group’s main
