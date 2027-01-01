@@ -685,8 +685,9 @@ Before handing an installer or unpacked preview to another trusted tester, run
    resizing the widget across displays, focused-window hiding,
    voice collapse and draft preservation. Confirm that a peek preserves unread
    state and opening the thread restores the right chat. On macOS check that
-   Sedes stays in the Dock and Cmd-Tab switcher, the widget appears across
-   Spaces and full-screen apps, and logout and restart work with Sedes open.
+   Sedes stays in the Dock and Cmd-Tab switcher and the pinned widget stays
+   visible when another app has focus, including across Spaces and full-screen
+   apps. Test logout and restart with Sedes open.
    Check that reloads, quitting and reopening, network interruptions and
    endpoint replacements dispose old streams and recover without combining servers.
    Verify last-successful auto-connect and **Settings → Connection →
