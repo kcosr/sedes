@@ -701,7 +701,9 @@ Before handing an installer or unpacked preview to another trusted tester, run
    apps. Switch back to Sedes with Cmd-Tab and a third-party app switcher
    after using the widget, minimizing the main window and closing it to the
    tray. Confirm the main window returns and the widget's thread search
-   still accepts keyboard input. Test logout and restart with Sedes open.
+   still accepts keyboard input. With the speech credential prompt open,
+   switch to a password manager and back. Confirm the prompt retains focus.
+   Test logout and restart with Sedes open.
    Check that reloads, quitting and reopening, network interruptions and
    endpoint replacements dispose old streams and recover without combining servers.
    Verify last-successful auto-connect and **Settings → Connection →

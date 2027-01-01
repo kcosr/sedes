@@ -154,7 +154,7 @@ User-facing changes are collected here before release. See the
   to open Sedes. Start calls or send speech without including drafts.
   Enable it in **Settings → General** and choose **Hide when floating**
   in Voice settings to avoid duplicate controls.
-  ([#290](https://github.com/kcosr/sedes/pull/290))
+  ([#290](https://github.com/kcosr/sedes/pull/290), [#291](https://github.com/kcosr/sedes/pull/291))
 
 - [Open self-contained HTML](docs/user/html-previews.md) directly in Files.
   Headers start hidden for HTML, images in Files and Pages documents.
