@@ -11,6 +11,8 @@ type NativeVoiceError = NativeVoiceState["errors"][number];
 export interface VoiceClientState {
   readonly native?: NativeVoiceState;
   readonly realtimeClock?: RealtimeClock;
+  /** Keep the same recording clock when voice controls are hidden and reopened. */
+  readonly recordingStartedAt?: number;
   readonly loading: boolean;
   readonly pending: boolean;
   /** The latest action, connection, or runtime failure. It stays until the next user action, a reconnect, or progress. */
@@ -676,7 +678,11 @@ export class NativeVoiceStore {
       timing.activeMilliseconds <= clock.activeMilliseconds && timing.standbyMilliseconds <= clock.standbyMilliseconds &&
       timing.videoMilliseconds <= clock.videoMilliseconds
       ? clock : { ...timing, phase, sampledAt: Math.floor(performance.now()) };
-    this.#set({ ...this.#state, native: state, realtimeClock, error: progressed ? undefined : this.#state.error, dismissedErrors,
+    const recording = state.phase === "listening" && state.active?.recording;
+    const recordingStartedAt = !recording ? undefined :
+      previous?.connectionGeneration === state.connectionGeneration && previous.active?.recording?.id === recording.id
+        ? this.#state.recordingStartedAt ?? Date.now() : Date.now();
+    this.#set({ ...this.#state, native: state, realtimeClock, recordingStartedAt, error: progressed ? undefined : this.#state.error, dismissedErrors,
       uncertainInputWarning: newUncertain?.message ?? this.#state.uncertainInputWarning });
   }
   #error(error: unknown): void {

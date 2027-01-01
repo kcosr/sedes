@@ -52,6 +52,7 @@ import {
 import type { PanelChromeControls } from "../workspace-panels/PanelChrome.js";
 import { useTaskDrag } from "../tasks/task-drag.js";
 import { useNativeVoice } from "../voice/VoiceProvider.js";
+import { useDesktopFocused } from "../desktop/desktop-status.js";
 
 const CONNECTING_BANNER_DELAY_MS = 5_000;
 
@@ -295,19 +296,25 @@ export const ThreadView = memo(function ThreadView({
 
   const visibleCompletionOperationId =
     state.snapshot?.attention.unseenCompletion?.operationId;
-  useEffect(() => {
+  const desktopFocused = useDesktopFocused();
+  useLayoutEffect(() => {
     if (
       !visible ||
+      !desktopFocused ||
       state.connection !== "connected" ||
       !state.authoritative ||
       !visibleCompletionOperationId
     ) {
       return;
     }
-    void store
-      .acknowledgeVisibleCompletion(visibleCompletionOperationId)
+    // Opening another thread from the widget may restore the same cached store
+    // later. A pending desktop acknowledgement belongs to this presentation.
+    const view = window.sedesDesktop ? new AbortController() : undefined;
+    void store.acknowledgeVisibleCompletion(visibleCompletionOperationId, view?.signal)
       .catch(() => undefined);
+    return () => view?.abort();
   }, [
+    desktopFocused,
     state.authoritative,
     state.connection,
     store,

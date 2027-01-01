@@ -148,6 +148,12 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- Electron can show [desktop activity](docs/operator/clients/electron.md#desktop-activity)
+  in the menu bar or tray and a pinned widget. Preview thread status without
+  marking replies read, or expand voice controls and send speech without
+  including drafts. Enable it in **Settings → General**.
+  ([#290](https://github.com/kcosr/sedes/pull/290))
+
 - [Open self-contained HTML](docs/user/html-previews.md) directly in Files.
   Headers start hidden for HTML, images in Files and Pages documents.
   **Show headers** remembers your choice across both panels. Leave an

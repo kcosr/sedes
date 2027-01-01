@@ -1,0 +1,231 @@
+/* Standalone, transparent Electron window. Channel tokens also drive the
+   translucent states so the background can blend with other windows. */
+:root {
+  color-scheme: normal;
+  background: transparent;
+  --ink: 239 242 248;
+  --muted: 174 183 197;
+  --panel: 34 36 42;
+  --shade: 21 23 28;
+  --blue: 139 188 255;
+  --gold: 255 198 117;
+  --red: 255 149 153;
+  --mint: 125 224 191;
+  --hangup: 209 64 76;
+  --line: rgb(var(--ink) / 0.13);
+  --hover: rgb(var(--ink) / 0.09);
+  --selected: rgb(var(--ink) / 0.14);
+  --text-meta: 12px;
+  --text-ui: 13px;
+  --text-body: 14px;
+  --text-title: 16px;
+  --weight-medium: 550;
+  --weight-strong: 620;
+  --radius-row: 10px;
+  --radius-panel: 19px;
+  --z-header: 1;
+  --radius-bar: 24px;
+  color: rgb(var(--ink));
+  font: var(--text-body)/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
+  user-select: none;
+}
+* { box-sizing: border-box; }
+body, h1, h2, p { margin: 0; }
+body { overflow: hidden; background: transparent; }
+main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: max-content;
+  margin-inline: auto;
+  max-height: 100vh;
+  gap: 8px;
+}
+main.above { flex-direction: column-reverse; }
+button, .grip, .indicator, .empty, .notice, .actions, .note, .rail, .voice, header, .peek p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+button {
+  -webkit-app-region: no-drag;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  min-width: 30px;
+  height: 34px;
+  flex: none;
+  cursor: pointer;
+  justify-content: center;
+}
+button:hover { background: var(--hover); }
+button[aria-expanded="true"], button[aria-pressed="true"] { background: var(--selected); }
+button:focus-visible { outline: 2px solid rgb(var(--blue)); outline-offset: 1px; }
+button:active { filter: brightness(0.9); }
+svg, img { flex: none; }
+strong, h1 { font-weight: var(--weight-medium); }
+small, time { font-size: var(--text-meta); color: rgb(var(--muted)); }
+.base, .drawer {
+  width: 366px;
+  background: linear-gradient(127deg, rgb(var(--panel) / 0.99), rgb(var(--shade) / 0.99));
+  border: 1px solid rgb(var(--ink) / 0.19);
+  box-shadow: inset 0 1px rgb(var(--ink) / 0.07);
+}
+.base {
+  --tone: var(--blue);
+  min-width: min-content;
+  flex: none;
+  border-radius: var(--radius-bar);
+}
+.base[data-phase="recording"] { --tone: var(--red); }
+.base[data-phase="speaking"] { --tone: var(--mint); }
+.base[data-phase="call"] { --tone: var(--gold); }
+.base:not([data-phase="idle"], [data-phase="off"]) { border-color: rgb(var(--tone) / 0.65); }
+.base[data-expanded="false"] { border-radius: 999px; }
+.base[data-phase="off"] { width: 286px; }
+.base[data-phase="idle"][data-expanded="false"] { width: 326px; }
+.rail { height: 47px; gap: 2px; padding: 0 7px 0 3px; }
+.grip {
+  -webkit-app-region: drag;
+  cursor: grab;
+  height: 37px;
+  width: 19px;
+  justify-content: flex-end;
+  color: rgb(var(--muted));
+}
+.logo { position: relative; }
+.logo span {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 13px;
+  line-height: 13px;
+  border-radius: 50%;
+  font-size: var(--text-meta);
+  background: rgb(var(--gold));
+  color: rgb(var(--shade));
+}
+.separator { width: 1px; height: 19px; margin: 0 3px; background: var(--line); }
+.count, .offline { flex: 1 0 auto; gap: 4px; font-weight: var(--weight-strong); }
+.count[data-wide="true"] { gap: 1px; font-size: var(--text-meta); }
+.count[data-empty="true"] { opacity: 0.56; }
+.count[data-empty="true"] .spin { animation: none; }
+.indicator { color: rgb(var(--blue)); flex: none; justify-content: center; width: 17px; }
+.waiting { color: rgb(var(--gold)); }
+.failed { color: rgb(var(--red)); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: rgb(var(--blue)); flex: none; }
+.pin { width: 30px; height: 30px; color: rgb(var(--muted)); }
+.pin[aria-pressed="true"] { color: rgb(var(--blue)); background: transparent; }
+.pin[aria-pressed]:hover { background: var(--hover); }
+.offline { color: rgb(var(--muted)); font-size: var(--text-ui); }
+.voice-toggle { padding: 0 9px; font-size: var(--text-meta); font-weight: var(--weight-strong); }
+.voice-toggle[aria-expanded="false"] { background: rgb(var(--tone)); color: rgb(var(--shade)); }
+[data-phase="idle"] .voice-toggle { color: rgb(var(--tone)); background: rgb(var(--tone) / 0.11); }
+.voice-toggle[aria-expanded="true"] { background: var(--hover); }
+.voice-toggle:hover, .primary:hover, .end:hover { filter: brightness(1.12); }
+.voice {
+  margin: 0 12px;
+  padding: 8px 0 10px;
+  min-height: 65px;
+  border-top: 1px solid var(--line);
+}
+.secondary, .home { width: 35px; height: 35px; }
+.secondary { background: var(--hover); }
+.secondary:hover { background: var(--selected); }
+.secondary[aria-pressed="true"] { color: rgb(var(--tone)); }
+.voice .home { color: rgb(var(--muted)); }
+.destination, .stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  min-width: 0;
+  flex: 1;
+  gap: 3px;
+}
+.destination { height: auto; padding: 4px; border-radius: var(--radius-row); overflow-wrap: anywhere; }
+.destination strong { display: flex; align-items: center; gap: 5px; line-height: 1.3; }
+.destination strong span, .destination small [role="status"] {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.destination small { display: flex; align-items: center; gap: 4px; color: rgb(var(--tone)); }
+.destination small::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.audio, .voice .spin { color: rgb(var(--tone)); }
+.voice .primary, .end { height: 41px; width: 41px; }
+.end, .end:hover { background: rgb(var(--hangup)); }
+.drawer {
+  color-scheme: dark;
+  border-radius: var(--radius-panel);
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  font-size: var(--text-ui);
+}
+header {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-header);
+  background: rgb(var(--panel));
+  flex-wrap: wrap;
+  min-height: 43px;
+  padding: 5px 9px 5px 15px;
+  border-bottom: 1px solid var(--line);
+  gap: 4px;
+}
+header input {
+  flex-basis: 100%;
+  font: inherit;
+  color: inherit;
+  background: rgb(var(--shade));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-row);
+  padding: 7px 10px;
+  margin: 0 4px 5px 0;
+}
+header input:focus { outline: 1px solid rgb(var(--blue)); }
+header input::placeholder { color: rgb(var(--muted)); }
+header button { color: rgb(var(--muted)); height: 29px; }
+header button:first-child { margin-left: -8px; }
+header .open-main { margin-left: auto; }
+h1 { font-size: var(--text-ui); outline: none; }
+header small { margin-left: 2px; }
+.rows { padding: 6px; }
+.row {
+  width: 100%;
+  height: auto;
+  min-height: 42px;
+  padding: 9px;
+  border-radius: var(--radius-row);
+  gap: 10px;
+}
+.row { scroll-margin-top: 100px; }
+.row > svg { color: rgb(var(--muted)); }
+.stack > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row[aria-pressed="true"] { background: rgb(var(--blue) / 0.12); }
+.peek { padding: 14px 15px 16px; overflow-wrap: anywhere; }
+h2 { font-size: var(--text-title); font-weight: var(--weight-strong); letter-spacing: -0.025em; }
+.peek p { margin: 12px 0 15px; }
+.actions { justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.actions button { height: 32px; padding: 0 12px; background: var(--hover); font-weight: var(--weight-medium); }
+.actions button:hover { background: var(--selected); }
+button.primary, button.primary:hover { background: rgb(var(--tone, var(--blue))); color: rgb(var(--shade)); }
+.actions button.primary { margin-right: auto; }
+.note { margin-top: 12px; }
+.note .dot { width: 6px; height: 6px; }
+.notice { margin: 10px 15px 0; color: rgb(var(--gold)); font-size: var(--text-meta); }
+.empty { padding: 22px 12px; justify-content: center; color: rgb(var(--muted)); }
+.more { margin: 0 auto 9px; color: rgb(var(--blue)); padding: 0 10px; }
+@media (prefers-reduced-motion: no-preference) {
+  .spin { animation: spin 2.4s linear infinite; }
+  button { transition: background-color 130ms ease, color 130ms ease; }
+}
+@keyframes spin { to { transform: rotate(360deg); } }

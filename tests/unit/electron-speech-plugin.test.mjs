@@ -132,6 +132,14 @@ describe("Electron speech plugin lifecycle", () => {
     expect(f.window.webContents.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
   });
 
+  it("preserves speech through a cancelled quit, stopping when the app actually exits", () => {
+    const f = fixture();
+    f.application.emit("before-quit", { defaultPrevented: true });
+    expect(f.transport.cancelAll).not.toHaveBeenCalled();
+    f.application.emit("will-quit");
+    expect(f.transport.cancelAll).toHaveBeenCalledOnce();
+  });
+
   it("fences an old endpoint's pending credential mutation from a replacement connection", async () => {
     const f = fixture();
     const opening = f.plugin.openCredentialDialog({ provider: "server", endpoint: f.transport.endpoint });

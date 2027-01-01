@@ -1225,6 +1225,26 @@ describe("native voice state authority", () => {
     expect(plugin.setConnection).toHaveBeenCalledTimes(calls);
     store.dispose();
   });
+  it("anchors the recording timer at Listening, across remounted controls, until this recording ends", async () => {
+    vi.useFakeTimers();
+    const { store, plugin, listeners } = fixture();
+    const recording = snapshot({ settings: voiceSettings({ audioMode: "input" }), phase: "listening",
+      active: { id: "first", eventKind: "manual", threadId: "a", threadTitle: null, recognitionThreadId: "a",
+        recognitionThreadTitle: null, automatic: false, recording: { id: "capture", keepListening: false, reconnecting: false } } });
+    plugin.setConnection.mockResolvedValue({ ...recording, phase: "arming" });
+    await store.initialize();
+    expect(store.getSnapshot().recordingStartedAt).toBeUndefined();
+    listeners.get("stateChanged")!(recording);
+    const start = Date.now();
+    await vi.advanceTimersByTimeAsync(5000);
+    listeners.get("stateChanged")!(recording);
+    expect(store.getSnapshot().recordingStartedAt).toBe(start);
+    listeners.get("stateChanged")!({ ...recording, connectionGeneration: 2 });
+    expect(store.getSnapshot().recordingStartedAt).toBe(Date.now());
+    listeners.get("stateChanged")!({ ...recording, connectionGeneration: 2, phase: "recognizing" });
+    expect(store.getSnapshot().recordingStartedAt).toBeUndefined();
+    store.dispose();
+  });
   it("keeps the call clock across repeated snapshots and resamples on foreground without polling", async () => {
     vi.useFakeTimers();
     const { store, plugin, listeners } = fixture();

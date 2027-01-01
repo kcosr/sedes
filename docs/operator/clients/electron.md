@@ -408,6 +408,48 @@ To enable experimental recorded usage for Managed Local, launch Electron with
 setting through unchanged for server validation; unset or `0` keeps accounting
 disabled. Direct and SSH-forwarded connections use the remote server's setting.
 
+## Desktop activity
+
+In either desktop distribution, turn on **Settings → General → Desktop activity**
+to add Sedes to the macOS menu bar or Windows notification area and pin a small
+activity widget. It starts off. The preferences and widget position stay on
+this device across connections. Select **Hide while using Sedes** to put the
+widget away when the main window has focus. **Hide thread titles** replaces
+names with numbers and hides project names in the widget.
+
+- Drag the grip to move the widget. Unpin it to use the tray alone. Select the
+  tray icon to see **Needs attention**, or use its menu to pin again, open
+  Sedes or quit. macOS shows a count alongside the Sedes symbol.
+- Counts cover all non-archived threads on the connected server for your
+  account, regardless of sidebar filters. Each thread appears once. Waiting
+  includes questions and reminders, failures include queue and automation
+  issues, then unread replies complete the attention total. Running is separate.
+  A partial indicator means some older forks are still loading or unavailable.
+- Select a count, then a row to preview its title, project, status and time.
+  The list shows up to 50 recent threads per category. Peeking leaves replies
+  unread. Use **Open in Sedes** to see the conversation and handle requests.
+  Sedes acknowledges a completion when its chat is visible in the focused
+  main window. The widget never sends system notification banners.
+- On macOS and Windows, closing the main window with an active tray keeps the
+  connection, managed processes and voice session running. Choose **Quit Sedes**
+  to stop them. On Linux, tray support depends on the desktop and closing the
+  main window exits Sedes. Wayland manages placement and stacking of the
+  separate activity window.
+
+The widget uses the same voice session as the main window. **Off** removes
+voice controls. Otherwise, expand the microphone button to choose a destination
+and select **Record**. **Reply by voice** on an eligible preview selects that
+thread. Neither choice starts the microphone. Recordings started from the
+widget and speech sent with its **Send** action leave chat drafts and
+attachments alone. **Keep listening** lets you pause while speaking.
+Collapse the bar at any time. Active recording and calls remain visible,
+and Sedes remembers the expanded or collapsed state. You can control current
+playback and mute or end an existing call. Start calls in the main window.
+
+The activity window loads its own bundled files in an isolated session.
+The main Sedes window supplies the current activity and available commands.
+The widget has no direct server, credential, plugin or microphone access.
+
 ## Voice
 
 Both desktop distributions support **OpenAI** and **Own speech server** for
@@ -509,9 +551,9 @@ request. A screen lock does the same on systems that report it to Electron.
 A recording already in progress keeps its destination.
 For a managed Local server, set `SEDES_OPENAI_LIVE_API_KEY_FILE` in the
 environment used to launch Electron. The app passes the key file path to Local.
-Closing or quitting the application stops voice. Computer sleep stops the
-current interaction; waking does not automatically reopen the microphone.
-There is no background service, tray persistence, headset-button integration,
+Quitting stops voice. [Closing to the tray](#desktop-activity) keeps it running.
+Computer sleep stops the current interaction. Waking does not automatically
+reopen the microphone. There is no background service, headset-button integration,
 saved-recording recovery, or recording restoration after restart. Connection
 or device failures stop the affected interaction and report an error. Failed
 speech requests and uncertain input submissions are not automatically retried.
@@ -639,16 +681,23 @@ Before handing an installer or unpacked preview to another trusted tester, run
    **Save & connect**, cancellation, errors, edit, and delete work as shown.
 3. Core transport: API calls, SSE replay/reconnect, an active streamed turn,
    and an eligible Codex terminal WebSocket work on the intended network path.
-4. Lifecycle: reload, window close/reopen, network interruption, and endpoint
-   replacement dispose old streams and recover without combining servers.
+4. With Desktop activity enabled, check tray activation and Quit, moving and
+   resizing the widget across displays, focused-window hiding,
+   voice collapse and draft preservation. Confirm that a peek preserves unread
+   state and opening the thread restores the right chat. On macOS check that
+   Sedes stays in the Dock and Cmd-Tab switcher and the pinned widget stays
+   visible when another app has focus, including across Spaces and full-screen
+   apps. Test logout and restart with Sedes open.
+   Check that reloads, quitting and reopening, network interruptions and
+   endpoint replacements dispose old streams and recover without combining servers.
    Verify last-successful auto-connect and **Settings → Connection →
    Switch connection** for Local, Direct, and SSH. Opening the chooser from
    Local must retain it; cancelling the stop confirmation or a failed/cancelled
    candidate must restore the same Local process. A successful replacement
    must stop Local before appearing, and application exit must stop it without
-   installing a background service. Closing or switching away from SSH must
+   installing a background service. Quitting or switching away from SSH must
    terminate its owned forward.
-   For application terminals, closing the window or panel must detach the view
+   For application terminals, closing the panel must detach the view
    without terminating the process. Reopen it from the roster and verify an
    isolated renderer, checkpoint restore without pre-clear output flashing,
    chat-style terminal Find, and quiet healthy connection indicators. Exercise

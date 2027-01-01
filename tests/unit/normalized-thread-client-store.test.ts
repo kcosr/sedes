@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type ApiClient } from "../../src/client/api/ApiClient.js";
+import * as desktop from "../../src/client/desktop/desktop-status.js";
 import { canResumeQueue } from "../../src/client/stores/queued-delivery.js";
 import type {
   ConnectionState,
@@ -6084,6 +6085,82 @@ describe("ThreadClientStore normalized operations", () => {
 
       expect(dismissThreadAttention).toHaveBeenCalledTimes(2);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a desktop visibility wait on navigation but shares a sent request on refocus", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      let finish!: () => void;
+      const request = new Promise<void>(resolve => { finish = resolve; });
+      const dismissThreadAttention = vi.fn(() => request);
+      const api = { dismissThreadAttention } as unknown as ApiClient;
+      const store = new ThreadClientStore("thread-1", api, new FakeTransport());
+      const first = new AbortController();
+      const pending = store.acknowledgeVisibleCompletion("completion", first.signal);
+      first.abort();
+      await pending;
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(dismissThreadAttention).not.toHaveBeenCalled();
+
+      const current = new AbortController();
+      const submitted = store.acknowledgeVisibleCompletion("completion", current.signal);
+      await Promise.resolve();
+      expect(dismissThreadAttention).toHaveBeenCalledOnce();
+      current.abort();
+      const repeated = store.acknowledgeVisibleCompletion("completion", new AbortController().signal);
+      await Promise.resolve();
+      expect(dismissThreadAttention).toHaveBeenCalledOnce();
+      finish();
+      await Promise.all([submitted, repeated]);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it("checks the native lock again even when the last main window event was focused", async () => {
+    const focused = vi.spyOn(desktop, "desktopFocused").mockReturnValue(true);
+    const canAcknowledge = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    vi.stubGlobal("sedesDesktop", { canAcknowledge });
+    try {
+      const dismissThreadAttention = vi.fn(async () => undefined);
+      const store = new ThreadClientStore("thread-1", { dismissThreadAttention } as unknown as ApiClient, new FakeTransport());
+      await store.acknowledgeVisibleCompletion("completion");
+      expect(dismissThreadAttention).not.toHaveBeenCalled();
+      await store.acknowledgeVisibleCompletion("completion");
+      expect(dismissThreadAttention).toHaveBeenCalledOnce();
+    } finally {
+      focused.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("checks native desktop focus before sending and retrying a completion acknowledgement", async () => {
+    vi.useFakeTimers();
+    const focused = vi.spyOn(desktop, "desktopFocused").mockReturnValue(false);
+    try {
+      const dismissThreadAttention = vi.fn().mockRejectedValueOnce(new Error("temporary"))
+        .mockResolvedValue(undefined);
+      const api = { dismissThreadAttention } as unknown as ApiClient;
+      const store = new ThreadClientStore("thread-1", api, new FakeTransport());
+      const { signal } = new AbortController();
+      await store.acknowledgeVisibleCompletion("completion", signal);
+      expect(dismissThreadAttention).not.toHaveBeenCalled();
+      focused.mockReturnValue(true);
+      const pending = store.acknowledgeVisibleCompletion("completion", signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dismissThreadAttention).toHaveBeenCalledOnce();
+      focused.mockReturnValue(false);
+      await vi.advanceTimersByTimeAsync(250);
+      await pending;
+      expect(dismissThreadAttention).toHaveBeenCalledOnce();
+      focused.mockReturnValue(true);
+      await store.acknowledgeVisibleCompletion("completion", signal);
+      expect(dismissThreadAttention).toHaveBeenCalledTimes(2);
+    } finally {
+      focused.mockRestore();
       vi.useRealTimers();
     }
   });

@@ -16,7 +16,7 @@ import { automaticTargetCurrent, finalReplyBody, ElectronVoiceQueue, notificatio
 import { base64Pcm, MemoryVoiceRecording } from "./electron-voice-recording.js";
 import { ElectronRealtimeVoice, type ElectronRealtimeMedia } from "./electron-voice-realtime.js";
 import { desktopVoiceSettings, ElectronVoicePreferences, emptyElectronVoiceState, type ElectronVoiceBinding, type VoicePreferenceStorage } from "./electron-voice-state.js";
-import { DISPLAYED_REPLY_MAX_BYTES, nativeThreadTitle, type NativeRealtimeVoiceTarget, type NativeVoiceComposerHandoff, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
+import { DISPLAYED_REPLY_MAX_BYTES, nativeThreadTitle, type DesktopWidgetIdleInput, type NativeRealtimeVoiceTarget, type NativeVoiceCommandContext, type NativeVoiceComposerHandoff, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
 import { isSpeechMode } from "./voice-session.js";
 
 interface DesktopAudio {
@@ -45,6 +45,8 @@ interface ActiveInteraction {
   target: string | null;
   title: string | null;
   automatic: boolean;
+  /** Widget input stays separate from any Chat draft, through retargets and Hands-free. */
+  speechOnly?: boolean;
   continuous?: boolean;
   nextDestination?: { threadId: string; threadTitle: string | null };
   firstUpdate?: { revision: number; previousTurnId?: string; started: boolean; predecessors?: Set<string> };
@@ -298,9 +300,16 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#emit("runtimeError", { code, message, connectionGeneration: this.#state.connectionGeneration,
       profileId: this.#state.profileId, serverOrigin: this.#state.serverOrigin, identity: this.#state.identity });
   }
-  #assertGeneration(input: { expectedConnectionGeneration: number }): void {
+  #assertGeneration(input: NativeVoiceCommandContext): void {
     if (!Number.isSafeInteger(input.expectedConnectionGeneration) || input.expectedConnectionGeneration !== this.#state.connectionGeneration)
       throw new Error("The Sedes connection changed before this voice action arrived.");
+  }
+  #assertIdleChoice(input: NativeVoiceCommandContext & DesktopWidgetIdleInput): void {
+    this.#assertGeneration(input);
+    const { desktopWidget } = input;
+    if (desktopWidget && (desktopWidget.expectedIdleTargetRevision !== this.#state.idleTargetRevision ||
+        desktopWidget.expectedSettingsRevision !== this.#state.settingsRevision))
+      throw new Error("Voice settings or destination changed. Check the current widget.");
   }
   #current(active: ActiveInteraction): boolean { return this.#active === active && !active.abort.signal.aborted && active.generation === this.#state.connectionGeneration; }
   #assertActive(input: { expectedConnectionGeneration: number; interactionId: string }): ActiveInteraction {
@@ -678,7 +687,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     throw new Error("Choose a thread before recording.");
   }
   async setNextRecordingTarget(input: Parameters<NativeVoicePlugin["setNextRecordingTarget"]>[0]): Promise<NativeVoiceState> {
-    this.#assertGeneration(input);
+    this.#assertIdleChoice(input);
     if (this.#active || !isSpeechMode(this.#state.settings.audioMode)) throw new Error("Choose the next thread while voice is idle.");
     this.#state.nextRecordingTarget = { threadId: z.uuid().parse(input.threadId), threadTitle: input.threadTitle ? nativeThreadTitle(input.threadTitle) : null };
     this.#state.idleTargetRevision++;
@@ -700,12 +709,15 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     return active;
   }
   async startManualListen(input: Parameters<NativeVoicePlugin["startManualListen"]>[0]): Promise<NativeVoiceState> {
-    this.#assertGeneration(input);
+    this.#assertIdleChoice(input);
     if (!this.#sessionReady() || this.#active) throw new Error("Voice is not ready to record.");
+    if (input.desktopWidget && this.#target().threadId !== input.threadId)
+      throw new Error("The recording destination changed. Check the current widget.");
     const continuous = z.boolean().optional().parse(input.continuous);
     const target = this.#target(input);
     this.#clearControls(); this.#state.nextRecordingTarget = null;
     const active = this.#activate(target.threadId, target.threadTitle);
+    active.speechOnly = !!input.desktopWidget;
     active.continuous = continuous;
     this.#state.phase = "validating";
     void this.#listen(active).catch(error => this.#fail(active, error));
@@ -935,8 +947,11 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   }
   async sendRecording(input: Parameters<NativeVoicePlugin["sendRecording"]>[0]): Promise<NativeVoiceState> {
     const active = this.#assertRecording(input);
+    if (input.desktopWidget && input.desktopWidget.expectedThreadId !== active.target)
+      throw new Error("The recording destination changed. Check the current widget.");
     if (active.finishing) return this.#snapshot();
     if (!active.recording || this.#state.phase !== "listening" || active.retargeting) throw new Error("The recording is not ready to send.");
+    if (input.desktopWidget) active.speechOnly = true;
     void this.#finishRecording(active, true);
     return this.#snapshot();
   }
@@ -956,7 +971,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     active.finishing = explicitSend ? "send" : "automatic"; clearTimeout(active.limitTimer);
     const foreground = this.#snapshot().foreground;
     const mode = active.recordingSettings!.followComposerMode && foreground.threadId === active.target ? this.#composerMode : "queue";
-    if (foreground.visible && foreground.composerAvailable && foreground.threadId === active.target) active.composer = { threadId: active.target!, mode };
+    if (!active.speechOnly && foreground.visible && foreground.composerAvailable && foreground.threadId === active.target)
+      active.composer = { threadId: active.target!, mode };
     this.#state.phase = "recognizing"; this.#publish();
     try {
       // Normal stop flushes the worklet's accepted tail before the segmenter is finalized.
@@ -1077,6 +1093,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#trace("interaction_finished");
     this.#cancelActive();
     const wait = this.#activate(active.target, active.title);
+    wait.speechOnly = active.speechOnly;
     wait.continuous = true;
     wait.firstUpdate = update;
     wait.silentCompletionTurn = active.silentCompletionTurn;
@@ -1129,6 +1146,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#trace("interaction_finished");
     this.#cancelActive();
     const next = this.#activate(destination.threadId, destination.threadTitle);
+    next.speechOnly = active.speechOnly;
     next.continuous = true;
     const blankRetry = reason === "blank";
     const expectedRevision = blankRetry ? active.inputContext?.userInputRevision : firstUpdate?.revision;
@@ -1651,12 +1669,22 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   async recordDuringPlayback(input: Parameters<NativeVoicePlugin["recordDuringPlayback"]>[0]): Promise<NativeVoiceState> {
     const old = this.#assertActive(input);
     if (!playbackPhases.has(this.#state.phase) || !this.#sessionReady() || !old.item?.threadId) throw new Error("This playback cannot start a recording.");
-    if (old.firstUpdate) return this.skipCurrentPlayback(input);
+    if (input.desktopWidget && input.desktopWidget.expectedThreadId !== old.item.threadId)
+      throw new Error("The speaking thread changed. Check the current widget.");
+    if (old.firstUpdate) {
+      if (input.desktopWidget) {
+        // Record reply names the speaking thread, even after navigation during the update.
+        old.nextDestination = undefined;
+        old.speechOnly = true;
+      }
+      return this.skipCurrentPlayback(input);
+    }
     const target = old.item.threadId, title = old.item.threadTitle;
     if (old.item?.early) old.item.early.suppressed = true;
     this.#closeItemFollowup(old.item);
     this.#cancelActive(); this.#clearControls(); this.#state.nextRecordingTarget = null;
     const active = this.#activate(target, title); this.#state.phase = "validating";
+    active.speechOnly = !!input.desktopWidget;
     void this.#listen(active).catch(error => this.#fail(active, error));
     return this.#publish();
   }

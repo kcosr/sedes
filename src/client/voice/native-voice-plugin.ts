@@ -154,6 +154,10 @@ export const nativeVoiceComposerHandoffSchema = z.strictObject({
 });
 export type NativeVoiceComposerHandoff = z.infer<typeof nativeVoiceComposerHandoffSchema>;
 export type NativeVoiceCommandContext = { expectedConnectionGeneration: number };
+/** Electron renderer only. Idle choices depend on the destination and settings.
+ * A recording or reply uses its existing identity and exact displayed target. */
+export type DesktopWidgetIdleInput = { desktopWidget?: { expectedIdleTargetRevision: number; expectedSettingsRevision: number } };
+type DesktopWidgetReply = { desktopWidget?: { expectedThreadId: string } };
 export type NativeRecordingCommandContext = NativeVoiceCommandContext & { recordingId: string };
 export type NativeRecordingRecoveryCommandContext = NativeRecordingCommandContext & { expectedRecoveryRevision: number };
 export type NativeVoiceInteractionCommandContext = NativeVoiceCommandContext & { interactionId: string };
@@ -179,7 +183,7 @@ export interface NativeVoicePlugin {
   completeComposerHandoff(input: NativeVoiceCommandContext & { handoffId: string; outcome: "accepted" | "declined"; submissionPending: boolean; message?: string }): Promise<NativeVoiceState>;
   /** A null mode releases the hold without authorizing another recording. */
   settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string; admittedMode: DirectInputReceipt["admittedMode"] | null }): Promise<NativeVoiceState>;
-  startManualListen(input: NativeVoiceCommandContext & { threadId?: string; threadTitle?: string; continuous?: boolean }): Promise<NativeVoiceState>;
+  startManualListen(input: NativeVoiceCommandContext & DesktopWidgetIdleInput & { threadId?: string; threadTitle?: string; continuous?: boolean }): Promise<NativeVoiceState>;
   startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number; target: NativeRealtimeVoiceTarget["kind"] } & (
     | { video?: never; keepSharingWithScreenOff?: never }
     | { video: true; keepSharingWithScreenOff?: true }
@@ -188,16 +192,16 @@ export interface NativeVoicePlugin {
   openRealtimeCamera(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;
   setRealtimeMuted(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number; muted: boolean }): Promise<NativeVoiceState>;
   endRealtimeCall(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;
-  setNextRecordingTarget(input: NativeVoiceCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;
+  setNextRecordingTarget(input: NativeVoiceCommandContext & DesktopWidgetIdleInput & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;
   releaseRetainedVoiceTarget(input: NativeVoiceCommandContext & { expectedRetainedRevision: number }): Promise<NativeVoiceState>;
   retargetActiveRecognition(input: NativeRecordingCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;
   /** Android only. Change where an interruption of this playback goes. */
   retargetInterruption(input: NativeVoiceInteractionCommandContext & { threadId: string }): Promise<NativeVoiceState>;
   setKeepListening(input: NativeRecordingCommandContext & { enabled: boolean }): Promise<NativeVoiceState>;
   setContinuousDictation(input: NativeRecordingCommandContext & { enabled: boolean }): Promise<NativeVoiceState>;
-  sendRecording(input: NativeRecordingCommandContext): Promise<NativeVoiceState>;
+  sendRecording(input: NativeRecordingCommandContext & DesktopWidgetReply): Promise<NativeVoiceState>;
   /** Interrupts this playback and records an explicit reply to its selected destination. */
-  recordDuringPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;
+  recordDuringPlayback(input: NativeVoiceInteractionCommandContext & DesktopWidgetReply): Promise<NativeVoiceState>;
   /** During continuous dictation, listen now. Otherwise skip this interaction and advance the remaining queue. */
   skipCurrentPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;
   /** Stops this playback and its follow-up, and clears pending playback and voice actions. */

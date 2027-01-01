@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
+import type { DesktopHostBridge } from "../../../electron/desktop-contract.js";
 vi.mock("./thread/TurnUsageAction.js", () => ({ TurnUsageAction: () => null }));
 import { ThreadTurnSummaries } from "../stores/ThreadTurnSummaries.js";
 import { UsageQueryCache } from "../stores/UsageQueryCache.js";
@@ -1247,8 +1248,48 @@ describe("ThreadView backend interaction modes", () => {
     await waitFor(() =>
       expect(fixtureState.acknowledgeVisibleCompletion).toHaveBeenCalledWith(
         "operation-hidden",
+        undefined,
       ),
     );
+  });
+
+  it("acknowledges only the selected desktop chat on main-window focus and cancels on blur", () => {
+    let focus!: (focused: boolean) => void;
+    const subscribe: DesktopHostBridge["subscribe"] = (listener) => {
+      focus = (focused) => listener({
+        preferences: { enabled: true, pinned: true, hideWhenFocused: false, hideTitles: false, voiceExpanded: false },
+        tray: true, closeToTray: true, wayland: false, above: false, reveal: 0,
+      }, focused);
+      return () => {};
+    };
+    vi.stubGlobal("sedesDesktop", { subscribe });
+    const chat = (id: string) => {
+      const snapshot = makeSnapshot("interactive", "idle");
+      const state = fixture({
+        ...snapshot, thread: { ...snapshot.thread, id }, interactions: [],
+        attention: { automationContexts: [], unseenCompletion: {
+          operationId: id, completedAt: "2026-08-10T12:00:00.000Z",
+        } },
+      });
+      return {
+        acknowledge: state.acknowledgeVisibleCompletion,
+        view: <ThreadView key={id} threadActive threadId={id} visible
+          registry={state.registry} applicationStore={state.applicationStore} />,
+      };
+    };
+    const first = chat("previous");
+    const next = chat("opened-from-widget");
+    const view = render(first.view);
+    act(() => focus(false));
+    view.rerender(next.view);
+    expect(next.acknowledge).not.toHaveBeenCalled();
+    act(() => focus(true));
+    expect(first.acknowledge).not.toHaveBeenCalled();
+    expect(next.acknowledge).toHaveBeenCalledExactlyOnceWith("opened-from-widget", expect.any(AbortSignal));
+    const signal = next.acknowledge.mock.calls[0]![1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    act(() => focus(false));
+    expect(signal.aborted).toBe(true);
   });
 
   it("retains a hidden interaction takeover without stealing focus", async () => {
