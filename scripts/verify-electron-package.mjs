@@ -143,7 +143,13 @@ function betterSqlitePlatform() {
   return process.platform;
 }
 
+const widgetFiles = ["index.html", "widget.js", "widget.css"];
+
 async function verifySynced() {
+  const widget = path.join(repositoryRoot, "electron/generated/widget");
+  for (const file of widgetFiles) {
+    if (!(await stat(path.join(widget, file))).size) throw new Error("electron_widget_asset_empty:" + file);
+  }
   const local = path.join(repositoryRoot, "electron/generated/local-server");
   const localExists = await stat(local).then(() => true, error => { if (error.code === "ENOENT") return false; throw error; });
   if (localExists !== (profile === "full")) throw new Error("electron_distribution_local_payload_mismatch");
@@ -301,6 +307,10 @@ async function verifyPackaged() {
   const speechEntries = [`${speechPackage}/package.json`, ...speechFiles.map(file => `${speechPackage}/electron/dist/${file}`)];
   for (const required of [
     "/build/main.js",
+    "/build/desktop-main.js",
+    "/build/desktop-host-preload.js",
+    "/build/desktop-widget-preload.js",
+    ...widgetFiles.map(name => "/generated/widget/" + name),
     "/app/index.html",
     "/generated/plugin-manifest.json",
     "/generated/distribution.json",

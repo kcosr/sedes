@@ -3,9 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const main = vi.hoisted(() => ({
+  isDestroyed: () => false, webContents: { getURL: () => "capacitor-electron://localhost/threads/one" },
+}));
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), dialog: vi.fn(), getCredential: vi.fn(), openPath: vi.fn() }));
 vi.mock("electron", () => ({
-  BrowserWindow: { getFocusedWindow: () => ({ isDestroyed: () => false }) },
+  BrowserWindow: { getAllWindows: () => [
+    { isDestroyed: () => false, webContents: { getURL: () => "file:///widget/index.html" } },
+    main,
+  ] },
   dialog: { showSaveDialog: mocks.dialog }, net: { fetch: mocks.fetch }, shell: { openPath: mocks.openPath },
 }));
 vi.mock("@sedes/electron-client-credentials/electron/dist/plugin.mjs", () => ({ nativeCredentialStore: () => ({ getCredential: mocks.getCredential }) }));
@@ -53,6 +59,7 @@ describe("native download authentication", () => {
       mocks.getCredential.mockResolvedValue({ credential: "secret-device-token" });
       mocks.fetch.mockResolvedValue(response(download, bytes));
       await expect(new WorkspaceFileDownload().downloadFile(download)).resolves.toEqual({ action: "saved" });
+      expect(mocks.dialog).toHaveBeenCalledWith(main, expect.any(Object));
       expect(mocks.getCredential).toHaveBeenCalledWith({ profileId: "remote-1", serverUrl: download.serverOrigin });
       expect(mocks.fetch).toHaveBeenCalledWith(download.url, expect.objectContaining({ redirect: "error", headers: {
         Origin: "capacitor-electron://localhost", Authorization: "Bearer secret-device-token",

@@ -1968,13 +1968,14 @@ export class ApiClient {
   listThreadDescendants(
     threadId: string,
     input: { readonly cursor?: string; readonly pageSize?: number } = {},
+    signal?: AbortSignal,
   ): Promise<NormalizedThreadDescendantsPage> {
     const parameters = new URLSearchParams();
     if (input.cursor) parameters.set("cursor", input.cursor);
     parameters.set("pageSize", String(input.pageSize ?? 50));
     return this.#request(
       `/api/threads/${encodeURIComponent(threadId)}/descendants?${parameters.toString()}`,
-      {},
+      { signal, cache: "no-store" },
       normalizedThreadDescendantsPageSchema,
     );
   }

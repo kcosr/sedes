@@ -29,7 +29,9 @@ class ElectronSpeechImpl {
     };
     for (const window of this.BrowserWindow.getAllWindows()) watch(window);
     this.app.on("browser-window-created", (_event, window) => watch(window));
-    this.app.on("before-quit", () => { this.transport.cancelAll(); this.invalidateDialog(); });
+    // A cancelled quit leaves the current recording and credential dialog
+    // intact. Closing the actual renderer also interrupts audio below.
+    this.app.on("will-quit", () => { this.transport.cancelAll(); this.invalidateDialog(); });
     this.monitor = dependencies.powerMonitor ?? powerMonitor;
     const setLocked = locked => {
       this.screenLocked = locked;

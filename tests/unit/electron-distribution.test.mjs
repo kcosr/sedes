@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanElectronPreviousOutputs, parseElectronDistributionArguments, prepareElectronOutputDirectory, writeElectronDistribution, writeElectronOutputProvenance } from '../../scripts/electron-distribution.mjs';
+import { buildDesktopWidget, cleanElectronPreviousOutputs, parseElectronDistributionArguments, prepareElectronOutputDirectory, writeElectronDistribution, writeElectronOutputProvenance } from '../../scripts/electron-distribution.mjs';
 import { electronNativeOutputs, rebuildElectronNativeAddons } from '../../scripts/prepare-electron-local-server.mjs';
 
 const temporary = [];
@@ -14,6 +14,15 @@ async function put(root, name, contents = 'fixture') { await mkdir(path.dirname(
 const exists = filename => access(filename).then(() => true, () => false);
 
 describe('Electron distribution profiles', () => {
+  it('bundles an isolated desktop widget with all its local assets', async () => {
+    const root = await fixture();
+    await buildDesktopWidget(root);
+    expect((await readdir(root)).sort()).toEqual(['index.html', 'widget.css', 'widget.js']);
+    const page = await readFile(path.join(root, 'index.html'), 'utf8');
+    expect(page).toContain("default-src 'none'");
+    expect(page).toContain('src="widget.js"');
+    expect(page).toContain('href="widget.css"');
+  });
   it('defaults existing workflows to full and rejects ambiguous profiles/options', () => {
     expect(parseElectronDistributionArguments(['sync'])).toEqual({ command: 'sync', profile: 'full', directory: false });
     expect(parseElectronDistributionArguments(['package', '--profile', 'client', '--dir'])).toEqual({ command: 'package', profile: 'client', directory: true });

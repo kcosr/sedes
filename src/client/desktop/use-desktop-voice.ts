@@ -1,0 +1,194 @@
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import type { DesktopVoice, DesktopVoiceCommand } from "../../../electron/desktop-contract.js";
+import type { NormalizedApplicationThreadSummary as Thread } from "../../shared/protocol/application.js";
+import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
+import { isAvailableThreadDestination } from "../app/thread-destination.js";
+import type { NativeVoiceStore, VoiceClientState } from "../voice/NativeVoiceStore.js";
+import type { NativeVoiceState } from "../voice/native-voice-plugin.js";
+import { elapsedCallTime } from "../voice/realtime-voice-cost.js";
+import { useNativeVoice } from "../voice/VoiceProvider.js";
+import { voiceDestinationChoices } from "../voice/voice-destination-choices.js";
+import { voiceRecordingTarget } from "../voice/voice-recording-target.js";
+import { voicePhaseLabel } from "../voice/voice-session.js";
+import { desktopGroup, desktopLabel } from "./activity.js";
+
+type VoiceView = Omit<DesktopVoice, "token" | "startedAt">;
+const noSubscribe = () => () => {};
+const noSnapshot = () => undefined;
+
+function title(text?: string | null): string {
+  return desktopLabel(text ?? "") || "Untitled thread";
+}
+
+function eligible(thread: Thread): boolean {
+  return isAvailableThreadDestination(thread) && desktopGroup(thread) !== "waiting" &&
+    thread.runState !== "disconnected" && thread.runState !== "reconciling" &&
+    (thread.backingState === "bound" || thread.backingState === "unbound");
+}
+
+function destinations(threads: readonly Thread[], native: NativeVoiceState, viewedThreadId: string | null) {
+  const selected = voiceRecordingTarget(threads, native, viewedThreadId)?.threadId;
+  const defaultThreadId = native.settings.voiceThreadId;
+  const available = threads.filter(eligible);
+  const choices = voiceDestinationChoices(available, { search: "", viewedThreadId, defaultThreadId });
+  // The inventory puts displayed activity rows first. Keep those destinations
+  // alongside the default, viewed and selected threads on large accounts.
+  if (choices.length > 250) {
+    const reserved = new Set([defaultThreadId, viewedThreadId, selected]);
+    for (const thread of available) {
+      if (reserved.size === 250) break;
+      if (desktopGroup(thread)) reserved.add(thread.id);
+    }
+    choices.sort((a, b) => Number(reserved.has(b.thread.id)) - Number(reserved.has(a.thread.id)));
+  }
+  const targets = choices.slice(0, 250).map(({ thread, isDefault }) => ({
+    id: thread.id, title: title(thread.title.text), isDefault,
+  }));
+  return { targets, target: targets.find(thread => thread.id === selected) };
+}
+
+/** Only presentation and explicitly allowed actions cross to the second renderer. */
+function voiceView(state: VoiceClientState | undefined, threads: readonly Thread[], viewedId: string | null,
+  connected: boolean): VoiceView | null {
+  if (!state?.native || state.native.settings.audioMode === "off") return null;
+  const native = state.native;
+  const { settings, active, phase, realtime, actions } = native;
+  const online = connected && !!native.clientConnectionToken;
+  const canAct = online && !state.pending;
+  const view: VoiceView = {
+    phase: "idle", title: "Sedes Voice", status: "Reconnecting…", targetId: null, targets: [],
+    actions: [], keepListening: false, muted: false,
+  };
+  if (settings.audioMode === "realtime") {
+    if (realtime.phase === "idle") {
+      if (online) view.status = "Open Sedes for calls";
+      return view;
+    }
+    view.phase = "call";
+    view.muted = realtime.muted;
+    if (online && realtime.target) {
+      const target = realtime.target;
+      if (target.kind === "thread") {
+        view.targetId = target.threadId;
+        view.title = title(threads.find(thread => thread.id === target.threadId)?.title.text ?? target.threadTitle);
+      } else view.title = "GPT call";
+    }
+    view.status = realtime.phase === "connecting" ? "Connecting call…" : realtime.phase === "ending" ? "Ending call…"
+      : realtime.muted ? "Muted" : realtime.standby ? "Standby" : "In call";
+    if (realtime.phase === "active" && (!realtime.muted || canAct)) view.actions.push("mute");
+    if (realtime.phase !== "ending") view.actions.push("end");
+    return view;
+  }
+
+  if (active) {
+    const speaking = ["synthesizing", "speaking", "waiting_for_reply_text"].includes(phase);
+    const targetId = speaking ? active.threadId : active.recognitionThreadId;
+    const thread = online && targetId ? threads.find(item => item.id === targetId) : undefined;
+    if (online && targetId) {
+      view.targetId = targetId;
+      view.title = title(thread?.title.text ?? (speaking ? active.threadTitle : active.recognitionThreadTitle));
+    }
+    view.status = voicePhaseLabel(phase);
+    if (speaking) {
+      view.phase = "speaking";
+      if (canAct && actions.canSkip && !active.continuous && (native.queue.count || settings.autoListen)) view.actions.push("skip");
+      if (actions.canStop) view.actions.push("stop");
+      if (canAct && actions.canRecordDuringPlayback && thread && eligible(thread)) view.actions.push("interrupt");
+    } else {
+      view.phase = phase === "listening" ? "recording" : "busy";
+      if (actions.canStop && phase !== "submitting") view.actions.push(phase === "waiting_for_update" ? "stop" : "cancel");
+      if (phase === "listening" && active.recording) {
+        view.keepListening = active.recording.keepListening;
+        if (view.keepListening) view.status = "Holding";
+        if (canAct && actions.canSetKeepListening) view.actions.push("keep");
+        if (canAct && actions.canSend && thread && eligible(thread)) view.actions.push("send");
+      }
+    }
+    return view;
+  }
+
+  if (!online) return view;
+  if (state.uncertainInputWarning || !actions.canStart) {
+    view.status = state.uncertainInputWarning ? "Check send in Sedes" : "Check voice in Sedes";
+    return view;
+  }
+  const { target, targets } = destinations(threads, native, viewedId);
+  view.targets = targets;
+  view.targetId = target?.id ?? null;
+  view.title = target?.title ?? "Choose a thread";
+  view.status = state.error ? "Check voice in Sedes" : !targets.length ? "No available threads"
+    : settings.audioMode === "input" ? "Ready · Input" : "Ready · Speak";
+  if (canAct && targets.length) view.actions.push("target");
+  if (canAct && target) view.actions.push("record");
+  return view;
+}
+
+function stale(): never {
+  throw new Error("This voice control has changed. Check the current widget.");
+}
+
+async function runCommand(store: NativeVoiceStore, state: VoiceClientState, voice: DesktopVoice, command: DesktopVoiceCommand) {
+  const native = state.native;
+  if (!native || store.disposed || store.getSnapshot() !== state || command.token !== voice.token ||
+    !voice.actions.includes(command.action) || (command.action !== "target" && command.targetId !== undefined)) stale();
+  const { active, realtime } = native;
+  const connection = { expectedConnectionGeneration: native.connectionGeneration };
+  const call = { ...connection, expectedRealtimeGeneration: realtime.generation };
+  const desktopWidget = { expectedStateRevision: native.stateRevision };
+  const interaction = () => ({ ...connection, interactionId: active?.id ?? stale() });
+  const recording = () => ({ ...connection, recordingId: active?.recording?.id ?? stale() });
+  switch (command.action) {
+    case "target":
+    case "record": {
+      const targetId = command.action === "target" ? command.targetId : voice.targetId;
+      const target = voice.targets.find(item => item.id === targetId) ?? stale();
+      const input = { ...connection, desktopWidget, threadId: target.id, threadTitle: target.title };
+      return store.run(() => command.action === "target" ? store.plugin.setNextRecordingTarget(input) : store.plugin.startManualListen(input));
+    }
+    case "interrupt": return store.run(() => store.plugin.recordDuringPlayback({ ...interaction(), desktopWidget }));
+    case "skip": return store.run(() => store.plugin.skipCurrentPlayback(interaction()));
+    case "stop": return store.stopPlayback(interaction());
+    case "cancel": return store.stopInteraction(interaction());
+    case "keep": return store.run(() => store.plugin.setKeepListening({ ...recording(), enabled: !voice.keepListening }));
+    case "send": return store.run(() => store.plugin.sendRecording({ ...recording(), desktopWidget }));
+    case "mute": return store.setRealtimeMuted({ ...call, muted: !voice.muted });
+    case "end": return store.endRealtimeCall(call);
+  }
+}
+
+export function useDesktopVoice(threads: readonly Thread[], visibleThreadId: string | null, connected: boolean) {
+  const store = useNativeVoice();
+  const state = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.getSnapshot ?? noSnapshot);
+  const native = state?.native;
+  const saved = useDefaultThread()?.thread;
+  const view = useMemo(() => voiceView(state, defaultThreadChoices(threads, saved), visibleThreadId, connected),
+    [state, threads, saved, visibleThreadId, connected]);
+
+  // Keep the token stable through unrelated inventory, audio level and clock updates.
+  // Interaction IDs, call generations and connection details stay in the main renderer.
+  const key = native && view && JSON.stringify([
+    native.connectionGeneration, native.settingsRevision, native.idleTargetRevision, native.active?.id,
+    native.active?.recording?.id, native.realtime.generation, native.realtime.phase, view.phase,
+    view.targetId, view.actions, view.keepListening, view.muted, connected,
+  ]);
+  const token = useMemo(() => key ? crypto.randomUUID() : "", [store, key]);
+  const clock = state?.realtimeClock;
+  const startedAt = useMemo(() => {
+    if (!clock) return state?.recordingStartedAt ?? null;
+    const time = elapsedCallTime(clock, performance.now());
+    return Math.max(0, Date.now() - time.activeMilliseconds - time.standbyMilliseconds);
+  }, [clock, state?.recordingStartedAt]);
+  const voice = useMemo<DesktopVoice | null>(() => view && { ...view, token, startedAt }, [view, token, startedAt]);
+
+  const current = useRef<((command: DesktopVoiceCommand) => Promise<void>) | null>(null);
+  useLayoutEffect(() => {
+    if (!store || !state || !voice) return;
+    current.current = command => runCommand(store, state, voice, command);
+    return () => { current.current = null; };
+  }, [store, state, voice]);
+  const execute = useCallback(async (command: DesktopVoiceCommand) => {
+    if (!current.current) stale();
+    return current.current(command);
+  }, []);
+  return { voice, execute };
+}

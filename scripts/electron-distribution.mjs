@@ -26,6 +26,21 @@ export function parseElectronDistributionArguments(args) {
   return { command, profile, directory };
 }
 
+// The widget has no Capacitor runtime. Keep its tiny, closed asset set out of
+// the application's web root and include it in both desktop profiles.
+export async function buildDesktopWidget(directory = path.join(root, 'electron', 'generated', 'widget')) {
+  const { build } = await import('esbuild');
+  const source = path.join(root, 'src/client/desktop');
+  await build({
+    entryPoints: [path.join(source, 'widget/index.tsx')],
+    bundle: true, minify: true, platform: 'browser', target: 'es2022', jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    loader: { '.svg': 'dataurl' },
+    outfile: path.join(directory, 'widget.js'),
+  });
+  await cp(path.join(source, 'widget.html'), path.join(directory, 'index.html'));
+}
+
 export async function writeElectronDistribution(directory, profile) {
   if (!['client', 'full'].includes(profile)) throw new Error('electron_distribution_profile_invalid');
   await mkdir(path.join(directory, 'generated'), { recursive: true });
@@ -123,6 +138,7 @@ export async function runElectronDistribution(options) {
   if (options.profile === 'full') await npm(['run', 'build']);
   else await node(['node_modules/vite/bin/vite.js', 'build']);
   await node(['node_modules/@capacitor/cli/bin/capacitor', 'sync', '@capawesome/capacitor-electron']);
+  await buildDesktopWidget();
   await writeElectronDistribution(electron, options.profile);
   for (const filename of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) await cp(path.join(root, filename), path.join(electron, 'generated', filename));
   if (options.profile === 'full') await node(['scripts/prepare-electron-local-server.mjs']);

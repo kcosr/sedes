@@ -10,6 +10,8 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
+      // Resolve every Electron import to the same mocked module, even with the desktop dependencies installed.
+      electron: path.resolve(rootDirectory, "tests/support/electron-native-stub.mjs"),
       "@client": path.resolve(rootDirectory, "src/client"),
       "@shared": path.resolve(rootDirectory, "src/shared"),
     },

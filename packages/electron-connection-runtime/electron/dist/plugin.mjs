@@ -104,10 +104,19 @@ class ElectronConnectionRuntimeImpl {
         }),
       });
     this.#app.on("before-quit", (event) => {
-      if (this.#allowQuit) return;
+      // The desktop shell checks dirty editors before disconnecting. Hiding
+      // the window or cancelling that check leaves all owned resources live.
+      if (event.defaultPrevented || this.#allowQuit) return;
       if (!this.#hasResources() && !this.#quitPromise) return;
       event.preventDefault();
       this.#beginOwnedQuit();
+    });
+    this.#app.on("sedes-quit-cancelled", () => {
+      // A late beforeunload veto may follow a completed cleanup. Connections
+      // opened after that cancellation must be cleaned up on the next quit.
+      if (!this.#allowQuit) return;
+      this.#allowQuit = false;
+      this.#quitPromise = undefined;
     });
     // The platform creates its application window first. Auxiliary credential
     // dialogs belong to that window; closing one must not terminate the app.
@@ -162,10 +171,12 @@ class ElectronConnectionRuntimeImpl {
       })
       .catch((error) => {
         this.#quitPromise = undefined;
+        this.#allowQuit = false;
         console.error(
           "[sedes] Refusing to quit while managed connection resources could not be stopped.",
           error,
         );
+        this.#app.emit("sedes-managed-quit-failed");
       });
   }
 }

@@ -168,8 +168,10 @@ class WorkspaceFileDownloadImpl {
         "Another file download is active.",
       );
     }
-    const window =
-      BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    // A floating activity widget or a credential dialog can own focus.
+    const window = BrowserWindow.getAllWindows().find(candidate =>
+      !candidate.isDestroyed() && candidate.webContents.getURL().startsWith("capacitor-electron://localhost/"),
+    );
     if (!window || window.isDestroyed()) {
       throw pluginError(
         "workspace_file_download_destination_unavailable",

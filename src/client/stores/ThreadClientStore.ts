@@ -53,6 +53,7 @@ import {
   type ThreadLoadAttempt,
 } from "../app/thread-load-diagnostics.js";
 import { recordStreamingDiagnostic } from "../app/diagnostics.js";
+import { desktopFocused } from "../desktop/desktop-status.js";
 import type {
   ConnectionState,
   EventStreamTransport,
@@ -1090,41 +1091,41 @@ export class ThreadClientStore {
     });
   }
 
-  acknowledgeVisibleCompletion(operationId: string): Promise<void> {
-    const existing = this.#visibleCompletionAcknowledgements.get(operationId);
-    if (existing) return existing;
-    const acknowledgement = this.#acknowledgeVisibleCompletion(
-      operationId,
-    ).catch((error: unknown) => {
-      this.#visibleCompletionAcknowledgements.delete(operationId);
-      throw error;
-    });
-    this.#visibleCompletionAcknowledgements.set(operationId, acknowledgement);
-    return acknowledgement;
-  }
-
-  async #acknowledgeVisibleCompletion(operationId: string): Promise<void> {
-    if (!(await this.#waitUntilVisible()) || this.#disposed) return;
+  async acknowledgeVisibleCompletion(operationId: string, view?: AbortSignal): Promise<void> {
+    if (!(await this.#waitUntilVisible(view))) return;
     const delays = [250, 1_000] as const;
     for (let attempt = 0; ; attempt += 1) {
-      try {
-        await this.#api.dismissThreadAttention(
+      if (this.#disposed || view?.aborted || !desktopFocused()) return;
+      // Share only a request that actually went out. A cancelled visibility
+      // wait must never suppress a later view of this same completion.
+      let request = this.#visibleCompletionAcknowledgements.get(operationId);
+      if (!request) {
+        request = this.#api.dismissThreadAttention(
           this.threadId,
           { kind: "unseen_completion", operationId },
           crypto.randomUUID(),
-        );
+        ).then(() => undefined);
+        this.#visibleCompletionAcknowledgements.set(operationId, request);
+      }
+      try {
+        await request;
         return;
       } catch (error) {
+        if (this.#visibleCompletionAcknowledgements.get(operationId) === request) {
+          this.#visibleCompletionAcknowledgements.delete(operationId);
+        }
         const delay = delays[attempt];
         if (delay === undefined || this.#disposed) throw error;
         await new Promise<void>((resolve) => {
           globalThis.setTimeout(resolve, delay);
         });
+        if (view && !(await this.#waitUntilVisible(view))) return;
       }
     }
   }
 
-  #waitUntilVisible(): Promise<boolean> {
+  #waitUntilVisible(view?: AbortSignal): Promise<boolean> {
+    if (this.#disposed || view?.aborted) return Promise.resolve(false);
     if (
       typeof document === "undefined" ||
       document.visibilityState === "visible"
@@ -1137,6 +1138,7 @@ export class ThreadClientStore {
         if (settled) return;
         settled = true;
         document.removeEventListener("visibilitychange", onVisibility);
+        view?.removeEventListener("abort", cancel);
         this.#visibilityWaitCancellations.delete(cancel);
         resolve(visible);
       };
@@ -1145,6 +1147,7 @@ export class ThreadClientStore {
       };
       const cancel = () => finish(false);
       this.#visibilityWaitCancellations.add(cancel);
+      view?.addEventListener("abort", cancel);
       document.addEventListener("visibilitychange", onVisibility);
     });
   }

@@ -1,3 +1,4 @@
+import { DesktopCompanion } from "../desktop/DesktopCompanion.js";
 import { TurnPresentationSettingsProvider } from "./thread/turn-presentation-settings.js";
 import { TextHighlightContext, compileTextHighlights } from "./conversation/text-highlights.js";
 import { useTextHighlights } from "../stores/TextHighlightStore.js";
@@ -104,6 +105,7 @@ export function ApplicationShell(props: Parameters<typeof ApplicationShellConten
   const { settings } = useTextHighlights(props.applicationStore.textHighlights);
   const highlights = useMemo(() => settings && compileTextHighlights(settings), [settings]);
   return <DefaultThreadResolutionProvider store={props.applicationStore}>
+    {props.electronConnectionSettings && <DesktopCompanion store={props.applicationStore} state={props.state} />}
     <TurnPresentationSettingsProvider store={props.applicationStore.notifications} snapshot={props.state.snapshot}>
       <TextHighlightContext.Provider value={highlights}>
         <ApplicationShellContent {...props} />

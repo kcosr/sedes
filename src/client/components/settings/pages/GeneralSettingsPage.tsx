@@ -1,3 +1,4 @@
+import { DesktopSettings } from "../../../desktop/DesktopSettings.js";
 import { DefaultThreadSetting } from "../DefaultThreadSetting.js";
 import type { ApplicationClientStore } from "../../../stores/ApplicationClientStore.js";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -61,6 +62,7 @@ export function GeneralSettingsPage({
       description="Preferences for this browser, unless a setting names another scope. Changes apply as you make them."
     >
       {applicationStore ? <DefaultThreadSetting store={applicationStore} /> : null}
+      <DesktopSettings />
       <SettingsSection title="Workspace" card>
         <SwitchField
           id="setting-click-names-to-filter"

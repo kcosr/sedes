@@ -1,4 +1,5 @@
 import { defineConfig } from '@capawesome/capacitor-electron/config';
+import { installDesktop } from "./desktop-main";
 import type { Session } from 'electron';
 import { allowsPageFrameNavigation } from './page-frame-policy.js';
 import { allowsPackagedPermission } from './media-permission-policy.js';
@@ -26,6 +27,7 @@ export default defineConfig({
   },
   hooks: {
     onWindowCreated(window) {
+      installDesktop(window);
       const session = window.webContents.session;
       window.webContents.on('will-frame-navigate', (event) => {
         if (!allowsPageFrameNavigation({
