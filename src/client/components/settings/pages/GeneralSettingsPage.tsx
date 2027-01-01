@@ -71,6 +71,18 @@ export function GeneralSettingsPage({
           checked={clickNamesToFilter}
           onCheckedChange={setClickNamesToFilter}
         />
+        {applicationPreferences ? (
+          <SwitchField
+            id="setting-show-delegated-unread"
+            label={<>Show unread replies from helpers <Tag>Account</Tag></>}
+            description="Count successful replies from threads that agents create or fork. Failures, questions and reminders still appear when this is off."
+            checked={account.preferences?.showDelegatedUnread ?? false}
+            disabled={!account.preferences || account.saving}
+            onCheckedChange={(showDelegatedUnread) =>
+              account.update({ showDelegatedUnread })
+            }
+          />
+        ) : null}
       </SettingsSection>
       {applicationPreferences ? (
         <SettingsSection title="Error recovery" card>

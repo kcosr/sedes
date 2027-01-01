@@ -9,7 +9,7 @@ import { RealtimeAccountSettings } from "./VoiceSettingsPage.js";
 afterEach(cleanup);
 
 const callPreferences: ApplicationPreferences = {
-  revision: 7, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeSpeechEagerness: "medium",
+  revision: 7, showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeSpeechEagerness: "medium",
   realtimeCallStartup: "speech",
   realtimeCallVoice: "marin",
   realtimeConversationalTone: "direct",

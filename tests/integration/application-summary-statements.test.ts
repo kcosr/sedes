@@ -44,6 +44,23 @@ function observeStatements(database: Database.Database) {
 }
 
 describe("application summary prepared statements", () => {
+  it("looks up the unread preference and delegation origins by their scoped keys", () => {
+    const f = fixture();
+    const observed = observeStatements(f.database);
+    const reader = f.createReader();
+    reader.list(f.scope, f.environment.id);
+    reader.listByIds(f.scope, [f.ids[0]!]);
+    vi.restoreAllMocks();
+    expect(observed.executions).toHaveLength(2);
+    for (const { sql, parameters } of observed.executions) {
+      const plan = f.database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...parameters) as Array<{ detail: string }>;
+      const lookups = plan.map(row => row.detail).join("\n");
+      expect(lookups).toMatch(/SEARCH preferences .*\(tenant_id=\? AND owner_principal_id=\?\)/);
+      expect(lookups).toMatch(/SEARCH agent_creation .*\(tenant_id=\? AND owner_principal_id=\? AND thread_id=\?\)/);
+      expect(lookups).toMatch(/SEARCH agent_fork .*\(tenant_id=\? AND owner_principal_id=\? AND child_thread_id=\?\)/);
+    }
+  });
+
   it("counts an unconfirmed Steer without flagging it and still flags a later failed Submit", () => {
     const { scope, ids, bindings, queue, createReader } = fixture(1);
     const threadId = ids[0]!;

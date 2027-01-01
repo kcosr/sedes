@@ -49,9 +49,10 @@ When you explicitly settle a quiet thread, a previous failure or unread completi
 can still show on its row while the thread appears under Settled. A thread you
 set aside can still have an enabled automation.
 
-An unacknowledged completion, shown by the blue completion indicator, counts
-as Needs attention. Opening the thread acknowledges it; the thread then moves
-to the first group that still applies.
+The blue completion indicator puts a thread in **Needs attention**. Opening
+the thread acknowledges the completion and moves the thread to the first
+group that still applies. By default, successful [helper replies](settings.md#unread-replies-from-helpers)
+stay out of these indicators, group totals and desktop activity counts.
 
 Large groups initially show a bounded recent set, with an expander for older
 rows. An active search shows all matches, and the selected thread remains

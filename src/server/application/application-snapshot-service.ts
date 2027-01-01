@@ -54,6 +54,7 @@ export interface ApplicationTerminalSummaryReader {
 }
 
 export interface ApplicationThreadSummaryReader {
+  showDelegatedUnread(scope: RequestScope): boolean;
   forkSelectionSaturated(scope: RequestScope, environmentId: string): boolean;
   structure(
     scope: RequestScope,
@@ -231,6 +232,7 @@ export class ApplicationSnapshotService {
       ]),
     );
     const workspaceIds = new Set(workspaces.map((workspace) => workspace.id));
+    const showDelegatedUnread = this.summaries.showDelegatedUnread(scope);
     const durableThreads = environments.flatMap((environment) =>
       this.summaries.list(scope, environment.id),
     );
@@ -334,6 +336,7 @@ export class ApplicationSnapshotService {
       })),
       executionTargets,
       advisories: this.advisories.read(scope),
+      ...(showDelegatedUnread && { showDelegatedUnread: true }),
       accountUsages: this.accountUsages.read(scope)
         .filter(usage => environmentIds.has(usage.executionEnvironmentId)),
       defaultNewThreadTargetId,

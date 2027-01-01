@@ -421,7 +421,7 @@ describe("voice settings page", () => {
     platform.electron = client === "Electron";
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }) });
     const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: saved,
+      showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: saved,
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
@@ -478,7 +478,7 @@ describe("voice settings page", () => {
     await waitFor(() => expect(select).toBeEnabled());
     expect(select).toHaveValue(next);
     expect(update).toHaveBeenCalledExactlyOnceWith({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
@@ -498,7 +498,7 @@ describe("voice settings page", () => {
     await waitFor(() => expect(timeout).toBeEnabled());
     expect(timeout).toHaveValue(12);
     expect(update).toHaveBeenLastCalledWith({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
@@ -520,7 +520,7 @@ describe("voice settings page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save Standby after (seconds)" }));
     await waitFor(() => expect(standby).toBeEnabled());
     expect(update).toHaveBeenLastCalledWith({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
@@ -540,7 +540,7 @@ describe("voice settings page", () => {
     expect(seconds).toHaveValue(20);
     expect(timeout).toBeEnabled();
     expect(update).toHaveBeenLastCalledWith({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
@@ -562,7 +562,7 @@ describe("voice settings page", () => {
       );
     }
     expect(update).toHaveBeenLastCalledWith({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: nextReply,
       realtimeHandoffAcknowledgment: false,
@@ -601,7 +601,7 @@ describe("voice settings page", () => {
       ? ["default", "low", "medium", "high", "xhigh"]
       : ["default", "none", "low", "medium", "high", "xhigh"]);
     expect(update).toHaveBeenLastCalledWith({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeAnswerCasualQuestions: true, realtimeReplyMode: nextReply, realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: nextModel, realtimeResponsesReasoningEffort: nextEffort, realtimeInactivityMinutes: 12,
       realtimeSpeechEagerness: "medium",
@@ -677,7 +677,7 @@ describe("voice settings page", () => {
   it("keeps a save from the previous server from replacing the current speech preference", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }) });
     const oldPreferences: ApplicationPreferences = {
-      showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance",
+      showDelegatedUnread: false, showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance",
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: "agent_tool",
       realtimeHandoffAcknowledgment: false,
@@ -702,7 +702,7 @@ describe("voice settings page", () => {
     expect(select).toBeDisabled();
 
     const currentPreferences: ApplicationPreferences = {
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance",
+      showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance",
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: "automatic",
       realtimeHandoffAcknowledgment: false,
@@ -734,7 +734,7 @@ describe("voice settings page", () => {
     fireEvent.change(select, { target: { value: "all_since_last_delegation" } });
     await waitFor(() => expect(select).toBeEnabled());
     expect(update).toHaveBeenCalledExactlyOnceWith({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
+      showDelegatedUnread: false, showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: "automatic",
       realtimeHandoffAcknowledgment: false,

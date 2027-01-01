@@ -472,6 +472,19 @@ another panel was covering it. **Ctrl+Shift+H** on Windows/Linux or **⌘+Shift+
 on macOS opens it and focuses the composer. Android voice uses the same default. Changing this
 choice does not start recording or redirect an active interaction.
 
+### Unread replies from helpers
+
+By default, successful replies in threads that agents create or fork do
+not add unread indicators or move threads into **Needs attention**. This
+includes helpers outside groups and applies even after you move a helper
+to another group. Failures, interruptions, questions, approvals and reminders
+still appear. Threads you create or fork yourself keep their usual indicators.
+
+Turn on **Show unread replies from helpers** under **Workspace** to include
+those replies on all your devices. Hiding them leaves them unread, so turning
+the setting on reveals any you have yet to read. Voice and notification
+settings are independent.
+
 ### Error recovery
 
 **Automatically retry failed model requests** is on by default. After a

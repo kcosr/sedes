@@ -51,6 +51,7 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: true,
+        showDelegatedUnread: false,
         autoRetryModelFailures: false,
         realtimeDelegationSpeech: "latest_utterance",
         realtimeAnswerCasualQuestions: false,
@@ -87,6 +88,7 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "all_since_last_delegation",
+        showDelegatedUnread: false,
         realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
@@ -121,6 +123,7 @@ describe("principal application preferences", () => {
       insertPrincipal.run(foreignTenant.tenantId, foreignTenant.principalId);
       const defaults = {
         showOpenAIComposerSkills: false,
+        showDelegatedUnread: false,
         autoRetryModelFailures: true,
         realtimeDelegationSpeech: "latest_utterance",
         realtimeAnswerCasualQuestions: false,
@@ -137,6 +140,7 @@ describe("principal application preferences", () => {
       } as const;
       const selected = {
         showOpenAIComposerSkills: true,
+        showDelegatedUnread: true,
         autoRetryModelFailures: false,
         realtimeDelegationSpeech: "all_since_last_delegation",
         realtimeAnswerCasualQuestions: true,
@@ -171,6 +175,7 @@ describe("principal application preferences", () => {
       expect(service.read(current.scope)).toEqual({ ...selected, revision: 1 });
       const updated = {
         ...selected,
+        showDelegatedUnread: false,
         autoRetryModelFailures: true,
         realtimeSpeechEagerness: "high",
         realtimeCallStartup: "speech",
@@ -202,6 +207,7 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
+        showDelegatedUnread: false,
         realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
@@ -235,6 +241,7 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
+        showDelegatedUnread: false,
         realtimeAnswerCasualQuestions: false,
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
@@ -388,7 +395,9 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(database, backendNormalizedMigrations.filter(migration => migration.version <= 205));
       expect(rows()).toEqual(before);
       applyDatabaseMigrations(database, backendNormalizedMigrations);
-      expect(rows()).toEqual(before.map(row => ({ ...row, realtime_conversational_tone: "direct", realtime_call_startup: "quiet" })));
+      expect(rows()).toEqual(before.map(row => ({
+        ...row, realtime_conversational_tone: "direct", realtime_call_startup: "quiet", show_delegated_unread: 0,
+      })));
 
       const repository = new PrincipalApplicationPreferenceRepository(database);
       const { revision, ...preferences } = repository.read(scope);
@@ -447,6 +456,32 @@ describe("principal application preferences", () => {
       const setStartup = database.prepare("UPDATE principal_application_preferences SET realtime_call_startup = ?");
       expect(() => setStartup.run("invalid")).toThrow(/CHECK constraint failed/);
       expect(() => setStartup.run(null)).toThrow(/NOT NULL constraint failed/);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("defaults delegated unread off without changing existing preferences or their revision", () => {
+    const { database, scope } = savedAgentDatabase(215);
+    try {
+      database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills, auto_retry_model_failures,
+          realtime_call_startup, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, 0, 'greet', 8, 100, 120)
+      `).run(scope.tenantId, scope.principalId);
+      const read = () => database.prepare<[], Record<string, unknown>>("SELECT * FROM principal_application_preferences").get();
+      const before = read();
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      expect(read()).toEqual({ ...before, show_delegated_unread: 0 });
+      const repository = new PrincipalApplicationPreferenceRepository(database);
+      const { revision, ...preferences } = repository.read(scope);
+      expect(preferences.showDelegatedUnread).toBe(false);
+      expect(repository.update(scope, { ...preferences, showDelegatedUnread: true, expectedRevision: revision, now: 130 }))
+        .toEqual({ ...preferences, showDelegatedUnread: true, revision: 9 });
+      const set = database.prepare("UPDATE principal_application_preferences SET show_delegated_unread = ?");
+      expect(() => set.run(2)).toThrow(/CHECK constraint failed/);
+      expect(() => set.run(null)).toThrow(/NOT NULL constraint failed/);
     } finally {
       database.close();
     }

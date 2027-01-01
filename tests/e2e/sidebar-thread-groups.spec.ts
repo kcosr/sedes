@@ -70,6 +70,7 @@ async function setAutomaticModelRetry(
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
     data: {
       showOpenAIComposerSkills: current.showOpenAIComposerSkills,
+      showDelegatedUnread: current.showDelegatedUnread,
       autoRetryModelFailures: enabled,
       realtimeDelegationSpeech: current.realtimeDelegationSpeech,
       realtimeAnswerCasualQuestions: current.realtimeAnswerCasualQuestions,

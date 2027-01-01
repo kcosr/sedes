@@ -61,7 +61,7 @@ describe("ApplicationSnapshotService", () => {
     const currentInventoryTurn = vi.fn(() => "turn-1");
     const capture = vi.fn();
     const service = new ApplicationSnapshotService({ currentInventoryTurn } as unknown as InventoryRepository,
-      { list: capture, listByIds, forkSelectionSaturated: () => false, structure: () => undefined },
+      { list: capture, listByIds, showDelegatedUnread: () => false, forkSelectionSaturated: () => false, structure: () => undefined },
       { captureLoadedState: loaded }, {} as never, {} as never, {} as never, {} as never, () => "available",
       { summariesByThread: () => new Map([[id, { runningCount: 1, retainedCount: 0 }]]) });
     expect(await service.readThreadSummary(scope, id)).toMatchObject({ id, runState: "reconciling", inventoryTurnId: "turn-1", terminalSummary: { runningCount: 1 } });
@@ -132,7 +132,7 @@ describe("ApplicationSnapshotService", () => {
     } as unknown as InventoryRepository;
     const service = new ApplicationSnapshotService(
       inventory,
-      { list, listByIds: () => [], forkSelectionSaturated: () => false, structure: () => undefined },
+      { list, listByIds: () => [], showDelegatedUnread: () => true, forkSelectionSaturated: () => false, structure: () => undefined },
       { captureLoadedState: async () => ({ runState: "running" }) },
       {
         read: async () => ({
@@ -202,6 +202,7 @@ describe("ApplicationSnapshotService", () => {
     );
 
     const snapshot = await service.capture(scope);
+    expect(snapshot.showDelegatedUnread).toBe(true);
 
     expect(list.mock.calls.map(([, environmentId]) => environmentId)).toEqual([
       "environment-local",
@@ -270,7 +271,7 @@ describe("ApplicationSnapshotService", () => {
       {
         list: (_scope, environmentId) => environmentId === "environment-ssh"
           ? [thread("thread-retained", "workspace-remote", "2026-08-05T00:00:00.000Z")] : [],
-        listByIds: () => [], forkSelectionSaturated: () => false, structure: () => undefined,
+        listByIds: () => [], showDelegatedUnread: () => false, forkSelectionSaturated: () => false, structure: () => undefined,
       },
       { captureLoadedState: async () => undefined },
       {
@@ -384,7 +385,7 @@ describe("ApplicationSnapshotService", () => {
             targetId: "target-local",
           },
         ],
-        listByIds: () => [], forkSelectionSaturated: () => false, structure: () => undefined,
+        listByIds: () => [], showDelegatedUnread: () => false, forkSelectionSaturated: () => false, structure: () => undefined,
       },
       { captureLoadedState: async () => undefined },
       {
@@ -454,7 +455,7 @@ it("keeps scoped background counts equivalent in full snapshots and incremental 
     isWorkspaceRemoved: () => false,
   } as unknown as InventoryRepository;
   const service = new ApplicationSnapshotService(inventory, {
-    forkSelectionSaturated: () => false,
+    showDelegatedUnread: () => false, forkSelectionSaturated: () => false,
     structure: () => ({ environmentId: "environment-local", isFork: false, isForkSource: false }),
     list: (requested) => { assertScope(requested); return [durable]; },
     listByIds: (requested, ids) => { assertScope(requested); return ids.includes(durable.id) ? [durable] : []; },

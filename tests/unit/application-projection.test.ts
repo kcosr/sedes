@@ -140,6 +140,11 @@ function envelope(sequence: number, event: NormalizedApplicationEvent) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("indexed application projection", () => {
+  it("retains the helper unread setting when materializing a snapshot", () => {
+    const seed = { ...snapshot(), showDelegatedUnread: true as const };
+    expect(new ApplicationProjection(seed).materialize()).toEqual(seed);
+  });
+
   it("publishes group creation and reassignment as one replayable, client-equivalent update", () => {
     const seed = snapshot();
     const oldGroup = { id: uuid(5), name: "Zürich", revision: 2, mainThreadId: threadId, memberCount: 1, activeMemberCount: 1 };

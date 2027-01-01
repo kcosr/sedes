@@ -127,6 +127,7 @@ describe("durable model-failure retry allowance", () => {
       expect(createModelFailureRetryPolicy(current.database, current.bindings[1]!).claim("same-failure")).toBe(true);
       const preferences = new PrincipalApplicationPreferenceRepository(current.database);
       const saved = { showOpenAIComposerSkills: false, realtimeDelegationSpeech: "latest_utterance",
+        showDelegatedUnread: false,
         realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,

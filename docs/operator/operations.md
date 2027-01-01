@@ -718,8 +718,12 @@ Migration 208 creates a per-user rule library. Migration 209 sets bold to off
 on existing rules, preserving their order and revisions. Question highlighting
 stays on each client.
 
-Upgrade the server and clients together for client protocol 229 and native
+Upgrade the server and clients together for client protocol 230 and native
 voice bridge 35. Rebuild Android and Electron clients and reload browser tabs.
+Protocol 230 and migration 216 add the account setting for
+[unread replies from helpers](../user/settings.md#unread-replies-from-helpers).
+It starts off for new and existing accounts. Existing acknowledgments and
+notification policies are unchanged.
 Protocol 229 identifies the pending reminder and latest unread completion in
 each thread summary. This lets [desktop activity](clients/electron.md#desktop-activity)
 clear exactly those items without opening the conversation.
