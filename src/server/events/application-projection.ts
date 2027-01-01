@@ -76,6 +76,7 @@ export class ApplicationProjection {
   readonly #dependents = new Map<string, Set<string>>();
   readonly #lineageReferenceCounts = new Map<string, number>();
   readonly #defaultTarget: string | null;
+  readonly #showDelegatedUnread: true | undefined;
   #bytes: number;
   #folds = 0;
   #changedBytes = 0;
@@ -87,6 +88,7 @@ export class ApplicationProjection {
       ? raw
       : freeze(normalizedApplicationSnapshotSchema.parse(raw));
     this.#defaultTarget = snapshot.defaultNewThreadTargetId;
+    this.#showDelegatedUnread = snapshot.showDelegatedUnread;
     this.#bytes = bytes(snapshot);
     for (const collection of COLLECTIONS) {
       const entries = new Map<string, Entry>();
@@ -140,6 +142,7 @@ export class ApplicationProjection {
     );
     const snapshot = normalizedApplicationSnapshotSchema.parse({
       ...fields,
+      ...(this.#showDelegatedUnread && { showDelegatedUnread: true }),
       defaultNewThreadTargetId: this.#defaultTarget,
     });
     // The index inserts new groups in constant time. Checkpoints present them

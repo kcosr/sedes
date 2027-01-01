@@ -1395,12 +1395,13 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
   routes.put("/api/application/preferences", async (request, response) => {
     const requestScope = await scope(request);
     const input = updateApplicationPreferencesRequestSchema.parse(request.body);
+    const previous = dependencies.principalPreferences.read(requestScope);
+    const updated = dependencies.principalPreferences.update(requestScope, input);
+    if (updated.showDelegatedUnread !== previous.showDelegatedUnread) {
+      dependencies.applicationSnapshots.handoffAuthoritativeReplacement(requestScope);
+    }
     response.setHeader("Cache-Control", "no-store");
-    response.json(
-      applicationPreferencesSchema.parse(
-        dependencies.principalPreferences.update(requestScope, input),
-      ),
-    );
+    response.json(applicationPreferencesSchema.parse(updated));
   });
 
   routes.get("/api/application/text-highlights", async (request, response) => {

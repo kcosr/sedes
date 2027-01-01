@@ -436,6 +436,8 @@ const normalizedApplicationSnapshotEntitiesSchema = z.strictObject({
     .array(normalizedInstallationAdvisorySchema)
     .max(collectionLimits.advisories),
   accountUsages: backendAccountUsagesSchema,
+  // A change also invalidates summaries in separately paged fork families.
+  showDelegatedUnread: z.literal(true).optional(),
   defaultNewThreadTargetId: applicationEntityIdSchema.nullable(),
   tasks: z.array(associatedTaskSchema).max(collectionLimits.tasks),
 });
@@ -846,7 +848,7 @@ export type ApplicationEventEnvelope = z.infer<
   typeof applicationEventEnvelopeSchema
 >;
 
-export const SEDES_CLIENT_PROTOCOL_VERSION = 229 as const;
+export const SEDES_CLIENT_PROTOCOL_VERSION = 230 as const;
 
 export const normalizedApplicationSessionSchema = z.strictObject({
   clientProtocolVersion: z.literal(SEDES_CLIENT_PROTOCOL_VERSION),

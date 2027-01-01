@@ -66,6 +66,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     await retryToggle.click();
     expect((await retryDisabled).request().postDataJSON()).toEqual({
       showOpenAIComposerSkills: false,
+      showDelegatedUnread: false,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeAnswerCasualQuestions: false,
@@ -92,6 +93,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     await toggle.click();
     expect((await enabled).request().postDataJSON()).toEqual({
       showOpenAIComposerSkills: true,
+      showDelegatedUnread: false,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeAnswerCasualQuestions: false,
@@ -136,6 +138,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     await toggle.click();
     expect((await disabled).request().postDataJSON()).toEqual({
       showOpenAIComposerSkills: false,
+      showDelegatedUnread: false,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeAnswerCasualQuestions: false,
@@ -161,6 +164,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     await retryToggle.click();
     expect((await retryEnabled).request().postDataJSON()).toEqual({
       showOpenAIComposerSkills: false,
+      showDelegatedUnread: false,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeAnswerCasualQuestions: false,

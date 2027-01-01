@@ -67,6 +67,7 @@ export const realtimeStandbySeconds = { minimum: 5, maximum: 60, default: 60 } a
 
 const applicationPreferenceFieldsSchema = z.strictObject({
   showOpenAIComposerSkills: z.boolean(),
+  showDelegatedUnread: z.boolean(),
   autoRetryModelFailures: z.boolean(),
   realtimeDelegationSpeech: realtimeDelegationSpeechSchema,
   realtimeAnswerCasualQuestions: z.boolean(),

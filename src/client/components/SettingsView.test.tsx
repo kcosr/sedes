@@ -903,6 +903,7 @@ describe("SettingsView", () => {
 
   it("loads and CAS-updates the account-wide OpenAI skill visibility", async () => {
     const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
+      showDelegatedUnread: false,
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "all_since_last_delegation",
@@ -920,6 +921,7 @@ describe("SettingsView", () => {
       revision: 0,
     }));
     const update = vi.fn(async (): Promise<ApplicationPreferences> => ({
+      showDelegatedUnread: false,
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "all_since_last_delegation",
@@ -942,9 +944,8 @@ describe("SettingsView", () => {
     await waitFor(() => expect(toggle).not.toBeDisabled());
     expect(toggle).toHaveAttribute("data-state", "unchecked");
     expect(screen.getByText(/across every Codex connection/)).toBeVisible();
-    // The page's settings are this browser's; this one follows the account.
     expect(toggle).toHaveAccessibleName("Show OpenAI skills in composer Account");
-    expect(screen.getAllByText("Account", { selector: '[data-slot="tag"]' })).toHaveLength(1);
+    expect(screen.getAllByText("Account", { selector: '[data-slot="tag"]' })).toHaveLength(2);
     expect(
       screen.getByText(/Preferences for this browser, unless a setting names another scope\./),
     ).toBeVisible();
@@ -952,6 +953,7 @@ describe("SettingsView", () => {
     fireEvent.click(toggle);
     await waitFor(() =>
       expect(update).toHaveBeenCalledWith({
+        showDelegatedUnread: false,
         showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
         realtimeDelegationSpeech: "all_since_last_delegation",
@@ -976,6 +978,7 @@ describe("SettingsView", () => {
 
   it("shares the account preference revision and preserves the other preferences", async () => {
     const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
+      showDelegatedUnread: false,
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "all_since_last_delegation",
@@ -993,6 +996,7 @@ describe("SettingsView", () => {
       revision: 4,
     }));
     const update = vi.fn(async (request: UpdateApplicationPreferencesRequest) => ({
+      showDelegatedUnread: request.showDelegatedUnread,
       showOpenAIComposerSkills: request.showOpenAIComposerSkills,
       autoRetryModelFailures: request.autoRetryModelFailures,
       realtimeDelegationSpeech: request.realtimeDelegationSpeech,
@@ -1024,6 +1028,7 @@ describe("SettingsView", () => {
     fireEvent.click(retryToggle);
     await waitFor(() => expect(retryToggle).not.toBeDisabled());
     expect(update).toHaveBeenLastCalledWith({
+      showDelegatedUnread: false,
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
@@ -1045,6 +1050,7 @@ describe("SettingsView", () => {
     fireEvent.click(skillsToggle);
     await waitFor(() => expect(skillsToggle).not.toBeDisabled());
     expect(update).toHaveBeenLastCalledWith({
+      showDelegatedUnread: false,
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
@@ -1062,6 +1068,19 @@ describe("SettingsView", () => {
       expectedRevision: 5,
     });
     expect(retryToggle).toHaveAttribute("data-state", "unchecked");
+
+    const helpers = screen.getByRole("switch", { name: "Show unread replies from helpers Account" });
+    expect(helpers).toHaveAttribute("data-state", "unchecked");
+    fireEvent.click(helpers);
+    expect(helpers).toBeDisabled();
+    await waitFor(() => expect(helpers).not.toBeDisabled());
+    expect(helpers).toHaveAttribute("data-state", "checked");
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+      showDelegatedUnread: true,
+      showOpenAIComposerSkills: false,
+      autoRetryModelFailures: false,
+      expectedRevision: 6,
+    }));
   });
 
   it("disables account toggles until loaded and restores a failed retry-preference save", async () => {
@@ -1079,6 +1098,7 @@ describe("SettingsView", () => {
     expect(retryToggle).toBeDisabled();
     expect(skillsToggle).toBeDisabled();
     await act(async () => completeRead({
+      showDelegatedUnread: false,
       showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance",
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: "automatic",
@@ -1104,6 +1124,7 @@ describe("SettingsView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(read).toHaveBeenCalledTimes(2);
     await act(async () => completeRead({
+      showDelegatedUnread: false,
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance",
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: "automatic",

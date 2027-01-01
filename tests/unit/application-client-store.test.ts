@@ -453,6 +453,85 @@ describe("ApplicationClientStore lineage", () => {
     ]);
   });
 
+  it("refreshes paged forks only when the unread setting changes and rejects superseded results", async () => {
+    let release!: (page: NormalizedThreadDescendantsPage) => void;
+    const child = (id: string) => ({
+      thread: thread(id),
+      origin: { ...snapshot().forkOrigins[0]!, childThreadId: id },
+      placement: { ...snapshot().lineagePlacements[0]!, childThreadId: id },
+    });
+    const listThreadDescendants = vi.fn<ApiClient["listThreadDescendants"]>()
+      .mockResolvedValueOnce({ descendants: [child("old")], nextCursor: "second" })
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce({ descendants: [child("fresh")], nextCursor: "second" })
+      .mockResolvedValueOnce({ descendants: [child("other")] });
+    const store = new ApplicationClientStore({
+      session: vi.fn(async () => session()), listThreadDescendants,
+    } as unknown as ApiClient, transport);
+    await store.initialize();
+    const replace = (sequence: number, show: boolean) => {
+      const next = {
+        ...snapshot(), lineageFamilies: [{ sourceThreadId: "root", descendantCount: 3 }],
+        ...(show && { showDelegatedUnread: true }),
+      };
+      expect(store.normalized.apply({
+        ...snapshotEnvelope(),
+        eventId: `00000000-0000-4000-8000-000000000001.${sequence}`,
+        event: { type: "snapshot", generation: "generation-1", snapshot: next },
+      })).toEqual({ kind: "applied" });
+    };
+    await store.loadMoreDescendants("root");
+    replace(1, false);
+    expect(listThreadDescendants).toHaveBeenCalledTimes(1);
+    const superseded = store.loadMoreDescendants("root");
+    replace(2, true);
+    const children = () => store.getSnapshot().descendantPages.root?.descendants.map(d => d.thread.id);
+    expect(children()).toEqual([]);
+    await vi.waitFor(() => expect(children()).toEqual(["fresh", "other"]));
+    release({ descendants: [child("superseded")] });
+    await superseded;
+    expect(children()).toEqual(["fresh", "other"]);
+    expect(listThreadDescendants).toHaveBeenCalledTimes(4);
+    store.dispose();
+  });
+
+  it("keeps every requested family and page across a second toggle during a refresh", async () => {
+    let release!: (page: NormalizedThreadDescendantsPage) => void;
+    const listThreadDescendants = vi.fn<ApiClient["listThreadDescendants"]>()
+      .mockResolvedValueOnce({ descendants: [], nextCursor: "second" })
+      .mockResolvedValueOnce({ descendants: [] })
+      .mockResolvedValueOnce({ descendants: [] })
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce({ descendants: [], nextCursor: "new-second" })
+      .mockResolvedValueOnce({ descendants: [] })
+      .mockResolvedValueOnce({ descendants: [] });
+    const store = new ApplicationClientStore({
+      session: vi.fn(async () => session()), listThreadDescendants,
+    } as unknown as ApiClient, transport);
+    await store.initialize();
+    await store.loadMoreDescendants("root");
+    await store.loadMoreDescendants("root");
+    await store.loadMoreDescendants("child");
+    for (const sequence of [1, 2]) {
+      const next = {
+        ...snapshot(), ...(sequence === 1 && { showDelegatedUnread: true }),
+        lineageFamilies: ["root", "child"].map(sourceThreadId => ({ sourceThreadId, descendantCount: 100 })),
+      };
+      expect(store.normalized.apply({
+        ...snapshotEnvelope(),
+        eventId: `00000000-0000-4000-8000-000000000001.${sequence}`,
+        event: { type: "snapshot", generation: "generation-1", snapshot: next },
+      })).toEqual({ kind: "applied" });
+    }
+    release({ descendants: [], nextCursor: "obsolete" });
+    await vi.waitFor(() => expect(store.getSnapshot().descendantPages.child?.loaded).toBe(true));
+    expect(listThreadDescendants.mock.calls.slice(3)).toEqual([
+      ["root", { pageSize: 50 }], ["root", { pageSize: 50 }],
+      ["root", { pageSize: 50, cursor: "new-second" }], ["child", { pageSize: 50 }],
+    ]);
+    store.dispose();
+  });
+
   it("coalesces bounded descendant pages and forwards placement revisions", async () => {
     let release!: (page: NormalizedThreadDescendantsPage) => void;
     const listThreadDescendants = vi.fn(

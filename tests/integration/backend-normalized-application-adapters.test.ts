@@ -63,6 +63,7 @@ import { NativeArchiveOperationRepository } from "../../src/server/db/repositori
 import { ThreadForceResetRepository } from "../../src/server/db/repositories/thread-force-reset-repository.js";
 import { ConversationTurnBookmarkRepository } from "../../src/server/db/repositories/conversation-turn-bookmark-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
+import { PrincipalApplicationPreferenceRepository } from "../../src/server/db/repositories/principal-application-preference-repository.js";
 import { SavedAgentRepository } from "../../src/server/db/repositories/saved-agent-repository.js";
 import { ThreadLineageRepository } from "../../src/server/db/repositories/thread-lineage-repository.js";
 import { ThreadGroupRepository } from "../../src/server/db/repositories/thread-group-repository.js";
@@ -2905,12 +2906,18 @@ describe("backend-normalized application adapters", () => {
         () => "unavailable",
         { summariesByThread: () => new Map() },
       );
+      const preferences = new PrincipalApplicationPreferenceRepository(current.database);
+      const { revision, ...defaults } = preferences.read(current.scope);
+      preferences.update(current.scope, { ...defaults, expectedRevision: revision, showDelegatedUnread: true, now: 900 });
       const prepare = vi.spyOn(current.database, "prepare");
       const snapshot = await application.capture(current.scope);
 
-      // Additional bounded reads capture active projects and fork-selector
-      // saturation.
-      expect(prepare).toHaveBeenCalledTimes(5);
+      // The five inventory queries plus a single account lookup for paged
+      // forks are independent of thread count.
+      expect(prepare).toHaveBeenCalledTimes(6);
+      expect(prepare.mock.calls.filter(([sql]) => sql.includes("SELECT 1 FROM principal_application_preferences")))
+        .toHaveLength(1);
+      expect(snapshot.showDelegatedUnread).toBe(true);
       expect(captureLoadedState).toHaveBeenCalledTimes(50);
       expect(snapshot.threads).toHaveLength(50);
       expect(snapshot).not.toHaveProperty("counts");

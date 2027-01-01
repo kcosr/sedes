@@ -3944,6 +3944,7 @@ describe("normalized HTTP application contract", () => {
     const current = await fixture();
     const defaults = {
       showOpenAIComposerSkills: false,
+      showDelegatedUnread: false,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeAnswerCasualQuestions: false,
@@ -3960,6 +3961,7 @@ describe("normalized HTTP application contract", () => {
     };
     const selected = {
       showOpenAIComposerSkills: true,
+      showDelegatedUnread: true,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
       realtimeAnswerCasualQuestions: true,
@@ -3981,6 +3983,7 @@ describe("normalized HTTP application contract", () => {
       realtimeCallVoice: "halo",
       realtimeConversationalTone: "upbeat",
     };
+    const republish = vi.spyOn(current.applicationSnapshots, "handoffAuthoritativeReplacement");
     try {
       await current
         .withHost(request(current.app).get("/api/application/preferences"))
@@ -3996,6 +3999,12 @@ describe("normalized HTTP application contract", () => {
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ showOpenAIComposerSkills: true, autoRetryModelFailures: false, expectedRevision: 0 })
         .expect(400);
+      for (const showDelegatedUnread of [undefined, null, "true", 1]) {
+        await current
+          .mutate(request(current.app).put("/api/application/preferences"))
+          .send({ ...selected, showDelegatedUnread, expectedRevision: 0 })
+          .expect(400);
+      }
       for (const realtimeDelegationSpeech of [undefined, null, "invalid", "Intelligent"]) {
         await current
           .mutate(request(current.app).put("/api/application/preferences"))
@@ -4073,6 +4082,10 @@ describe("normalized HTTP application contract", () => {
         .expect(200)
         .expect({ ...selected, revision: 1 });
 
+      expect(republish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        principalId: current.owner.principalId, tenantId: current.owner.tenantId,
+      }));
+
       await current
         .withHost(
           request(current.app)
@@ -4112,6 +4125,11 @@ describe("normalized HTTP application contract", () => {
         .send({ ...selected, expectedRevision: 1 })
         .expect(409)
         .expect(({ body }) => expect(body.error.code).toBe("conflict"));
+      await current
+        .mutate(request(current.app).put("/api/application/preferences"))
+        .send({ ...defaults, autoRetryModelFailures: false, expectedRevision: 2 })
+        .expect(200);
+      expect(republish).toHaveBeenCalledTimes(3);
     } finally {
       current.close();
     }

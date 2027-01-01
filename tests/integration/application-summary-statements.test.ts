@@ -28,6 +28,7 @@ function observeStatements(database: Database.Database) {
     const statement = prepare(sql);
     if (sql.includes("WITH requested_threads") ||
       sql.includes("AS isForkSource") ||
+      sql.includes("SELECT 1 FROM principal_application_preferences") ||
       sql.includes("LIMIT 1 OFFSET ?")) {
       statements.push(sql);
       for (const method of ["all", "get"] as const) {
@@ -44,6 +45,23 @@ function observeStatements(database: Database.Database) {
 }
 
 describe("application summary prepared statements", () => {
+  it("looks up the unread preference and delegation origins by their scoped keys", () => {
+    const f = fixture();
+    const observed = observeStatements(f.database);
+    const reader = f.createReader();
+    reader.list(f.scope, f.environment.id);
+    reader.listByIds(f.scope, [f.ids[0]!]);
+    vi.restoreAllMocks();
+    expect(observed.executions).toHaveLength(2);
+    for (const { sql, parameters } of observed.executions) {
+      const plan = f.database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...parameters) as Array<{ detail: string }>;
+      const lookups = plan.map(row => row.detail).join("\n");
+      expect(lookups).toMatch(/SEARCH preferences .*\(tenant_id=\? AND owner_principal_id=\?\)/);
+      expect(lookups).toMatch(/SEARCH agent_creation .*\(tenant_id=\? AND owner_principal_id=\? AND thread_id=\?\)/);
+      expect(lookups).toMatch(/SEARCH agent_fork .*\(tenant_id=\? AND owner_principal_id=\? AND child_thread_id=\?\)/);
+    }
+  });
+
   it("counts an unconfirmed Steer without flagging it and still flags a later failed Submit", () => {
     const { scope, ids, bindings, queue, createReader } = fixture(1);
     const threadId = ids[0]!;
@@ -129,7 +147,7 @@ describe("application summary prepared statements", () => {
     expect(observed.executions[1]?.parameters.slice(0, 4)).toEqual([second, fourth, f.scope.tenantId, f.scope.principalId]);
   });
 
-  it("retains at most the 100 supported ID shapes and three fixed queries", () => {
+  it("retains at most the 100 supported ID shapes and four fixed queries", () => {
     const f = fixture();
     const observed = observeStatements(f.database);
     const reader = f.createReader();
@@ -141,9 +159,10 @@ describe("application summary prepared statements", () => {
       reader.list(f.scope, f.environment.id);
       reader.structure(f.scope, f.ids[0]!);
       reader.forkSelectionSaturated(f.scope, f.environment.id);
+      reader.showDelegatedUnread(f.scope);
     }
-    expect(observed.statements).toHaveLength(103);
-    expect(observed.executions).toHaveLength(206);
+    expect(observed.statements).toHaveLength(104);
+    expect(observed.executions).toHaveLength(208);
   });
 
   it("reads writes and transaction rollback without retaining summary results", () => {

@@ -27,6 +27,7 @@ import type { RequestScope } from "../../identity/identity-provider.js";
 
 type PreferenceRow = {
   readonly showOpenAIComposerSkills: 0 | 1;
+  readonly showDelegatedUnread: 0 | 1;
   readonly autoRetryModelFailures: 0 | 1;
   readonly realtimeDelegationSpeech: RealtimeDelegationSpeech;
   readonly realtimeAnswerCasualQuestions: 0 | 1;
@@ -47,6 +48,7 @@ type PreferenceRow = {
 export const DEFAULT_APPLICATION_PREFERENCES: ApplicationPreferences =
   Object.freeze({
     showOpenAIComposerSkills: false,
+    showDelegatedUnread: false,
     autoRetryModelFailures: true,
     realtimeDelegationSpeech: "latest_utterance",
     realtimeAnswerCasualQuestions: false,
@@ -111,6 +113,7 @@ export class PrincipalApplicationPreferenceRepository {
         `
           SELECT
             show_openai_composer_skills AS showOpenAIComposerSkills,
+            show_delegated_unread AS showDelegatedUnread,
             auto_retry_model_failures AS autoRetryModelFailures,
             realtime_delegation_speech AS realtimeDelegationSpeech,
             realtime_answer_casual_questions AS realtimeAnswerCasualQuestions,
@@ -134,6 +137,7 @@ export class PrincipalApplicationPreferenceRepository {
     return row
       ? {
           showOpenAIComposerSkills: row.showOpenAIComposerSkills === 1,
+          showDelegatedUnread: row.showDelegatedUnread === 1,
           autoRetryModelFailures: row.autoRetryModelFailures === 1,
           realtimeDelegationSpeech: row.realtimeDelegationSpeech,
           realtimeAnswerCasualQuestions: row.realtimeAnswerCasualQuestions === 1,
@@ -174,7 +178,7 @@ export class PrincipalApplicationPreferenceRepository {
               `
                 INSERT INTO principal_application_preferences(
                   tenant_id, owner_principal_id,
-                  show_openai_composer_skills, auto_retry_model_failures,
+                  show_openai_composer_skills, show_delegated_unread, auto_retry_model_failures,
                   realtime_delegation_speech, realtime_answer_casual_questions,
                   realtime_reply_mode, realtime_handoff_acknowledgment,
                   realtime_responses_model, realtime_responses_reasoning_effort,
@@ -182,13 +186,14 @@ export class PrincipalApplicationPreferenceRepository {
                   realtime_inactivity_minutes, realtime_standby_enabled, realtime_standby_seconds,
                   revision, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
               `,
             )
             .run(
               scope.tenantId,
               scope.principalId,
               input.showOpenAIComposerSkills ? 1 : 0,
+              input.showDelegatedUnread ? 1 : 0,
               input.autoRetryModelFailures ? 1 : 0,
               input.realtimeDelegationSpeech,
               input.realtimeAnswerCasualQuestions ? 1 : 0,
@@ -223,6 +228,7 @@ export class PrincipalApplicationPreferenceRepository {
             `
               UPDATE principal_application_preferences
               SET show_openai_composer_skills = ?,
+                  show_delegated_unread = ?,
                   auto_retry_model_failures = ?,
                   realtime_delegation_speech = ?,
                   realtime_answer_casual_questions = ?,
@@ -245,6 +251,7 @@ export class PrincipalApplicationPreferenceRepository {
           )
           .run(
             input.showOpenAIComposerSkills ? 1 : 0,
+            input.showDelegatedUnread ? 1 : 0,
             input.autoRetryModelFailures ? 1 : 0,
             input.realtimeDelegationSpeech,
             input.realtimeAnswerCasualQuestions ? 1 : 0,

@@ -94,7 +94,7 @@ function snapshotService(
     {
       list: () => [],
       listByIds: () => [],
-      forkSelectionSaturated: () => false,
+      showDelegatedUnread: () => false, forkSelectionSaturated: () => false,
       structure: () => undefined,
     },
     {

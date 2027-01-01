@@ -87,10 +87,10 @@ type SummaryRow = ThreadAutomationSummaryRow & {
  */
 export const MAXIMUM_APPLICATION_BOOTSTRAP_FORKS = 1_000;
 
-type SummaryStatementShape = "list" | "structure" | "forkSelectionSaturated" | number;
+type SummaryStatementShape = "list" | "structure" | "forkSelectionSaturated" | "showDelegatedUnread" | number;
 
 // Statements belong to their connection, including when multiple readers share
-// it. The three fixed queries and 1–100 unique-ID shapes bound this cache to 103
+// it. The four fixed queries and 1–100 unique-ID shapes bound this cache to 104
 // statements per connection. Scope and IDs are bound afresh on every execution;
 // results are never cached, so reads observe the connection's current transaction.
 const summaryStatements = new WeakMap<
@@ -150,6 +150,13 @@ export class DatabaseApplicationThreadSummaryReader
       statements.set(shape, statement);
     }
     return statement;
+  }
+
+  showDelegatedUnread(scope: RequestScope): boolean {
+    return this.#prepare("showDelegatedUnread", () => `
+      SELECT 1 FROM principal_application_preferences
+      WHERE tenant_id = ? AND owner_principal_id = ? AND show_delegated_unread = 1
+    `).get(scope.tenantId, scope.principalId) !== undefined;
   }
 
   /** Matches the bounded selector's candidate set without materializing it. */
@@ -526,6 +533,13 @@ export class DatabaseApplicationThreadSummaryReader
                 AND completion.owner_principal_id = thread.owner_principal_id
                 AND completion.application_thread_id = thread.id
                 AND ${unacknowledgedCompletionSql("completion")}
+                -- Filter before choosing the newest marker so a later helper
+                -- success cannot mask a failure, interruption or unknown outcome.
+                AND (
+                  completion.completion_outcome IS NOT 'completed'
+                  OR coalesce(preferences.show_delegated_unread, 0) = 1
+                  OR (agent_creation.thread_id IS NULL AND agent_fork.child_thread_id IS NULL)
+                )
               ORDER BY completion.attention_created_at DESC, completion.operation_id DESC
               LIMIT 1
             ) AS unseenOperationId,
@@ -541,6 +555,20 @@ export class DatabaseApplicationThreadSummaryReader
             ON principal.tenant_id = thread.tenant_id
             AND principal.principal_id = thread.owner_principal_id
             AND principal.thread_id = thread.id
+          LEFT JOIN principal_application_preferences AS preferences
+            ON preferences.tenant_id = thread.tenant_id
+            AND preferences.owner_principal_id = thread.owner_principal_id
+          LEFT JOIN thread_tool_creation_origins AS agent_creation
+            ON agent_creation.tenant_id = thread.tenant_id
+            AND agent_creation.owner_principal_id = thread.owner_principal_id
+            AND agent_creation.thread_id = thread.id
+            AND agent_creation.initiator_kind = 'thread_agent'
+          LEFT JOIN thread_fork_origins AS agent_fork
+            ON agent_fork.tenant_id = thread.tenant_id
+            AND agent_fork.owner_principal_id = thread.owner_principal_id
+            AND agent_fork.child_thread_id = thread.id
+            AND agent_fork.origin_kind = 'agent_fork'
+            AND agent_fork.origin_state = 'committed'
           INNER JOIN workspaces AS workspace
             ON workspace.tenant_id = thread.tenant_id
             AND workspace.owner_principal_id = thread.owner_principal_id

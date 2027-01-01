@@ -1,3 +1,4 @@
+import { showDelegatedUnreadMigration } from "./migrations/216-show-delegated-unread.js";
 import { notificationMainOnlyMigration } from "./migrations/215-notification-main-only.js";
 import { realtimeCallStartupMigration } from "./migrations/214-realtime-call-startup.js";
 import { deliveryBatchSnapshotsMigration } from "./migrations/213-delivery-batch-snapshots.js";
@@ -445,6 +446,7 @@ export const backendNormalizedMigrations = [
   deliveryBatchSnapshotsMigration,
   realtimeCallStartupMigration,
   notificationMainOnlyMigration,
+  showDelegatedUnreadMigration,
 ] as const;
 
 export type DatabaseMigration = {
