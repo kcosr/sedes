@@ -2634,7 +2634,7 @@ describe("application sidebar background-work wire contract", () => {
     turnBookmarkCount: 0, nonArchivedWorkpadCount: 0, groupId: null, groupAssignmentRevision: 0,
     stashedPromptCount: 0, pendingQuestionCount: 0,
     terminalSummary: { runningCount: 0, retainedCount: 0 },
-    attention: { wake: false, automationContext: null, unseenCompletion: true, queueFailure: false },
+    attention: { wake: null, automationContext: null, unseenCompletion: { operationId: "operation-1" }, queueFailure: false },
     backgroundWork,
   };
   const snapshot = {
@@ -2662,7 +2662,7 @@ describe("application sidebar background-work wire contract", () => {
     expect(normalizedApplicationEventSchema.parse(event)).toMatchObject({ thread: { inventoryState } });
   });
   it("carries the same counts through snapshot and thread-upsert events without changing run state", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(228);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(229);
     expect(normalizedApplicationEventSchema.parse({ type: "snapshot", generation: "generation-1", snapshot }))
       .toMatchObject({ snapshot: { threads: [{ runState: "idle", backgroundWork }] } });
     expect(normalizedApplicationEventSchema.parse({ type: "thread_upsert", generation: "generation-1", thread }))

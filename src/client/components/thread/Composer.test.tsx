@@ -764,7 +764,7 @@ const referencedThread = {
   workspaceId: "reference-workspace",
   backend: { brand: "claude" },
   runState: "idle", backingState: "bound", automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
-  attention: { wake: false, automationContext: null, unseenCompletion: false, queueFailure: false },
+  attention: { wake: null, automationContext: null, unseenCompletion: null, queueFailure: false },
   inventoryState: "active", groupId: null, groupAssignmentRevision: 0,
 } as NormalizedApplicationThreadSummary;
 const selectedThreadReference = { threadId: referencedThread.id, title: referencedThread.title.text };
@@ -945,7 +945,7 @@ describe("thread references", () => {
   it("updates the sidebar status indicator before the provider icon using the shared priority", async () => {
     const store = new FakeComposerStore(snapshot(), "Keep this text");
     const backgroundWork = { agents: 1, commands: 1, other: 0 };
-    const attention = { ...referencedThread.attention, unseenCompletion: true };
+    const attention = { ...referencedThread.attention, unseenCompletion: { operationId: "op-1" } };
     const automations = { totalCount: 1, enabledCount: 1, pausedCount: 0,
       exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 };
     const active = { ...referencedThread, runState: "running" as const, backgroundWork, attention, automations };
@@ -998,7 +998,7 @@ describe("thread references", () => {
     expect(option.firstElementChild).toBeEmptyDOMElement();
     expect(option).toHaveAccessibleDescription(referenceLocationDescription);
     view.rerender(<Composer store={store as unknown as ThreadClientStore} applicationStore={application({
-      ...background, attention: { ...background.attention, unseenCompletion: true },
+      ...background, attention: { ...background.attention, unseenCompletion: { operationId: "op-1" } },
     })} />);
     expect(await screen.findByRole("option", { name: "Other thread" })).toHaveAccessibleDescription(`Finished while you were away. ${referenceLocationDescription}`);
     expect(screen.getByRole("option", { name: "Other thread" }).firstElementChild).toHaveAttribute("data-glyph", "unseen");

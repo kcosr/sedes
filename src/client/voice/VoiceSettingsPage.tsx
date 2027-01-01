@@ -170,16 +170,16 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
     {native.queue.droppedCount ? <Callout>{native.queue.droppedCount} automatic voice items were dropped because the queue was full or the item became ineligible.</Callout> : null}
     <div className="grid min-w-0 gap-2">
       <VoiceGroup title="Bars &amp; shortcuts" detail={desktop ? "Voice bar" : "Visibility and headset"} icon={PanelBottom}>
-        {isAndroidClient() ? <SettingsField label="In-app voice bar"
-          description="Always keeps the bottom bar visible. Hide when floating hides it while the floating controls are visible. Floating voice sends speech alone and leaves your Chat draft intact. Recovery and required call controls stay available.">
+        <SettingsField label="In-app voice bar" description={desktop
+          ? "Always keeps the bar visible when voice is off. Hide when floating hides it while the pinned widget is visible, even with voice collapsed. Recovery, recording and call controls stay available."
+          : "Always keeps the bottom bar visible. Hide when floating hides it while the floating controls are visible. Floating voice sends speech alone and leaves your Chat draft intact. Recovery and required call controls stay available."}>
           <NativeSelect value={barVisibility} onChange={event => setBarVisibility(event.currentTarget.value as VoiceBarVisibility)}>
             <option value="always">Always</option>
             <option value="enabled">When enabled</option>
             <option value="floating">Hide when floating</option>
             <option value="hidden">Hidden</option>
           </NativeSelect>
-        </SettingsField> : <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
-          checked={barVisibility === "always"} onCheckedChange={show => setBarVisibility(show ? "always" : "enabled")} />}
+        </SettingsField>
         <FloatingVoiceButton store={store} connectionGeneration={native.connectionGeneration} />
         {isAndroidClient() && <SwitchField label="Hide floating bar in Sedes"
           description="Hide the floating controls while Sedes is open. The icon returns to the same spot when you switch apps."

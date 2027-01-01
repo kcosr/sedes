@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DesktopHostBridge } from "../../../electron/desktop-contract.js";
 import { normalizedApplicationThreadSummary } from "../../../tests/support/normalized-thread-snapshot.js";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { installNavigationBlocker, navigate, routeHistoryIndex, threadPath, threadTurnPath } from "../app/router.js";
@@ -94,9 +95,9 @@ beforeEach(() => {
   // Another tab clearing storage resets the preference to its default.
   localStorage.clear(); window.dispatchEvent(new StorageEvent("storage", { key: null }));
 });
-afterEach(() => { cleanup(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-describe("Android floating voice and the in-app bar", () => {
+describe("floating voice and the in-app bar", () => {
   const present = (visible: boolean, enabled = visible): FloatingVoiceState => ({ visible, enabled, supported: true });
   const changeVisibility = (visible: boolean, enabled = visible) => act(() => {
     for (const [name, listener] of floating.addListener.mock.calls) if (name === "visibilityChanged") listener(present(visible, enabled));
@@ -265,13 +266,55 @@ describe("Android floating voice and the in-app bar", () => {
     changeVisibility(false);
     expect(within(card()).getByRole("button", { name: "Hang up" })).toBeEnabled();
   });
-  it("leaves Electron independent of Android floating controls", async () => {
+  function desktopWidget() {
     voice.android = false;
+    let publish!: Parameters<DesktopHostBridge["subscribe"]>[0];
+    vi.stubGlobal("sedesDesktop", { subscribe: (listener: typeof publish) => { publish = listener; return () => {}; } });
+    return (widgetVisible: boolean, pinned: boolean, voiceExpanded = false) => act(() => publish({
+      widgetVisible, tray: true, closeToTray: true, wayland: false, above: false, reveal: 0,
+      preferences: { enabled: true, pinned, hideWhenFocused: false, hideTitles: false, voiceExpanded },
+    }, true));
+  }
+  it("hides the desktop bar only while a pinned widget is on screen, even collapsed", async () => {
+    const widget = desktopWidget();
+    localStorage.setItem("sedes-device-voice-bar-when-off", "floating");
     voice.fake.plugin.setConnection.mockResolvedValue(ready());
     renderControls();
     await findCard();
     expect(floating.addListener).not.toHaveBeenCalled();
     expect(floating.configure).not.toHaveBeenCalled();
+    widget(true, false);
+    expect(card()).toBeVisible();
+    widget(true, true);
+    noCard();
+    widget(true, true, true);
+    noCard();
+    widget(false, true);
+    expect(card()).toBeVisible();
+    widget(true, true);
+    act(() => voice.fake.emit("stateChanged", ready({ stateRevision: 2, recordingRecovery: recordingRecovery() })));
+    expect(card()).toHaveAttribute("data-saved");
+    expect(voice.fake.plugin.startManualListen).not.toHaveBeenCalled();
+  });
+  it("restores required desktop controls when the widget disappears, even with Hidden", async () => {
+    const widget = desktopWidget();
+    localStorage.setItem("sedes-device-voice-bar-when-off", "hidden");
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    renderControls();
+    await waitFor(() => expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalled());
+    noCard();
+    widget(true, true);
+    act(() => voice.fake.emit("stateChanged", { ...listening({}), stateRevision: 2 }));
+    noCard();
+    widget(false, true);
+    expect(within(card()).getByRole("button", { name: "Cancel voice recording" })).toBeEnabled();
+    act(() => voice.fake.emit("stateChanged", speaking({}, { stateRevision: 3 })));
+    expect(within(card()).getByRole("button", { name: "Stop voice interaction" })).toBeEnabled();
+    act(() => voice.fake.emit("stateChanged", ready({ stateRevision: 4, ready: false, readiness: "needsResume", actions: voiceActions({ canResume: true }) })));
+    expect(within(card()).getByRole("button", { name: "Resume voice" })).toBeEnabled();
+    act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 5, settings: voiceSettings({ audioMode: "realtime" }),
+      realtime: { availability: "available", phase: "active", generation: 1, target: { kind: "responses" } } })));
+    expect(within(card()).getByRole("button", { name: "Hang up" })).toBeEnabled();
   });
 });
 

@@ -15,7 +15,8 @@ const snapshot = {
   scope: "private-session",
   activity: {
     partial: false, counts: { waiting: 1, failed: 1, unread: 3, running: 4 },
-    rows: [{ id: "private-thread", title: "A private thread title" }],
+    unreadToken: null, ackState: "idle",
+    rows: [{ id: "private-thread", title: "A private thread title", ack: null }],
   },
   voice: null,
 };
@@ -25,7 +26,9 @@ const event = () => ({ defaultPrevented: false, preventDefault() { this.defaultP
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 class Window extends EventEmitter {
-  webContents = Object.assign(new EventEmitter(), { executeJavaScript: vi.fn(async () => true) });
+  webContents = Object.assign(new EventEmitter(), {
+    executeJavaScript: vi.fn(async () => true), isDestroyed: () => this.destroyed,
+  });
   visible = false;
   focused = false;
   destroyed = false;
@@ -176,6 +179,128 @@ describe("Desktop widget lifecycle", () => {
     writeFileSync(desktopFile(), '{"preferences":{"enabled":true,"pinned":"no"}}');
     const { shell } = fixture();
     expect(shell.status()).toMatchObject({ preferences: { enabled: false }, tray: false, closeToTray: false });
+  });
+
+  it.each(["ready", "measured"])("reports visibility only after a usable window is shown (%s first)", first => {
+    const { shell, options } = fixture();
+    shell.configure({ enabled: true });
+    shell.update(snapshot);
+    const widget = shell.widget();
+    const ready = () => widget.emit("ready-to-show");
+    const measure = () => shell.resize({ width: 320, baseHeight: 64, drawerHeight: 0 });
+    const visible = [];
+    options.changed.mockImplementation(() => visible.push(shell.status().widgetVisible));
+    (first === "ready" ? ready : measure)();
+    expect(shell.status().widgetVisible).toBe(false);
+    expect(visible).toEqual([]);
+    (first === "ready" ? measure : ready)();
+    expect(shell.status().widgetVisible).toBe(true);
+    widget.emit("show");
+    shell.update(capture);
+    shell.update(snapshot);
+    expect(visible).toEqual([true]);
+
+    widget.minimized = true;
+    widget.emit("minimize");
+    shell.update(capture);
+    expect(shell.status().widgetVisible).toBe(false);
+    widget.restore();
+    widget.hide();
+    widget.show();
+    shell.update(null);
+    shell.update(null);
+    expect(visible).toEqual([true, false, true, false, true, false]);
+    expect(shell.status().widgetVisible).toBe(false);
+    shell.update(snapshot);
+    expect(shell.status().widgetVisible).toBe(false);
+    const next = finishStartup(shell);
+    next.webContents.emit("render-process-gone");
+    expect(visible.slice(-2)).toEqual([true, false]);
+    expect(shell.status().widgetVisible).toBe(false);
+  });
+
+  it("publishes dismissal and automatic hiding without echoing subsequent host reports", () => {
+    const { main, options, shell, enable } = fixture();
+    enable();
+    const visible = [];
+    options.changed.mockImplementation(() => {
+      visible.push(shell.status().widgetVisible);
+      shell.update(snapshot);
+    });
+    shell.configure({ hideWhenFocused: true });
+    main.blur();
+    shell.dismiss();
+    tray.emit("click");
+    finishStartup(shell);
+    shell.dismiss();
+    expect(visible).toEqual([false, true, false, false, true, false]);
+    expect(shell.status().widgetVisible).toBe(false);
+  });
+
+  it("restores the regular macOS window when an app switcher activates only the application", async () => {
+    const { app, main, enable } = fixture();
+    const widget = enable();
+    app.emit("did-become-active");
+    await tick();
+    expect(main.focus).not.toHaveBeenCalled();
+    main.close();
+    app.emit("did-become-active");
+    await tick();
+    expect(main.visible && main.focused).toBe(true);
+    main.minimized = true;
+    app.emit("did-become-active");
+    await tick();
+    expect(main.minimized).toBe(false);
+    main.blur();
+    app.emit("did-become-active");
+    await tick();
+    expect(main.focus).toHaveBeenCalledTimes(3);
+    expect(widget.focus).not.toHaveBeenCalled();
+  });
+
+  it("leaves macOS panel clicks, keyboard search and tray focus alone across app activation", async () => {
+    const { app, main, enable } = fixture();
+    const widget = enable();
+    main.close();
+    app.emit("did-become-active");
+    widget.webContents.emit("before-mouse-event", {}, { type: "mouseDown" });
+    await tick();
+    expect(main.visible).toBe(false);
+    app.emit("did-resign-active");
+    widget.focus();
+    widget.webContents.emit("before-input-event", {}, { type: "keyDown" });
+    app.emit("did-become-active");
+    await tick();
+    expect(main.visible).toBe(false);
+    app.emit("did-resign-active");
+    app.emit("did-become-active");
+    tray.emit("click");
+    await tick();
+    expect(main.focus).not.toHaveBeenCalled();
+    expect(widget.focused).toBe(true);
+
+    // Merely reselecting a previously focused panel during an external
+    // app switch must not prevent restoration of the main window.
+    app.emit("did-resign-active");
+    widget.webContents.emit("before-mouse-event", {}, { type: "mouseMove" });
+    app.emit("did-become-active");
+    await tick();
+    expect(main.visible && main.focused).toBe(true);
+  });
+
+  it("abandons pending macOS activation when leaving the app or closing the main window", async () => {
+    const { app, main } = fixture();
+    main.blur();
+    app.emit("did-become-active");
+    app.emit("did-resign-active");
+    await tick();
+    expect(main.focus).not.toHaveBeenCalled();
+    app.emit("did-become-active");
+    main.destroy();
+    await tick();
+    expect(main.focus).not.toHaveBeenCalled();
+    expect(app.listenerCount("did-become-active")).toBe(0);
+    expect(app.listenerCount("did-resign-active")).toBe(0);
   });
 
   it("respects hide while focused, distinguishes explicit tray activation and clears on lock or sign out", () => {

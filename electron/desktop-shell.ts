@@ -32,17 +32,32 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
   let nativeBounds: Rectangle | undefined, transientAnchor: Point | undefined;
   let saveTimer: NodeJS.Timeout | undefined, startupTimer: NodeJS.Timeout | undefined;
   let focusTransfer: NodeJS.Timeout | undefined;
+  let reportedVisible = false;
+  let activation: NodeJS.Immediate | undefined;
+  let panelInputUntil = 0;
 
   function finishFocusTransfer() {
     clearTimeout(focusTransfer);
     focusTransfer = undefined;
   }
 
+  function widgetVisible() {
+    return !!(preferences.enabled && data && ready && size && widget && !widget.isDestroyed() &&
+      !widget.webContents.isDestroyed() && widget.isVisible() && !widget.isMinimized());
+  }
+
+  function visibilityChanged() {
+    const visible = widgetVisible();
+    if (visible === reportedVisible || disposed) return;
+    reportedVisible = visible;
+    options.changed();
+  }
+
   function status(): DesktopStatus {
     const tray = !!activityTray && !activityTray.tray.isDestroyed();
     // On Linux a Tray object does not establish that the desktop has a tray host.
     const closeToTray = preferences.enabled && tray && (process.platform === "darwin" || process.platform === "win32");
-    return { preferences: { ...preferences }, tray, closeToTray, wayland, above, reveal };
+    return { preferences: { ...preferences }, tray, closeToTray, wayland, above, reveal, widgetVisible: widgetVisible() };
   }
 
   function openMain() {
@@ -57,6 +72,32 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
     main.hide();
     return true;
   });
+
+  // macOS app switchers can activate NSRunningApplication without a Dock
+  // reopen event. Wait for panel input in the same turn before raising main.
+  function becameActive() {
+    if (activation || activate || quit.closing()) return;
+    activation = setImmediate(() => {
+      activation = undefined;
+      if (disposed || quit.closing() || main.isDestroyed() || activate || focusTransfer) return;
+      if (panelInputUntil && (Date.now() < panelInputUntil || widget?.isFocused())) return;
+      if (!main.isVisible() || main.isMinimized() || !main.isFocused()) openMain();
+    });
+  }
+
+  function panelInput() {
+    // AppKit can send activation either side of the mouse/key event or
+    // before an explicit tray focus request finishes.
+    panelInputUntil = Date.now() + 500;
+  }
+
+  function resignedActive() {
+    clearImmediate(activation);
+    activation = undefined;
+    // A previous key panel may regain focus on app switch. Only a new
+    // interaction should keep the regular window in the background.
+    panelInputUntil = 0;
+  }
 
   function liveVoice() {
     const phase = data?.voice?.phase;
@@ -147,12 +188,13 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
     reveal = 0;
     size = undefined;
     if (previous && !previous.isDestroyed()) previous.destroy();
+    visibilityChanged();
   }
 
   function dismiss() {
     if (disposed) return;
+    if (preferences.pinned) { configure({ pinned: false }); return; }
     destroyWidget();
-    if (preferences.pinned) configure({ pinned: false });
     if (liveVoice() && !status().closeToTray && !main.isFocused()) openMain();
   }
 
@@ -170,7 +212,17 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
     if (process.platform === "darwin") {
       next.setAlwaysOnTop(true, "floating");
       next.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      next.webContents.on("before-mouse-event", (_event, mouse) => {
+        if (mouse.type === "mouseDown") panelInput();
+      });
+      next.webContents.on("before-input-event", (_event, input) => {
+        if (input.type === "keyDown") panelInput();
+      });
     }
+    next.on("show", visibilityChanged);
+    next.on("hide", visibilityChanged);
+    next.on("minimize", visibilityChanged);
+    next.on("restore", visibilityChanged);
     if (!wayland) next.on("move", moved);
     // The first measured size confirms that preload, IPC and the renderer
     // all started. A transparent blank window must never intercept clicks.
@@ -213,6 +265,7 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
     if (preferences.pinned && preferences.hideWhenFocused && main.isFocused() &&
         !activate && !focusTransfer && !widget?.isFocused()) {
       if (widget?.isVisible()) widget.hide();
+      visibilityChanged();
       return;
     }
     if (failed) return;
@@ -221,6 +274,7 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
       if (!widget || !ready || !size) return;
       if (activate) {
         activate = false;
+        if (process.platform === "darwin") panelInput();
         // Native focus changes can trail show(), and a macOS panel can have
         // keyboard focus while the regular app window still reports focus.
         finishFocusTransfer();
@@ -230,17 +284,26 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
             syncWidget();
           }, 500);
         }
+        // A lock check on restore/show can synchronously remove the panel.
         if (widget.isMinimized()) widget.restore();
-        widget.show();
-        widget.focus();
+        widget?.show();
+        widget?.focus();
       } else if (!widget.isVisible() && !widget.isMinimized()) {
         if (wayland) widget.show();
         else widget.showInactive();
       }
+      // showInactive() need not fire a separate show event.
+      visibilityChanged();
     } catch (error) {
       unavailable();
       console.warn("[sedes] Desktop widget unavailable.", error);
     }
+  }
+
+  function syncAndNotify() {
+    const before = reportedVisible;
+    syncWidget();
+    if (reportedVisible === before) options.changed();
   }
 
   function revealDrawer() {
@@ -255,8 +318,7 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
     }
     reveal++;
     activate = true;
-    syncWidget();
-    options.changed();
+    syncAndNotify();
   }
 
   function configure(patch: Partial<DesktopPreferences>) {
@@ -277,9 +339,8 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
       failed = false;
       if (!main.isVisible()) openMain();
     }
-    syncWidget();
+    syncAndNotify();
     if (!widget && liveVoice() && !status().closeToTray && !main.isFocused()) openMain();
-    options.changed();
   }
 
   function update(next: DesktopData | null) {
@@ -302,6 +363,9 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
     quit.dispose();
     destroyWidget();
     destroyTray();
+    resignedActive();
+    app.off("did-become-active", becameActive);
+    app.off("did-resign-active", resignedActive);
     app.off("activate", openMain);
     app.off("second-instance", openMain);
     screen.off("display-added", place);
@@ -309,6 +373,10 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
     screen.off("display-metrics-changed", place);
   }
 
+  if (process.platform === "darwin") {
+    app.on("did-become-active", becameActive);
+    app.on("did-resign-active", resignedActive);
+  }
   app.on("activate", openMain);
   app.on("second-instance", openMain);
   screen.on("display-added", place);
@@ -317,8 +385,7 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
   function mainChanged() {
     if (disposed) return;
     if (!main.isFocused()) finishFocusTransfer();
-    syncWidget();
-    options.changed();
+    syncAndNotify();
   }
   main.on("focus", mainChanged);
   main.on("blur", mainChanged);

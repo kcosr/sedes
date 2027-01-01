@@ -8,7 +8,7 @@ export function normalizedApplicationThreadSummary(overrides: Partial<Normalized
     pinned: false, pinRevision: 0, preferredWorktreeRevision: 0, preferredWorktree: null,
     bookmarkRevision: 0, turnBookmarkCount: 0, groupId: null, groupAssignmentRevision: 0,
     stashedPromptCount: 0, nonArchivedWorkpadCount: 0, pendingQuestionCount: 0,
-    attention: { wake: false, automationContext: null, unseenCompletion: false, queueFailure: false },
+    attention: { wake: null, automationContext: null, unseenCompletion: null, queueFailure: false },
     ...overrides,
   };
 }

@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 const base = normalizedApplicationThreadSummary();
-const unread = { ...base.attention, unseenCompletion: true };
+const unread = { ...base.attention, unseenCompletion: { operationId: "op-1" } };
 const thread = (id: string, overrides: Partial<Thread> = {}): Thread => ({ ...base, id, ...overrides });
 
 function fork(sourceThreadId: string, child: Thread): NormalizedThreadDescendant {
@@ -74,7 +74,7 @@ it("splits attention by priority, preserving the sidebar's settlement and run ru
   const failed = { ...unread, queueFailure: true };
   expect(desktopGroup(thread("a", { runState: "waiting_for_approval", attention: failed }))).toBe("waiting");
   expect(desktopGroup(thread("b", { runState: "running", pendingQuestionCount: 2 }))).toBe("waiting");
-  expect(desktopGroup(thread("c", { attention: { ...failed, wake: true } }))).toBe("waiting");
+  expect(desktopGroup(thread("c", { attention: { ...failed, wake: { wokeAt: "2026-01-01T12:00:00.000Z" } } }))).toBe("waiting");
   expect(desktopGroup(thread("d", { attention: failed }))).toBe("failed");
   expect(desktopGroup(thread("e", { attention: { ...unread, automationContext: "failed" } }))).toBe("failed");
   expect(desktopGroup(thread("f", { automations: { ...base.automations, attentionCount: 1 } }))).toBe("failed");
@@ -102,7 +102,7 @@ it("counts all matching threads, limits only the rows, and prioritizes their IDs
   expect(activity?.rows).toHaveLength(53);
   expect(activity?.rows[0]).toEqual({
     id: "waiting", title: "x".repeat(158) + "…", reason: "2 unanswered questions",
-    project: "Sedes", group: "waiting", updatedAt: base.lastActivityAt,
+    project: "Sedes", group: "waiting", updatedAt: base.lastActivityAt, ack: null,
   });
   expect(activity?.rows[2]?.id).toBe("unread-53");
   expect(activity?.rows[51]?.id).toBe("unread-4");
@@ -173,7 +173,7 @@ it("coalesces replacements, drops superseded responses and clears cached pages o
   await flush();
   expect(view.result.current.activity?.partial).toBe(true);
   view.rerender(false);
-  expect(view.result.current).toEqual({ activity: null, threads: [] });
+  expect(view.result.current).toEqual({ activity: null, threads: [], markers: new Map() });
   change();
   await flush();
   expect(list).toHaveBeenCalledTimes(3);
@@ -189,7 +189,7 @@ it("keeps other families visible after a page failure and refuses a stale invent
   await flush();
   expect(view.result.current.activity).toMatchObject({ partial: true, counts: { waiting: 1 } });
   view.rerender({ ...state, connection: "reconnecting" });
-  expect(view.result.current).toEqual({ activity: null, threads: [] });
+  expect(view.result.current).toEqual({ activity: null, threads: [], markers: new Map() });
   view.rerender({ ...state, authoritative: false });
-  expect(view.result.current).toEqual({ activity: null, threads: [] });
+  expect(view.result.current).toEqual({ activity: null, threads: [], markers: new Map() });
 });

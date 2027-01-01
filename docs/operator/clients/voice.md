@@ -1372,8 +1372,8 @@ It offers **Resume voice** when a session needs it.
 - **Off** clears queued audio, stops voice, and hides the service notification.
   An adopted recording is saved when interrupted by Off. The voice card stays
   visible for saved dictation. To keep a dimmed card while voice is off,
-  choose **In-app voice bar → Always** on Android or enable **Show voice bar
-  when off** on desktop in **Settings → Voice**. Start stays disabled and
+  choose **Settings → Voice → Bars & shortcuts → In-app voice bar → Always**
+  on Android or Electron. Start stays disabled and
   the status icon opens the Voice sheet. This choice is local to the device.
   Select Input or Speak in the Voice sheet or **Settings → Voice** to
   enable voice again. Configure the speech provider and credential first.

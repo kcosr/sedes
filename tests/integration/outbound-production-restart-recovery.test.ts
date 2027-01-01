@@ -175,11 +175,11 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     expect(codex.activeTurnConnected).toBe(true);
     await fixture.startMain();
     await fixture.waitFor(async () => (await summary(running))?.runState === "running");
-    expect((await summary(running))?.attention.unseenCompletion).toBe(false);
+    expect((await summary(running))?.attention.unseenCompletion).toBeNull();
     codex.completeTurn();
     await fixture.waitFor(async () => {
       const thread = await summary(running);
-      return thread?.runState === "idle" && thread.attention.unseenCompletion;
+      return thread?.runState === "idle" && thread.attention.unseenCompletion !== null;
     });
     expect(turnStarts()).toHaveLength(1);
 
@@ -190,9 +190,10 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     expect(codex.activeTurnConnected).toBe(true);
     codex.completeTurn();
     await fixture.startMain();
-    await fixture.waitFor(async () => (await summary(ended))?.attention.unseenCompletion === true);
-    expect(await summary(ended)).toMatchObject({ runState: "idle", attention: { unseenCompletion: true } });
-    expect(await summary(running)).toMatchObject({ runState: "idle", attention: { unseenCompletion: true } });
+    await fixture.waitFor(async () => Boolean((await summary(ended))?.attention.unseenCompletion));
+    const unread = { runState: "idle", attention: { unseenCompletion: { operationId: expect.any(String) } } };
+    expect(await summary(ended)).toMatchObject(unread);
+    expect(await summary(running)).toMatchObject(unread);
     // Recovery observes the provider; it never resubmits or reconnects it.
     expect(turnStarts()).toHaveLength(2);
     expect(codex.requests.filter(request => request.method === "initialize")).toHaveLength(1);

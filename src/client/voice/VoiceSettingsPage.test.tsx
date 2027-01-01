@@ -793,7 +793,6 @@ describe("voice settings page", () => {
     expect(record).toHaveAccessibleDescription(/Input or Speak is idle.*expands the bar and starts recording/);
     fireEvent.click(record);
     expect(localStorage.getItem("sedes-device-tap-floating-icon-to-record")).toBe("true");
-    expect(screen.queryByRole("switch", { name: "Show voice bar when off" })).toBeNull();
     expect(within(select).getAllByRole("option").map(option => option.textContent))
       .toEqual(["Always", "When enabled", "Hide when floating", "Hidden"]);
     expect(select).toHaveValue("enabled");
@@ -810,18 +809,19 @@ describe("voice settings page", () => {
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     store.dispose();
   });
-  it("keeps Electron's Show voice bar when off on this device, without a native write", async () => {
+  it("chooses the desktop in-app bar on this device without a native write", async () => {
     platform.electron = true;
+    localStorage.setItem("sedes-device-voice-bar-when-off", "true");
     const { fake, store } = await renderPage(voiceSnapshot());
-    expect(screen.queryByRole("combobox", { name: "In-app voice bar" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Tap floating icon to record" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Hide floating bar in Sedes" })).toBeNull();
-    const toggle = screen.getByRole("switch", { name: "Show voice bar when off" });
-    expect(toggle).toHaveAccessibleDescription("Keep a dimmed bar under the composer.");
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-checked", "true");
-    expect(Object.entries(localStorage)).toEqual([["sedes-device-voice-bar-when-off", "true"]]);
+    const select = screen.getByRole("combobox", { name: "In-app voice bar" });
+    expect(select).toHaveValue("always");
+    expect(select).toHaveAccessibleDescription(/pinned widget.*collapsed/);
+    expect(within(select).getAllByRole("option").map(option => option.textContent))
+      .toEqual(["Always", "When enabled", "Hide when floating", "Hidden"]);
+    fireEvent.change(select, { target: { value: "floating" } });
+    expect(localStorage.getItem("sedes-device-voice-bar-when-off")).toBe("floating");
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     store.dispose();
   });

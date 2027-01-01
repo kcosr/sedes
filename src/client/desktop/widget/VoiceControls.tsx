@@ -2,7 +2,7 @@ import {
   ArrowUp, AudioLines, ChevronDown, ChevronUp, House, Infinity, LoaderCircle, Mic, MicOff,
   Phone, PhoneOff, SkipForward, Square, Volume2, X, type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DesktopVoice, DesktopVoiceAction } from "../../../../electron/desktop-contract.js";
 
 export function canChoose(voice: DesktopVoice | null | undefined): boolean {
@@ -25,7 +25,8 @@ export function VoiceToggle({ voice, expanded, onToggle }: {
   onToggle: () => void;
 }) {
   const Icon = expanded ? ChevronUp : {
-    idle: Mic, recording: Mic, speaking: Volume2, call: voice.muted ? MicOff : Phone, busy: LoaderCircle,
+    idle: voice.actions.includes("start-gpt") ? Phone : Mic, recording: Mic,
+    speaking: Volume2, call: voice.muted ? MicOff : Phone, busy: LoaderCircle,
   }[voice.phase];
   const title = expanded ? "Collapse voice controls" : "Show voice controls";
   return (
@@ -46,6 +47,15 @@ export function VoiceControls({ voice, picking, onPicker, onTarget, onAction }: 
 }) {
   const selectable = canChoose(voice);
   const home = selectable && voice.targets.find(t => t.isDefault);
+  const hangup = useRef<HTMLButtonElement>(null);
+  const focusHangup = useRef(false);
+  const observeStart = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return () => { if (document.activeElement === button) focusHangup.current = true; };
+  }, []);
+  useLayoutEffect(() => {
+    if (focusHangup.current) hangup.current?.focus({ preventScroll: true });
+    focusHangup.current = false;
+  }, [voice.phase]);
   const destination = (
     <>
       <strong><span>{voice.title}</span>{selectable && <ChevronDown size={14} />}</strong>
@@ -60,6 +70,8 @@ export function VoiceControls({ voice, picking, onPicker, onTarget, onAction }: 
     { action: "cancel", Icon: X, label: "Cancel recording" },
     { action: "stop", Icon: Square, label: "Stop playback" },
     { action: "skip", Icon: SkipForward, label: "Skip" },
+    { action: "start-gpt", Icon: AudioLines, label: "Start GPT call" },
+    { action: "start-thread", Icon: Phone, label: "Start default thread call" },
     { action: "mute", Icon: voice.muted ? MicOff : Mic, label: voice.muted ? "Unmute" : "Mute", pressed: voice.muted },
     { action: "end", Icon: PhoneOff, label: "End call", style: "end" },
     { action: "record", Icon: Mic, label: `Record to ${voice.title}`, style: "primary" },
@@ -83,14 +95,19 @@ export function VoiceControls({ voice, picking, onPicker, onTarget, onAction }: 
       {voice.phase === "busy" && <LoaderCircle size={18} className="spin" />}
       {(voice.phase === "recording" || voice.phase === "speaking" || (voice.phase === "call" && !voice.muted)) &&
         <AudioLines className="audio" size={23} />}
-      {controls.map(control => voice.actions.includes(control.action) && (
-        <button key={control.action} type="button" title={control.label} aria-label={control.label}
-          aria-pressed={control.pressed}
-          className={control.style ?? "secondary"}
-          onClick={() => onAction(control.action)}>
-          <control.Icon size={control.style ? 21 : 18} />
-        </button>
-      ))}
+      {controls.map(({ action, Icon, label, pressed, style }) => {
+        if (!voice.actions.includes(action)) return null;
+        const start = action === "start-gpt" || action === "start-thread";
+        const pending = start && voice.phase === "busy";
+        return (
+          <button key={action} type="button" title={label} aria-label={label} aria-pressed={pressed}
+            ref={start ? observeStart : action === "end" ? hangup : undefined}
+            className={style ?? "secondary"} aria-disabled={pending || undefined}
+            onClick={() => { if (!pending) onAction(action); }}>
+            <Icon size={style ? 21 : 18} />
+          </button>
+        );
+      })}
     </section>
   );
 }

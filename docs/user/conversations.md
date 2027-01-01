@@ -161,8 +161,8 @@ Play/Pause cancels microphone preparation and ignores repeated presses once any
 Send is finishing or sending. After cancellation
 or an empty transcript, queued speech continues, or voice returns to idle if the
 queue is empty. **Off** clears the voice queue. To keep a dimmed card
-that can reopen the Voice sheet, choose **Settings → Voice → In-app voice bar
-→ Always** on Android or **Show voice bar when off** on desktop.
+that can reopen the Voice sheet, choose **Settings → Voice → Bars & shortcuts
+→ In-app voice bar → Always** on Android or Electron.
 
 On Android 11 or later, choose **Show floating bar** in Voice or
 **Settings → Voice** to use [voice over other apps](../operator/clients/voice.md#android-floating-voice-bar).

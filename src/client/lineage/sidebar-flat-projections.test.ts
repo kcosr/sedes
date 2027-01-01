@@ -66,9 +66,9 @@ function thread(
     stateChangedAt: TODAY_MORNING,
     automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
     ...input,
@@ -366,7 +366,7 @@ describe("timeline Upcoming membership", () => {
 it("keeps settled threads with earlier failures and unread outcomes in Settled while exposing live work", () => {
   const settled = thread("completed", { inventoryState: "settled" });
   expect(resolveStateBucket({ ...settled, runState: "failed" })).toBe("settled");
-  const attention = { ...settled.attention, unseenCompletion: true, wake: true, queueFailure: true };
+  const attention = { ...settled.attention, unseenCompletion: { operationId: "op-1" }, wake: { wokeAt: "2026-01-01T12:00:00.000Z" }, queueFailure: true };
   expect(resolveStateBucket({ ...settled, attention })).toBe("settled");
   expect(resolveStateBucket({ ...settled, attention, runState: "running" })).toBe("running");
   expect(resolveStateBucket({ ...settled, pendingQuestionCount: 1 })).toBe("needs-attention");
@@ -723,9 +723,9 @@ describe("state buckets", () => {
       resolveStateBucket(
         thread("t", {
           attention: {
-            wake: false,
+            wake: null,
             automationContext: null,
-            unseenCompletion: true,
+            unseenCompletion: { operationId: "op-1" },
             queueFailure: false,
           },
         }),
@@ -735,9 +735,9 @@ describe("state buckets", () => {
       resolveStateBucket(
         thread("t", {
           attention: {
-            wake: false,
+            wake: null,
             automationContext: null,
-            unseenCompletion: false,
+            unseenCompletion: null,
             queueFailure: true,
           },
         }),
@@ -748,9 +748,9 @@ describe("state buckets", () => {
         thread("t", {
           inventoryState: "snoozed",
           attention: {
-            wake: true,
+            wake: { wokeAt: "2026-01-01T12:00:00.000Z" },
             automationContext: null,
-            unseenCompletion: false,
+            unseenCompletion: null,
             queueFailure: false,
           },
         }),
@@ -760,9 +760,9 @@ describe("state buckets", () => {
       resolveStateBucket(
         thread("t", {
           attention: {
-            wake: false,
+            wake: null,
             automationContext: "failed",
-            unseenCompletion: false,
+            unseenCompletion: null,
             queueFailure: false,
           },
         }),
@@ -808,7 +808,7 @@ describe("state buckets", () => {
     const completed = thread("completed", input);
     const unseen = {
       ...completed,
-      attention: { ...completed.attention, unseenCompletion: true },
+      attention: { ...completed.attention, unseenCompletion: { operationId: "op-1" } },
     };
 
     const groups = project("state", [unseen]);
@@ -817,7 +817,7 @@ describe("state buckets", () => {
 
     const acknowledged = {
       ...unseen,
-      attention: { ...unseen.attention, unseenCompletion: false },
+      attention: { ...unseen.attention, unseenCompletion: null },
     };
     const resolved = project("state", [acknowledged]);
     expect(keysOf(resolved)).toEqual([bucket]);
@@ -828,7 +828,7 @@ describe("state buckets", () => {
     const pinned = thread("pinned", { pinned: true, inventoryState: "parked" });
     const unseen = {
       ...pinned,
-      attention: { ...pinned.attention, unseenCompletion: true },
+      attention: { ...pinned.attention, unseenCompletion: { operationId: "op-1" } },
     };
     for (const current of [unseen, pinned]) {
       const groups = project("state", [current]);

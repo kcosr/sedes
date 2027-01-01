@@ -400,9 +400,9 @@ function archiveService(
             ).toISOString(),
             automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
             attention: {
-              wake: false,
+              wake: null,
               automationContext: null,
-              unseenCompletion: false,
+              unseenCompletion: null,
               queueFailure: false,
             },
           };

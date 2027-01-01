@@ -9,6 +9,7 @@ export interface DesktopPreferences {
 
 export interface DesktopStatus {
   preferences: DesktopPreferences;
+  widgetVisible: boolean;
   tray: boolean;
   closeToTray: boolean;
   wayland: boolean;
@@ -31,17 +32,21 @@ export interface DesktopRow {
   reason: string;
   group: DesktopGroup;
   updatedAt: string;
+  /** The renderer holds the actual server marker. Only the displayed occurrence can be cleared. */
+  ack: { kind: "read" | "wake"; token: string } | null;
 }
 
 export interface DesktopActivity {
   counts: Record<DesktopGroup, number>;
   rows: DesktopRow[];
   partial: boolean;
+  unreadToken: string | null;
+  ackState: "idle" | "busy" | "error";
 }
 
 export type DesktopVoiceAction =
   | "target" | "record" | "interrupt" | "keep" | "send" | "cancel"
-  | "stop" | "skip" | "mute" | "end";
+  | "stop" | "skip" | "mute" | "end" | "start-gpt" | "start-thread";
 
 export interface DesktopVoiceCommand {
   kind: "voice";
@@ -73,6 +78,8 @@ export interface DesktopData {
 
 export type DesktopCommand =
   | { kind: "open"; threadId: string }
+  | { kind: "ack"; threadId: string; token: string }
+  | { kind: "read-all"; token: string }
   | DesktopVoiceCommand;
 
 export interface DesktopWidgetBridge {
@@ -90,6 +97,7 @@ export interface DesktopHostBridge {
   configure(patch: Partial<DesktopPreferences>): void;
   publish(data: DesktopData | null): void;
   canAcknowledge(): Promise<boolean>;
+  canStartCall(scope: string, token: string, action: "start-thread" | "start-gpt"): Promise<boolean>;
   openMain(): void;
 }
 

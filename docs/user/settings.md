@@ -826,13 +826,16 @@ app does not wait for voice.
   **Refresh** checks for server changes; **Custom…** accepts another ID.
   Credentials are entered in a native dialog and stored encrypted on this device
   for that provider and endpoint; they are separate from the Sedes pairing credential.
-- **In-app voice bar** on Android controls the bar below the composer
+- **In-app voice bar** on Android and Electron controls the bar below the composer
   on this device. **When enabled** is the default. **Always** keeps a dimmed
   card when voice is off. You can use both bars together.
   **Hide when floating** hides the in-app bar while the floating bar or icon
   is on screen. **Hidden** hides the regular bar even without the icon.
-  Recovery, required actions and Realtime controls without a floating
-  replacement stay accessible. Desktop has **Show voice bar when off**.
+  On Electron, a visible [pinned widget](../operator/clients/electron.md#desktop-activity)
+  counts even when its voice controls are collapsed. Unpinning it or hiding it
+  while using Sedes brings the in-app bar back in **Hide when floating**.
+  Recovery and required actions stay accessible. Even with **Hidden**, the
+  desktop bar returns during recording, playback and calls without floating controls.
   These choices leave voice mode and recording unchanged.
 - The **Floating bar** icon in Voice or **Show floating bar** under
   **Settings → Voice → Bars & shortcuts** turns on

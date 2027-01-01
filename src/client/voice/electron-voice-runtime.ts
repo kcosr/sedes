@@ -730,14 +730,26 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     if (input.expectedSettingsRevision !== this.#state.settingsRevision) throw new Error("Voice settings changed. Try the action again.");
     const { audioMode, voiceThreadId, voiceThreadTitle, inputDevice, realtimeGain } = this.#state.settings;
     if (audioMode !== "realtime" || this.#active) throw new Error("Select Realtime before starting a call.");
-    if (!this.#windowState.visible) throw new Error("Open the Sedes window before starting a call.");
+    const widget = input.desktopWidget;
+    if (!widget && !this.#windowState.visible) throw new Error("Open the Sedes window before starting a call.");
     const kind = z.enum(["thread", "responses"]).parse(input.target);
     if (kind === "thread" && !voiceThreadId) throw new Error("Choose a default thread before starting a call.");
     // A conventional capture may still be releasing its worklet after user cancellation.
     await this.#captureStopped;
+    if (widget) {
+      // Only a fresh command from a visible, unlocked widget can substitute
+      // for the visible main window. The host owns both windows and the lock.
+      this.#assertGeneration(input);
+      const action = kind === "thread" ? "start-thread" : "start-gpt";
+      const granted = await globalThis.window?.sedesDesktop?.canStartCall(widget.scope, widget.token, action);
+      if (granted !== true) throw new Error("Open the desktop widget before starting a call.");
+    }
     this.#assertGeneration(input);
-    if (input.expectedSettingsRevision !== this.#state.settingsRevision || !this.#windowState.visible)
+    if (input.expectedSettingsRevision !== this.#state.settingsRevision || (!widget && !this.#windowState.visible))
       throw new Error("Voice settings or window visibility changed. Try the action again.");
+    if (widget && (!widget.isCurrent() || this.#realtime.state.generation !== widget.expectedRealtimeGeneration ||
+        widget.expectedThreadId !== (kind === "thread" ? this.#state.settings.voiceThreadId : null)))
+      throw new Error("The call or default thread changed. Check the current widget.");
     const target: NativeRealtimeVoiceTarget = kind === "thread"
       ? { kind, threadId: z.uuid().parse(voiceThreadId), threadTitle: voiceThreadTitle } : { kind };
     this.#realtime.start(target, realtimeGain, inputDevice && "deviceId" in inputDevice ? inputDevice.deviceId : undefined);

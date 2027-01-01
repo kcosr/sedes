@@ -48,9 +48,9 @@ function makeThread(
     stateChangedAt: iso(-2 * 3_600_000),
     automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
     ...overrides,
@@ -69,9 +69,9 @@ function attention(
   overrides: Partial<NormalizedApplicationThreadSummary["attention"]>,
 ): NormalizedApplicationThreadSummary["attention"] {
   return {
-    wake: false,
+    wake: null,
     automationContext: null,
-    unseenCompletion: false,
+    unseenCompletion: null,
     queueFailure: false,
     ...overrides,
   };
@@ -380,7 +380,7 @@ describe("flatRowGlyphKind ladder", () => {
         showBackendBrand
         thread={makeThread({
           runState: "running",
-          attention: attention({ unseenCompletion: true }),
+          attention: attention({ unseenCompletion: { operationId: "op-1" } }),
         })}
         density="compact"
       />,
@@ -397,7 +397,7 @@ describe("flatRowGlyphKind ladder", () => {
 describe("status badges and wake indicator", () => {
   const busy = makeThread({
     queuedInputCount: 2,
-    attention: attention({ queueFailure: true, wake: true }),
+    attention: attention({ queueFailure: true, wake: { wokeAt: "2026-01-01T12:00:00.000Z" } }),
   });
   const fork = { descendantCount: 3, isChild: false };
 
@@ -536,7 +536,7 @@ describe("status badges and wake indicator", () => {
   it("renders wake as a trailing indicator before fork, not a badge", () => {
     const woken = makeThread({
       queuedInputCount: 1,
-      attention: attention({ wake: true }),
+      attention: attention({ wake: { wokeAt: "2026-01-01T12:00:00.000Z" } }),
     });
     const { container } = render(
       <FlatThreadRow
@@ -570,7 +570,7 @@ describe("status badges and wake indicator", () => {
         showBackendBrand
         thread={makeThread({
           queuedInputCount: 1,
-          attention: attention({ wake: true }),
+          attention: attention({ wake: { wokeAt: "2026-01-01T12:00:00.000Z" } }),
         })}
         density="card"
         fork={fork}
@@ -603,7 +603,7 @@ describe("parked recession", () => {
         thread={makeThread({
           inventoryState: "parked",
           queuedInputCount: 4,
-          attention: attention({ queueFailure: true, wake: true }),
+          attention: attention({ queueFailure: true, wake: { wokeAt: "2026-01-01T12:00:00.000Z" } }),
         })}
         density="compact"
         fork={{ descendantCount: 2, isChild: false }}
@@ -666,7 +666,7 @@ describe("thread task indicator", () => {
         thread={makeThread({
           inventoryState: "parked",
           queuedInputCount: 2,
-          attention: attention({ queueFailure: true, wake: true }),
+          attention: attention({ queueFailure: true, wake: { wokeAt: "2026-01-01T12:00:00.000Z" } }),
         })}
         density="compact"
         taskSummary={{ openCount: 1 }}
@@ -684,7 +684,7 @@ describe("thread task indicator", () => {
         showBackendBrand
         thread={makeThread({
           queuedInputCount: 2,
-          attention: attention({ queueFailure: true, wake: true }),
+          attention: attention({ queueFailure: true, wake: { wokeAt: "2026-01-01T12:00:00.000Z" } }),
         })}
         density="compact"
         fork={{ descendantCount: 3, isChild: false }}
@@ -749,7 +749,7 @@ describe("wake indicator", () => {
         thread={makeThread({
           stashedPromptCount: 1,
           pendingQuestionCount: 0,
-          attention: attention({ wake: true }),
+          attention: attention({ wake: { wokeAt: "2026-01-01T12:00:00.000Z" } }),
         })}
         density="compact"
         fork={{ descendantCount: 3, isChild: false }}
@@ -768,7 +768,7 @@ describe("wake indicator", () => {
         showBackendBrand
         thread={makeThread({
           inventoryState: "parked",
-          attention: attention({ wake: true }),
+          attention: attention({ wake: { wokeAt: "2026-01-01T12:00:00.000Z" } }),
         })}
         density="compact"
       />,
@@ -790,7 +790,7 @@ describe("wake indicator", () => {
     const { container } = render(
       <FlatThreadRow
         showBackendBrand
-        thread={makeThread({ attention: attention({ wake: true }) })}
+        thread={makeThread({ attention: attention({ wake: { wokeAt: "2026-01-01T12:00:00.000Z" } }) })}
         density="card"
         projectLabel="sedes"
       />,
@@ -1014,7 +1014,7 @@ describe("compact vs card structure", () => {
     const face = makeThread({ runState: "running", backgroundWork: work });
     const busy = makeThread({ id: "busy", runState: "starting", backgroundWork: work });
     const quiet = makeThread({
-      id: "quiet", backgroundWork: work, attention: { ...face.attention, unseenCompletion: true },
+      id: "quiet", backgroundWork: work, attention: { ...face.attention, unseenCompletion: { operationId: "op-1" } },
     });
     const stale = makeThread({ id: "offline", runState: "disconnected", backgroundWork: work });
     const onOpen = vi.fn();
@@ -1283,7 +1283,7 @@ describe("compact vs card structure", () => {
       <FlatThreadRow
         showBackendBrand
         thread={makeThread({
-          attention: attention({ unseenCompletion: true }),
+          attention: attention({ unseenCompletion: { operationId: "op-1" } }),
         })}
         density="card"
       />,
@@ -1475,18 +1475,18 @@ describe("background work glyph priority", () => {
     "preserves %s ahead of unseen completion and background work",
     (runState) => {
       const expected = runState === "failed" ? "failed" : runState.startsWith("waiting") ? "waiting" : "running";
-      expect(flatRowGlyphKind(makeThread({ runState, backgroundWork, attention: attention({ unseenCompletion: true }) }))).toBe(expected);
+      expect(flatRowGlyphKind(makeThread({ runState, backgroundWork, attention: attention({ unseenCompletion: { operationId: "op-1" } }) }))).toBe(expected);
     },
   );
 
   it.each(["compact", "card"] as const)("reveals agents, then commands, then the normal glyph after acknowledgement in %s rows", (density) => {
-    const thread = makeThread({ backgroundWork, attention: attention({ unseenCompletion: true }) });
+    const thread = makeThread({ backgroundWork, attention: attention({ unseenCompletion: { operationId: "op-1" } }) });
     const view = render(<FlatThreadRow thread={thread} density={density} showBackendBrand={false} />);
     expect(screen.getByRole("img", { name: "Finished while you were away · 2 subagents, 1 command, 1 other task still running" })).toHaveAttribute("data-glyph", "unseen");
     expect(view.container.querySelector(".comet-spinner")).toBeNull();
     expect(view.container.querySelector(".flat-row")).toHaveClass("flat-row-unseen");
 
-    const acknowledged = { ...thread, attention: attention({ unseenCompletion: false }) };
+    const acknowledged = { ...thread, attention: attention({ unseenCompletion: null }) };
     view.rerender(<FlatThreadRow thread={acknowledged} density={density} showBackendBrand={false} />);
     expect(screen.getByRole("img", { name: "Background work · 2 subagents, 1 command, 1 other task" })).toHaveAttribute("data-glyph", "background-agents");
     expect(view.container.querySelectorAll(".comet-spinner")).toHaveLength(1);
@@ -1509,7 +1509,7 @@ describe("background work glyph priority", () => {
     { inventoryState: "parked" as const },
     { automations: makeAutomation() },
   ])("puts completion and background work ahead of quiet inventory glyphs: %j", (quiet) => {
-    expect(flatRowGlyphKind(makeThread({ ...quiet, backgroundWork, attention: attention({ unseenCompletion: true }) }))).toBe("unseen");
+    expect(flatRowGlyphKind(makeThread({ ...quiet, backgroundWork, attention: attention({ unseenCompletion: { operationId: "op-1" } }) }))).toBe("unseen");
     expect(flatRowGlyphKind(makeThread({ ...quiet, backgroundWork }))).toBe("background-agents");
     expect(flatRowGlyphKind(makeThread({ ...quiet, backgroundWork: { agents: 0, commands: 1, other: 0 } }))).toBe("background-commands");
   });
@@ -1523,7 +1523,7 @@ describe("background work glyph priority", () => {
 
   it("suppresses stale activity without suppressing unseen completion", () => {
     expect(flatRowGlyphKind(makeThread({ backgroundWork, runState: "disconnected" }))).toBe("disconnected");
-    const view = render(<FlatThreadRow thread={makeThread({ backgroundWork, attention: attention({ unseenCompletion: true }) })} density="compact" showBackendBrand={false} backgroundWorkCurrent={false} />);
+    const view = render(<FlatThreadRow thread={makeThread({ backgroundWork, attention: attention({ unseenCompletion: { operationId: "op-1" } }) })} density="compact" showBackendBrand={false} backgroundWorkCurrent={false} />);
     expect(screen.getByRole("img", { name: "Finished while you were away" })).toHaveAttribute("data-glyph", "unseen");
     view.rerender(<FlatThreadRow thread={makeThread({ backgroundWork })} density="compact" showBackendBrand={false} backgroundWorkCurrent={false} />);
     expect(view.container.querySelector(".flat-row-glyph")).toBeEmptyDOMElement();

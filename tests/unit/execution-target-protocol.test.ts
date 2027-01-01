@@ -98,9 +98,9 @@ function snapshot() {
         stateChangedAt: "2026-08-09T12:00:00.000Z",
         automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
         attention: {
-          wake: false,
+          wake: null,
           automationContext: null,
-          unseenCompletion: false,
+          unseenCompletion: null,
           queueFailure: false,
         },
       },
@@ -138,7 +138,7 @@ function associatedTask(
 
 describe("execution-target application protocol", () => {
   it("uses the current client protocol for associated task presentation", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(228);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(229);
   });
 
   it("enforces exact associated-project semantics on task projections", () => {

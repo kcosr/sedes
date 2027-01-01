@@ -172,7 +172,7 @@ describe("application summary prepared statements", () => {
     const expectChanged = () => {
       expect(reader.listByIds(f.scope, [threadId])[0]).toMatchObject({
         title: { text: "Changed" }, backendSessionId: "fresh-native-id", nonArchivedWorkpadCount: 1,
-        attention: { unseenCompletion: true }, automations: { totalCount: 1 },
+        attention: { unseenCompletion: { operationId: "accepted" } }, automations: { totalCount: 1 },
       });
       expect(reader.list(f.scope, f.environment.id)[0]?.id).toBe(threadId);
     };

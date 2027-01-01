@@ -17,6 +17,7 @@ if (process.isMainFrame && location.protocol === "capacitor-electron:" && locati
     },
     configure: patch => ipcRenderer.send("desktop:configure", patch),
     canAcknowledge: () => ipcRenderer.invoke("desktop:can-acknowledge"),
+    canStartCall: (scope, token, action) => ipcRenderer.invoke("desktop:can-start-call", scope, token, action),
     publish: data => ipcRenderer.send("desktop:publish", data),
     openMain: () => ipcRenderer.send("desktop:open"),
   };

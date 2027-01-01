@@ -39,10 +39,14 @@ vi.mock("../../electron/desktop-shell.js", () => ({
   createDesktopShell(_main, options) {
     const preferences = { enabled: true, hideTitles: true };
     const shell = {
-      status: () => ({ preferences }),
+      visible: false,
+      status: () => ({ preferences, widgetVisible: shell.visible }),
       widget: () => desktop.widget,
       update: vi.fn(data => {
         if (data && !desktop.widget) desktop.widget = options.createWidget(false);
+        if (shell.visible === !!data) return;
+        shell.visible = !!data;
+        options.changed();
       }),
       configure: vi.fn(), resize: vi.fn(), openMain: vi.fn(), dismiss: vi.fn(),
     };
@@ -55,12 +59,16 @@ const data = {
   scope: "session",
   activity: {
     counts: { waiting: 0, failed: 0, unread: 1, running: 0 }, partial: false,
-    rows: [{ id: "one", title: "Private title", project: "Private project", group: "unread", reason: "Unread reply", updatedAt: "2026-01-15" }],
+    unreadToken: "all", ackState: "idle",
+    rows: [{
+      id: "one", title: "Private title", project: "Private project", group: "unread",
+      reason: "Unread reply", updatedAt: "2026-01-15", ack: { kind: "read", token: "latest" },
+    }],
   },
   voice: {
     token: "current", phase: "idle", title: "Private title", status: "Ready",
     targetId: "one", targets: [{ id: "one", title: "Private title", isDefault: true }],
-    actions: ["target", "record"], keepListening: false, muted: false, startedAt: null,
+    actions: ["target", "record", "start-gpt", "start-thread"], keepListening: false, muted: false, startedAt: null,
   },
 };
 function emit(window, name, ...args) {
@@ -73,6 +81,12 @@ function mount() {
   installDesktop(main);
   emit(main, "desktop:publish", data);
   return { main, widget: desktop.widget, shell: desktop.shell };
+}
+function callGate(main) {
+  const sender = main.webContents;
+  const [, canStart] = sender.ipc.handle.mock.calls.find(([name]) => name === "desktop:can-start-call");
+  return (action = "start-thread", token = "current", scope = "session", event = { sender, senderFrame: sender.mainFrame }) =>
+    canStart(event, scope, token, action);
 }
 afterEach(() => {
   desktop.main?.emit("closed");
@@ -179,6 +193,101 @@ describe("desktop renderer boundary", () => {
     widget.focused = false;
     widget.emit("blur");
     expect(confirm({ sender, senderFrame: sender.mainFrame })).toBe(true);
+  });
+
+  it("authorizes only current, available call actions from the host's exact top frame", () => {
+    const { main, widget } = mount();
+    const canStart = callGate(main);
+    const sender = main.webContents;
+    main.focused = false;
+    widget.focused = true;
+    expect(canStart()).toBe(true);
+    expect(canStart("start-gpt")).toBe(true);
+    expect(canStart("record")).toBe(false);
+    expect(canStart("start-thread", "stale")).toBe(false);
+    expect(canStart("start-gpt", "current", "stale")).toBe(false);
+    for (const event of [
+      { sender, senderFrame: { ...sender.mainFrame } },
+      { sender: widget.webContents, senderFrame: sender.mainFrame },
+    ]) expect(canStart("start-thread", "current", "session", event)).toBe(false);
+    emit(main, "desktop:publish", { ...data, voice: { ...data.voice, actions: ["start-gpt"] } });
+    expect(canStart()).toBe(false);
+    expect(canStart("start-gpt")).toBe(true);
+    emit(main, "desktop:publish", { ...data, activity: null });
+    expect(canStart("start-gpt")).toBe(false);
+    emit(main, "desktop:publish", data);
+    sender.mainFrame.url = "capacitor-electron://localhost.example/";
+    expect(canStart()).toBe(false);
+  });
+
+  it("rechecks the lock and publishes each visibility transition once before permitting calls", () => {
+    const idle = vi.spyOn(desktop.powerMonitor, "getSystemIdleState").mockReturnValue("active");
+    const { main, shell } = mount();
+    const canStart = callGate(main);
+    const status = main.webContents.send;
+    expect(status).toHaveBeenCalledExactlyOnceWith("desktop:status", shell.status(), true);
+    status.mockClear();
+    idle.mockReturnValue("locked");
+    expect(canStart()).toBe(false);
+    expect(shell.update).toHaveBeenLastCalledWith(null);
+    expect(status).toHaveBeenCalledExactlyOnceWith("desktop:status", expect.objectContaining({ widgetVisible: false }), false);
+    status.mockClear();
+    desktop.powerMonitor.emit("unlock-screen");
+    expect(canStart()).toBe(true);
+    expect(status).toHaveBeenCalledExactlyOnceWith("desktop:status", expect.objectContaining({ widgetVisible: true }), true);
+    desktop.powerMonitor.emit("lock-screen");
+    expect(canStart()).toBe(false);
+  });
+
+  it("allows initial widget measurement but blocks hidden actions and calls with no usable widget", () => {
+    const { main, shell, widget } = mount();
+    const canStart = callGate(main);
+    const size = { width: 320, baseHeight: 50, drawerHeight: 0 };
+    const command = { kind: "voice", token: "current", action: "start-thread" };
+    shell.visible = false;
+    widget.webContents.send.mockClear();
+    emit(widget, "widget:subscribe");
+    expect(widget.webContents.send).toHaveBeenCalledExactlyOnceWith("widget:state", shell.status(), expect.any(Object));
+    emit(widget, "widget:resize", size);
+    expect(shell.resize).toHaveBeenCalledExactlyOnceWith(size);
+    emit(widget, "widget:configure", { pinned: false });
+    emit(widget, "widget:open");
+    emit(widget, "widget:dismiss");
+    expect(shell.configure).not.toHaveBeenCalled();
+    expect(shell.openMain).not.toHaveBeenCalled();
+    expect(shell.dismiss).not.toHaveBeenCalled();
+    emit(widget, "widget:command", data.scope, command);
+    expect(main.webContents.send).not.toHaveBeenCalledWith("desktop:command", data.scope, command);
+    expect(canStart()).toBe(false);
+    shell.visible = true;
+    emit(widget, "widget:command", data.scope, command);
+    expect(main.webContents.send).toHaveBeenLastCalledWith("desktop:command", data.scope, command);
+    expect(canStart()).toBe(true);
+    shell.status().preferences.enabled = false;
+    expect(canStart()).toBe(false);
+    shell.status().preferences.enabled = true;
+    vi.spyOn(widget, "isDestroyed").mockReturnValueOnce(true);
+    expect(canStart()).toBe(false);
+    vi.spyOn(widget.webContents, "isDestroyed").mockReturnValueOnce(true);
+    expect(canStart()).toBe(false);
+    widget.webContents.mainFrame.url = "file:///other.html";
+    expect(canStart()).toBe(false);
+    desktop.widget = undefined;
+    expect(canStart()).toBe(false);
+  });
+
+  it("binds acknowledgement to the displayed row or complete unread group", () => {
+    const row = { kind: "ack", threadId: "one", token: "latest" };
+    const group = { kind: "read-all", token: "all" };
+    expect(allowedCommand(data, data.scope, row)).toBe(true);
+    expect(allowedCommand(data, data.scope, group)).toBe(true);
+    expect(allowedCommand(data, data.scope, { ...row, threadId: "other" })).toBe(false);
+    expect(allowedCommand({ ...data, activity: { ...data.activity, partial: true } }, data.scope, group)).toBe(false);
+    for (const command of [row, group]) {
+      expect(allowedCommand(data, data.scope, { ...command, token: "stale" })).toBe(false);
+      expect(allowedCommand(data, "other", command)).toBe(false);
+      expect(allowedCommand({ ...data, activity: { ...data.activity, ackState: "busy" } }, data.scope, command)).toBe(false);
+    }
   });
 
   it("keeps hidden names stable as threads move and clears them on a connection change", () => {

@@ -793,7 +793,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         completion: current.completions,
       });
       expect(summaries.listByIds(harness.scope, [threadId])).toMatchObject([
-        { id: threadId, inventoryState: "snoozed", attention: { unseenCompletion: true, wake: false } },
+        { id: threadId, inventoryState: "snoozed", attention: { unseenCompletion: { operationId: observation.operationId }, wake: null } },
       ]);
     } finally {
       stages.mockRestore();

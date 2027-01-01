@@ -3,6 +3,7 @@ import type { DesktopCommand, DesktopData, DesktopPreferences, DesktopSize, Desk
 const groups = ["waiting", "failed", "unread", "running"];
 const voiceActions: DesktopVoiceAction[] = [
   "target", "record", "interrupt", "keep", "send", "cancel", "stop", "skip", "mute", "end",
+  "start-thread", "start-gpt",
 ];
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -23,11 +24,15 @@ export function isDesktopData(value: unknown): value is DesktopData {
   if (!exact(value, ["scope", "activity", "voice"]) || !id(value.scope)) return false;
   const { activity, voice } = value;
   if (activity !== null) {
-    if (!exact(activity, ["counts", "rows", "partial"]) || typeof activity.partial !== "boolean") return false;
+    if (!exact(activity, ["counts", "rows", "partial", "unreadToken", "ackState"]) || typeof activity.partial !== "boolean" ||
+        !(activity.unreadToken === null || id(activity.unreadToken)) ||
+        !["idle", "busy", "error"].some(state => state === activity.ackState)) return false;
     const { counts, rows } = activity;
     if (!exact(counts, groups) || !groups.every(key => integer(counts[key], 0)) ||
         !Array.isArray(rows) || rows.length > 200 || !rows.every(row =>
-          exact(row, ["id", "title", "project", "reason", "group", "updatedAt"]) && id(row.id) &&
+          exact(row, ["id", "title", "project", "reason", "group", "updatedAt", "ack"]) && id(row.id) &&
+          (row.ack === null || (exact(row.ack, ["kind", "token"]) && id(row.ack.token) &&
+            ((row.group === "unread" && row.ack.kind === "read") || (row.group === "waiting" && row.ack.kind === "wake")))) &&
           label(row.title) && label(row.project) && label(row.reason) && label(row.updatedAt) &&
           typeof row.group === "string" && groups.includes(row.group))) return false;
   }
@@ -47,6 +52,16 @@ export function allowedCommand(data: DesktopData | null, scope: unknown, command
   if (!data || scope !== data.scope || !record(command)) return false;
   if (command.kind === "open") {
     return exact(command, ["kind", "threadId"]) && Boolean(data.activity?.rows.some(row => row.id === command.threadId));
+  }
+  if (command.kind === "ack" || command.kind === "read-all") {
+    const activity = data.activity;
+    if (!activity || activity.ackState === "busy" || !id(command.token)) return false;
+    if (command.kind === "read-all") {
+      return exact(command, ["kind", "token"]) && !activity.partial && activity.counts.unread > 0 &&
+        command.token === activity.unreadToken;
+    }
+    return exact(command, ["kind", "threadId", "token"]) &&
+      activity.rows.some(row => row.id === command.threadId && row.ack?.token === command.token);
   }
   const voice = data.voice;
   if (command.kind !== "voice" || !voice || command.token !== voice.token ||

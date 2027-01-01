@@ -306,14 +306,17 @@ describe("backend-neutral completion observation work", () => {
     } finally { f.database.close(); }
   });
 
-  it("matches listUnacknowledged ordering for latestUnacknowledgedAttention across tied timestamps, acknowledged rows, and multiple threads", () => {
+  it("keeps thread and sidebar completion identities aligned across ties, stale acknowledgements and scopes", () => {
     const f = applicationSummaryFixture(3);
     try {
       const [threadA, threadB, threadC] = f.ids as [string, string, string];
-      // Thread A: older acknowledged attention, then two tied-timestamp unacknowledged attentions.
+      // Thread A: an acknowledged row, an older unread row whose ID sorts
+      // last, then two unread rows with the same attention timestamp.
       f.completion.recordAccepted(f.scope, threadA, { operationId: "op-1", acceptedAt: 100 });
       f.completion.observeCompletion(f.scope, threadA, "op-1", { completionIdentity: "c-1", observedAt: 200, createAttention: true });
       f.completion.acknowledgeThrough(f.scope, threadA, "op-1", 210);
+      f.completion.recordAccepted(f.scope, threadA, { operationId: "z-old", acceptedAt: 105 });
+      f.completion.observeCompletion(f.scope, threadA, "z-old", { completionIdentity: "c-old", observedAt: 220, createAttention: true });
       f.completion.recordAccepted(f.scope, threadA, { operationId: "op-2a", acceptedAt: 110 });
       f.completion.observeCompletion(f.scope, threadA, "op-2a", { completionIdentity: "c-2a", observedAt: 300, createAttention: true });
       f.completion.recordAccepted(f.scope, threadA, { operationId: "op-2z", acceptedAt: 120 });
@@ -338,9 +341,16 @@ describe("backend-neutral completion observation work", () => {
       f.completion.observeCompletion(f.scope, threadC, "op-c", { completionIdentity: "c-c", observedAt: 600, createAttention: true });
       f.completion.acknowledgeThrough(f.scope, threadC, "op-c", 610);
 
+      const summaries = f.createReader();
+      const bootstrap = summaries.list(f.scope, f.environment.id);
+      const targeted = summaries.listByIds(f.scope, f.ids);
       const allUnacknowledged = f.completion.listUnacknowledged(f.scope);
       for (const threadId of [threadA, threadB, threadC]) {
         const expected = allUnacknowledged.filter(row => row.applicationThreadId === threadId).at(-1);
+        for (const rows of [bootstrap, targeted]) {
+          expect(rows.find(row => row.id === threadId)?.attention.unseenCompletion)
+            .toEqual(expected ? { operationId: expected.operationId } : null);
+        }
         expect(f.completion.latestUnacknowledgedAttention(f.scope, threadId)).toEqual(
           expected
             ? { operationId: expected.operationId, attentionCreatedAt: expected.attentionCreatedAt! }
@@ -357,6 +367,15 @@ describe("backend-neutral completion observation work", () => {
       });
       expect(f.completion.latestUnacknowledgedAttention(f.scope, threadC)).toBeUndefined();
       expect(f.completion.latestUnacknowledgedAttention({ ...f.scope, principalId: "other" }, threadA)).toBeUndefined();
+      expect(summaries.listByIds({ ...f.scope, principalId: "other" }, [threadA])).toEqual([]);
+      expect(summaries.listByIds({ ...f.scope, tenantId: "other" }, [threadA])).toEqual([]);
+
+      const latest = (id: string) => summaries.listByIds(f.scope, [id])[0]?.attention.unseenCompletion;
+      f.completion.acknowledgeThrough(f.scope, threadA, "op-2a", 620);
+      expect(latest(threadA)).toEqual({ operationId: "op-2z" });
+      f.completion.acknowledgeThrough(f.scope, threadA, latest(threadA)!.operationId, 630);
+      expect(latest(threadA)).toBeNull();
+      expect(latest(threadB)).toEqual({ operationId: "op-b" });
     } finally { f.database.close(); }
   });
 });

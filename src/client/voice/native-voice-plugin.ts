@@ -158,6 +158,17 @@ export type NativeVoiceCommandContext = { expectedConnectionGeneration: number }
  * A recording or reply uses its existing identity and exact displayed target. */
 export type DesktopWidgetIdleInput = { desktopWidget?: { expectedIdleTargetRevision: number; expectedSettingsRevision: number } };
 type DesktopWidgetReply = { desktopWidget?: { expectedThreadId: string } };
+/** Only the primary Electron renderer receives the widget command and asks
+ * its host to recheck visibility and scope before opening the microphone. */
+export interface DesktopWidgetCall {
+  scope: string;
+  token: string;
+  /** Local to the Electron JS plugin. The renderer may have switched
+   * connections or replaced the destination while awaiting the IPC reply. */
+  isCurrent(): boolean;
+  expectedThreadId: string | null;
+  expectedRealtimeGeneration: number;
+}
 export type NativeRecordingCommandContext = NativeVoiceCommandContext & { recordingId: string };
 export type NativeRecordingRecoveryCommandContext = NativeRecordingCommandContext & { expectedRecoveryRevision: number };
 export type NativeVoiceInteractionCommandContext = NativeVoiceCommandContext & { interactionId: string };
@@ -185,8 +196,8 @@ export interface NativeVoicePlugin {
   settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string; admittedMode: DirectInputReceipt["admittedMode"] | null }): Promise<NativeVoiceState>;
   startManualListen(input: NativeVoiceCommandContext & DesktopWidgetIdleInput & { threadId?: string; threadTitle?: string; continuous?: boolean }): Promise<NativeVoiceState>;
   startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number; target: NativeRealtimeVoiceTarget["kind"] } & (
-    | { video?: never; keepSharingWithScreenOff?: never }
-    | { video: true; keepSharingWithScreenOff?: true }
+    | { video?: never; keepSharingWithScreenOff?: never; desktopWidget?: DesktopWidgetCall }
+    | { video: true; keepSharingWithScreenOff?: true; desktopWidget?: never }
   )): Promise<NativeVoiceState>;
   /** Explicit Android Share camera action. Native code owns permission and the camera window. */
   openRealtimeCamera(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;

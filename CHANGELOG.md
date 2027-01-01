@@ -19,7 +19,7 @@ User-facing changes are collected here before release. See the
   [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
-- Upgrade server and clients together for client protocol **228**, native voice bridge **35** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **229**, native voice bridge **35** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231), [#255](https://github.com/kcosr/sedes/pull/255), [#256](https://github.com/kcosr/sedes/pull/256))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -149,9 +149,11 @@ User-facing changes are collected here before release. See the
 ### Added
 
 - Electron can show [desktop activity](docs/operator/clients/electron.md#desktop-activity)
-  in the menu bar or tray and a pinned widget. Preview thread status without
-  marking replies read, or expand voice controls and send speech without
-  including drafts. Enable it in **Settings → General**.
+  in the menu bar or tray and a pinned widget. Preview thread status,
+  dismiss reminders and mark replies read across clients. Select the logo
+  to open Sedes. Start calls or send speech without including drafts.
+  Enable it in **Settings → General** and choose **Hide when floating**
+  in Voice settings to avoid duplicate controls.
   ([#290](https://github.com/kcosr/sedes/pull/290))
 
 - [Open self-contained HTML](docs/user/html-previews.md) directly in Files.
