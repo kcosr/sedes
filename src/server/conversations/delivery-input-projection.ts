@@ -62,7 +62,7 @@ export function backendDeliveryInput(
     input as ApplicationSubmitTurnInput;
   const provenanceText =
     inputOrigin?.kind === "agent_message"
-      ? `Agent message from ${inputOrigin.sourceThreadLabel.text}:\n\n${providerInput.text}`
+      ? `Agent message from ${inputOrigin.sourceThreadLabel.text} [sourceThreadId=${inputOrigin.sourceThreadId}]:\n\n${providerInput.text}`
       : inputOrigin?.kind === "page_response"
         ? `Page response from ${inputOrigin.title} (revision ${inputOrigin.revision}):\n\n${providerInput.text}`
         : inputOrigin?.kind === "realtime_voice"

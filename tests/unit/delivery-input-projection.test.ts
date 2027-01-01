@@ -146,7 +146,7 @@ describe("common delivery input projection", () => {
       mutationId: "callback-operation",
       source: { kind: "user" },
       reconciliationToken: "callback-operation",
-      text: "Agent result from Worker (completed):\n\nDone",
+      text: "Agent result from Worker [sourceThreadId=worker-thread] (completed):\n\nDone",
       contextExcerpts: [],
       taskContexts: [],
       attachments: [],
@@ -163,7 +163,7 @@ describe("common delivery input projection", () => {
       mutationId: "callback-operation",
       source: { kind: "user" },
       reconciliationToken: "callback-operation",
-      text: "Agent result from Worker (completed):\n\nDone",
+      text: "Agent result from Worker [sourceThreadId=worker-thread] (completed):\n\nDone",
       contextExcerpts: [],
       taskContexts: [],
       attachments: [],
@@ -205,12 +205,18 @@ describe("common delivery input projection", () => {
       mutationId: "agent-message-operation",
       source: { kind: "user" },
       reconciliationToken: "agent-message-operation",
-      text: "Agent message from Main implementation:\n\nReview this independently.",
+      text: "Agent message from Main implementation [sourceThreadId=controller-thread]:\n\nReview this independently.",
       contextExcerpts: [],
       taskContexts: [],
       attachments: [],
     });
     expect(input.text).toBe("Review this independently.");
+    const { source, ...steer } = input;
+    const target = { kind: "turn" as const, turnId: "backend-turn" };
+    expect(backendDeliveryInput({ ...steer, target })).toMatchObject({
+      target,
+      text: "Agent message from Main implementation [sourceThreadId=controller-thread]:\n\nReview this independently.",
+    });
   });
 
   it("builds canonical browser content and ignores provider carrier text and paths", () => {

@@ -1328,8 +1328,12 @@ running caller even when its saved preference is Queue. The target can be an
 exact turn or the conversation, according to backend capabilities. Ordinary
 sends honor the recipient's preference. If the caller is idle, a new result
 follows waiting work. Sedes does not hold the queue open for outstanding
-requests. The model sees ordinary user-role content, while authenticated
-inter-agent provenance lets the transcript render collapsed Activity-style
+requests. The model sees ordinary user-role content. Each handoff starts with
+`Agent message from <title> [sourceThreadId=<id>]:`. Each callback starts with
+`Agent result from <title> [sourceThreadId=<id>] (<outcome>):`, including
+each report in a batch. The full Sedes ID identifies the sending thread and
+grants no additional access. Authenticated inter-agent provenance lets the
+transcript render collapsed Activity-style
 disclosures with `Agent message · <source thread>` for the original send and
 `Agent result · <source thread>` for its callback. Each disclosure retains a
 one-line content preview and expands to the complete input. Callback result

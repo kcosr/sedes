@@ -1461,7 +1461,7 @@ describe("queue dispatch and existing conversation Stop control", () => {
       const callbackId = await report();
       await scheduler.advance(0);
       const parent = repository.resolveDelivery(scope, threadId, callbackId);
-      const text = `${correction}\n\n---\n\nAgent result from Second (completed):\n\nCallback result`;
+      const text = `${correction}\n\n---\n\nAgent result from Second [sourceThreadId=${source}] (completed):\n\nCallback result`;
       expect(parent).toMatchObject({
         state: "uncertain", isUserInput: 1, text, hasThreadReferenceBody: 0,
         batchMembers: [
@@ -1733,7 +1733,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
       try {
         await dispatcher.deliverReady(fixture.scope);
         expect(repository.list(fixture.scope, callerThreadId)).toMatchObject([
-          { text: "Agent result from Second (completed):\n\nBoth requested changes are done." },
+          { text: `Agent result from Second [sourceThreadId=${targetThreadId}] (completed):\n\nBoth requested changes are done.` },
         ]);
         // A later steer can reopen the same target turn after its first report reached the caller.
         await steer(3);
@@ -1756,9 +1756,9 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         await observeReopened("agent-steer-5", "failed");
         await dispatcher.deliverReady(fixture.scope);
         expect(repository.list(fixture.scope, callerThreadId).map(item => item.text)).toEqual([
-          "Agent result from Second (completed):\n\nBoth requested changes are done.",
-          "Agent result from Second (completed):\n\nUpdated after reopening.",
-          "Agent result from Second (failed):\n\nUpdated after reopening.",
+          `Agent result from Second [sourceThreadId=${targetThreadId}] (completed):\n\nBoth requested changes are done.`,
+          `Agent result from Second [sourceThreadId=${targetThreadId}] (completed):\n\nUpdated after reopening.`,
+          `Agent result from Second [sourceThreadId=${targetThreadId}] (failed):\n\nUpdated after reopening.`,
         ]);
         expect(callbacks.countRegisteredForThread(fixture.scope, callerThreadId)).toBe(0);
       } finally { await dispatcher.close(); }
@@ -1804,7 +1804,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
       const bindings = new ConversationBindingRepository(database);
       const thread = new InventoryRepository(database).getThread(scope, target).thread;
       const third = bindings.createUnboundThread(scope, {
-        workspaceId: thread.workspaceId, connectionProfileId: thread.connectionProfileId, title: "Third", now: 490,
+        workspaceId: thread.workspaceId, connectionProfileId: thread.connectionProfileId, title: thread.title, now: 490,
       }).id;
       bindings.bindDiscoveredConversation(scope, third, {backendConversationId: "third-session", now: 500});
       register(caller, target, "first");
@@ -1826,13 +1826,13 @@ describe("ThreadCompletionCallbackDispatcher", () => {
       await deliver();
       await deliver();
       const repository = new QueuedInputRepository(database);
-      expect(repository.list(scope, third).map(item => item.text)).toEqual(["Agent result from Second (completed):\n\nFinal answer"]);
+      expect(repository.list(scope, third).map(item => item.text)).toEqual([`Agent result from Second [sourceThreadId=${target}] (completed):\n\nFinal answer`]);
       const deliveries = repository.list(scope, caller);
       expect(deliveries.filter(item => item.completionCallbackId).map(item => item.text).sort()).toEqual([
-        "Agent result from Second (completed):\n\nFinal answer",
-        "Agent result from Third (completed):\n\nFinal answer",
-        "Agent result from Second (failed):\n\nUnclassified answer",
-        "Agent result from Second (interrupted):\n\nProgress before the answer",
+        `Agent result from Second [sourceThreadId=${target}] (completed):\n\nFinal answer`,
+        `Agent result from Second [sourceThreadId=${third}] (completed):\n\nFinal answer`,
+        `Agent result from Second [sourceThreadId=${target}] (failed):\n\nUnclassified answer`,
+        `Agent result from Second [sourceThreadId=${target}] (interrupted):\n\nProgress before the answer`,
       ].sort());
       const members = deliveries.filter(row => row.state === "combined");
       expect(members).toHaveLength(3);
@@ -2623,7 +2623,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
       expect(gateway.submitted).toHaveLength(1);
       expect(gateway.submitted[0]).toMatchObject({
         applicationOperationId: callbackId,
-        text: "Agent result from Second (failed):\n\nNo assistant text was produced.",
+        text: `Agent result from Second [sourceThreadId=${targetThreadId}] (failed):\n\nNo assistant text was produced.`,
         inputOrigin: {
           kind: "agent_result",
           callbackId,
@@ -9186,7 +9186,7 @@ describe("deferred completion callbacks", () => {
     gateway.authoritativelySettled = true;
     await queue.onAuthoritativeSettled(scope, caller);
     const parent = repository.resolveDelivery(scope, caller, first);
-    const report = "Agent result from Second (completed):\n\nCallback result";
+    const report = `Agent result from Second [sourceThreadId=${target}] (completed):\n\nCallback result`;
     const text = `${report}\n\n---\n\nFirst follow-up\n\n${followUp}\n\n---\n\n${report}`;
     expect(parent).toMatchObject({
       state: "accepted", isUserInput: 1, text,
@@ -9241,7 +9241,7 @@ describe("deferred completion callbacks", () => {
       ]);
       expect(gateway.submitted).toMatchObject([{ applicationOperationId: batch.mutationId, text: batch.text }]);
       expect(batch.text).toBe(
-        `Agent result from Second (completed):\n\n${forged}\n\n---\n\nAgent result from Second (failed):\n\nReview failed`,
+        `Agent result from Second [sourceThreadId=${target}] (completed):\n\n${forged}\n\n---\n\nAgent result from Second [sourceThreadId=${target}] (failed):\n\nReview failed`,
       );
       expect(gateway.steered).toEqual([]);
       expect(callbacks.countRegisteredForThread(scope, caller)).toBe(0);

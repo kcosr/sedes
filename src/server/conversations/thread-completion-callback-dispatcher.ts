@@ -338,7 +338,7 @@ export class ThreadCompletionCallbackDispatcher {
         const { replayed } = this.#queue.enqueueAdmitted(scope, threadId, {
           id: callback.id,
           mutationId: callback.id,
-          text: completionCallbackText(sourceThreadLabel, outcome, result),
+          text: completionCallbackText(callback.targetThreadId, sourceThreadLabel, outcome, result),
           contextExcerpts: [],
           attachmentIds: [],
           taskReferences: [],

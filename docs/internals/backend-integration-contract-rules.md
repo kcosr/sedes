@@ -3480,8 +3480,9 @@ idle, normal durable Queue and Submit lifecycle starts a new turn when possible.
 user-role input. Every authenticated thread-agent send also snapshots
 `agent_message` provenance from its initiating thread, while completion
 delivery snapshots `agent_result` provenance from its completed source thread.
-The application adds the agent-message source label to model-facing text but
-keeps that framing out of canonical browser content. Both origins remain
+The application includes the source title and full Sedes thread ID in both
+model-facing headers. It adds the handoff header only at provider delivery
+and stores the result header with each queued report before batching. Both origins remain
 separate from provider history, so the UI never attributes inter-agent input
 to the human or fabricates a provider system/developer message.
 
