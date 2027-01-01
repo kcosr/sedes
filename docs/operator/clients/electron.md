@@ -417,8 +417,9 @@ this device across connections. Select **Hide while using Sedes** to put the
 widget away when the main window has focus. **Hide thread titles** replaces
 names with numbers and hides project names in the widget.
 
-- Drag the grip to move the widget. Unpin it to use the tray alone. Select the
-  tray icon to see **Needs attention**, or use its menu to pin again, open
+- Drag the grip to move the widget. Click its Sedes logo to open the main
+  window. Unpin it to use the tray alone. Select the tray icon to see
+  **Needs attention**, or use its menu to pin again, open
   Sedes or quit. macOS shows a count alongside the Sedes symbol.
 - Counts cover all non-archived threads on the connected server for your
   account, regardless of sidebar filters. Each thread appears once. Waiting
@@ -428,6 +429,12 @@ names with numbers and hides project names in the widget.
 - Select a count, then a row to preview its title, project, status and time.
   The list shows up to 50 recent threads per category. Peeking leaves replies
   unread. Use **Open in Sedes** to see the conversation and handle requests.
+  **Dismiss reminder** clears the wake notice and its reminder text across
+  clients. If a note is attached, review the warning in the preview first.
+  **Mark as read** clears that thread’s unread replies through the
+  displayed completion. **Mark all read** covers the entire **Unread replies**
+  count, including threads beyond the first 50. It waits for a complete list.
+  Newer replies, reminders and requests for input stay intact.
   Sedes acknowledges a completion when its chat is visible in the focused
   main window. The widget never sends system notification banners.
 - On macOS and Windows, closing the main window with an active tray keeps the
@@ -443,8 +450,12 @@ thread. Neither choice starts the microphone. Recordings started from the
 widget and speech sent with its **Send** action leave chat drafts and
 attachments alone. **Keep listening** lets you pause while speaking.
 Collapse the bar at any time. Active recording and calls remain visible,
-and Sedes remembers the expanded or collapsed state. You can control current
-playback and mute or end an existing call. Start calls in the main window.
+and Sedes remembers the expanded or collapsed state. In **Realtime**, use
+the waveform to start a GPT call or the phone to call the default thread.
+The widget can start, mute and end calls while the main window is hidden.
+**Settings → Voice → Bars & shortcuts → In-app voice bar → Hide when floating**
+hides the bar below the composer while the pinned widget is visible, even
+when collapsed. The tray alone leaves the in-app controls available.
 
 The activity window loads its own bundled files in an isolated session.
 The main Sedes window supplies the current activity and available commands.
@@ -687,7 +698,12 @@ Before handing an installer or unpacked preview to another trusted tester, run
    state and opening the thread restores the right chat. On macOS check that
    Sedes stays in the Dock and Cmd-Tab switcher and the pinned widget stays
    visible when another app has focus, including across Spaces and full-screen
-   apps. Test logout and restart with Sedes open.
+   apps. Switch back to Sedes with Cmd-Tab and a third-party app switcher
+   after using the widget, minimizing the main window and closing it to the
+   tray. Confirm the main window returns and the widget's thread search
+   still accepts keyboard input. With the speech credential prompt open,
+   switch to a password manager and back. Confirm the prompt retains focus.
+   Test logout and restart with Sedes open.
    Check that reloads, quitting and reopening, network interruptions and
    endpoint replacements dispose old streams and recover without combining servers.
    Verify last-successful auto-connect and **Settings → Connection →

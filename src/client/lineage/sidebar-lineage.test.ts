@@ -38,9 +38,9 @@ function thread(
     stateChangedAt: "2026-07-30T15:00:00.000Z",
     automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
     ...input,
@@ -206,18 +206,18 @@ describe("deriveSidebarLineage", () => {
       thread("grandchild", { runState: "waiting_for_input" }),
       thread("done-child", {
         attention: {
-          wake: false,
+          wake: null,
           automationContext: null,
-          unseenCompletion: true,
+          unseenCompletion: { operationId: "op-1" },
           queueFailure: false,
         },
       }),
       thread("failed-child", {
         runState: "failed",
         attention: {
-          wake: false,
+          wake: null,
           automationContext: null,
-          unseenCompletion: false,
+          unseenCompletion: null,
           queueFailure: true,
         },
       }),
@@ -317,9 +317,9 @@ describe("deriveSidebarLineage", () => {
       thread("automated-source", { automations }),
       thread("clone-result", {
         attention: {
-          wake: false,
+          wake: null,
           automationContext: "failed",
-          unseenCompletion: false,
+          unseenCompletion: null,
           queueFailure: false,
         },
       }),

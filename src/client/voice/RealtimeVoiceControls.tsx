@@ -21,7 +21,15 @@ export function useRealtimeVoiceView(
   native: NativeVoiceState | undefined,
   threads: readonly NormalizedApplicationThreadSummary[],
 ): RealtimeVoiceView | null {
-  const selection = useDefaultThread();
+  return realtimeVoiceView(native, threads, useDefaultThread());
+}
+
+/** The widget uses the same call eligibility, with its own privacy-safe labels. */
+export function realtimeVoiceView(
+  native: NativeVoiceState | undefined,
+  threads: readonly NormalizedApplicationThreadSummary[],
+  selection?: ReturnType<typeof useDefaultThread>,
+): RealtimeVoiceView | null {
   if (native?.settings.audioMode !== "realtime") return null;
   const { realtime, settings } = native;
   if (realtime.phase !== "idle") {

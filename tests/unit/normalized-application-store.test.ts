@@ -63,9 +63,9 @@ function thread(
     stateChangedAt: now,
     automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
     ...patch,
@@ -463,29 +463,26 @@ describe("normalized application protocol", () => {
     ).toBe(false);
   });
 
-  it("keeps sidebar attention minimal and closed", () => {
-    expect(
-      normalizedSidebarAttentionSchema.parse({
-        wake: true,
-        automationContext: "failed",
-        unseenCompletion: true,
-        queueFailure: false,
-      }),
-    ).toEqual({
-      wake: true,
+  it("keeps sidebar attention identities minimal, bounded and closed", () => {
+    const attention = {
+      wake: { wokeAt: now },
       automationContext: "failed",
-      unseenCompletion: true,
+      unseenCompletion: { operationId: "x".repeat(160) },
       queueFailure: false,
-    });
-    expect(
-      normalizedSidebarAttentionSchema.safeParse({
-        wake: true,
-        automationContext: null,
-        unseenCompletion: false,
-        queueFailure: false,
-        backendRequestId: "pi-request",
-      }).success,
-    ).toBe(false);
+    };
+    expect(normalizedSidebarAttentionSchema.parse(attention)).toEqual(attention);
+    for (const patch of [
+      { wake: true },
+      { wake: { wokeAt: "yesterday" } },
+      { wake: { wokeAt: now, text: { text: "Private reminder" } } },
+      { unseenCompletion: false },
+      { unseenCompletion: { operationId: "" } },
+      { unseenCompletion: { operationId: "x".repeat(161) } },
+      { unseenCompletion: { operationId: "operation-1", completedAt: now } },
+      { backendRequestId: "pi-request" },
+    ]) {
+      expect(normalizedSidebarAttentionSchema.safeParse({ ...attention, ...patch }).success).toBe(false);
+    }
   });
 });
 
@@ -720,9 +717,9 @@ describe("NormalizedApplicationStore", () => {
             inventoryRevision: 1,
             snoozedUntil: "2026-07-31T15:00:00.000Z",
             attention: {
-              wake: true,
+              wake: { wokeAt: now },
               automationContext: null,
-              unseenCompletion: false,
+              unseenCompletion: null,
               queueFailure: false,
             },
           }),
@@ -737,7 +734,7 @@ describe("NormalizedApplicationStore", () => {
         {
           id: "thread-1",
           inventoryState: "snoozed",
-          attention: { wake: true },
+          attention: { wake: { wokeAt: now } },
         },
       ],
     });

@@ -309,7 +309,7 @@ describe("SettingsView", () => {
       expect(window.location.pathname).toBe("/settings/voice");
       expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveValue("off");
       fireEvent.click(screen.getByText("Bars & shortcuts").closest("summary")!);
-      expect(screen.getByRole("switch", { name: "Show voice bar when off" })).toBeVisible();
+      expect(screen.getByRole("combobox", { name: "In-app voice bar" })).toBeVisible();
     } finally {
       store.dispose();
     }

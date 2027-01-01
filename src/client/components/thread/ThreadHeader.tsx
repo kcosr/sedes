@@ -406,9 +406,12 @@ export const ThreadHeader = memo(function ThreadHeader({
     nonArchivedWorkpadCount: applicationPin?.nonArchivedWorkpadCount ?? 0,
     pendingQuestionCount: applicationPin?.pendingQuestionCount ?? 0,
     attention: {
-      wake: Boolean(snapshot.attention.wake),
+      wake: snapshot.attention.wake ? {
+        wokeAt: snapshot.attention.wake.wokeAt,
+        ...(snapshot.attention.wake.text && { hasReminder: true as const }),
+      } : null,
       automationContext: snapshot.attention.automationContexts.some((context) => context.outcome === "failed") ? "failed" as const : snapshot.attention.automationContexts.length ? "triggered" as const : null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: Boolean(snapshot.attention.queueFailure),
     },
   };

@@ -5,7 +5,7 @@ import { initialThreadDeliveryPreference } from "../../shared/protocol/conversat
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import { beginResumeWork } from "../app/android-resume-timing.js";
 import type { RealtimeClock } from "./realtime-voice-cost.js";
-import { nativeRecordingTextSchema, nativeVoiceComposerHandoffSchema, nativeVoiceInputSubmittedSchema, nativeVoiceStateSchema, type NativeDictationEnvironment, type NativeRecordingRecoveryCommandContext, type NativeReplySpeech, type NativeVoiceCommandContext, type NativeVoiceComposerHandoff, type NativeVoiceInputSubmitted, type NativeVoiceInteractionCommandContext, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
+import { nativeRecordingTextSchema, nativeVoiceComposerHandoffSchema, nativeVoiceInputSubmittedSchema, nativeVoiceStateSchema, type DesktopWidgetCall, type NativeDictationEnvironment, type NativeRecordingRecoveryCommandContext, type NativeReplySpeech, type NativeVoiceCommandContext, type NativeVoiceComposerHandoff, type NativeVoiceInputSubmitted, type NativeVoiceInteractionCommandContext, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
 
 type NativeVoiceError = NativeVoiceState["errors"][number];
 export interface VoiceClientState {
@@ -15,6 +15,8 @@ export interface VoiceClientState {
   readonly recordingStartedAt?: number;
   readonly loading: boolean;
   readonly pending: boolean;
+  /** Keep the requested call available for the host's final authorization. */
+  readonly startingDesktopCall?: boolean;
   /** The latest action, connection, or runtime failure. It stays until the next user action, a reconnect, or progress. */
   readonly error?: string;
   /** A desktop send may have reached Sedes. Automatic reconnect or progress cannot acknowledge this warning. */
@@ -562,6 +564,9 @@ export class NativeVoiceStore {
   async run(action: () => Promise<NativeVoiceState>): Promise<void> {
     return this.#perform(action, false);
   }
+  startDesktopCall(input: Parameters<NativeVoicePlugin["startRealtimeCall"]>[0] & { desktopWidget: DesktopWidgetCall }): Promise<void> {
+    return this.#perform(() => this.plugin.startRealtimeCall(input), false, true);
+  }
   /** Queues one ended turn's reply with current Auto-listen applying afterward; native rejects when voice is not ready, the text is empty, or the queue is full. */
   speakReply(reply: NativeReplySpeech): Promise<void> {
     return this.run(() => {
@@ -600,15 +605,15 @@ export class NativeVoiceStore {
     this.#stopping.set(key, stopping);
     return stopping;
   }
-  async #perform(action: () => Promise<NativeVoiceState>, interrupt: boolean): Promise<void> {
+  async #perform(action: () => Promise<NativeVoiceState>, interrupt: boolean, startingDesktopCall = false): Promise<void> {
     if (this.#disposed) throw new Error("This voice connection is no longer active.");
     if (this.#state.pending && !interrupt) throw new Error("A voice action is already in progress.");
     const sequence = ++this.#actionSequence;
     this.#pendingActions++;
-    this.#set({ ...this.#state, pending: true, error: undefined, uncertainInputWarning: undefined });
+    this.#set({ ...this.#state, pending: true, startingDesktopCall, error: undefined, uncertainInputWarning: undefined });
     try { this.#accept(await action()); }
     catch (error) { if (sequence === this.#actionSequence) this.#error(error); throw error; }
-    finally { this.#pendingActions--; this.#set({ ...this.#state, pending: this.#pendingActions > 0 }); }
+    finally { this.#pendingActions--; this.#set({ ...this.#state, pending: this.#pendingActions > 0, startingDesktopCall: false }); }
   }
   /** Hides the current native errors on this device until native reports a newer one. Native state is unchanged. */
   dismissErrors(): void {

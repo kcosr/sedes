@@ -44,9 +44,9 @@ function thread(
     stashedPromptCount: 0,
     pendingQuestionCount: 0,
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
   };

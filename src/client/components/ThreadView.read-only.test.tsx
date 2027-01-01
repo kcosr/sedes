@@ -315,9 +315,9 @@ describe("ThreadView loading header", () => {
       stashedPromptCount: 0,
       pendingQuestionCount: 0,
       attention: {
-        wake: false,
+        wake: null,
         automationContext: null,
-        unseenCompletion: false,
+        unseenCompletion: null,
         queueFailure: false,
       },
     };
@@ -1258,7 +1258,7 @@ describe("ThreadView backend interaction modes", () => {
     const subscribe: DesktopHostBridge["subscribe"] = (listener) => {
       focus = (focused) => listener({
         preferences: { enabled: true, pinned: true, hideWhenFocused: false, hideTitles: false, voiceExpanded: false },
-        tray: true, closeToTray: true, wayland: false, above: false, reveal: 0,
+        tray: true, closeToTray: true, wayland: false, above: false, reveal: 0, widgetVisible: false,
       }, focused);
       return () => {};
     };

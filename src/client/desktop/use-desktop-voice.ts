@@ -4,7 +4,8 @@ import type { NormalizedApplicationThreadSummary as Thread } from "../../shared/
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
 import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import type { NativeVoiceStore, VoiceClientState } from "../voice/NativeVoiceStore.js";
-import type { NativeVoiceState } from "../voice/native-voice-plugin.js";
+import type { DesktopWidgetCall, NativeVoiceState } from "../voice/native-voice-plugin.js";
+import { realtimeVoiceView } from "../voice/RealtimeVoiceControls.js";
 import { elapsedCallTime } from "../voice/realtime-voice-cost.js";
 import { useNativeVoice } from "../voice/VoiceProvider.js";
 import { voiceDestinationChoices } from "../voice/voice-destination-choices.js";
@@ -61,7 +62,30 @@ function voiceView(state: VoiceClientState | undefined, threads: readonly Thread
   };
   if (settings.audioMode === "realtime") {
     if (realtime.phase === "idle") {
-      if (online) view.status = "Open Sedes for calls";
+      if (!online) return view;
+      const calls = realtimeVoiceView(native, threads);
+      // The in-app status may contain a device name or raw error. Publish
+      // only fixed labels here. A thread title has its own redaction policy.
+      view.title = "Realtime";
+      if (!calls?.canStart || active || state.uncertainInputWarning) {
+        view.status = realtime.otherCall ? "Call on another device" : state.uncertainInputWarning ? "Check send in Sedes"
+          : realtime.availability === "unknown" && !realtime.error ? "Checking calls…" : "Check calls in Sedes";
+        return view;
+      }
+      if (calls.threadId && !calls.threadStartBlock) {
+        view.targetId = calls.threadId;
+        view.title = title(calls.title);
+      }
+      // Keep the grant's actions and token until the host checks them, but
+      // disable further clicks during the microphone handoff.
+      if (state.startingDesktopCall) view.phase = "busy";
+      view.status = state.startingDesktopCall ? "Starting call…" : state.error || realtime.error ? "Check calls in Sedes"
+        : realtime.endedForInactivity ? "Call ended due to inactivity" : view.targetId ? "Ready · Realtime"
+        : settings.voiceThreadId ? "Default thread unavailable" : "No default thread";
+      if (!state.pending || state.startingDesktopCall) {
+        view.actions.push("start-gpt");
+        if (view.targetId) view.actions.push("start-thread");
+      }
       return view;
     }
     view.phase = "call";
@@ -130,14 +154,20 @@ function stale(): never {
 // Audio levels, focus and new notifications can all change a snapshot while a
 // click travels to this renderer. Only a change of owner, target or toggle
 // invalidates its handle. Recheck the particular action against the live view.
-function actionKey(native: NativeVoiceState, view: VoiceView, connected: boolean) {
+function actionKey(native: NativeVoiceState, view: VoiceView, connected: boolean, threads: readonly Thread[]) {
+  if (native.settings.audioMode === "realtime" && native.realtime.phase === "idle") {
+    const target = threads.find(thread => thread.id === view.targetId);
+    return JSON.stringify(["start", native.connectionGeneration, connected, native.settingsRevision, native.settings.voiceThreadId,
+      native.realtime.generation, view.actions, target?.id, target?.workspaceId, target?.targetId]);
+  }
   const owner = view.phase === "idle" ? [native.idleTargetRevision, native.settingsRevision]
     : view.phase === "call" ? [native.realtime.generation, native.realtime.phase]
     : [native.active?.id, native.active?.recording?.id];
   return JSON.stringify([native.connectionGeneration, connected, view.phase, owner, view.targetId, view.keepListening, view.muted]);
 }
 
-async function runCommand(store: NativeVoiceStore, native: NativeVoiceState, voice: DesktopVoice, command: DesktopVoiceCommand) {
+async function runCommand(store: NativeVoiceStore, native: NativeVoiceState, voice: DesktopVoice, command: DesktopVoiceCommand,
+  grant: Pick<DesktopWidgetCall, "scope" | "token" | "isCurrent">) {
   if (store.disposed || command.token !== voice.token ||
     !voice.actions.includes(command.action) || (command.action !== "target" && command.targetId !== undefined)) stale();
   const { active, realtime } = native;
@@ -161,12 +191,22 @@ async function runCommand(store: NativeVoiceStore, native: NativeVoiceState, voi
     case "cancel": return store.stopInteraction(interaction());
     case "keep": return store.run(() => store.plugin.setKeepListening({ ...recording(), enabled: !voice.keepListening }));
     case "send": return store.run(() => store.plugin.sendRecording({ ...recording(), desktopWidget: reply() }));
+    case "start-gpt":
+    case "start-thread": {
+      if (store.getSnapshot().pending) stale();
+      const thread = command.action === "start-thread";
+      return store.startDesktopCall({
+        ...connection, expectedSettingsRevision: native.settingsRevision, target: thread ? "thread" : "responses",
+        desktopWidget: { ...grant, expectedRealtimeGeneration: realtime.generation,
+          expectedThreadId: thread ? voice.targetId ?? stale() : null },
+      });
+    }
     case "mute": return store.setRealtimeMuted({ ...call, muted: !voice.muted });
     case "end": return store.endRealtimeCall(call);
   }
 }
 
-export function useDesktopVoice(threads: readonly Thread[], visibleThreadId: string | null, connected: boolean) {
+export function useDesktopVoice(threads: readonly Thread[], visibleThreadId: string | null, connected: boolean, scope: string) {
   const store = useNativeVoice();
   const state = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.getSnapshot ?? noSnapshot);
   const native = state?.native;
@@ -177,8 +217,8 @@ export function useDesktopVoice(threads: readonly Thread[], visibleThreadId: str
 
   // Keep the token stable through unrelated inventory, audio level and clock updates.
   // Interaction IDs, call generations and connection details stay in the main renderer.
-  const key = native && view && actionKey(native, view, connected);
-  const token = useMemo(() => key ? crypto.randomUUID() : "", [store, key]);
+  const key = native && view && actionKey(native, view, connected, inventory);
+  const token = useMemo(() => key ? crypto.randomUUID() : "", [store, scope, key]);
   const clock = state?.realtimeClock;
   const startedAt = useMemo(() => {
     if (!clock) return state?.recordingStartedAt ?? null;
@@ -188,20 +228,25 @@ export function useDesktopVoice(threads: readonly Thread[], visibleThreadId: str
   const voice = useMemo<DesktopVoice | null>(() => view && { ...view, token, startedAt }, [view, token, startedAt]);
 
   const current = useRef<((command: DesktopVoiceCommand) => Promise<void>) | null>(null);
+  const currentToken = useRef("");
   useLayoutEffect(() => {
     if (!store || !native || !voice) return;
+    currentToken.current = voice.token;
     current.current = async command => {
       const latest = store.getSnapshot();
       if (latest !== state) {
         const live = voiceView(latest, inventory, visibleThreadId, connected);
-        if (!latest.native || !live || actionKey(latest.native, live, connected) !== key ||
+        if (!latest.native || !live || actionKey(latest.native, live, connected, inventory) !== key ||
           !live.actions.includes(command.action) ||
           (command.action === "target" && !live.targets.some(item => item.id === command.targetId))) stale();
       }
-      return runCommand(store, native, voice, command);
+      return runCommand(store, native, voice, command, {
+        scope, token: voice.token,
+        isCurrent: () => !store.disposed && !!store.getSnapshot().startingDesktopCall && currentToken.current === voice.token,
+      });
     };
-    return () => { current.current = null; };
-  }, [store, state, native, voice, key, inventory, visibleThreadId, connected]);
+    return () => { current.current = null; currentToken.current = ""; };
+  }, [store, state, native, voice, key, inventory, visibleThreadId, connected, scope]);
   const execute = useCallback(async (command: DesktopVoiceCommand) => {
     if (!current.current) stale();
     return current.current(command);

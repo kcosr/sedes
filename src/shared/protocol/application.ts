@@ -6,6 +6,7 @@ import {
   executionWorkspaceNetworkProfileSchema,
   executionWorkspaceSelectionSchema,
   normalizedEnvironmentSummarySchema,
+  normalizedThreadAttentionSchema,
   normalizedThreadSummarySchema,
   normalizedWorkspaceSummarySchema,
 } from "./conversation.js";
@@ -156,14 +157,21 @@ export type NormalizedInstallationAdvisory = z.infer<
 >;
 
 /**
- * The application stream only needs enough attention state to render durable
- * sidebar badges. Full reminder text, diagnostics, and operation identifiers
+ * The application stream includes the exact wake and completion identities
+ * needed to acknowledge a displayed notice. Reminder text and diagnostics
  * remain on the authorized thread snapshot.
  */
 export const normalizedSidebarAttentionSchema = z.strictObject({
-  wake: z.boolean(),
+  wake: normalizedThreadAttentionSchema.shape.wake
+    .unwrap()
+    .pick({ wokeAt: true })
+    .extend({ hasReminder: z.literal(true).optional() })
+    .nullable(),
   automationContext: z.enum(["triggered", "failed"]).nullable(),
-  unseenCompletion: z.boolean(),
+  unseenCompletion: normalizedThreadAttentionSchema.shape.unseenCompletion
+    .unwrap()
+    .pick({ operationId: true })
+    .nullable(),
   queueFailure: z.boolean(),
 });
 export type NormalizedSidebarAttention = z.infer<
@@ -838,7 +846,7 @@ export type ApplicationEventEnvelope = z.infer<
   typeof applicationEventEnvelopeSchema
 >;
 
-export const SEDES_CLIENT_PROTOCOL_VERSION = 228 as const;
+export const SEDES_CLIENT_PROTOCOL_VERSION = 229 as const;
 
 export const normalizedApplicationSessionSchema = z.strictObject({
   clientProtocolVersion: z.literal(SEDES_CLIENT_PROTOCOL_VERSION),

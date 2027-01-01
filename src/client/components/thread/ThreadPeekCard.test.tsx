@@ -37,9 +37,9 @@ function thread(): NormalizedApplicationThreadSummary {
     stateChangedAt: "2026-08-09T12:00:00.000Z",
     automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
   };
@@ -98,7 +98,7 @@ describe("ThreadPeekCard background state", () => {
     expect(stateRow()).toHaveTextContent("Waiting for subagent");
     expect(stateRow().querySelector('[data-glyph="background-agents"] .comet-spinner')).not.toBeNull();
 
-    view.rerender(<ThreadPeekCard thread={{ ...active, attention: { ...base.attention, unseenCompletion: true } }} projectLabel="Sedes" position={{ top: 10, left: 20 }} />);
+    view.rerender(<ThreadPeekCard thread={{ ...active, attention: { ...base.attention, unseenCompletion: { operationId: "op-1" } } }} projectLabel="Sedes" position={{ top: 10, left: 20 }} />);
     expect(stateRow()).toHaveTextContent("Finished while you were away · 1 subagent still running");
     expect(stateRow().querySelector('[data-glyph="unseen"] .flat-row-unseen-dot')).not.toBeNull();
     expect(view.container.querySelector('[data-row="unseen"]')).toBeNull();
@@ -196,7 +196,7 @@ describe("ThreadPeekCard detail beneath attention and background glyphs", () => 
       const base = thread();
       const view = render(
         <ThreadPeekCard
-          thread={{ ...base, ...overrides, attention: { ...base.attention, unseenCompletion: unseen } }}
+          thread={{ ...base, ...overrides, attention: { ...base.attention, unseenCompletion: unseen ? { operationId: "op-1" } : null } }}
           projectLabel="Sedes"
           position={{ top: 10, left: 20 }}
         />,

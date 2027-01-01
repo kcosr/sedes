@@ -90,9 +90,9 @@ describe("normalized application components", () => {
       stateChangedAt: "2026-07-30T15:00:00.000Z",
       automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
       attention: {
-        wake: false,
+        wake: null,
         automationContext: null,
-        unseenCompletion: true,
+        unseenCompletion: { operationId: "op-1" },
         queueFailure: false,
       },
     };
@@ -274,9 +274,9 @@ describe("normalized application components", () => {
       stateChangedAt: "2026-07-30T15:00:00.000Z",
       automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
       attention: {
-        wake: false,
+        wake: null,
         automationContext: null,
-        unseenCompletion: false,
+        unseenCompletion: null,
         queueFailure: false,
       },
     };
@@ -420,7 +420,7 @@ describe("normalized application components", () => {
       ...makeSidebarThread("done-child", "Duplicate title", "idle"),
       attention: {
         ...root.attention,
-        unseenCompletion: true,
+        unseenCompletion: { operationId: "op-1" },
       },
     };
     const children = [child, runningChild, failedChild, doneChild];
@@ -986,9 +986,9 @@ function makeSidebarThread(
     stateChangedAt: "2026-07-30T15:00:00.000Z",
     automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
   };
@@ -1024,9 +1024,9 @@ function sidebarElement(runState: "running" | "waiting_for_input") {
     stateChangedAt: "2026-07-30T15:00:00.000Z",
     automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
   };

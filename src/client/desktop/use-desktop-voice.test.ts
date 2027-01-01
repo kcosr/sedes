@@ -24,6 +24,8 @@ const listening = voiceSnapshot({ ...ready, phase: "listening", active: { ...act
   actions: voiceActions({ canSetKeepListening: true, canSend: true, canStop: true }) });
 const speaking = voiceSnapshot({ ...ready, phase: "speaking", active,
   actions: voiceActions({ canRecordDuringPlayback: true, canStop: true, canSkip: true }) });
+const realtime = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: main.id }),
+  settingsRevision: 5, realtime: { generation: 11, availability: "available" } });
 const call = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime" }),
   realtime: { generation: 12, phase: "active", target: { kind: "thread", threadId: main.id, threadTitle: null },
     timing: { activeMilliseconds: 6000, standbyMilliseconds: 1500, videoMilliseconds: 0 } } });
@@ -41,22 +43,22 @@ async function setup(initial: NativeVoiceState, inventory = [main, other, waitin
   await store.initialize();
   vi.mocked(useNativeVoice).mockReturnValue(store);
   const { result, rerender, unmount } = renderHook(
-    ({ threads, visible, connected }) => useDesktopVoice(threads, visible, connected),
-    { initialProps: { threads: inventory, visible: main.id, connected: true } },
+    ({ threads, visible, connected, scope }) => useDesktopVoice(threads, visible, connected, scope),
+    { initialProps: { threads: inventory, visible: main.id, connected: true, scope: "scope-1" } },
   );
   const command = (action: DesktopVoiceAction, targetId?: string): DesktopVoiceCommand => ({
     kind: "voice", action, token: result.current.voice!.token, ...(targetId && { targetId }),
   });
   const execute = (cmd: DesktopVoiceCommand) => act(async () => { await result.current.execute(cmd); });
   const update = (state: NativeVoiceState) => act(() => emit("stateChanged", state));
-  const disconnect = () => rerender({ threads: [], visible: main.id, connected: false });
+  const disconnect = () => rerender({ threads: [], visible: main.id, connected: false, scope: "scope-1" });
   return { plugin, store, result, emit, command, execute, update, disconnect, rerender, unmount };
 }
 
 describe("desktop voice controls", () => {
   it("hides voice without a native store and when voice is off", async () => {
     vi.mocked(useNativeVoice).mockReturnValue(null);
-    const unavailable = renderHook(() => useDesktopVoice([], null, true));
+    const unavailable = renderHook(() => useDesktopVoice([], null, true, "scope-1"));
     expect(unavailable.result.current.voice).toBeNull();
     unavailable.unmount();
     const h = await setup(ready);
@@ -152,6 +154,108 @@ describe("desktop voice controls", () => {
     const method = { skip: h.plugin.skipCurrentPlayback, stop: h.plugin.stopPlayback, interrupt: h.plugin.recordDuringPlayback }[action];
     expect(method).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, interactionId: "interaction-2",
       ...(action === "interrupt" && { desktopWidget: { expectedThreadId: main.id } }) });
+  });
+
+  it.each(["start-gpt", "start-thread"] as const)("binds %s to the current idle call and preserves the grant while starting", async action => {
+    const h = await setup(realtime);
+    const cmd = h.command(action);
+    expect(h.result.current.voice).toMatchObject({ phase: "idle", title: "Main chat", targetId: main.id,
+      status: "Ready · Realtime", targets: [], actions: ["start-gpt", "start-thread"] });
+    await expect(h.result.current.execute(h.command(action, other.id))).rejects.toThrow("changed");
+    let connect!: (state: NativeVoiceState) => void;
+    h.plugin.startRealtimeCall.mockReturnValue(new Promise(resolve => { connect = resolve; }));
+    let starting!: Promise<void>;
+    act(() => { starting = h.result.current.execute(cmd); });
+    expect(h.result.current.voice).toMatchObject({ phase: "busy", status: "Starting call…", token: cmd.token,
+      actions: ["start-gpt", "start-thread"] });
+    await expect(h.result.current.execute(cmd)).rejects.toThrow("changed");
+    expect(h.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, expectedSettingsRevision: 5, target: action === "start-thread" ? "thread" : "responses",
+      desktopWidget: { scope: "scope-1", token: cmd.token, isCurrent: expect.any(Function), expectedRealtimeGeneration: 11,
+        expectedThreadId: action === "start-thread" ? main.id : null },
+    });
+    await act(async () => { connect(call); await starting; });
+    expect(h.result.current.voice).toMatchObject({ phase: "call", actions: ["mute", "end"] });
+    await expect(h.result.current.execute(cmd)).rejects.toThrow("changed");
+  });
+
+  it("revokes an outstanding call grant if the same thread ID now names another target", async () => {
+    const h = await setup(realtime);
+    let resolve!: (state: NativeVoiceState) => void;
+    h.plugin.startRealtimeCall.mockReturnValue(new Promise(done => { resolve = done; }));
+    let starting!: Promise<void>;
+    act(() => { starting = h.result.current.execute(h.command("start-thread")); });
+    const grant = h.plugin.startRealtimeCall.mock.calls[0]![0].desktopWidget!;
+    h.update({ ...realtime, stateRevision: 2 });
+    expect(grant.isCurrent()).toBe(true);
+    h.rerender({ threads: [{ ...main, targetId: "replacement" }], visible: main.id, connected: true, scope: "scope-1" });
+    expect(grant.isCurrent()).toBe(false);
+    await act(async () => { resolve(realtime); await starting; });
+  });
+
+  it("mirrors default thread eligibility independently of GPT and never uses the viewed thread as a fallback", async () => {
+    const h = await setup(realtime, [other]);
+    expect(h.result.current.voice).toMatchObject({ title: "Realtime", targetId: null, actions: ["start-gpt"] });
+    for (const blocked of [{ available: false }, { inventoryState: "archived" }, { backingState: "creating" },
+      { backingState: "unbound" }] as const) {
+      h.rerender({ threads: [other, { ...main, ...blocked }], visible: other.id, connected: true, scope: "scope-1" });
+      expect(h.result.current.voice).toMatchObject({ title: "Realtime", targetId: null, actions: ["start-gpt"] });
+      await expect(h.result.current.execute(h.command("start-thread"))).rejects.toThrow("changed");
+    }
+    h.update({ ...realtime, settings: voiceSettings({ audioMode: "realtime" }) });
+    expect(h.result.current.voice).toMatchObject({ status: "No default thread", actions: ["start-gpt"] });
+    await h.execute(h.command("start-gpt"));
+    expect(h.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: "responses" }));
+  });
+
+  it("blocks unavailable or remote calls, pending actions and disconnects without disclosing errors or device names", async () => {
+    const h = await setup(realtime);
+    const cmd = h.command("start-gpt");
+    let release!: (state: NativeVoiceState) => void;
+    let pending!: Promise<void>;
+    act(() => { pending = h.store.run(() => new Promise(resolve => { release = resolve; })); });
+    expect(h.result.current.voice?.actions).toEqual([]);
+    await expect(h.result.current.execute(cmd)).rejects.toThrow("changed");
+    await act(async () => { release(realtime); await pending; });
+    for (const state of [
+      { ...realtime, clientConnectionToken: null },
+      { ...realtime, readiness: "storageUnavailable" as const },
+      voiceSnapshot({ ...realtime, realtime: { availability: "unavailable", error: "private endpoint" } }),
+      voiceSnapshot({ ...realtime, realtime: { availability: "unknown", error: "private response" } }),
+      voiceSnapshot({ ...realtime, realtime: { ...realtime.realtime,
+        otherCall: { phase: "active", deviceName: "private name", standby: false } } }),
+    ]) {
+      h.update(state);
+      expect(h.result.current.voice).toMatchObject({ targetId: null, actions: [] });
+      expect(JSON.stringify(h.result.current.voice)).not.toContain("private");
+      await expect(h.result.current.execute(h.command("start-gpt"))).rejects.toThrow("changed");
+    }
+    expect(h.result.current.voice?.status).toBe("Call on another device");
+    h.update(realtime);
+    h.disconnect();
+    expect(h.result.current.voice).toMatchObject({ targetId: null, actions: [] });
+    expect(h.plugin.startRealtimeCall).not.toHaveBeenCalled();
+  });
+
+  it("invalidates call commands across new scopes, same-name replacements, settings and call generations", async () => {
+    const h = await setup(realtime);
+    let cmd = h.command("start-thread");
+    const next = async () => {
+      await expect(h.result.current.execute(cmd)).rejects.toThrow("changed");
+      cmd = h.command("start-thread");
+    };
+    const sameName = { ...other, title: main.title };
+    h.rerender({ threads: [main, sameName], visible: main.id, connected: true, scope: "scope-2" });
+    await next();
+    h.rerender({ threads: [{ ...main, targetId: "other-target" }, sameName], visible: main.id, connected: true, scope: "scope-2" });
+    await next();
+    h.update({ ...realtime, settings: { ...realtime.settings, voiceThreadId: other.id } });
+    await next();
+    h.update({ ...realtime, settingsRevision: 6 });
+    await next();
+    h.update({ ...realtime, settingsRevision: 6, realtime: { ...realtime.realtime, generation: 12 } });
+    await next();
+    expect(h.plugin.startRealtimeCall).not.toHaveBeenCalled();
   });
 
   it("exposes only controls for an existing local call, retaining mute and end when offline", async () => {

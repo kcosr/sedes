@@ -36,6 +36,7 @@ const microphonePcm = () => { const values = new Int16Array(2400); values.fill(3
 const runtimes: ElectronVoiceRuntime[] = [];
 afterEach(async () => {
   for (const runtime of runtimes.splice(0)) await runtime.disconnect({ expectedConnectionGeneration: (await runtime.getState()).connectionGeneration });
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -126,7 +127,100 @@ function harness(realtime: Pick<ElectronVoiceRuntimeDependencies, "realtimeMedia
     request: (implementation: typeof requestImpl) => { requestImpl = implementation; } };
 }
 
+async function widgetCallHarness(captureStop?: Promise<void>) {
+  const canStartCall = vi.fn(async () => true);
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { sedesDesktop: { canStartCall } }));
+  const unused = vi.fn((): never => { throw new Error("Unexpected media start."); });
+  const openMicrophone = vi.fn(() => deferred<MediaStream>().promise);
+  const h = harness({ realtimeMedia: { available: () => true, openMicrophone, createPeer: unused,
+    createOutput: unused, createStream: unused, createAudioContext: unused } });
+  const settings = { audioMode: "realtime", voiceThreadId: THREAD, voiceThreadTitle: "Default thread" } as const;
+  if (captureStop) {
+    await h.enable();
+    await h.begin();
+    h.audio.stopCapture.mockReturnValueOnce(captureStop);
+    await h.runtime.stopCurrentInteraction({ ...await h.command(), interactionId: (await h.runtime.getState()).active!.id });
+  }
+  h.request(async path => {
+    if (path.endsWith("/status")) return Response.json({ available: true, call: null });
+    throw new Error("Unexpected request.");
+  });
+  if (captureStop) await h.runtime.updateSettings({ ...await h.command(),
+    expectedRevision: (await h.runtime.getState()).settingsRevision, patch: settings });
+  else await h.enable(settings);
+  await vi.waitFor(async () => expect((await h.runtime.getState()).realtime.availability).toBe("available"));
+  const state = await h.runtime.getState();
+  const input = {
+    ...await h.command(), expectedSettingsRevision: state.settingsRevision, target: "thread" as const,
+    desktopWidget: { scope: "scope", token: "token", isCurrent: () => true,
+      expectedThreadId: THREAD, expectedRealtimeGeneration: state.realtime.generation },
+  };
+  return { ...h, canStartCall, openMicrophone, input };
+}
+
 describe("Electron app-session voice", () => {
+  it.each(["thread", "responses"] as const)("allows a hidden-window %s call only through the authorized widget", async target => {
+    const h = await widgetCallHarness();
+    h.window(false);
+    const { desktopWidget, ...normal } = h.input;
+    await expect(h.runtime.startRealtimeCall({ ...normal, target })).rejects.toThrow("Open the Sedes window");
+    expect(h.canStartCall).not.toHaveBeenCalled();
+    const command = { ...normal, target, desktopWidget: { ...desktopWidget, expectedThreadId: target === "thread" ? THREAD : null } };
+    const state = await h.runtime.startRealtimeCall(command);
+    expect(h.canStartCall).toHaveBeenCalledExactlyOnceWith("scope", "token", target === "thread" ? "start-thread" : "start-gpt");
+    expect(state.realtime).toMatchObject({ phase: "connecting",
+      target: target === "thread" ? { kind: "thread", threadId: THREAD } : { kind: "responses" } });
+    await vi.waitFor(() => expect(h.openMicrophone).toHaveBeenCalledOnce());
+    await expect(h.runtime.startRealtimeCall(command)).rejects.toThrow("call or default thread changed");
+    expect(h.openMicrophone).toHaveBeenCalledOnce();
+  });
+
+  it("asks the host after conventional capture releases, enforcing denial even with the main window open", async () => {
+    const stop = deferred<void>();
+    const h = await widgetCallHarness(stop.promise);
+    const starting = h.runtime.startRealtimeCall(h.input);
+    await Promise.resolve();
+    expect(h.canStartCall).not.toHaveBeenCalled();
+    h.canStartCall.mockResolvedValue(false);
+    stop.resolve();
+    await expect(starting).rejects.toThrow("Open the desktop widget");
+    expect(h.canStartCall).toHaveBeenCalledOnce();
+    expect(h.openMicrophone).not.toHaveBeenCalled();
+    const { desktopWidget: _widget, ...normal } = h.input;
+    expect((await h.runtime.startRealtimeCall(normal)).realtime.phase).toBe("connecting");
+    expect(h.canStartCall).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a different default and rechecks settings after an outstanding widget grant", async () => {
+    const h = await widgetCallHarness();
+    const { desktopWidget, expectedSettingsRevision } = h.input;
+    await expect(h.runtime.startRealtimeCall({ ...h.input, desktopWidget: { ...desktopWidget, expectedThreadId: OTHER } }))
+      .rejects.toThrow("call or default thread changed");
+    const grant = deferred<boolean>();
+    h.canStartCall.mockReturnValueOnce(grant.promise);
+    const starting = h.runtime.startRealtimeCall(h.input);
+    await vi.waitFor(() => expect(h.canStartCall).toHaveBeenCalledTimes(2));
+    const changed = await h.runtime.updateSettings({ ...await h.command(), expectedRevision: expectedSettingsRevision,
+      patch: { voiceThreadId: OTHER } });
+    await h.runtime.updateSettings({ ...await h.command(), expectedRevision: changed.settingsRevision, patch: { voiceThreadId: THREAD } });
+    grant.resolve(true);
+    await expect(starting).rejects.toThrow("Voice settings");
+    expect(h.openMicrophone).not.toHaveBeenCalled();
+  });
+
+  it.each(["disconnect", "replacement"])("rejects a stale widget grant following %s", async change => {
+    const h = await widgetCallHarness();
+    const grant = deferred<boolean>();
+    h.canStartCall.mockReturnValueOnce(grant.promise);
+    const starting = h.runtime.startRealtimeCall(h.input);
+    await vi.waitFor(() => expect(h.canStartCall).toHaveBeenCalledOnce());
+    if (change === "disconnect") await h.runtime.disconnect(await h.command());
+    else h.input.desktopWidget.isCurrent = () => false;
+    grant.resolve(true);
+    await expect(starting).rejects.toThrow(change === "disconnect" ? "connection changed" : "call or default thread changed");
+    expect(h.openMicrophone).not.toHaveBeenCalled();
+  });
+
   it("publishes server call availability in Realtime and leaves conventional voice disconnected", async () => {
     const unused = vi.fn((): never => { throw new Error("Unexpected media start."); });
     const h = harness({ realtimeMedia: { available: () => true, openMicrophone: unused, createPeer: unused,

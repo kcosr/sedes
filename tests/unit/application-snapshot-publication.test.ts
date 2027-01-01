@@ -127,9 +127,9 @@ function durableSummary(
     stashedPromptCount: 0,
     pendingQuestionCount: 0,
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
   };
@@ -1787,6 +1787,39 @@ describe("ApplicationSnapshotPublicationBoundary", () => {
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({ threadRevision: 7 });
     subscription.close();
+  });
+
+  it("publishes replacement attention identities even when the badges and revisions stay unchanged", async () => {
+    const base = durableSummary("thread-1", 7);
+    const first = {
+      ...base.attention,
+      wake: { wokeAt: new Date(700).toISOString() },
+      unseenCompletion: { operationId: "first" },
+    };
+    const second = { ...first, unseenCompletion: { operationId: "second" } };
+    const nextWake = { ...second, wake: { wokeAt: new Date(900).toISOString() } };
+    const summaries: ApplicationThreadDurableSummary[] = [{ ...base, attention: first }];
+    const boundary = new ApplicationSnapshotPublicationBoundary(
+      incrementalSnapshots({ summaries }), new ScopedApplicationEventHubs(),
+    );
+    const hub = boundary.hub(scope);
+    const published: ApplicationThreadDurableSummary["attention"][] = [];
+    const subscription = hub.subscribe(({ event }) => {
+      if (event.type === "thread_upsert") published.push(event.thread.attention);
+    });
+    try {
+      await boundary.checkpoint(scope, hub);
+      for (const attention of [second, nextWake, nextWake, base.attention]) {
+        summaries[0] = { ...base, attention };
+        await boundary.publishThreadChange(scope, base.id);
+        await boundary.flush();
+        expect(hub.currentCheckpoint()?.event.snapshot.threads[0]?.attention).toEqual(attention);
+      }
+      expect(published).toEqual([second, nextWake, base.attention]);
+    } finally {
+      subscription.close();
+      await boundary.close();
+    }
   });
 
   it("republishes after a genuine summary change", async () => {

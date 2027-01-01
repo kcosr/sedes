@@ -152,9 +152,9 @@ function makeThread(
     stateChangedAt: isoAtNoon(0),
     automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
     attention: {
-      wake: false,
+      wake: null,
       automationContext: null,
-      unseenCompletion: false,
+      unseenCompletion: null,
       queueFailure: false,
     },
     ...overrides,
@@ -4441,7 +4441,7 @@ describe("InventorySidebar view modes", () => {
     ];
     const unseen = threads.map((thread) => ({
       ...thread,
-      attention: { ...thread.attention, unseenCompletion: true },
+      attention: { ...thread.attention, unseenCompletion: { operationId: "op-1" } },
     }));
     const view = renderSidebar(unseen);
     const groups = screen.getAllByTestId("flat-group");
@@ -5414,7 +5414,7 @@ describe("sidebar background work authority", () => {
 
     const completed = threads.map((thread) => ({
       ...thread,
-      attention: { ...thread.attention, unseenCompletion: true },
+      attention: { ...thread.attention, unseenCompletion: { operationId: "op-1" } },
     }));
     view.rerenderSidebar(makeState(completed));
     expect(view.container.querySelector('[data-glyph^="background-"]')).toBeNull();
@@ -5459,7 +5459,7 @@ describe("Projects Automations shelf vocabulary", () => {
     renderSidebar([
       makeThread("auto-finished", "Finished reminder", {
         automations: finished,
-        attention: { wake: false, automationContext: "triggered", unseenCompletion: false, queueFailure: false },
+        attention: { wake: null, automationContext: "triggered", unseenCompletion: null, queueFailure: false },
       }),
       makeThread("auto-active-sibling", "Daily update remains", {
         automations: { ...finished, totalCount: 2, enabledCount: 1 },
@@ -5526,7 +5526,7 @@ describe("Projects Automations shelf vocabulary", () => {
       }),
       makeThread("auto-context", "Context audit", {
         automations: automations({}),
-        attention: { wake: false, automationContext: "failed", unseenCompletion: false, queueFailure: false },
+        attention: { wake: null, automationContext: "failed", unseenCompletion: null, queueFailure: false },
       }),
       makeThread("auto-paused", "Paused attention", {
         automations: automations({ enabledCount: 0, pausedCount: 1, attentionCount: 1 }),
@@ -5778,7 +5778,7 @@ describe("shared default thread shelf", () => {
     const running = makeThread("default", "My default", { runState: "running" });
     const view = renderSidebar([running], { defaultThreadId: "default" });
     expect(within(screen.getByTestId("default-thread-row")).getByRole("img", { name: "Running" })).toBeVisible();
-    const unread = { ...running, runState: "idle" as const, attention: { ...running.attention, unseenCompletion: true } };
+    const unread = { ...running, runState: "idle" as const, attention: { ...running.attention, unseenCompletion: { operationId: "op-1" } } };
     view.rerenderSidebar(makeState([unread], { defaultThreadId: "default" }));
     const row = screen.getByTestId("default-thread-row");
     expect(within(row).getByRole("img", { name: "Finished while you were away" })).toBeVisible();

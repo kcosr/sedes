@@ -11,7 +11,7 @@ const thread: NormalizedApplicationThreadSummary = {
   preferredWorktree: null, preferredWorktreeRevision: 0, bookmarkRevision: 0, turnBookmarkCount: 0,
   groupId: null, groupAssignmentRevision: 0, queuedInputCount: 0, stashedPromptCount: 0,
   nonArchivedWorkpadCount: 0, pendingQuestionCount: 0,
-  attention: { wake: false, automationContext: null, unseenCompletion: false, queueFailure: false },
+  attention: { wake: null, automationContext: null, unseenCompletion: null, queueFailure: false },
 };
 afterEach(() => vi.unstubAllGlobals());
 

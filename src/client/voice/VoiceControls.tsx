@@ -10,6 +10,7 @@ import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import { VoiceQuickSheet } from "./VoiceQuickSheet.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { isAndroidClient } from "../app/client-platform.js";
+import { useDesktopStatus } from "../desktop/desktop-status.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useVoiceDestinationThreads } from "./use-voice-destination-threads.js";
 import type { ThreadReferenceLocation } from "../app/thread-picker-locations.js";
@@ -98,7 +99,11 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   }, [threadId, closeDrawer]);
   useLayoutEffect(() => store.registerNativeThreadOpener(revealThread), [store, revealThread]);
   const android = isAndroidClient();
-  const floating = useFloatingVoice(android, showCallCost, requestControls);
+  const overlayVisible = useFloatingVoice(android, showCallCost, requestControls);
+  const desktop = useDesktopStatus();
+  // The collapsed mic still provides access. A transient tray panel does not.
+  const floating = android ? overlayVisible
+    : !!(desktop?.widgetVisible && desktop.preferences.enabled && desktop.preferences.pinned);
   const threads = useVoiceDestinationThreads(inventory, {
     applicationStore: state.native && isSpeechMode(state.native.settings.audioMode) ? applicationStore : undefined,
     authoritative: backgroundWorkCurrent, viewedId: threadId, nextId: state.native?.nextRecordingTarget?.threadId,
@@ -194,11 +199,13 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const canTarget = native.actions.canRetarget;
   // Voice is on without a session (Android stopped or refused the service): only a user-initiated mode write resumes it.
   const resumable = !off && native.actions.canResume;
-  const hidden = android && (barVisibility === "hidden" || (barVisibility === "floating" && floating));
+  const hidden = barVisibility === "hidden" || (barVisibility === "floating" && floating);
   const needsAttention = savedElsewhere || missingRecovery || resumable ||
     native.readiness === "permissionRequired" || native.readiness === "speechConfigurationRequired";
+  // Desktop has no voice notification to stop an interaction if the widget disappears.
+  const needsControls = !floating && (realtime !== null || (!android && active !== null));
   const showBar = barVisibility === "always" || showingRecovery || needsStorageRetry || !!state.uncertainInputWarning ||
-    (!off && (!hidden || needsAttention || (realtime !== null && !floating)));
+    (!off && (!hidden || needsAttention || needsControls));
   // Native Stop discards a recording that has not been sent yet.
   const cancels = ["validating", "announcing", "arming", "listening", "recognizing"].includes(phase);
   const showingInput = ["validating", "announcing", "arming", "listening", "recognizing", "submitting", "recovering"].includes(phase);

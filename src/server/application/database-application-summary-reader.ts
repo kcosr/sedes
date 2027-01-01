@@ -72,9 +72,10 @@ type SummaryRow = ThreadAutomationSummaryRow & {
   readonly nonArchivedWorkpadCount: number;
   readonly pendingQuestionCount: number;
   readonly settlementBlockedByAutomation: 0 | 1;
-  readonly wake: 0 | 1;
+  readonly wokeAt: number | null;
+  readonly hasWakeReminder: 0 | 1;
   readonly automationContext: "triggered" | "failed" | null;
-  readonly unseenCompletion: 0 | 1;
+  readonly unseenOperationId: string | null;
   readonly queueFailure: 0 | 1;
 };
 
@@ -103,9 +104,12 @@ function iso(milliseconds: number): string {
 
 function attention(row: SummaryRow): NormalizedSidebarAttention {
   return {
-    wake: row.wake === 1,
+    wake: row.wokeAt === null ? null : {
+      wokeAt: iso(row.wokeAt),
+      ...(row.hasWakeReminder === 1 ? { hasReminder: true as const } : {}),
+    },
     automationContext: row.automationContext,
-    unseenCompletion: row.unseenCompletion === 1,
+    unseenCompletion: row.unseenOperationId === null ? null : { operationId: row.unseenOperationId },
     queueFailure: row.queueFailure === 1,
   };
 }
@@ -418,15 +422,6 @@ export class DatabaseApplicationThreadSummaryReader
               )
             GROUP BY application_thread_id
           ),
-          scoped_completion AS (
-            SELECT application_thread_id AS thread_id, 1 AS unseen_completion
-            FROM requested_threads AS requested
-            CROSS JOIN submission_completion_observations AS completion
-              ON completion.application_thread_id = requested.id
-            WHERE completion.tenant_id = ? AND completion.owner_principal_id = ?
-              AND ${unacknowledgedCompletionSql("completion")}
-            GROUP BY application_thread_id
-          ),
           scoped_stashes AS (
             SELECT stash.thread_id, count(*) AS stashed_prompt_count
             FROM requested_threads AS requested
@@ -512,16 +507,28 @@ export class DatabaseApplicationThreadSummaryReader
             coalesce(stash.stashed_prompt_count, 0) AS stashedPromptCount,
             coalesce(workpad.non_archived_workpad_count, 0) AS nonArchivedWorkpadCount,
             coalesce(question.pending_question_count, 0) AS pendingQuestionCount,
-            CASE
-              WHEN ${unacknowledgedWakeSql("principal")} THEN 1 ELSE 0
-            END AS wake,
+            CASE WHEN ${unacknowledgedWakeSql("principal")} THEN principal.woke_at END AS wokeAt,
+            (principal.wake_reminder_text IS NOT NULL) AS hasWakeReminder,
             CASE
               WHEN automations.automationAttentionCount > 0
                 OR ${threadAutomationChildProblemSql("thread")} THEN 'failed'
               WHEN ${threadAutomationTriggeredSql("thread")} THEN 'triggered'
               ELSE NULL
             END AS automationContext,
-            coalesce(completion.unseen_completion, 0) AS unseenCompletion,
+            -- Match the thread snapshot and acknowledgeThrough ordering.
+            -- Keep the lookup on this thread's unread rows. The chronological
+            -- index would search every other thread when this one is read.
+            (
+              SELECT completion.operation_id
+              FROM submission_completion_observations AS completion
+                INDEXED BY submission_completion_application_summary
+              WHERE completion.tenant_id = thread.tenant_id
+                AND completion.owner_principal_id = thread.owner_principal_id
+                AND completion.application_thread_id = thread.id
+                AND ${unacknowledgedCompletionSql("completion")}
+              ORDER BY completion.attention_created_at DESC, completion.operation_id DESC
+              LIMIT 1
+            ) AS unseenOperationId,
             coalesce(queue.queue_failure, 0) AS queueFailure
           FROM requested_threads AS requested
           CROSS JOIN application_threads AS thread
@@ -558,8 +565,6 @@ export class DatabaseApplicationThreadSummaryReader
           LEFT JOIN thread_automations AS automations
             ON automations.thread_id = thread.id
           LEFT JOIN scoped_queue AS queue ON queue.thread_id = thread.id
-          LEFT JOIN scoped_completion AS completion
-            ON completion.thread_id = thread.id
           LEFT JOIN scoped_stashes AS stash ON stash.thread_id = thread.id
           LEFT JOIN scoped_turn_bookmarks AS bookmark
             ON bookmark.thread_id = thread.id
@@ -571,8 +576,6 @@ export class DatabaseApplicationThreadSummaryReader
     )
       .all(
         ...requestedThreadParameters,
-        scope.tenantId,
-        scope.principalId,
         scope.tenantId,
         scope.principalId,
         scope.tenantId,

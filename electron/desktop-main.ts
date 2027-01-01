@@ -32,6 +32,7 @@ export function installDesktop(main: BrowserWindow): void {
   const names = new Map<string, string>();
   let lockEvent: boolean | undefined;
   let locked = powerMonitor.getSystemIdleState(1) === "locked";
+  let changingLock = false;
   const shell = createDesktopShell(main, { createWidget, changed: publishStatus });
 
   function focused() {
@@ -47,23 +48,27 @@ export function installDesktop(main: BrowserWindow): void {
   }
 
   // Linux desktops can report idle state without sending lock-screen events.
-  // Recheck at the point of acknowledgement, even if focus never changed.
+  // Recheck before acknowledging or starting a call, even if focus never changed.
   function refreshLock(): boolean {
     const next = lockEvent ?? (powerMonitor.getSystemIdleState(1) === "locked");
     if (next === locked) return false;
     locked = next;
-    shell.update(locked ? null : data);
+    // Tearing down a visible widget also raises a status change. Publish
+    // the completed transition once, after both window and lock are current.
+    changingLock = true;
+    try { shell.update(locked ? null : data); }
+    finally { changingLock = false; }
     sendStatus();
     return true;
   }
 
   function publishStatus() {
-    if (!refreshLock()) sendStatus();
+    if (!changingLock && !refreshLock()) sendStatus();
   }
 
   function publishWidget() {
     const widget = shell.widget();
-    if (!widget || widget.isDestroyed() || widget.webContents.getURL() !== page) return;
+    if (!widget || widget.isDestroyed() || widget.webContents.isDestroyed() || widget.webContents.getURL() !== page) return;
     const status = shell.status();
     const view = status.preferences.enabled && !locked ? widgetData(data, status.preferences.hideTitles, names) : null;
     widget.webContents.send("widget:state", status, view);
@@ -104,6 +109,16 @@ export function installDesktop(main: BrowserWindow): void {
     refreshLock();
     return focused();
   });
+  contents.ipc.handle("desktop:can-start-call", (event, scope, token, action) => {
+    if (!fromWindow(event, main, hostUrl)) return false;
+    refreshLock();
+    const status = shell.status();
+    const widget = shell.widget();
+    return !locked && status.preferences.enabled && status.widgetVisible &&
+      !!widget && !widget.isDestroyed() && !widget.webContents.isDestroyed() && widget.webContents.getURL() === page &&
+      (action === "start-thread" || action === "start-gpt") &&
+      allowedCommand(data, scope, { kind: "voice", token, action });
+  });
   contents.ipc.on("desktop:configure", (event, patch) => {
     if (!fromWindow(event, main, hostUrl) || !validPreferences(patch, false)) return;
     if (patch.enabled === false) update(null);
@@ -137,16 +152,19 @@ export function installDesktop(main: BrowserWindow): void {
     view.on("will-frame-navigate", event => event.preventDefault());
     view.on("will-redirect", event => event.preventDefault());
 
-    const trusted = (event: IpcMainEvent) => {
+    const trusted = (event: IpcMainEvent, { requireVisible = true } = {}) => {
       if (!fromWindow(event, widget, url => url === page)) return false;
       refreshLock();
-      return shell.widget() === widget && shell.status().preferences.enabled && !locked;
+      const status = shell.status();
+      return shell.widget() === widget && status.preferences.enabled && !locked && (!requireVisible || status.widgetVisible);
     };
+    // The first layout is measured while hidden. Only subscriptions and
+    // measurements may arrive before the widget has actually been shown.
     view.ipc.on("widget:subscribe", event => {
-      if (trusted(event)) publishWidget();
+      if (trusted(event, { requireVisible: false })) publishWidget();
     });
     view.ipc.on("widget:resize", (event, size) => {
-      if (trusted(event) && validSize(size)) shell.resize(size);
+      if (trusted(event, { requireVisible: false }) && validSize(size)) shell.resize(size);
     });
     view.ipc.on("widget:configure", (event, patch) => {
       if (!trusted(event) || !validPreferences(patch, true)) return;
@@ -154,7 +172,7 @@ export function installDesktop(main: BrowserWindow): void {
       shell.configure(patch);
     });
     view.ipc.on("widget:command", (event, scope, command) => {
-      if (!trusted(event) || !widget.isVisible() || !allowedCommand(data, scope, command)) return;
+      if (!trusted(event) || !allowedCommand(data, scope, command)) return;
       if (!main.isDestroyed() && hostUrl(contents.getURL())) contents.send("desktop:command", scope, command);
     });
     view.ipc.on("widget:open", event => { if (trusted(event)) shell.openMain(); });

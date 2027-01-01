@@ -78,6 +78,11 @@ function WidgetView({ status, data, panel, bridge, setPanel }: Snapshot & {
   const { container, base } = useWidgetSize(bridge);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const pinLabel = pinned ? "Unpin widget" : "Pin widget";
+  const openLabel = activity?.partial ? "Open Sedes · Some older forks are unavailable" : "Open Sedes";
+  const openMain = () => {
+    setPanel(null);
+    bridge.openMain();
+  };
   const toggle = (view: Panel["view"]) => {
     if (document.activeElement instanceof HTMLButtonElement) trigger.current = document.activeElement;
     setPanel(panel?.view === view ? null : { view });
@@ -116,10 +121,7 @@ function WidgetView({ status, data, panel, bridge, setPanel }: Snapshot & {
       <div ref={base} className="base" data-phase={voice?.phase ?? "off"} data-expanded={expanded}>
         <div className="rail">
           <span className="grip" title="Drag to move"><GripVertical size={15} /></span>
-          <button type="button" className="logo" aria-expanded={panel?.view === "attention"}
-            aria-label={activity?.partial ? "Needs attention · Partial activity" : "Needs attention"}
-            title={activity?.partial ? "Needs attention · Some older forks are unavailable" : "Needs attention"}
-            onClick={() => toggle("attention")}>
+          <button type="button" className="logo" aria-label={openLabel} title={openLabel} onClick={openMain}>
             <img width={27} height={27} draggable={false} src={glyph} alt="" />
             {activity?.partial && <span>!</span>}
           </button>
@@ -134,7 +136,7 @@ function WidgetView({ status, data, panel, bridge, setPanel }: Snapshot & {
               </button>
             );
           }) : (
-            <button type="button" className="offline" title="Open Sedes" onClick={() => bridge.openMain()}>
+            <button type="button" className="offline" title="Open Sedes" onClick={openMain}>
               <CloudOff size={16} /> Reconnecting…
             </button>
           )}
@@ -156,14 +158,10 @@ function WidgetView({ status, data, panel, bridge, setPanel }: Snapshot & {
         )}
       </div>
       {panel && (
-        <Drawer panel={panel} activity={activity} voice={voice} onPanel={navigate} onTarget={select}
-          onOpen={threadId => {
-            if (data) bridge.command(data.scope, { kind: "open", threadId });
-            setPanel(null);
-          }}
-          onMain={() => {
-            bridge.openMain();
-            setPanel(null);
+        <Drawer panel={panel} activity={activity} voice={voice} onPanel={navigate} onTarget={select} onMain={openMain}
+          onCommand={command => {
+            if (data) bridge.command(data.scope, command);
+            if (command.kind === "open") setPanel(null);
           }} />
       )}
     </main>

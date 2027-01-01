@@ -965,9 +965,9 @@ async function fixture(
         .map((threadId) => ({
           ...summary(repository, scope, threadId),
           attention: {
-            wake: false,
+            wake: null,
             automationContext: null,
-            unseenCompletion: false,
+            unseenCompletion: null,
             queueFailure: false,
           },
         }));
@@ -1228,9 +1228,9 @@ async function fixture(
         threadIds.map((threadId) => ({
           ...summary(repository, scope, threadId),
           attention: {
-            wake: false,
+            wake: null,
             automationContext: null,
-            unseenCompletion: false,
+            unseenCompletion: null,
             queueFailure: false,
           },
         })),
@@ -1248,9 +1248,9 @@ async function fixture(
         threadIds.map((threadId) => ({
           ...summary(repository, scope, threadId),
           attention: {
-            wake: false,
+            wake: null,
             automationContext: null,
-            unseenCompletion: false,
+            unseenCompletion: null,
             queueFailure: false,
           },
         })),

@@ -991,10 +991,12 @@ describe("backend-normalized application adapters", () => {
       });
       const read = () => summaries.listByIds(current.scope, [current.threadId]);
       expect(read()).toHaveLength(1);
-      expect(read()[0]).toMatchObject({ queuedInputCount: 5, attention: { queueFailure: true, unseenCompletion: false } });
+      expect(read()[0]).toMatchObject({ queuedInputCount: 5, attention: { queueFailure: true, unseenCompletion: null } });
       observe(current.threadId, "unseen-completion", true, 650);
       const wanted = read();
-      expect(wanted[0]).toMatchObject({ queuedInputCount: 5, attention: { queueFailure: true, unseenCompletion: true } });
+      expect(wanted[0]).toMatchObject({
+        queuedInputCount: 5, attention: { queueFailure: true, unseenCompletion: { operationId: "unseen-completion" } },
+      });
       expect(summaries.listByIds(current.scope, [current.threadId, current.threadId, current.threadId])).toEqual(wanted);
       expect(summaries.listByIds(current.scope, Array(100).fill(current.threadId))).toEqual(wanted);
       expect(() => summaries.listByIds(current.scope, Array(101).fill(current.threadId))).toThrow("application_summary_page_too_large");
@@ -1003,8 +1005,10 @@ describe("backend-normalized application adapters", () => {
       expect(summaries.listByIds(current.scope, ["missing-thread"])).toEqual([]);
       queue.acknowledgeFailure(current.scope, current.threadId, `${current.threadId}-queue-5`, 700);
       completion.acknowledgeThrough(current.scope, current.threadId, "unseen-completion", 710);
-      expect(read()[0]).toMatchObject({ queuedInputCount: 4, attention: { queueFailure: false, unseenCompletion: false } });
-      expect(summaries.listByIds(current.scope, [other.id])[0]).toMatchObject({ queuedInputCount: 5, attention: { queueFailure: true, unseenCompletion: true } });
+      expect(read()[0]).toMatchObject({ queuedInputCount: 4, attention: { queueFailure: false, unseenCompletion: null } });
+      expect(summaries.listByIds(current.scope, [other.id])[0]).toMatchObject({
+        queuedInputCount: 5, attention: { queueFailure: true, unseenCompletion: { operationId: "other-unseen-completion" } },
+      });
 
       captured.length = 0;
       try {
@@ -1092,7 +1096,9 @@ describe("backend-normalized application adapters", () => {
         beforeCompletion.map((row) => ({ ...row as Record<string, unknown>, classified_result_json: null })),
       );
       const summaries = new DatabaseApplicationThreadSummaryReader({ inventory: new InventoryRepository(current.database), queue: new QueuedInputRepository(current.database), completion });
-      expect(summaries.listByIds(current.scope, [current.threadId])[0]).toMatchObject({ queuedInputCount: 1, attention: { queueFailure: true, unseenCompletion: true } });
+      expect(summaries.listByIds(current.scope, [current.threadId])[0]).toMatchObject({
+        queuedInputCount: 1, attention: { queueFailure: true, unseenCompletion: { operationId: "retained-before-upgrade" } },
+      });
     } finally { current.database.close(); }
   });
 
@@ -2145,7 +2151,7 @@ describe("backend-normalized application adapters", () => {
         summaryReader
           .list(current.scope, current.environmentId)
           .find(({ id }) => id === current.threadId)?.attention.wake,
-      ).toBe(true);
+      ).toEqual({ wokeAt: new Date(700).toISOString() });
 
       await inventoryService.transition(
         current.scope,
@@ -2251,6 +2257,8 @@ describe("backend-normalized application adapters", () => {
       expect(inventory.getInventory(current.scope, current.threadId)).toEqual(
         woken,
       );
+      expect(summaryReader.listByIds(current.scope, [current.threadId])[0]?.attention.wake)
+        .toEqual({ wokeAt: new Date(950).toISOString(), hasReminder: true });
 
       publish.mockClear();
       await attention.dismiss(current.scope, current.threadId, {
@@ -2285,7 +2293,7 @@ describe("backend-normalized application adapters", () => {
         summaryReader
           .list(current.scope, current.environmentId)
           .find(({ id }) => id === current.threadId)?.attention.wake,
-      ).toBe(false);
+      ).toBeNull();
     } finally {
       current.database.close();
     }
@@ -2917,9 +2925,9 @@ describe("backend-normalized application adapters", () => {
         turnBookmarkCount: 1,
         backend: { label: { text: "Primary Pi" }, brand: "pi" },
         attention: {
-          wake: true,
+          wake: { wokeAt: new Date(700).toISOString() },
           automationContext: null,
-          unseenCompletion: true,
+          unseenCompletion: { operationId: "summary-completion" },
           queueFailure: true,
         },
         automations: {

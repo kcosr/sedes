@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DesktopActivity, DesktopGroup } from "../../../electron/desktop-contract.js";
+import type { DesktopActivity, DesktopGroup, DesktopRow } from "../../../electron/desktop-contract.js";
 import type {
   NormalizedApplicationSnapshot,
   NormalizedApplicationThreadSummary as Thread,
@@ -34,7 +34,7 @@ function reason(thread: Thread, group: DesktopGroup): string {
       if (pendingQuestionCount > 0) {
         return `${pendingQuestionCount} unanswered question${pendingQuestionCount === 1 ? "" : "s"}`;
       }
-      return "Snooze ended";
+      return thread.attention.wake?.hasReminder ? "Snooze ended · Saved note" : "Snooze ended";
     case "failed":
       if (runState === "failed") return "Turn failed";
       if (thread.attention.queueFailure) return "Queued input failed";
@@ -54,6 +54,10 @@ export function desktopLabel(text: string): string {
   return line.length <= 160 ? line : line.slice(0, 159).replace(/[\uD800-\uDBFF]$/, "") + "…";
 }
 
+export type DesktopMarker =
+  | { kind: "unseen_completion"; operationId: string }
+  | { kind: "wake"; wokeAt: string };
+
 function desktopInventory(
   threads: readonly Thread[],
   projects: NormalizedApplicationSnapshot["projects"],
@@ -67,17 +71,31 @@ function desktopInventory(
     const group = desktopGroup(thread);
     if (group) groups[group].push(thread);
   }
-  const activity: DesktopActivity = {
-    counts: { waiting: 0, failed: 0, unread: 0, running: 0 }, rows: [], partial,
-  };
+  const counts = { waiting: 0, failed: 0, unread: 0, running: 0 };
+  type Action = NonNullable<DesktopRow["ack"]>["kind"];
+  const rows: (Omit<DesktopRow, "ack"> & { action: Action | null })[] = [];
+  const markers = new Map<string, DesktopMarker>();
   const ordered = new Set<Thread>();
   for (const group of GROUPS) {
     const members = groups[group];
-    activity.counts[group] = members.length;
+    counts[group] = members.length;
     members.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.id.localeCompare(b.id));
+    // Include every counted unread thread, even beyond the preview limit.
+    if (group === "unread") for (const thread of members) {
+      const completion = thread.attention.unseenCompletion!;
+      markers.set(thread.id, { kind: "unseen_completion", operationId: completion.operationId });
+    }
     for (const thread of members.slice(0, ROWS_PER_GROUP)) {
       ordered.add(thread);
-      activity.rows.push({
+      const { attention, runState, pendingQuestionCount } = thread;
+      let action: Action | null = group === "unread" ? "read" : null;
+      if (group === "waiting" && attention.wake && !pendingQuestionCount &&
+          runState !== "waiting_for_input" && runState !== "waiting_for_approval") {
+        markers.set(thread.id, { kind: "wake", wokeAt: attention.wake.wokeAt });
+        action = attention.wake.hasReminder ? "wake-note" : "wake";
+      }
+      rows.push({
+        action,
         id: thread.id,
         title: desktopLabel(thread.title.text) || "Untitled thread",
         project: desktopLabel(locations.get(thread.workspaceId) ?? "Project"),
@@ -89,7 +107,7 @@ function desktopInventory(
   }
   // The voice picker has its own limit. Give displayed rows first choice.
   for (const thread of threads) ordered.add(thread);
-  return { activity, threads: [...ordered] };
+  return { counts, rows, partial, markers, threads: [...ordered] };
 }
 
 /** The server counts the entire subtree, including archived and top-level forks. */
@@ -208,13 +226,13 @@ export function useDesktopActivity(
   store: ApplicationClientStore,
   state: ApplicationClientState,
   connected: boolean,
-): { activity: DesktopActivity | null; threads: readonly Thread[] } {
+): { activity: DesktopActivity | null; threads: readonly Thread[]; markers: ReadonlyMap<string, DesktopMarker> } {
   const snapshot = connected && state.status === "ready" && state.authoritative &&
     state.connection === "connected" ? state.snapshot : undefined;
   const { threads: extra, partial } = useMissingForks(store, snapshot);
   const { threads: live, projects, workspaces } = snapshot ?? {};
-  return useMemo(() => {
-    if (!live || !projects || !workspaces) return { activity: null, threads: [] };
+  const inventory = useMemo(() => {
+    if (!live || !projects || !workspaces) return;
     const threads = live.filter(thread => thread.inventoryState !== "archived");
     if (extra?.size) {
       const held = new Set(live.map(thread => thread.id));
@@ -224,4 +242,19 @@ export function useDesktopActivity(
     }
     return desktopInventory(threads, projects, workspaces, partial);
   }, [live, projects, workspaces, extra, partial]);
+  // Bind clicks to the exact displayed occurrences. Never send operation IDs
+  // or wake timestamps to the separate widget, even in privacy mode.
+  const key = inventory && JSON.stringify([...inventory.markers]);
+  const tokens = useMemo(() => ({ row: crypto.randomUUID(), all: crypto.randomUUID() }), [key]);
+  return useMemo(() => {
+    if (!inventory) return { activity: null, threads: [], markers: new Map<string, DesktopMarker>() };
+    const { counts, rows, partial, markers, threads } = inventory;
+    const activity: DesktopActivity = {
+      counts, partial, ackState: "idle", unreadToken: !partial && counts.unread ? tokens.all : null,
+      rows: rows.map(({ action, ...row }, index) => ({
+        ...row, ack: action ? { kind: action, token: tokens.row + index } : null,
+      })),
+    };
+    return { activity, threads, markers };
+  }, [inventory, tokens]);
 }
