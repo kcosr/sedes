@@ -401,7 +401,7 @@ User-facing changes are collected here before release. See the
   ([#195](https://github.com/kcosr/sedes/pull/195))
 
 - Agent messages and automatic results show the sending thread’s title and full ID. Sends report **Submit**, **Steer**, or **Queue** on admission. Callback requests from one thread for the same recipient turn share one terminal report, with final answer text preferred. Use the send’s operation ID to read later messages in that turn with `thread.messages`.
-  ([#182](https://github.com/kcosr/sedes/pull/182))
+  ([#182](https://github.com/kcosr/sedes/pull/182), [#293](https://github.com/kcosr/sedes/pull/293))
 
 - **Quick settings** replaces the navigation bell. Open the sliders to pause notifications, route completed turns to a thread, or show summaries by default. Android and Electron also offer a voice switch that restores the device’s last Input or Speak mode.
   ([#180](https://github.com/kcosr/sedes/pull/180))
