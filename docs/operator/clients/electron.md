@@ -425,6 +425,8 @@ names with numbers and hides project names in the widget.
   account, regardless of sidebar filters. Each thread appears once. Waiting
   includes questions and reminders, failures include queue and automation
   issues, then unread replies complete the attention total. Running is separate.
+  The [helper reply setting](../../user/settings.md#unread-replies-from-helpers)
+  controls which successful replies count as unread across devices.
   A partial indicator means some older forks are still loading or unavailable.
 - Select a count, then a row to preview its title, project, status and time.
   The list shows up to 50 recent threads per category. Peeking leaves replies

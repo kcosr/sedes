@@ -159,6 +159,7 @@ User-facing changes are collected here before release. See the
 - Successful replies in threads that agents create or fork no longer count
   as unread by default. Turn on [Show unread replies from helpers](docs/user/settings.md#unread-replies-from-helpers)
   in **Settings → General** to include them across your devices.
+  ([#292](https://github.com/kcosr/sedes/pull/292))
 
 - [Open self-contained HTML](docs/user/html-previews.md) directly in Files.
   Headers start hidden for HTML, images in Files and Pages documents.
