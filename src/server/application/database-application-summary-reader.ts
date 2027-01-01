@@ -90,7 +90,7 @@ export const MAXIMUM_APPLICATION_BOOTSTRAP_FORKS = 1_000;
 type SummaryStatementShape = "list" | "structure" | "forkSelectionSaturated" | "showDelegatedUnread" | number;
 
 // Statements belong to their connection, including when multiple readers share
-// it. The three fixed queries and 1–100 unique-ID shapes bound this cache to 103
+// it. The four fixed queries and 1–100 unique-ID shapes bound this cache to 104
 // statements per connection. Scope and IDs are bound afresh on every execution;
 // results are never cached, so reads observe the connection's current transaction.
 const summaryStatements = new WeakMap<

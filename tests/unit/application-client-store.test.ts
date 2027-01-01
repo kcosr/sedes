@@ -470,7 +470,10 @@ describe("ApplicationClientStore lineage", () => {
     } as unknown as ApiClient, transport);
     await store.initialize();
     const replace = (sequence: number, show: boolean) => {
-      const next = { ...snapshot(), ...(show && { showDelegatedUnread: true }) };
+      const next = {
+        ...snapshot(), lineageFamilies: [{ sourceThreadId: "root", descendantCount: 3 }],
+        ...(show && { showDelegatedUnread: true }),
+      };
       expect(store.normalized.apply({
         ...snapshotEnvelope(),
         eventId: `00000000-0000-4000-8000-000000000001.${sequence}`,
@@ -489,6 +492,43 @@ describe("ApplicationClientStore lineage", () => {
     await superseded;
     expect(children()).toEqual(["fresh", "other"]);
     expect(listThreadDescendants).toHaveBeenCalledTimes(4);
+    store.dispose();
+  });
+
+  it("keeps every requested family and page across a second toggle during a refresh", async () => {
+    let release!: (page: NormalizedThreadDescendantsPage) => void;
+    const listThreadDescendants = vi.fn<ApiClient["listThreadDescendants"]>()
+      .mockResolvedValueOnce({ descendants: [], nextCursor: "second" })
+      .mockResolvedValueOnce({ descendants: [] })
+      .mockResolvedValueOnce({ descendants: [] })
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce({ descendants: [], nextCursor: "new-second" })
+      .mockResolvedValueOnce({ descendants: [] })
+      .mockResolvedValueOnce({ descendants: [] });
+    const store = new ApplicationClientStore({
+      session: vi.fn(async () => session()), listThreadDescendants,
+    } as unknown as ApiClient, transport);
+    await store.initialize();
+    await store.loadMoreDescendants("root");
+    await store.loadMoreDescendants("root");
+    await store.loadMoreDescendants("child");
+    for (const sequence of [1, 2]) {
+      const next = {
+        ...snapshot(), ...(sequence === 1 && { showDelegatedUnread: true }),
+        lineageFamilies: ["root", "child"].map(sourceThreadId => ({ sourceThreadId, descendantCount: 100 })),
+      };
+      expect(store.normalized.apply({
+        ...snapshotEnvelope(),
+        eventId: `00000000-0000-4000-8000-000000000001.${sequence}`,
+        event: { type: "snapshot", generation: "generation-1", snapshot: next },
+      })).toEqual({ kind: "applied" });
+    }
+    release({ descendants: [], nextCursor: "obsolete" });
+    await vi.waitFor(() => expect(store.getSnapshot().descendantPages.child?.loaded).toBe(true));
+    expect(listThreadDescendants.mock.calls.slice(3)).toEqual([
+      ["root", { pageSize: 50 }], ["root", { pageSize: 50 }],
+      ["root", { pageSize: 50, cursor: "new-second" }], ["child", { pageSize: 50 }],
+    ]);
     store.dispose();
   });
 

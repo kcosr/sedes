@@ -69,6 +69,8 @@ export interface ApplicationClientState {
   readonly pendingThreadConfigurationCopySourceIds: readonly string[];
 }
 
+type DescendantLoad = { pages: number; requested: number; pending?: Promise<void> };
+
 export interface DescendantPageState {
   readonly descendants: readonly NormalizedThreadDescendant[];
   readonly nextCursor?: string;
@@ -112,7 +114,7 @@ export class ApplicationClientStore {
   #reconnectSessionRefresh?: Promise<void>;
   #reconnectSessionRefreshNeeded = false;
   #sessionRequestSequence = 0;
-  #descendantLoads = new Map<string, { pages: number; pending?: Promise<void> }>();
+  #descendantLoads = new Map<string, DescendantLoad>();
   readonly #pendingCreatedThreadWorkspaces = new Map<string, string>();
   readonly #threadConfigurationCopyAttempts = new Map<
     string,
@@ -645,10 +647,11 @@ export class ApplicationClientStore {
 
   loadMoreDescendants(threadId: string): Promise<void> {
     const loads = this.#descendantLoads;
-    const load = loads.get(threadId) ?? { pages: 0 };
+    const load = loads.get(threadId) ?? { pages: 0, requested: 0 };
     if (load.pending) return load.pending;
     const page = this.#state.descendantPages[threadId];
     if (page?.loaded && !page.nextCursor) return Promise.resolve();
+    load.requested = Math.max(load.requested, load.pages + 1);
     loads.set(threadId, load);
     this.#replaceState({
       ...this.#state,
@@ -732,11 +735,9 @@ export class ApplicationClientStore {
 
   // Older forks are outside the live snapshot. Re-read only the pages the
   // user requested. A later preference change supersedes the whole pass.
-  async #reloadDescendants(previous: ReadonlyMap<string, { pages: number; pending?: Promise<void> }>) {
-    const loads = this.#descendantLoads;
-    for (const [id, load] of previous) {
-      const count = load.pages + (load.pending ? 1 : 0);
-      for (let page = 0; page < count; page++) {
+  async #reloadDescendants(loads: ReadonlyMap<string, DescendantLoad>) {
+    for (const [id, load] of loads) {
+      while (load.pages < load.requested) {
         if (this.#disposed || loads !== this.#descendantLoads) return;
         try {
           await this.loadMoreDescendants(id);
@@ -979,10 +980,17 @@ export class ApplicationClientStore {
     const normalized = this.normalized.state;
     const prevSnapshot = this.#state.snapshot;
     const nextSnapshot = normalized.snapshot;
-    const reload = prevSnapshot && nextSnapshot &&
-      prevSnapshot.showDelegatedUnread !== nextSnapshot.showDelegatedUnread
-      ? this.#descendantLoads : undefined;
-    if (reload) this.#descendantLoads = new Map();
+    let reload: Map<string, DescendantLoad> | undefined;
+    if (prevSnapshot && nextSnapshot && prevSnapshot.showDelegatedUnread !== nextSnapshot.showDelegatedUnread) {
+      // Retain the requested depth for every family, including those still
+      // queued if a previous preference change is partway through a refresh.
+      reload = new Map();
+      for (const { sourceThreadId } of nextSnapshot.lineageFamilies) {
+        const load = this.#descendantLoads.get(sourceThreadId);
+        if (load) reload.set(sourceThreadId, { pages: 0, requested: load.requested });
+      }
+      this.#descendantLoads = reload;
+    }
     if (this.#pendingCreatedThreadWorkspaces.size > 0) {
       for (const { id } of nextSnapshot?.threads ?? []) {
         this.#pendingCreatedThreadWorkspaces.delete(id);

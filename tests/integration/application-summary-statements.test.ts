@@ -28,6 +28,7 @@ function observeStatements(database: Database.Database) {
     const statement = prepare(sql);
     if (sql.includes("WITH requested_threads") ||
       sql.includes("AS isForkSource") ||
+      sql.includes("SELECT 1 FROM principal_application_preferences") ||
       sql.includes("LIMIT 1 OFFSET ?")) {
       statements.push(sql);
       for (const method of ["all", "get"] as const) {
@@ -146,7 +147,7 @@ describe("application summary prepared statements", () => {
     expect(observed.executions[1]?.parameters.slice(0, 4)).toEqual([second, fourth, f.scope.tenantId, f.scope.principalId]);
   });
 
-  it("retains at most the 100 supported ID shapes and three fixed queries", () => {
+  it("retains at most the 100 supported ID shapes and four fixed queries", () => {
     const f = fixture();
     const observed = observeStatements(f.database);
     const reader = f.createReader();
@@ -158,9 +159,10 @@ describe("application summary prepared statements", () => {
       reader.list(f.scope, f.environment.id);
       reader.structure(f.scope, f.ids[0]!);
       reader.forkSelectionSaturated(f.scope, f.environment.id);
+      reader.showDelegatedUnread(f.scope);
     }
-    expect(observed.statements).toHaveLength(103);
-    expect(observed.executions).toHaveLength(206);
+    expect(observed.statements).toHaveLength(104);
+    expect(observed.executions).toHaveLength(208);
   });
 
   it("reads writes and transaction rollback without retaining summary results", () => {

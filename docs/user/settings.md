@@ -476,8 +476,8 @@ choice does not start recording or redirect an active interaction.
 
 By default, successful replies in threads that agents create or fork do
 not add unread indicators or move threads into **Needs attention**. This
-includes helpers outside groups and applies even after you move a helper
-to another group. Failures, interruptions, questions, approvals and reminders
+includes helpers outside groups and applies even if you message a helper
+directly or move it to another group. Failures, interruptions, questions, approvals and reminders
 still appear. Threads you create or fork yourself keep their usual indicators.
 
 Turn on **Show unread replies from helpers** under **Workspace** to include
