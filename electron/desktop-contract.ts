@@ -33,7 +33,7 @@ export interface DesktopRow {
   group: DesktopGroup;
   updatedAt: string;
   /** The renderer holds the actual server marker. Only the displayed occurrence can be cleared. */
-  ack: { kind: "read" | "wake"; token: string } | null;
+  ack: { kind: "read" | "wake" | "wake-note"; token: string } | null;
 }
 
 export interface DesktopActivity {

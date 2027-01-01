@@ -32,7 +32,8 @@ export function isDesktopData(value: unknown): value is DesktopData {
         !Array.isArray(rows) || rows.length > 200 || !rows.every(row =>
           exact(row, ["id", "title", "project", "reason", "group", "updatedAt", "ack"]) && id(row.id) &&
           (row.ack === null || (exact(row.ack, ["kind", "token"]) && id(row.ack.token) &&
-            ((row.group === "unread" && row.ack.kind === "read") || (row.group === "waiting" && row.ack.kind === "wake")))) &&
+            ((row.group === "unread" && row.ack.kind === "read") ||
+             (row.group === "waiting" && (row.ack.kind === "wake" || row.ack.kind === "wake-note"))))) &&
           label(row.title) && label(row.project) && label(row.reason) && label(row.updatedAt) &&
           typeof row.group === "string" && groups.includes(row.group))) return false;
   }

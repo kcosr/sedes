@@ -258,6 +258,19 @@ describe("Desktop widget lifecycle", () => {
     expect(widget.focus).not.toHaveBeenCalled();
   });
 
+  it("restores Sedes after using the panel in another app without a resign event", async () => {
+    const { app, main, enable } = fixture();
+    const widget = enable();
+    main.close();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+    widget.webContents.emit("before-mouse-event", {}, { type: "mouseDown" });
+    widget.focus();
+    now.mockReturnValue(2000);
+    app.emit("did-become-active");
+    await tick();
+    expect(main.visible && main.focused).toBe(true);
+  });
+
   it("leaves macOS panel clicks, keyboard search and tray focus alone across app activation", async () => {
     const { app, main, enable } = fixture();
     const widget = enable();

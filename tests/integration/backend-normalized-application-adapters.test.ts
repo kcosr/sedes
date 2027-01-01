@@ -2258,7 +2258,7 @@ describe("backend-normalized application adapters", () => {
         woken,
       );
       expect(summaryReader.listByIds(current.scope, [current.threadId])[0]?.attention.wake)
-        .toEqual({ wokeAt: new Date(950).toISOString() });
+        .toEqual({ wokeAt: new Date(950).toISOString(), hasReminder: true });
 
       publish.mockClear();
       await attention.dismiss(current.scope, current.threadId, {

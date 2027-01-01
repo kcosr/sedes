@@ -165,6 +165,7 @@ export const normalizedSidebarAttentionSchema = z.strictObject({
   wake: normalizedThreadAttentionSchema.shape.wake
     .unwrap()
     .pick({ wokeAt: true })
+    .extend({ hasReminder: z.literal(true).optional() })
     .nullable(),
   automationContext: z.enum(["triggered", "failed"]).nullable(),
   unseenCompletion: normalizedThreadAttentionSchema.shape.unseenCompletion

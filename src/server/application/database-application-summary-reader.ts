@@ -73,6 +73,7 @@ type SummaryRow = ThreadAutomationSummaryRow & {
   readonly pendingQuestionCount: number;
   readonly settlementBlockedByAutomation: 0 | 1;
   readonly wokeAt: number | null;
+  readonly hasWakeReminder: 0 | 1;
   readonly automationContext: "triggered" | "failed" | null;
   readonly unseenOperationId: string | null;
   readonly queueFailure: 0 | 1;
@@ -103,7 +104,10 @@ function iso(milliseconds: number): string {
 
 function attention(row: SummaryRow): NormalizedSidebarAttention {
   return {
-    wake: row.wokeAt === null ? null : { wokeAt: iso(row.wokeAt) },
+    wake: row.wokeAt === null ? null : {
+      wokeAt: iso(row.wokeAt),
+      ...(row.hasWakeReminder === 1 ? { hasReminder: true as const } : {}),
+    },
     automationContext: row.automationContext,
     unseenCompletion: row.unseenOperationId === null ? null : { operationId: row.unseenOperationId },
     queueFailure: row.queueFailure === 1,
@@ -504,6 +508,7 @@ export class DatabaseApplicationThreadSummaryReader
             coalesce(workpad.non_archived_workpad_count, 0) AS nonArchivedWorkpadCount,
             coalesce(question.pending_question_count, 0) AS pendingQuestionCount,
             CASE WHEN ${unacknowledgedWakeSql("principal")} THEN principal.woke_at END AS wokeAt,
+            (principal.wake_reminder_text IS NOT NULL) AS hasWakeReminder,
             CASE
               WHEN automations.automationAttentionCount > 0
                 OR ${threadAutomationChildProblemSql("thread")} THEN 'failed'

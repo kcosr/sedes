@@ -34,7 +34,7 @@ function reason(thread: Thread, group: DesktopGroup): string {
       if (pendingQuestionCount > 0) {
         return `${pendingQuestionCount} unanswered question${pendingQuestionCount === 1 ? "" : "s"}`;
       }
-      return "Snooze ended";
+      return thread.attention.wake?.hasReminder ? "Snooze ended · Saved note" : "Snooze ended";
     case "failed":
       if (runState === "failed") return "Turn failed";
       if (thread.attention.queueFailure) return "Queued input failed";
@@ -72,7 +72,8 @@ function desktopInventory(
     if (group) groups[group].push(thread);
   }
   const counts = { waiting: 0, failed: 0, unread: 0, running: 0 };
-  const rows: Omit<DesktopRow, "ack">[] = [];
+  type Action = NonNullable<DesktopRow["ack"]>["kind"];
+  const rows: (Omit<DesktopRow, "ack"> & { action: Action | null })[] = [];
   const markers = new Map<string, DesktopMarker>();
   const ordered = new Set<Thread>();
   for (const group of GROUPS) {
@@ -87,11 +88,14 @@ function desktopInventory(
     for (const thread of members.slice(0, ROWS_PER_GROUP)) {
       ordered.add(thread);
       const { attention, runState, pendingQuestionCount } = thread;
+      let action: Action | null = group === "unread" ? "read" : null;
       if (group === "waiting" && attention.wake && !pendingQuestionCount &&
           runState !== "waiting_for_input" && runState !== "waiting_for_approval") {
         markers.set(thread.id, { kind: "wake", wokeAt: attention.wake.wokeAt });
+        action = attention.wake.hasReminder ? "wake-note" : "wake";
       }
       rows.push({
+        action,
         id: thread.id,
         title: desktopLabel(thread.title.text) || "Untitled thread",
         project: desktopLabel(locations.get(thread.workspaceId) ?? "Project"),
@@ -247,10 +251,9 @@ export function useDesktopActivity(
     const { counts, rows, partial, markers, threads } = inventory;
     const activity: DesktopActivity = {
       counts, partial, ackState: "idle", unreadToken: !partial && counts.unread ? tokens.all : null,
-      rows: rows.map((row, index) => {
-        const marker = markers.get(row.id);
-        return { ...row, ack: marker ? { kind: marker.kind === "wake" ? "wake" : "read", token: tokens.row + index } : null };
-      }),
+      rows: rows.map(({ action, ...row }, index) => ({
+        ...row, ack: action ? { kind: action, token: tokens.row + index } : null,
+      })),
     };
     return { activity, threads, markers };
   }, [inventory, tokens]);

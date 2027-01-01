@@ -85,6 +85,23 @@ it("splits attention by priority, preserving the sidebar's settlement and run ru
   expect(desktopGroup(thread("k", { inventoryState: "archived", runState: "failed" }))).toBeUndefined();
 });
 
+it("flags saved reminders without passing their contents or a wake marker to the widget", () => {
+  const { store } = fixture();
+  const wokeAt = "2026-01-01T12:00:00.000Z";
+  const attention = { ...base.attention, wake: { wokeAt, hasReminder: true as const } };
+  const state = inventory([
+    thread("note", { attention }),
+    thread("waiting", { attention, runState: "waiting_for_approval" }),
+  ]);
+  const { result } = renderHook(() => useDesktopActivity(store, state, true));
+  expect(result.current.activity?.rows).toMatchObject([
+    { id: "note", reason: "Snooze ended · Saved note", ack: { kind: "wake-note" } },
+    { id: "waiting", ack: null },
+  ]);
+  expect(JSON.stringify(result.current.activity)).not.toContain(wokeAt);
+  expect(result.current.markers).toEqual(new Map([["note", { kind: "wake", wokeAt }]]));
+});
+
 it("counts all matching threads, limits only the rows, and prioritizes their IDs for voice", () => {
   const { store, list } = fixture();
   const state = inventory([

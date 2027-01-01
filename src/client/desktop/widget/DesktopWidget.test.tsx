@@ -140,6 +140,74 @@ describe("desktop activity widget", () => {
     expect(bridge.openMain).not.toHaveBeenCalled();
   });
 
+  it("opens a saved-note reminder for review before allowing its explicit dismissal", () => {
+    const reminder: DesktopActivity = {
+      ...activity, rows: [{
+        ...meta, id: "reminder", title: "Check release", group: "waiting", reason: "Snooze ended",
+        ack: { kind: "wake-note", token: "with-note" },
+      }],
+    };
+    const { bridge } = widget(status, { ...data, activity: reminder });
+    click("Waiting on you · 1");
+    click("Review reminder");
+    expect(bridge.command).not.toHaveBeenCalled();
+    expect(button("Dismiss reminder")).toHaveAccessibleDescription(/removes its saved note/);
+    click("Open in Sedes");
+    expect(bridge.command).toHaveBeenCalledExactlyOnceWith("session", { kind: "open", threadId: "reminder" });
+    click("Waiting on you · 1");
+    click(/Check release/);
+    expect(screen.getByText(/removes its saved note/)).toBeVisible();
+    click("Dismiss reminder");
+    expect(bridge.command).toHaveBeenLastCalledWith("session", { kind: "ack", threadId: "reminder", token: "with-note" });
+  });
+
+  it("keeps focus while saving, then follows the next or previous quick action and finally the heading", () => {
+    const replies = (ids: string[], ackState: DesktopActivity["ackState"] = "idle"): DesktopData => ({
+      ...data, activity: {
+        ...activity, counts: { ...activity.counts, unread: ids.length }, ackState,
+        rows: ids.map(id => ({
+          ...meta, id, title: id, group: "unread", reason: "Finished", ack: { kind: "read", token: id },
+        })),
+      },
+    });
+    const all = ["first", "second", "third"];
+    const { bridge, push } = widget(status, replies(all));
+    click("Unread replies · 3");
+    const middle = screen.getAllByRole("button", { name: "Mark as read" })[1]!;
+    middle.focus();
+    fireEvent.click(middle);
+    push(status, replies(all, "busy"));
+    expect(middle).toHaveFocus();
+    expect(middle).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(middle);
+    expect(bridge.command).toHaveBeenCalledOnce();
+    push(status, replies(["first", "third"]));
+    expect(document.activeElement).toHaveAttribute("aria-description", "third");
+    push(status, replies(["first"]));
+    expect(button("Mark as read")).toHaveFocus();
+    push(status, replies([]));
+    expect(screen.getByRole("heading", { name: "Unread replies" })).toHaveFocus();
+  });
+
+  it("leaves a newer focus choice alone when a pending action removes its list or preview row", () => {
+    const { push } = widget();
+    const clear = () => push(status, { ...data, activity: { ...activity, rows: [], counts: { ...activity.counts, unread: 0 } } });
+    click("Unread replies · 1");
+    for (const preview of [false, true]) {
+      push(status, data);
+      if (preview) click(/Review docs/);
+      const action = button("Mark as read");
+      action.focus();
+      fireEvent.click(action);
+      push(status, { ...data, activity: { ...activity, ackState: "busy" } });
+      expect(action).toHaveFocus();
+      const voiceToggle = button("Show voice controls");
+      voiceToggle.focus();
+      clear();
+      expect(voiceToggle).toHaveFocus();
+    }
+  });
+
   it("applies Mark all read to the whole unread set and blocks incomplete or pending batch actions", () => {
     const many: DesktopActivity = {
       ...activity, counts: { ...activity.counts, unread: 127 }, unreadToken: "all-127",
@@ -152,17 +220,24 @@ describe("desktop activity widget", () => {
     const refresh = (patch: Partial<DesktopActivity>) => push(status, { ...data, activity: { ...many, ...patch } });
     click("Unread replies · 127");
     const markAll = button("Mark all read");
-    expect(markAll).toBeDisabled();
+    expect(markAll).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(markAll);
     expect(button(/Open Sedes · Some older forks/)).toBeEnabled();
     refresh({ unreadToken: null });
-    expect(markAll).toBeDisabled();
+    expect(markAll).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(markAll);
+    expect(bridge.command).not.toHaveBeenCalled();
     refresh({});
     expect(screen.getByText(/all 127 unread replies on this server/)).toBeVisible();
+    markAll.focus();
     fireEvent.click(markAll);
     expect(bridge.command).toHaveBeenCalledExactlyOnceWith("session", { kind: "read-all", token: "all-127" });
     refresh({ ackState: "busy" });
-    expect(markAll).toBeDisabled();
-    expect(screen.getAllByRole("button", { name: "Mark as read" })[0]).toBeDisabled();
+    expect(markAll).toHaveFocus();
+    expect(markAll).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getAllByRole("button", { name: "Mark as read" })[0]).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(markAll);
+    expect(bridge.command).toHaveBeenCalledOnce();
     expect(screen.getByRole("status")).toHaveTextContent("Updating activity");
     refresh({ ackState: "error", unreadToken: "retry" });
     expect(screen.getByRole("alert")).toHaveTextContent(/try again/);

@@ -1,8 +1,8 @@
 import {
   AlarmClockOff, ArrowLeft, ArrowUpRight, Check, CheckCheck, ChevronRight, CircleHelp, CircleX,
-  CloudOff, House, Info, LoaderCircle, Lock, MailOpen, MessageSquare, Mic, ShieldQuestion, X,
+  CloudOff, FileText, House, Info, LoaderCircle, Lock, MailOpen, MessageSquare, Mic, ShieldQuestion, X,
 } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef, type RefCallback } from "react";
 import type {
   DesktopActivity, DesktopCommand, DesktopGroup, DesktopRow, DesktopVoice,
 } from "../../../../electron/desktop-contract.js";
@@ -21,7 +21,11 @@ export const titles = {
 
 export type Panel = { view: keyof typeof titles; threadId?: string; query?: string };
 type ActivityCommand = Exclude<DesktopCommand, { kind: "voice" }>;
-type Actions = { busy: boolean; onCommand: (command: ActivityCommand) => void };
+type Actions = {
+  busy: boolean;
+  onCommand: (command: ActivityCommand) => void;
+  observeFocus: RefCallback<HTMLButtonElement>;
+};
 
 export function Indicator({ group, reason }: { group: DesktopGroup; reason?: string }) {
   const Icon = reason === "Waiting for approval" ? ShieldQuestion : CircleHelp;
@@ -35,16 +39,25 @@ export function Indicator({ group, reason }: { group: DesktopGroup; reason?: str
   );
 }
 
-function QuickAction({ row, busy, onCommand, preview }: Actions & { row: DesktopRow; preview?: boolean }) {
+function QuickAction({ row, busy, onCommand, onPeek, observeFocus }: Actions & {
+  row: DesktopRow;
+  onPeek?: (id: string) => void;
+}) {
   const { ack } = row;
   if (!ack) return null;
-  const label = ack.kind === "wake" ? "Dismiss reminder" : "Mark as read";
-  const Icon = ack.kind === "wake" ? AlarmClockOff : MailOpen;
+  const review = ack.kind === "wake-note" && onPeek;
+  const label = review ? "Review reminder" : ack.kind === "read" ? "Mark as read" : "Dismiss reminder";
+  const Icon = review ? FileText : ack.kind === "read" ? MailOpen : AlarmClockOff;
   return (
-    <button type="button" className="quick" title={label} aria-label={label}
-      aria-description={row.title} disabled={busy}
-      onClick={() => onCommand({ kind: "ack", threadId: row.id, token: ack.token })}>
-      <Icon size={16} />{preview && label}
+    <button ref={observeFocus} type="button" className="quick" title={label} aria-label={label}
+      aria-description={row.title} aria-disabled={busy || undefined}
+      aria-describedby={!onPeek && ack.kind === "wake-note" ? "reminder-warning" : undefined}
+      onClick={() => {
+        if (busy) return;
+        if (review) review(row.id);
+        else onCommand({ kind: "ack", threadId: row.id, token: ack.token });
+      }}>
+      <Icon size={16} />{!onPeek && label}
     </button>
   );
 }
@@ -66,7 +79,7 @@ function ThreadList({ rows, onPeek, ...actions }: Actions & { rows: DesktopRow[]
             <time dateTime={row.updatedAt} title={formatDateTime(row.updatedAt)}>{formatRelative(row.updatedAt, now)}</time>
             <ChevronRight size={14} />
           </button>
-          <QuickAction row={row} {...actions} />
+          <QuickAction row={row} onPeek={onPeek} {...actions} />
         </div>
       ))}
     </div>
@@ -107,9 +120,14 @@ function Peek({ row, voice, onTarget, ...actions }: Actions & {
     <article className="peek">
       <h2>{row.title}</h2>
       <small>{row.project && `${row.project} · `}<time dateTime={row.updatedAt}>{formatDateTime(row.updatedAt)}</time></small>
+      {row.ack?.kind === "wake-note" && (
+        <p id="reminder-warning" className="notice">
+          <Info size={16} /> Dismissing this reminder removes its saved note. Open the thread in Sedes to read it first.
+        </p>
+      )}
       <div className="reason">
         <p><Indicator group={row.group} reason={row.reason} /> {row.reason}</p>
-        <QuickAction row={row} {...actions} preview />
+        <QuickAction row={row} {...actions} />
       </div>
       <div className="actions">
         {canReply && (
@@ -130,12 +148,13 @@ function Peek({ row, voice, onTarget, ...actions }: Actions & {
 
 function MarkAllRead({ activity, onCommand }: { activity: DesktopActivity; onCommand: Actions["onCommand"] }) {
   const { counts: { unread }, unreadToken, partial, ackState } = activity;
+  const available = unreadToken && unread > 0 && !partial && ackState !== "busy";
   const scope = unread === 1 ? "Mark the unread reply on this server as read"
     : `Mark all ${formatNumber(unread)} unread replies on this server as read`;
   return (
     <button type="button" className="mark-all" aria-description={scope} title={scope}
-      disabled={!unreadToken || !unread || partial || ackState === "busy"}
-      onClick={() => { if (unreadToken) onCommand({ kind: "read-all", token: unreadToken }); }}>
+      aria-disabled={!available || undefined}
+      onClick={() => { if (available) onCommand({ kind: "read-all", token: unreadToken }); }}>
       <CheckCheck size={16} /> Mark all read
     </button>
   );
@@ -164,12 +183,33 @@ export function Drawer({ panel, activity, voice, onPanel, onTarget, onCommand, o
     selected.reduce((sum, group) => sum + activity.counts[group], 0);
   const row = threadId ? rows.find(item => item.id === threadId) : null;
   const title = titles[view];
-  const busy = activity?.ackState === "busy";
   const bulk = view === "unread" && !row && activity;
+  const previousView = useRef<Panel["view"] | null>(null);
+  const removedAction = useRef<number | null>(null);
+  // The ref cleanup runs while the outgoing button is still in the document.
+  // Restore only if that button still held focus when the update arrived.
+  const observeFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return () => {
+      if (document.activeElement === button && drawer.current) {
+        removedAction.current = [...drawer.current.querySelectorAll(".quick")].indexOf(button);
+      }
+    };
+  }, []);
+  const actions = { busy: activity?.ackState === "busy", onCommand, observeFocus };
   useLayoutEffect(() => {
-    (search.current ?? heading.current)?.focus({ preventScroll: true });
+    if (previousView.current !== view || threadId || document.activeElement === document.body) {
+      (search.current ?? heading.current)?.focus({ preventScroll: true });
+    }
+    previousView.current = view;
   }, [view, threadId]);
   useLayoutEffect(() => { drawer.current!.scrollTop = 0; }, [view, threadId, query]);
+  useLayoutEffect(() => {
+    const index = removedAction.current;
+    removedAction.current = null;
+    if (index === null || document.activeElement !== document.body) return;
+    const remaining = drawer.current!.querySelectorAll<HTMLButtonElement>(".quick");
+    (remaining[Math.min(index, remaining.length - 1)] ?? heading.current)?.focus();
+  });
 
   return (
     <section ref={drawer} className="drawer" aria-labelledby="drawer-heading">
@@ -185,7 +225,7 @@ export function Drawer({ panel, activity, voice, onPanel, onTarget, onCommand, o
         <button type="button" className="close" aria-label="Close panel" title="Close panel" onClick={() => onPanel(null)}>
           <X size={16} />
         </button>
-        {view !== "targets" && busy && (
+        {view !== "targets" && actions.busy && (
           <p className="result" role="status"><LoaderCircle size={14} className="spin" /> Updating activity…</p>
         )}
         {view !== "targets" && activity?.ackState === "error" && (
@@ -199,13 +239,13 @@ export function Drawer({ panel, activity, voice, onPanel, onTarget, onCommand, o
       </header>
       {view === "targets" && voice ? <Destinations targets={targets} selected={voice.targetId} onTarget={onTarget} />
         : !activity ? <p className="empty"><CloudOff size={16} /> Activity unavailable while reconnecting</p>
-        : row ? <Peek row={row} voice={voice} busy={busy} onCommand={onCommand} onTarget={onTarget} />
+        : row ? <Peek row={row} voice={voice} onTarget={onTarget} {...actions} />
         : <>
           {activity.partial && <p className="notice"><Info size={14} /> Some older forks are unavailable.</p>}
           {bulk && !bulk.partial && bulk.counts.unread > rows.length && (
             <p className="scope">Includes all {formatNumber(bulk.counts.unread)} unread replies on this server.</p>
           )}
-          <ThreadList rows={rows} busy={busy} onCommand={onCommand} onPeek={id => onPanel({ view, threadId: id })} />
+          <ThreadList rows={rows} onPeek={id => onPanel({ view, threadId: id })} {...actions} />
           {count != null && count > rows.length && (
             <button type="button" className="more" onClick={onMain}>
               Showing {rows.length} of {formatNumber(count)} · Open Sedes <ArrowUpRight size={14} />

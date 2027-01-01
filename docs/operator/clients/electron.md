@@ -430,7 +430,8 @@ names with numbers and hides project names in the widget.
   The list shows up to 50 recent threads per category. Peeking leaves replies
   unread. Use **Open in Sedes** to see the conversation and handle requests.
   **Dismiss reminder** clears the wake notice and its reminder text across
-  clients. **Mark as read** clears that thread’s unread replies through the
+  clients. If a note is attached, review the warning in the preview first.
+  **Mark as read** clears that thread’s unread replies through the
   displayed completion. **Mark all read** covers the entire **Unread replies**
   count, including threads beyond the first 50. It waits for a complete list.
   Newer replies, reminders and requests for input stay intact.

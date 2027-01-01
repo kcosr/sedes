@@ -80,7 +80,9 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
     activation = setImmediate(() => {
       activation = undefined;
       if (disposed || quit.closing() || main.isDestroyed() || activate || focusTransfer) return;
-      if (panelInputUntil && (Date.now() < panelInputUntil || widget?.isFocused())) return;
+      // A nonactivating panel can remain key indefinitely, without Sedes
+      // ever receiving a resign event. Only recent direct input takes priority.
+      if (Date.now() < panelInputUntil) return;
       if (!main.isVisible() || main.isMinimized() || !main.isFocused()) openMain();
     });
   }
