@@ -2202,7 +2202,7 @@ describe("ThreadForkService", () => {
         });
         const report = queue.enqueue(scope, source.id, {
           mutationId: uuid(702), contextExcerpts: [], attachmentIds: [], taskReferences: [],
-          text: completionCallbackText(sourceThreadLabel, "completed", result), now: 430,
+          text: completionCallbackText(secondSource.id, sourceThreadLabel, "completed", result), now: 430,
           source: {
             kind: "completion_callback", callbackId: callback.id, completionIdentity, outcome: "completed",
             expectedThreadRevision: queue.getThreadRevision(scope, source.id), sourceThreadLabel,

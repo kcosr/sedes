@@ -28,7 +28,7 @@ function fixture(schemaVersion?: number) {
     backendCorrelation: operationId, applicationTurnId: "turn", completionIdentity, outcome: "completed",
     result, classifiedResult: null, observedAt: 340,
   });
-  const text = completionCallbackText(sourceThreadLabel, "completed", result);
+  const text = completionCallbackText(agent, sourceThreadLabel, "completed", result);
   const report = (mode: "queue" | "steer" = "queue") => queue.enqueue(scope, caller, {
     mutationId: randomUUID(), contextExcerpts: [], attachmentIds: [], taskReferences: [], text, now: 350,
     source: {

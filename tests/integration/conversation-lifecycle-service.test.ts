@@ -963,7 +963,7 @@ describe("ConversationLifecycleService", () => {
       });
       expect(current.driver.submit).toHaveBeenCalledWith(
         expect.objectContaining({
-          text: "Agent message from Lifecycle draft:\n\nagent-originated first message",
+          text: `Agent message from Lifecycle draft [sourceThreadId=${source.applicationThreadId}]:\n\nagent-originated first message`,
         }),
       );
     } finally {

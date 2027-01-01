@@ -52,7 +52,9 @@ type MaterializedReport = {
   readonly queuedInputId: string;
   readonly parentId: string | null;
   readonly originalCallbackId: string;
-  readonly queuedText: string;
+  readonly sourceThreadId: string;
+  readonly siblingResultJson: string;
+  readonly siblingClassifiedJson: string | null;
   readonly state: ThreadCompletionCallbackState;
   readonly ownDelivery: number;
   readonly outcome: ReadyThreadCompletionCallback["outcome"];
@@ -136,12 +138,13 @@ function callbackResult(resultJson: string, classifiedJson: string | null): Boun
 
 /** The exact message admitted to the caller, also used to compare reopened turn results. */
 export function completionCallbackText(
+  sourceThreadId: string,
   label: BoundedDisplayText,
   outcome: ReadyThreadCompletionCallback["outcome"],
   result: BoundedText,
 ): string {
   const body = result.text.trim() || "No assistant text was produced.";
-  return boundText(`Agent result from ${label.text} (${outcome}):\n\n${body}`).text;
+  return boundText(`Agent result from ${label.text} [sourceThreadId=${sourceThreadId}] (${outcome}):\n\n${body}`).text;
 }
 
 function assertTimestamp(value: number, description: string): void {
@@ -321,7 +324,8 @@ export class ThreadCompletionCallbackRepository {
   reuseTurnDelivery(scope: RequestScope, callerThreadId: string, callbackId: string,
     completionIdentity: string, now: number): string | undefined {
     const reports = this.database.prepare(`
-      SELECT delivered.source_thread_label_json AS labelJson, queued.id AS queuedInputId, queued.text AS queuedText,
+      SELECT delivered.source_thread_label_json AS labelJson, queued.id AS queuedInputId, delivered.target_thread_id AS sourceThreadId,
+        sibling.assistant_result_json AS siblingResultJson, sibling.classified_result_json AS siblingClassifiedJson,
         queued.combined_into_id AS parentId, delivered.id AS originalCallbackId,
         candidate.state, delivered.id = candidate.id AS ownDelivery, consumed.completion_outcome AS outcome,
         consumed.assistant_result_json AS resultJson, consumed.classified_result_json AS classifiedJson
@@ -354,7 +358,11 @@ export class ThreadCompletionCallbackRepository {
         const label = parseJson(
           report.labelJson, boundedDisplayTextSchema, "The stored completion callback source label is invalid.",
         );
-        if (completionCallbackText(label, report.outcome, result) !== report.queuedText) continue;
+        // Render both frozen results with the same header. A rename or a change
+        // in header wording must not cause a second report for the same reply.
+        const sibling = callbackResult(report.siblingResultJson, report.siblingClassifiedJson);
+        if (completionCallbackText(report.sourceThreadId, label, report.outcome, result) !==
+            completionCallbackText(report.sourceThreadId, label, report.outcome, sibling)) continue;
       }
       winner = report;
       break;

@@ -12,7 +12,7 @@ import { applicationSummaryFixture } from "../support/application-summary-fixtur
 const target = { kind: "turn", turnId: "active-turn" } as const;
 const content = { attachments: [], contextExcerpts: [], taskContexts: [] };
 
-function fixture(mode: "steer" | "queue", mixed = true) {
+function fixture(mode: "steer" | "queue", mixed = true, storedText?: string) {
   const { database, scope, inventory, ids, bindings, completion, queue } = applicationSummaryFixture(3);
   const [thread, agent, fork] = ids as [string, string, string];
   for (const id of ids) bindings.bindDiscoveredConversation(scope, id, { backendConversationId: randomUUID(), now: 310 });
@@ -38,7 +38,7 @@ function fixture(mode: "steer" | "queue", mixed = true) {
     return { callbackId: callback.id, completionIdentity };
   };
   const source = register();
-  const text = completionCallbackText(sourceThreadLabel, "completed", result);
+  const text = storedText ?? completionCallbackText(agent, sourceThreadLabel, "completed", result);
   const report = queue.enqueue(scope, thread, {
     mutationId: randomUUID(), contextExcerpts: [], attachmentIds: [], taskReferences: [], text, now: 350,
     source: {
@@ -140,6 +140,16 @@ describe("delivery snapshots across queue recovery", () => {
         expect(reopened.find(scope, fork, operation)).toMatchObject({ deliveryOperationId: operation, batchMembers: members });
       }
       expect(queue.list(scope, fork)).toHaveLength(0);
+    } finally { database.close(); }
+  });
+
+  it("reuses a report queued before headers included the source thread ID", () => {
+    const text = "Agent result from Reviewer (completed):\n\nVerified";
+    const { database, scope, thread, queue, callbacks, report, register } = fixture("queue", false, text);
+    try {
+      const sibling = register();
+      expect(callbacks.reuseTurnDelivery(scope, thread, sibling.callbackId, sibling.completionIdentity, 600)).toBe(report.id);
+      expect(queue.get(scope, thread, report.id).text).toBe(text);
     } finally { database.close(); }
   });
 

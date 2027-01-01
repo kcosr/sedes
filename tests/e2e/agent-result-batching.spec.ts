@@ -118,6 +118,7 @@ test("Send appends a correction with a thread reference after a waiting agent re
     await expect(bubbles.nth(1).getByText(before, { exact: true })).toBeVisible();
     await expect(messages.locator('[data-message-origin="agent_result"]')).toHaveCount(1);
     await expect(bubbles.nth(2).locator('[data-message-origin="agent_result"]')).toContainText("Access reviewer");
+    await expect(bubbles.nth(2).locator(".agent-input-disclosure-preview")).not.toContainText(reviewer);
     await expect(bubbles.nth(3)).toContainText(`Ask Access reviewer${suffix}`);
     await expect(link).toBeVisible();
     await expect(link).toHaveAttribute("href", `/threads/${reviewer}`);
@@ -138,7 +139,8 @@ test("Send appends a correction with a thread reference after a waiting agent re
       "Ask ", { threadId: reviewer, title: "Access reviewer", brand: "codex" }, suffix,
     ] },
   ]);
-  expect(members[1]!.text).toMatch(/^Agent result from Access reviewer \(completed\):/);
+  expect((await turns(page, reviewer))[0]!.text).toContain(`Agent message from Layout author [sourceThreadId=${caller}]:\n\n`);
+  expect(members[1]!.text.split("\n")[0]).toBe(`Agent result from Access reviewer [sourceThreadId=${reviewer}] (completed):`);
   const providerTurns = await turns(page, caller);
   expect(providerTurns).toHaveLength(2);
   expect(providerTurns[1]!.text).toContain([before, members[1]!.text, after].join("\n\n---\n\n"));

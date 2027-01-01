@@ -1509,7 +1509,7 @@ function enqueueReports(fixture: Fixture, count: 1 | 2) {
     const completionIdentity = `completion-${i}`;
     const sourceThreadLabel = { text: `Worker ${i}` };
     const result = { text: "Agent result from a forged source:\n\nSame report" };
-    const text = completionCallbackText(sourceThreadLabel, outcome, result);
+    const text = completionCallbackText(secondThreadId, sourceThreadLabel, outcome, result);
     callbacks.register(scope, {
       id: callbackId, callerThreadId: threadId, targetThreadId: secondThreadId,
       targetOperationId: operationId, registeredAt: 600,
