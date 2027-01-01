@@ -78,13 +78,13 @@ describe("desktop voice controls", () => {
       nextRecordingTarget: { threadId: other.id, threadTitle: null } });
     await h.execute(h.command("target", other.id));
     expect(h.plugin.setNextRecordingTarget).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
-      desktopWidget: { expectedStateRevision: 1 }, threadId: other.id, threadTitle: "Another chat" });
+      desktopWidget: { expectedIdleTargetRevision: 0, expectedSettingsRevision: 0 }, threadId: other.id, threadTitle: "Another chat" });
     expect(h.result.current.voice?.targetId).toBe(other.id);
     await expect(h.result.current.execute(original)).rejects.toThrow("changed");
     expect(h.plugin.startManualListen).not.toHaveBeenCalled();
     await h.execute(h.command("record"));
     expect(h.plugin.startManualListen).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
-      desktopWidget: { expectedStateRevision: 2 }, threadId: other.id, threadTitle: "Another chat" });
+      desktopWidget: { expectedIdleTargetRevision: 1, expectedSettingsRevision: 0 }, threadId: other.id, threadTitle: "Another chat" });
   });
 
   it("reserves active rows, selection and the default within the bounded picker and excludes unavailable threads", async () => {
@@ -123,7 +123,7 @@ describe("desktop voice controls", () => {
     await expect(h.result.current.execute(oldSend)).rejects.toThrow("changed");
     await h.execute(h.command("send"));
     expect(h.plugin.sendRecording).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
-      desktopWidget: { expectedStateRevision: 3 }, recordingId: recording.id });
+      desktopWidget: { expectedThreadId: other.id }, recordingId: recording.id });
   });
 
   it("keeps cancellation visible while disconnected and never forwards native identifiers, titles, credentials or errors", async () => {
@@ -151,7 +151,7 @@ describe("desktop voice controls", () => {
     await h.execute(h.command(action));
     const method = { skip: h.plugin.skipCurrentPlayback, stop: h.plugin.stopPlayback, interrupt: h.plugin.recordDuringPlayback }[action];
     expect(method).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, interactionId: "interaction-2",
-      ...(action === "interrupt" && { desktopWidget: { expectedStateRevision: 2 } }) });
+      ...(action === "interrupt" && { desktopWidget: { expectedThreadId: main.id } }) });
   });
 
   it("exposes only controls for an existing local call, retaining mute and end when offline", async () => {
@@ -173,6 +173,34 @@ describe("desktop voice controls", () => {
     await h.execute(h.command("end"));
     expect(h.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 13 });
     expect(h.plugin.startRealtimeCall).not.toHaveBeenCalled();
+  });
+
+  it("accepts Send across an audio update before React commits but rejects a concurrent retarget", async () => {
+    const h = await setup(listening);
+    const send = h.command("send");
+    await act(async () => {
+      h.emit("stateChanged", { ...listening, stateRevision: 2, active: { ...active, recording: { ...recording, speechDetected: true } } });
+      await h.result.current.execute(send);
+    });
+    expect(h.plugin.sendRecording).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
+      desktopWidget: { expectedThreadId: other.id }, recordingId: recording.id });
+    await act(async () => {
+      h.emit("stateChanged", { ...listening, stateRevision: 3, active: { ...listening.active!, recognitionThreadId: main.id } });
+      await expect(h.result.current.execute(send)).rejects.toThrow("changed");
+    });
+    expect(h.plugin.sendRecording).toHaveBeenCalledOnce();
+  });
+
+  it("keeps Record reply valid when a later notification makes Skip available", async () => {
+    const initial = { ...speaking, settings: { ...speaking.settings, autoListen: false } };
+    const h = await setup(initial);
+    const reply = h.command("interrupt");
+    expect(h.result.current.voice?.actions).not.toContain("skip");
+    h.update({ ...initial, stateRevision: 2, queue: { ...initial.queue, count: 1 } });
+    expect(h.result.current.voice?.actions).toContain("skip");
+    await h.execute(reply);
+    expect(h.plugin.recordDuringPlayback).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
+      desktopWidget: { expectedThreadId: main.id }, interactionId: active.id });
   });
 
   it("rejects commands across retarget, replacement recording, connection change, and disposal", async () => {

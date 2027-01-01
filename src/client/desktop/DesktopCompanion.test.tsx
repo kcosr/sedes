@@ -31,7 +31,7 @@ function connect() {
   window.sedesDesktop = {
     subscribe(listener) { notify = listener; return vi.fn(); },
     onCommand(listener) { command = listener; return vi.fn(); },
-    publish, configure, openMain,
+    publish, configure, openMain, canAcknowledge: async () => true,
   };
   const summary = normalizedApplicationThreadSummary();
   const thread = { ...summary, attention: { ...summary.attention, unseenCompletion: true } };

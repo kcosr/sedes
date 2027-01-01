@@ -41,11 +41,8 @@ function Publisher({ store, state, host }: Props & { host: DesktopHostBridge }) 
       openThreadRoute(command.threadId);
       host.openMain();
     } else {
-      const key = previous.current;
-      void execute(command).catch(() => {
-        // Report voice errors in the main app. Never forward raw exceptions.
-        if (key && previous.current === key) host.openMain();
-      });
+      // The voice store reports failures. A stale action must never steal focus.
+      void execute(command).catch(() => undefined);
     }
   });
 

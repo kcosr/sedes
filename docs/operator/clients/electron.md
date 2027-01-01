@@ -682,19 +682,21 @@ Before handing an installer or unpacked preview to another trusted tester, run
 3. Core transport: API calls, SSE replay/reconnect, an active streamed turn,
    and an eligible Codex terminal WebSocket work on the intended network path.
 4. With Desktop activity enabled, check tray activation and Quit, moving and
-   resizing the widget across displays, macOS Spaces, focused-window hiding,
+   resizing the widget across displays, focused-window hiding,
    voice collapse and draft preservation. Confirm that a peek preserves unread
-   state and opening the thread restores the right chat. Also check ordinary
-   lifecycle events including reload, window close/reopen, network interruption, and endpoint
-   replacement dispose old streams and recover without combining servers.
+   state and opening the thread restores the right chat. On macOS check that
+   Sedes stays in the Dock and Cmd-Tab switcher, the widget appears across
+   Spaces and full-screen apps, and logout and restart work with Sedes open.
+   Check that reloads, quitting and reopening, network interruptions and
+   endpoint replacements dispose old streams and recover without combining servers.
    Verify last-successful auto-connect and **Settings → Connection →
    Switch connection** for Local, Direct, and SSH. Opening the chooser from
    Local must retain it; cancelling the stop confirmation or a failed/cancelled
    candidate must restore the same Local process. A successful replacement
    must stop Local before appearing, and application exit must stop it without
-   installing a background service. Closing or switching away from SSH must
+   installing a background service. Quitting or switching away from SSH must
    terminate its owned forward.
-   For application terminals, closing the window or panel must detach the view
+   For application terminals, closing the panel must detach the view
    without terminating the process. Reopen it from the roster and verify an
    isolated renderer, checkpoint restore without pre-clear output flashing,
    chat-style terminal Find, and quiet healthy connection indicators. Exercise

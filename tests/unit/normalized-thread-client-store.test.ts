@@ -6120,6 +6120,23 @@ describe("ThreadClientStore normalized operations", () => {
     }
   });
 
+  it("checks the native lock again even when the last main window event was focused", async () => {
+    const focused = vi.spyOn(desktop, "desktopFocused").mockReturnValue(true);
+    const canAcknowledge = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    vi.stubGlobal("sedesDesktop", { canAcknowledge });
+    try {
+      const dismissThreadAttention = vi.fn(async () => undefined);
+      const store = new ThreadClientStore("thread-1", { dismissThreadAttention } as unknown as ApiClient, new FakeTransport());
+      await store.acknowledgeVisibleCompletion("completion");
+      expect(dismissThreadAttention).not.toHaveBeenCalled();
+      await store.acknowledgeVisibleCompletion("completion");
+      expect(dismissThreadAttention).toHaveBeenCalledOnce();
+    } finally {
+      focused.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("checks native desktop focus before sending and retrying a completion acknowledgement", async () => {
     vi.useFakeTimers();
     const focused = vi.spyOn(desktop, "desktopFocused").mockReturnValue(false);

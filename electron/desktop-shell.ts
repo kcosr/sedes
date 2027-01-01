@@ -31,6 +31,12 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
   let size: DesktopSize | undefined;
   let nativeBounds: Rectangle | undefined, transientAnchor: Point | undefined;
   let saveTimer: NodeJS.Timeout | undefined, startupTimer: NodeJS.Timeout | undefined;
+  let focusTransfer: NodeJS.Timeout | undefined;
+
+  function finishFocusTransfer() {
+    clearTimeout(focusTransfer);
+    focusTransfer = undefined;
+  }
 
   function status(): DesktopStatus {
     const tray = !!activityTray && !activityTray.tray.isDestroyed();
@@ -129,6 +135,7 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
   function destroyWidget() {
     const previous = widget;
     clearTimeout(startupTimer);
+    finishFocusTransfer();
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = undefined;
@@ -162,7 +169,7 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
     widget = next;
     if (process.platform === "darwin") {
       next.setAlwaysOnTop(true, "floating");
-      next.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      next.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     }
     if (!wayland) next.on("move", moved);
     // The first measured size confirms that preload, IPC and the renderer
@@ -173,9 +180,13 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
       ready = true;
       syncWidget();
     });
+    next.on("focus", () => { if (widget === next) finishFocusTransfer(); });
     next.on("blur", () => {
-      if (widget !== next || preferences.pinned || liveVoice()) return;
-      destroyWidget();
+      if (widget !== next) return;
+      finishFocusTransfer();
+      if (preferences.pinned) {
+        if (preferences.hideWhenFocused && main.isFocused()) syncWidget();
+      } else if (!liveVoice()) destroyWidget();
     });
     next.on("close", event => {
       if (widget !== next || quit.closing()) return;
@@ -199,7 +210,8 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
       return;
     }
     if (ready && size) clearTimeout(startupTimer);
-    if (preferences.pinned && preferences.hideWhenFocused && main.isFocused() && !activate) {
+    if (preferences.pinned && preferences.hideWhenFocused && main.isFocused() &&
+        !activate && !focusTransfer && !widget?.isFocused()) {
       if (widget?.isVisible()) widget.hide();
       return;
     }
@@ -209,6 +221,15 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
       if (!widget || !ready || !size) return;
       if (activate) {
         activate = false;
+        // Native focus changes can trail show(), and a macOS panel can have
+        // keyboard focus while the regular app window still reports focus.
+        finishFocusTransfer();
+        if (preferences.pinned && preferences.hideWhenFocused && main.isFocused()) {
+          focusTransfer = setTimeout(() => {
+            finishFocusTransfer();
+            syncWidget();
+          }, 500);
+        }
         if (widget.isMinimized()) widget.restore();
         widget.show();
         widget.focus();
@@ -263,10 +284,9 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
 
   function update(next: DesktopData | null) {
     if (disposed) return;
-    if (next?.scope !== data?.scope) {
-      destroyWidget();
-      failed = false;
-    }
+    // Reconnecting changes the command scope but keeps the same voice owner.
+    // Only a null publication tears down that session and its window.
+    if (!next) failed = false;
     const wasLive = liveVoice();
     data = next;
     if (wasLive && !liveVoice() && transient && !widget?.isFocused()) transient = false;
@@ -296,6 +316,7 @@ export function createDesktopShell(main: BrowserWindow, options: DesktopOptions)
   screen.on("display-metrics-changed", place);
   function mainChanged() {
     if (disposed) return;
+    if (!main.isFocused()) finishFocusTransfer();
     syncWidget();
     options.changed();
   }

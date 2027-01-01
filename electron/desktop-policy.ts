@@ -69,9 +69,10 @@ export function validSize(value: unknown): value is DesktopSize {
     integer(value.width, 200, 480) && integer(value.baseHeight, 32, 220) && integer(value.drawerHeight, 0, 520);
 }
 
-export function widgetData(data: DesktopData | null, hideTitles: boolean): DesktopData | null {
+export function widgetData(
+  data: DesktopData | null, hideTitles: boolean, names: Map<string, string>,
+): DesktopData | null {
   if (!data || !hideTitles) return data;
-  const names = new Map<string, string>();
   function name(threadId: string): string {
     if (!names.has(threadId)) names.set(threadId, "Thread " + (names.size + 1));
     return names.get(threadId)!;

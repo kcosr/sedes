@@ -1096,6 +1096,10 @@ export class ThreadClientStore {
     const delays = [250, 1_000] as const;
     for (let attempt = 0; ; attempt += 1) {
       if (this.#disposed || view?.aborted || !desktopFocused()) return;
+      if (typeof window !== "undefined" && window.sedesDesktop) {
+        const focused = await window.sedesDesktop.canAcknowledge();
+        if (!focused || this.#disposed || view?.aborted || !desktopFocused()) return;
+      }
       // Share only a request that actually went out. A cancelled visibility
       // wait must never suppress a later view of this same completion.
       let request = this.#visibleCompletionAcknowledgements.get(operationId);

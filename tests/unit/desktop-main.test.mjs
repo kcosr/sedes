@@ -12,14 +12,14 @@ vi.mock("electron", async () => {
       this.webContents = Object.assign(new EventEmitter(), {
         mainFrame: { url: "capacitor-electron://localhost/threads/one" },
         session: { registerPreloadScript: vi.fn() },
-        ipc: new EventEmitter(),
+        ipc: Object.assign(new EventEmitter(), { handle: vi.fn() }),
         getURL: () => this.webContents.mainFrame.url,
         send: vi.fn(), isDestroyed: () => false, setWindowOpenHandler: vi.fn(),
       });
     }
     isVisible() { return true; }
     isMinimized() { return false; }
-    isFocused() { return true; }
+    isFocused() { return this.focused ?? !this.options; }
     isDestroyed() { return false; }
     setMenu() {}
     async loadURL(url) { this.webContents.mainFrame.url = url; }
@@ -69,11 +69,15 @@ function emit(window, name, ...args) {
 }
 function mount() {
   const main = new desktop.Window();
+  desktop.main = main;
   installDesktop(main);
   emit(main, "desktop:publish", data);
   return { main, widget: desktop.widget, shell: desktop.shell };
 }
 afterEach(() => {
+  desktop.main?.emit("closed");
+  desktop.main = undefined;
+  vi.restoreAllMocks();
   desktop.powerMonitor.removeAllListeners();
   desktop.widget = undefined;
   vi.clearAllMocks();
@@ -129,7 +133,7 @@ describe("desktop renderer boundary", () => {
 
   it("filters private text, rejects unexpected payloads, and clears state on lock and reload", () => {
     const { main, widget, shell } = mount();
-    const masked = widgetData(data, true);
+    const masked = widgetData(data, true, new Map());
     expect(JSON.stringify(masked)).not.toContain("Private");
     expect(masked.activity.rows[0].title).toBe(masked.voice.targets[0].title);
     expect(widget.webContents.send).toHaveBeenLastCalledWith("widget:state", shell.status(), masked);
@@ -145,6 +149,58 @@ describe("desktop renderer boundary", () => {
     expect(main.webContents.send).toHaveBeenLastCalledWith("desktop:command", data.scope, open);
     main.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
     expect(shell.update).toHaveBeenLastCalledWith(null);
+  });
+
+  it("restores a locked startup without unlock events and checks idle state just before acknowledgement", () => {
+    const idle = vi.spyOn(desktop.powerMonitor, "getSystemIdleState").mockReturnValue("locked");
+    const { main, shell } = mount();
+    const sender = main.webContents;
+    const [channel, canAcknowledge] = sender.ipc.handle.mock.calls[0];
+    expect(channel).toBe("desktop:can-acknowledge");
+    expect(shell.update).toHaveBeenLastCalledWith(null);
+    idle.mockReturnValue("active");
+    emit(main, "desktop:subscribe");
+    expect(shell.update).toHaveBeenLastCalledWith(data);
+    expect(canAcknowledge({ sender, senderFrame: sender.mainFrame })).toBe(true);
+    expect(canAcknowledge({ sender, senderFrame: { ...sender.mainFrame } })).toBe(false);
+    idle.mockReturnValue("locked");
+    expect(canAcknowledge({ sender, senderFrame: sender.mainFrame })).toBe(false);
+    expect(shell.update).toHaveBeenLastCalledWith(null);
+    expect(sender.send).toHaveBeenLastCalledWith("desktop:status", shell.status(), false);
+  });
+
+  it("withholds acknowledgement while a floating panel owns keyboard focus", () => {
+    const { main, widget } = mount();
+    const sender = main.webContents;
+    const [, confirm] = sender.ipc.handle.mock.calls[0];
+    widget.focused = true;
+    widget.emit("focus");
+    expect(confirm({ sender, senderFrame: sender.mainFrame })).toBe(false);
+    widget.focused = false;
+    widget.emit("blur");
+    expect(confirm({ sender, senderFrame: sender.mainFrame })).toBe(true);
+  });
+
+  it("keeps hidden names stable as threads move and clears them on a connection change", () => {
+    const { main, widget } = mount();
+    const first = data.activity.rows[0];
+    const rows = [{ ...first, id: "two" }, first];
+    const updated = { ...data, activity: { ...data.activity, rows } };
+    emit(main, "desktop:publish", updated);
+    const labels = () => widget.webContents.send.mock.lastCall[2].activity.rows.map(row => row.title);
+    expect(labels()).toEqual(["Thread 2", "Thread 1"]);
+    emit(main, "desktop:publish", { ...updated, scope: "different" });
+    expect(labels()).toEqual(["Thread 1", "Thread 2"]);
+  });
+
+  it("keeps the macOS widget a floating panel", () => {
+    const original = Object.getOwnPropertyDescriptor(process, "platform");
+    try {
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      expect(mount().widget.options.type).toBe("panel");
+    } finally {
+      Object.defineProperty(process, "platform", original);
+    }
   });
 
   it("binds commands to the advertised scope, target, voice interaction and action", () => {

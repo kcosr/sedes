@@ -89,6 +89,7 @@ export interface DesktopHostBridge {
   onCommand(listener: (scope: string, command: DesktopCommand) => void): () => void;
   configure(patch: Partial<DesktopPreferences>): void;
   publish(data: DesktopData | null): void;
+  canAcknowledge(): Promise<boolean>;
   openMain(): void;
 }
 

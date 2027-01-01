@@ -1,4 +1,4 @@
-import { app, BrowserWindow, powerMonitor, session, type IpcMainEvent } from "electron";
+import { app, BrowserWindow, powerMonitor, session, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DesktopData } from "./desktop-contract";
@@ -7,7 +7,7 @@ import { createDesktopShell } from "./desktop-shell";
 
 const hostUrl = (url: string) => url.startsWith("capacitor-electron://localhost/");
 
-function fromWindow(event: IpcMainEvent, window: BrowserWindow, accepts: (url: string) => boolean): boolean {
+function fromWindow(event: IpcMainEvent | IpcMainInvokeEvent, window: BrowserWindow, accepts: (url: string) => boolean): boolean {
   if (window.isDestroyed() || event.sender !== window.webContents) return false;
   const frame = event.senderFrame;
   return !!frame && frame === window.webContents.mainFrame && accepts(frame.url);
@@ -28,52 +28,81 @@ export function installDesktop(main: BrowserWindow): void {
   isolated.webRequest.onBeforeRequest((request, callback) => callback({ cancel: !assets.has(request.url) }));
 
   let data: DesktopData | null = null;
+  // Labels are stable for the life of the connection even as the list reorders.
+  const names = new Map<string, string>();
+  let lockEvent: boolean | undefined;
   let locked = powerMonitor.getSystemIdleState(1) === "locked";
   const shell = createDesktopShell(main, { createWidget, changed: publishStatus });
 
-  function publishStatus() {
+  function focused() {
+    // A macOS panel can take keyboard focus before the app window blurs.
+    return !locked && main.isVisible() && !main.isMinimized() && main.isFocused() &&
+      !shell.widget()?.isFocused();
+  }
+
+  function sendStatus() {
     if (main.isDestroyed() || contents.isDestroyed()) return;
-    if (hostUrl(contents.getURL())) {
-      contents.send("desktop:status", shell.status(),
-        !locked && main.isVisible() && !main.isMinimized() && main.isFocused());
-    }
+    if (hostUrl(contents.getURL())) contents.send("desktop:status", shell.status(), focused());
     publishWidget();
+  }
+
+  // Linux desktops can report idle state without sending lock-screen events.
+  // Recheck at the point of acknowledgement, even if focus never changed.
+  function refreshLock(): boolean {
+    const next = lockEvent ?? (powerMonitor.getSystemIdleState(1) === "locked");
+    if (next === locked) return false;
+    locked = next;
+    shell.update(locked ? null : data);
+    sendStatus();
+    return true;
+  }
+
+  function publishStatus() {
+    if (!refreshLock()) sendStatus();
   }
 
   function publishWidget() {
     const widget = shell.widget();
     if (!widget || widget.isDestroyed() || widget.webContents.getURL() !== page) return;
     const status = shell.status();
-    const view = status.preferences.enabled && !locked ? widgetData(data, status.preferences.hideTitles) : null;
+    const view = status.preferences.enabled && !locked ? widgetData(data, status.preferences.hideTitles, names) : null;
     widget.webContents.send("widget:state", status, view);
   }
 
   function update(next: DesktopData | null) {
+    if (next?.scope !== data?.scope) names.clear();
     data = next;
+    if (refreshLock()) return;
     shell.update(locked ? null : next);
     publishWidget();
   }
 
-  function setLocked(value: boolean) {
-    locked = value;
-    shell.update(locked ? null : data);
-    publishStatus();
-  }
-  const lock = () => setLocked(true);
-  const unlock = () => setLocked(false);
+  const lock = () => { lockEvent = true; refreshLock(); };
+  const unlock = () => { lockEvent = false; refreshLock(); };
+  // Recover on desktops that unlock without sending any window event.
+  const timer = process.platform === "linux" ? setInterval(refreshLock, 2000) : undefined;
   powerMonitor.on("lock-screen", lock);
   powerMonitor.on("unlock-screen", unlock);
-  main.once("closed", () => {
+  function dispose() {
+    data = null;
+    names.clear();
+    clearInterval(timer);
     powerMonitor.off("lock-screen", lock);
     powerMonitor.off("unlock-screen", unlock);
-  });
+  }
+  main.once("closed", dispose);
 
   contents.on("did-start-navigation", event => {
     if (event.isMainFrame && !event.isSameDocument) update(null);
   });
-  contents.on("render-process-gone", () => { data = null; });
+  contents.once("render-process-gone", dispose);
   contents.ipc.on("desktop:subscribe", event => {
     if (fromWindow(event, main, hostUrl)) publishStatus();
+  });
+  contents.ipc.handle("desktop:can-acknowledge", event => {
+    if (!fromWindow(event, main, hostUrl)) return false;
+    refreshLock();
+    return focused();
   });
   contents.ipc.on("desktop:configure", (event, patch) => {
     if (!fromWindow(event, main, hostUrl) || !validPreferences(patch, false)) return;
@@ -91,6 +120,7 @@ export function installDesktop(main: BrowserWindow): void {
   function createWidget(wayland: boolean) {
     const widget = new BrowserWindow({
       show: false, width: 320, height: 64, title: "Sedes activity",
+      ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
       frame: wayland, transparent: !wayland, resizable: wayland, alwaysOnTop: !wayland,
       skipTaskbar: !wayland, maximizable: false, autoHideMenuBar: true, fullscreenable: false,
       webPreferences: {
@@ -99,14 +129,19 @@ export function installDesktop(main: BrowserWindow): void {
       },
     });
     widget.setMenu(null);
+    widget.on("focus", publishStatus);
+    widget.on("blur", publishStatus);
     const view = widget.webContents;
     view.setWindowOpenHandler(() => ({ action: "deny" }));
     view.on("will-navigate", event => event.preventDefault());
     view.on("will-frame-navigate", event => event.preventDefault());
     view.on("will-redirect", event => event.preventDefault());
 
-    const trusted = (event: IpcMainEvent) => shell.widget() === widget &&
-      shell.status().preferences.enabled && !locked && fromWindow(event, widget, url => url === page);
+    const trusted = (event: IpcMainEvent) => {
+      if (!fromWindow(event, widget, url => url === page)) return false;
+      refreshLock();
+      return shell.widget() === widget && shell.status().preferences.enabled && !locked;
+    };
     view.ipc.on("widget:subscribe", event => {
       if (trusted(event)) publishWidget();
     });

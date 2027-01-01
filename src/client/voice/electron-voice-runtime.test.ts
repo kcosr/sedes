@@ -100,10 +100,13 @@ function harness(realtime: Pick<ElectronVoiceRuntimeDependencies, "realtimeMedia
   runtimes.push(runtime);
   const current = () => connections.at(-1)!;
   const command = async () => ({ expectedConnectionGeneration: (await runtime.getState()).connectionGeneration });
-  const widget = async () => {
+  const widgetIdle = async () => {
     const state = await runtime.getState();
-    return { expectedConnectionGeneration: state.connectionGeneration, desktopWidget: { expectedStateRevision: state.stateRevision } };
+    return { expectedConnectionGeneration: state.connectionGeneration, desktopWidget: {
+      expectedSettingsRevision: state.settingsRevision, expectedIdleTargetRevision: state.idleTargetRevision,
+    } };
   };
+  const widgetReply = async (expectedThreadId = THREAD) => ({ ...await command(), desktopWidget: { expectedThreadId } });
   const enable = async (patch = {}) => {
     await runtime.setConnection(BINDING);
     const state = await runtime.getState();
@@ -117,7 +120,7 @@ function harness(realtime: Pick<ElectronVoiceRuntimeDependencies, "realtimeMedia
   };
   const send = async () => { const state = await runtime.getState(); return runtime.sendRecording({ expectedConnectionGeneration: state.connectionGeneration, recordingId: state.active!.recording!.id }); };
   const emitPolicy = () => { current().callbacks.frame("notification_policy", policy(), current().voiceStreamId!); current().callbacks.notificationsChanged(true); };
-  return { runtime, speech, audio, playback, handles, storage, requests, connections, resumeTokens, current, command, widget, enable, foreground, begin, send, emitPolicy,
+  return { runtime, speech, audio, playback, handles, storage, requests, connections, resumeTokens, current, command, widgetIdle, widgetReply, enable, foreground, begin, send, emitPolicy,
     pcm: (pcm = microphonePcm()) => capture!.onPcm(pcm), window: (visible: boolean, focused = visible) => windowListener({ visible, focused }), interrupted: () => interrupted(),
     recognitionError: (requestId: string) => recognitionError({ requestId, code: "recognition_disconnected", message: "Speech connection stopped." }),
     request: (implementation: typeof requestImpl) => { requestImpl = implementation; } };
@@ -831,7 +834,7 @@ describe("Electron app-session voice", () => {
     expect((await h.runtime.getState()).errors).toEqual([]); expect(submitted).not.toHaveBeenCalled();
   });
 
-  it.each(["record", "send", "interrupt"] as const)("widget %s submits only speech even when the matching Chat is visible at completion", async action => {
+  it.each(["record", "send", "interrupt"] as const)("widget %s survives focus and notification updates and submits only speech in the matching Chat", async action => {
     const h = harness(); await h.enable({ audioMode: "speak", autoListen: false, recognitionEndSilenceMs: 100 }); h.emitPolicy();
     const handoff = vi.fn(); await h.runtime.addListener("composerHandoff", handoff);
     await h.foreground(true, OTHER);
@@ -840,15 +843,24 @@ describe("Electron app-session voice", () => {
       h.playback.finish.mockImplementationOnce(() => drained.promise);
       h.current().callbacks.frame("notification", notification("widget-reply"), h.current().voiceStreamId!);
       await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
-      await h.runtime.recordDuringPlayback({ ...await h.widget(), interactionId: (await h.runtime.getState()).active!.id });
+      const interactionId = (await h.runtime.getState()).active!.id;
+      await expect(h.runtime.recordDuringPlayback({ ...await h.widgetReply(OTHER), interactionId })).rejects.toThrow("changed");
+      const reply = { ...await h.widgetReply(), interactionId };
+      h.window(true, false); h.emitPolicy();
+      await h.runtime.recordDuringPlayback(reply);
       drained.resolve();
     } else if (action === "record") {
-      h.window(false);
-      await h.runtime.startManualListen({ ...await h.widget(), threadId: THREAD });
+      const choose = { ...await h.widgetIdle(), threadId: THREAD };
+      h.window(true, false); h.emitPolicy();
+      await h.runtime.setNextRecordingTarget(choose);
+      const record = { ...await h.widgetIdle(), threadId: THREAD };
+      h.window(false); h.emitPolicy();
+      await h.runtime.startManualListen(record);
     } else await h.begin();
     await vi.waitFor(async () => expect((await h.runtime.getState()).phase).toBe("listening"));
-    h.pcm(); h.window(true); await h.foreground();
-    if (action === "send") await h.runtime.sendRecording({ ...await h.widget(), recordingId: (await h.runtime.getState()).active!.recording!.id });
+    const send = { ...await h.widgetReply(), recordingId: (await h.runtime.getState()).active!.recording!.id };
+    h.pcm(); h.window(true); await h.foreground(); h.emitPolicy();
+    if (action === "send") await h.runtime.sendRecording(send);
     else if (action === "record") { h.pcm(new Uint8Array(4800)); h.pcm(new Uint8Array(4800)); }
     else await h.send();
     await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
@@ -862,7 +874,7 @@ describe("Electron app-session voice", () => {
     const h = harness(); await h.enable(); await h.foreground();
     const handoff = vi.fn(); await h.runtime.addListener("composerHandoff", handoff);
     await h.begin(THREAD, true); h.pcm();
-    await h.runtime.sendRecording({ ...await h.widget(), recordingId: (await h.runtime.getState()).active!.recording!.id });
+    await h.runtime.sendRecording({ ...await h.widgetReply(), recordingId: (await h.runtime.getState()).active!.recording!.id });
     await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(2));
     await h.runtime.setContinuousDictation({ ...await h.command(), recordingId: (await h.runtime.getState()).active!.recording!.id, enabled: false });
     h.pcm(); await h.send();
@@ -875,13 +887,17 @@ describe("Electron app-session voice", () => {
 
   it("rejects a widget target, start or send after the checked destination changes", async () => {
     const h = harness(); await h.enable(); await h.foreground();
-    const stale = await h.widget();
+    const stale = await h.widgetIdle();
+    await expect(h.runtime.startManualListen({ ...stale, threadId: OTHER })).rejects.toThrow("changed");
+    const changedSettings = { desktopWidget: { ...stale.desktopWidget, expectedSettingsRevision: stale.desktopWidget.expectedSettingsRevision + 1 } };
+    await expect(h.runtime.setNextRecordingTarget({ ...stale, ...changedSettings, threadId: THREAD })).rejects.toThrow("changed");
+    await expect(h.runtime.startManualListen({ ...stale, ...changedSettings, threadId: THREAD })).rejects.toThrow("changed");
     await h.runtime.setNextRecordingTarget({ ...await h.command(), threadId: OTHER });
     await expect(h.runtime.setNextRecordingTarget({ ...stale, threadId: THREAD })).rejects.toThrow("changed");
     await expect(h.runtime.startManualListen({ ...stale, threadId: THREAD })).rejects.toThrow("changed");
     expect(h.audio.startCapture).not.toHaveBeenCalled();
     await h.begin(); h.pcm();
-    const send = { ...await h.widget(), recordingId: (await h.runtime.getState()).active!.recording!.id };
+    const send = { ...await h.widgetReply(), recordingId: (await h.runtime.getState()).active!.recording!.id };
     await h.runtime.retargetActiveRecognition({ ...await h.command(), recordingId: send.recordingId, threadId: OTHER });
     await expect(h.runtime.sendRecording(send)).rejects.toThrow("changed");
     expect(await h.runtime.getState()).toMatchObject({ phase: "listening", active: { recognitionThreadId: OTHER } });
@@ -1928,7 +1944,7 @@ describe("early Electron reply playback", () => {
     await h.wait(); h.progress();
     await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
     await h.foreground(true, OTHER);
-    await h.runtime.recordDuringPlayback({ ...await h.widget(), interactionId: (await h.runtime.getState()).active!.id });
+    await h.runtime.recordDuringPlayback({ ...await h.widgetReply(), interactionId: (await h.runtime.getState()).active!.id });
     drained.resolve();
     await h.resumed(THREAD);
     h.pcm(); await h.foreground();

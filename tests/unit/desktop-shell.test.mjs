@@ -152,7 +152,9 @@ describe("Desktop widget lifecycle", () => {
     expect(widget.showInactive).toHaveBeenCalledOnce();
     expect(widget.focus).not.toHaveBeenCalled();
     expect(widget.setAlwaysOnTop).toHaveBeenCalledWith(true, "floating");
-    expect(widget.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, { visibleOnFullScreen: true });
+    expect(widget.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, {
+      visibleOnFullScreen: true, skipTransformProcessType: true,
+    });
     shell.update(capture);
     widget.setBounds({ x: 20, y: 760, width: 320, height: 64 });
     vi.advanceTimersByTime(250);
@@ -196,6 +198,68 @@ describe("Desktop widget lifecycle", () => {
     shell.configure({ enabled: false });
     expect(tray.destroyed).toBe(true);
     expect(shell.status().closeToTray).toBe(false);
+  });
+
+  it("keeps an explicit tray reveal visible through delayed focus and a non-activating macOS panel", () => {
+    vi.useFakeTimers();
+    const { main, shell, enable } = fixture();
+    const widget = enable();
+    shell.configure({ hideWhenFocused: true });
+    widget.focus.mockImplementationOnce(() => {});
+    tray.emit("click");
+    shell.update(capture);
+    main.emit("show");
+    expect(widget.visible).toBe(true);
+    expect(widget.focus).toHaveBeenCalledOnce();
+
+    widget.focus();
+    expect(main.isFocused()).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    shell.update(snapshot);
+    expect(widget.visible).toBe(true);
+    widget.blur();
+    expect(widget.visible).toBe(false);
+  });
+
+  it("resumes ordinary hiding after the main window blurs or the OS denies focus", () => {
+    vi.useFakeTimers();
+    const { main, shell, enable } = fixture("win32");
+    const widget = enable();
+    shell.configure({ hideWhenFocused: true });
+    widget.focus.mockImplementation(() => {});
+    tray.emit("click");
+    main.blur();
+    expect(widget.visible).toBe(true);
+    main.focus();
+    expect(widget.visible).toBe(false);
+
+    tray.emit("click");
+    shell.update(snapshot);
+    expect(widget.visible).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    expect(widget.visible).toBe(false);
+  });
+
+  it.each([true, false])("retains a live widget across reconnect epochs (pinned %s) and clears it on disconnect", pinned => {
+    const { shell, enable, options } = fixture();
+    enable({ pinned });
+    if (!pinned) {
+      tray.emit("click");
+      finishStartup(shell);
+    }
+    const widget = shell.widget();
+    shell.update(capture);
+    widget.blur();
+    shell.update({ ...capture, scope: "offline", activity: null });
+    expect(shell.widget()).toBe(widget);
+    expect(widget.visible).toBe(true);
+    expect(tray.setToolTip).toHaveBeenLastCalledWith("Sedes · Recording · Activity unavailable");
+    shell.update({ ...capture, scope: "reconnected" });
+    expect(shell.widget()).toBe(widget);
+    expect(options.createWidget).toHaveBeenCalledOnce();
+    shell.update(null);
+    expect(widget.destroyed).toBe(true);
+    expect(shell.widget()).toBeUndefined();
   });
 
   it("keeps attention separate from running, marks partial results and routes transient tray activation", () => {
