@@ -148,10 +148,11 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
-- [Worker requests](docs/user/tool-policies.md#handle-requests-from-workers)
-  lets you authorize a coordinator to receive notices, answer questions and
-  allow or deny one-time commands on its own Claude and Codex workers. The
+- Use [Worker requests](docs/user/tool-policies.md#handle-requests-from-workers)
+  to let a coordinator receive notices, answer questions and allow or deny
+  one-time commands on its own Claude and Codex workers. The
   final result still arrives separately. Refresh discovery for `thread.messages@7`.
+  ([#294](https://github.com/kcosr/sedes/pull/294))
 
 - Electron can show [desktop activity](docs/operator/clients/electron.md#desktop-activity)
   in the menu bar or tray and a pinned widget. Preview thread status,
