@@ -61,6 +61,7 @@ import {
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
+import { agentRequestWakeLimitReached, type AgentRequestNotice, type ListAgentRequests } from "../../src/server/conversations/agent-request-notices.js";
 import { ThreadCompletionCallbackDispatcher } from "../../src/server/conversations/thread-completion-callback-dispatcher.js";
 import { ComposerAttachmentRepository } from "../../src/server/db/repositories/composer-attachment-repository.js";
 import { AutomationRepository } from "../../src/server/db/repositories/automation-repository.js";
@@ -647,6 +648,8 @@ function createDispatcher(
     readonly scheduler?: ManualScheduler;
     readonly random?: () => number;
     readonly retryPolicy?: QueueRetryPolicy;
+    readonly listAgentRequests?: ListAgentRequests;
+    readonly onWorkerRequestsChanged?: (scope: RequestScope, workerThreadId: string) => void;
     readonly onDurableInputChanged?: QueueDurableInputObserver;
     readonly onQueueSettling?: (scope: RequestScope, threadId: string) => (() => void) | undefined;
     readonly onDurableQueueChanged?: (scope: RequestScope, threadId: string) => void;
@@ -677,6 +680,8 @@ function createDispatcher(
     dispatcher: new QueuedInputDispatcher({
       repository,
       gateway,
+      listAgentRequests: input.listAgentRequests,
+      onWorkerRequestsChanged: input.onWorkerRequestsChanged,
       onDurableInputChanged: input.onDurableInputChanged ?? (() => undefined),
       onDurableQueueChanged: input.onDurableQueueChanged,
       onQueueSettling: input.onQueueSettling,
@@ -1672,6 +1677,233 @@ describe("ConversationOperationRepository interrupt rejection", () => {
     } finally {
       fixture.database.close();
     }
+  });
+});
+
+describe("delegated request notices", () => {
+  async function setup(options: Pick<ConstructorParameters<typeof ThreadCompletionCallbackDispatcher>[0],
+    "acquireRequestWorker" | "retryScheduler" | "onRetryError"> & { isBound?: () => boolean } = {}) {
+    const fixture = createFixture();
+    const { database, scope, threadIds: [caller, worker] } = fixture;
+    const callbacks = new ThreadCompletionCallbackRepository(database);
+    const id = randomUUID();
+    callbacks.register(scope, {
+      id, callerThreadId: caller, targetThreadId: worker, targetOperationId: "review", registeredAt: 600,
+    });
+    const request = (): AgentRequestNotice => ({
+      callbackId: id, workerThreadId: worker, callerThreadId: caller, noticeId: randomUUID(),
+      kind: "approval", actionable: true, requestIdentity: "private:" + randomUUID(),
+    });
+    const live = { requests: [request()] as AgentRequestNotice[] | undefined, held: false };
+    const listAgentRequests: ListAgentRequests = (_scope, thread) =>
+      thread !== worker ? [] : options.isBound?.() === false ? undefined : live.requests;
+    const gateway = new FakeGateway();
+    gateway.activeTurnId = null;
+    const repository = new QueuedInputRepository(database);
+    const { dispatcher: queue } = createDispatcher(repository, gateway, {
+      now: { value: 700 }, listAgentRequests, isDispatchBlocked: () => live.held,
+      onWorkerRequestsChanged: (scope, worker) => dispatcher.onWorkerRequestsChanged(scope, worker),
+    });
+    const create = () => new ThreadCompletionCallbackDispatcher({
+      callbacks, inventory: new InventoryRepository(database), repository, gateway, queue, listAgentRequests,
+      acquireRequestWorker: options.acquireRequestWorker, retryScheduler: options.retryScheduler,
+      onRetryError: options.onRetryError, now: () => 700,
+    });
+    let dispatcher = create();
+    onTestFinished(async () => {
+      await dispatcher.close();
+      await queue.close();
+      database.close();
+    });
+    await queue.recover(scope);
+    return {
+      gateway, fixture, live, caller, worker, scope, callbacks, id, request, queue,
+      list: () => repository.list(scope, caller),
+      get dispatcher() { return dispatcher; },
+      async restart() { await dispatcher.close(); dispatcher = create(); },
+    };
+  }
+
+  it("coalesces blocked work, recovers the idle caller and keeps exactly one independent final result", async () => {
+    const h = await setup();
+    const approval = h.live.requests![0]!;
+    const question = { ...h.request(), kind: "questionnaire" as const };
+    h.live.requests!.push(question);
+    h.gateway.inputState = async () => ({
+      authoritative: true, runState: "waiting_for_approval", steerSupported: true, ownerGeneration: "caller",
+    });
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.list()).toHaveLength(0);
+    await h.restart();
+    h.gateway.inputState = undefined;
+    await h.dispatcher.deliverReady(h.scope);
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.gateway.submitted).toHaveLength(1);
+    const [notice] = h.list();
+    expect(notice).toMatchObject({
+      state: "accepted", completionCallbackId: null, isUserInput: 0,
+      inputOrigin: { kind: "agent_request", noticeId: approval.noticeId, sourceThreadId: h.worker },
+    });
+    expect(notice!.text).toContain(question.noticeId);
+    expect(notice!.text).toContain("thread.requests");
+    expect(notice!.text).not.toContain("private:");
+    expect(notice!.mutationId).not.toBe(h.id);
+    expect(h.callbacks.get(h.scope, h.id).state).toBe("registered");
+    h.live.requests = [];
+    readyCallback(h.fixture, { callerThreadId: h.caller, targetThreadId: h.worker, operationId: "review", callbackId: h.id });
+    await h.dispatcher.deliverReady(h.scope);
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.gateway.submitted).toHaveLength(2);
+    expect(h.list()[1]?.inputOrigin?.kind).toBe("agent_result");
+    expect(h.callbacks.get(h.scope, h.id).state).toBe("materialized");
+  });
+
+  it("waits for ownership evidence, then withdraws a resolved notice before the caller can dispatch", async () => {
+    const h = await setup();
+    h.live.held = true;
+    h.live.requests = undefined;
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.list()).toHaveLength(0);
+    h.live.requests = [h.request()];
+    h.dispatcher.onInputStateChanged(h.scope, h.worker);
+    await vi.waitFor(() => expect(h.list()[0]?.state).toBe("pending"));
+    h.live.requests = [];
+    h.dispatcher.onWorkerRequestsChanged(h.scope, h.worker);
+    await vi.waitFor(() => expect(h.list()[0]?.state).toBe("cancelled"));
+    h.live.held = false;
+    await h.queue.dispatchAdmitted(h.scope, h.caller);
+    expect(h.gateway.submitted).toHaveLength(0);
+  });
+
+  it.each(["submit", "steer"])("rechecks a human resolution at the last %s fence", async mode => {
+    const h = await setup();
+    const resolve = () => { h.live.requests = []; };
+    if (mode === "steer") {
+      h.gateway.activeTurnId = "caller-turn";
+      h.gateway.authoritativelySettled = false;
+      h.gateway.onSteerBoundary = resolve;
+    } else h.gateway.onSubmitBoundary = resolve;
+    await h.dispatcher.deliverReady(h.scope);
+    await vi.waitFor(() => expect(h.list()[0]?.state).toBe("cancelled"));
+    expect(h.gateway.steered).toHaveLength(0);
+    expect(h.gateway.submitted).toHaveLength(0);
+    expect(h.callbacks.get(h.scope, h.id).state).toBe("registered");
+  });
+
+  it("re-plans just the surviving human-only request when a group changes at the Submit fence", async () => {
+    const h = await setup();
+    const approval = h.live.requests![0]!;
+    const manual = { ...h.request(), kind: "human_only" as const, actionable: false };
+    h.live.requests!.push(manual);
+    h.gateway.onSubmitBoundary = () => { h.live.requests = [manual]; };
+    await h.dispatcher.deliverReady(h.scope);
+    await vi.waitFor(() => expect(h.gateway.submitted).toHaveLength(1));
+    const [stale, current] = h.list();
+    expect(stale?.state).toBe("cancelled");
+    expect(current?.state).toBe("accepted");
+    expect(current?.text).toContain(manual.noticeId);
+    expect(current?.text).toContain("Needs human input");
+    expect(current?.text).not.toContain(approval.noticeId);
+    expect(current?.text).not.toContain("thread.requests");
+  });
+
+  it("does not let an undeliverable wake hold up the final result", async () => {
+    const h = await setup();
+    h.gateway.submitBehaviors.push(new BackendError({
+      category: "rejected", crossedSubmissionBoundary: false,
+      retryable: false, safeMessage: "The wake could not be delivered.",
+    }));
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.list()[0]?.state).toBe("failed");
+    expect(h.list()[0]?.failureAcknowledgedAt).not.toBeNull();
+    h.live.requests = [];
+    readyCallback(h.fixture, { callerThreadId: h.caller, targetThreadId: h.worker, operationId: "review", callbackId: h.id });
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.list()[1]).toMatchObject({ state: "accepted", inputOrigin: { kind: "agent_result" } });
+  });
+
+  it("withdraws a queued alert after callback cancellation even if the worker projection is unavailable", async () => {
+    const h = await setup();
+    h.live.held = true;
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.list()[0]?.state).toBe("pending");
+    h.callbacks.cancelRegistered(h.scope, h.id, {
+      cancelledAt: 710, cancellationMutationId: randomUUID(), reason: "Caller was reset.",
+    });
+    h.live.requests = undefined;
+    await h.restart();
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.list()[0]?.state).toBe("cancelled");
+    expect(h.gateway.submitted).toHaveLength(0);
+  });
+
+  it("routes a second request when its turn evidence arrives after the first wake", async () => {
+    const h = await setup();
+    await h.dispatcher.deliverReady(h.scope);
+    const later = h.request();
+    h.live.requests!.push(later);
+    h.dispatcher.onInputStateChanged(h.scope, h.worker);
+    await vi.waitFor(() => expect(h.gateway.submitted).toHaveLength(2));
+    expect(h.list()[1]?.text).toContain(later.noticeId);
+    expect(h.list()[1]?.text).not.toContain(h.live.requests![0]!.noticeId);
+  });
+
+  it.each(["actor signal", "grant enabled"] as const)("binds and releases an unattended worker on %s", async trigger => {
+    let granted = false;
+    let bound = false;
+    const release = vi.fn(() => { bound = false; });
+    const acquireRequestWorker = vi.fn(async (scope: RequestScope, worker: string) => {
+      if (!granted) return;
+      bound = true;
+      // Binding itself can publish the same request.
+      h.dispatcher.onWorkerRequestsChanged(scope, worker);
+      return release;
+    });
+    const h = await setup({ acquireRequestWorker, isBound: () => bound });
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.list()).toHaveLength(0);
+    granted = true;
+    if (trigger === "actor signal") h.dispatcher.onWorkerRequestsChanged(h.scope, h.worker);
+    else await h.dispatcher.deliverReady(h.scope);
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+    expect(acquireRequestWorker).toHaveBeenCalledTimes(2);
+    expect(acquireRequestWorker).toHaveBeenLastCalledWith(h.scope, h.worker);
+    expect(h.gateway.submitted).toHaveLength(1);
+    expect(bound).toBe(false);
+  });
+
+  it("retries a failed worker acquisition without needing another actor signal", async () => {
+    const scheduler = new ManualScheduler();
+    const failure = new Error("temporarily unavailable");
+    const onRetryError = vi.fn();
+    const release = vi.fn();
+    const acquireRequestWorker = vi.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce(release);
+    const h = await setup({ acquireRequestWorker, retryScheduler: scheduler, onRetryError });
+    await h.dispatcher.deliverReady(h.scope);
+    expect(h.list()).toHaveLength(0);
+    expect(onRetryError).toHaveBeenCalledWith(failure);
+    scheduler.runLatest();
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+    expect(h.gateway.submitted).toHaveLength(1);
+    expect(acquireRequestWorker).toHaveBeenCalledTimes(2);
+  });
+
+  it("warns on the eighth wake and preserves ordinary notifications for later requests across restart", async () => {
+    const h = await setup();
+    const reached = (item: AgentRequestNotice) =>
+      agentRequestWakeLimitReached(h.fixture.database, h.scope, h.id, item.requestIdentity);
+    for (let i = 0; i < 10; i++) {
+      if (i === 6 || i === 8) await h.restart();
+      const item = h.request();
+      h.live.requests = i === 7 ? [item, h.request()] : [item];
+      expect(reached(item)).toBe(i >= 8);
+      await h.dispatcher.deliverReady(h.scope);
+      for (const request of h.live.requests) expect(reached(request)).toBe(i >= 8);
+    }
+    expect(h.gateway.submitted).toHaveLength(8);
+    expect(h.list()[6]?.text).not.toContain("last delegated request notice");
+    expect(h.list()[7]?.text).toContain("last delegated request notice");
+    expect(h.callbacks.get(h.scope, h.id).state).toBe("registered");
   });
 });
 

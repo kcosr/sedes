@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
+import { mutationIdSchema } from "../../shared/protocol/domain.js";
 import type { SteerTarget } from "../../shared/protocol/conversation.js";
 import {
   respondToQuestionResultSchema,
   type RespondToQuestionResult,
 } from "../../shared/protocol/api.js";
+import { boundDisplayText } from "../conversations/payload-policy.js";
 import { projectQueuedInputSummaries } from "../conversations/queued-input-projection.js";
 import {
   questionRequestsResultSchema,
@@ -42,6 +45,7 @@ export class QuestionRequestService {
         result: QuestionRequestsResult,
         changedInventory?: InventoryPrincipalStateRecord,
       ): void;
+      onAdmitted?(scope: RequestScope, request: QuestionRequest, turnId: string): void;
       onOpened(scope: RequestScope, request: QuestionRequest): void;
     },
   ) {
@@ -72,11 +76,13 @@ export class QuestionRequestService {
     threadId: string,
     sourceItemId: string,
     payload: NonblockingQuestionsPayload,
+    turnId?: string,
   ): void {
     const now = Date.now();
     const admitted = this.input.repository.database.transaction(() => {
       const request = this.input.repository.admit(scope, threadId, sourceItemId, payload, now);
       if (!request) return undefined;
+      if (turnId !== undefined) this.input.onAdmitted?.(scope, request, turnId);
       const changedInventory = this.input.inventory.wakeForUserRequest(scope, threadId, now);
       return { request, changedInventory };
     })();
@@ -109,20 +115,43 @@ export class QuestionRequestService {
     return this.#publish(scope, threadId);
   }
 
-  async respond(
+  respond(
     scope: RequestScope,
     threadId: string,
     id: string,
     input: RespondToQuestionRequest,
   ): Promise<RespondToQuestionResult> {
+    return this.#respond(scope, threadId, id, input);
+  }
+
+  respondForAgent(
+    scope: RequestScope,
+    threadId: string,
+    id: string,
+    input: RespondToQuestionRequest,
+    coordinatorThreadId: string,
+    assertAuthority: () => void,
+    mutationId: string,
+  ): Promise<RespondToQuestionResult> {
+    return this.#respond(scope, threadId, id, input, { coordinatorThreadId, assertAuthority, mutationId });
+  }
+
+  async #respond(
+    scope: RequestScope,
+    threadId: string,
+    id: string,
+    input: RespondToQuestionRequest,
+    agent?: { coordinatorThreadId: string; assertAuthority: () => void; mutationId: string },
+  ): Promise<RespondToQuestionResult> {
     const { revision, answers } = respondToQuestionRequestSchema.parse(input);
     const orderedAnswers = [...answers].sort(
       (a, b) => a.questionIndex - b.questionIndex,
     );
-    const mutationId = `question:${id}:${revision}`;
+    const mutationId = agent ? mutationIdSchema.parse(agent.mutationId) : `question:${id}:${revision}`;
     const validateAdmission = (
       inventory = this.input.inventory.getThread(scope, threadId),
     ) => {
+      agent?.assertAuthority();
       const request = this.input.repository.get(scope, threadId, id);
       if (!request || request.revision !== revision) {
         throw new DomainError("conflict", "This question is no longer open.");
@@ -141,14 +170,24 @@ export class QuestionRequestService {
           return { questionIndex, question: question.title, answer };
         },
       );
-      const inputOrigin = {
-        kind: "question_response" as const,
+      const response = {
         requestId: request.id,
         sourceItemId: request.sourceItemId,
         answers: resolvedAnswers,
       };
-      const text =
-        "User responded to a question:\n" +
+      const inputOrigin = agent
+        ? {
+            kind: "agent_question_response" as const,
+            ...response,
+            revision,
+            sourceThreadId: agent.coordinatorThreadId,
+            sourceThreadLabel: boundDisplayText(this.input.inventory.getThread(scope, agent.coordinatorThreadId).thread.title),
+          }
+        : { kind: "question_response" as const, ...response };
+      const header = inputOrigin.kind === "agent_question_response"
+        ? `Agent answer from ${inputOrigin.sourceThreadLabel.text} [sourceThreadId=${inputOrigin.sourceThreadId}]:\n`
+        : "User responded to a question:\n";
+      const text = header +
         resolvedAnswers
           .map(
             ({ question, answer }) =>
@@ -205,7 +244,7 @@ export class QuestionRequestService {
         // Durable queue recovery can retry a temporarily unavailable runtime.
       }
     }
-    const admitted = this.input.repository.database.transaction(() => {
+    const { item: admitted, replayed } = this.input.repository.database.transaction(() => {
       const inventory = this.input.inventory.getThread(scope, threadId);
       const replay = this.input.queue.findByMutationId(
         scope,
@@ -213,10 +252,15 @@ export class QuestionRequestService {
         mutationId,
       );
       if (replay) {
+        const origin = replay.inputOrigin;
         if (
-          replay.inputOrigin?.kind !== "question_response" ||
+          (origin?.kind !== "question_response" && origin?.kind !== "agent_question_response") ||
+          origin.requestId !== id ||
+          (origin.kind === "agent_question_response"
+            ? origin.sourceThreadId !== agent?.coordinatorThreadId || origin.revision !== revision
+            : agent !== undefined) ||
           JSON.stringify(
-            replay.inputOrigin.answers.map(({ questionIndex, answer }) => ({
+            origin.answers.map(({ questionIndex, answer }) => ({
               questionIndex,
               answer,
             })),
@@ -227,7 +271,7 @@ export class QuestionRequestService {
             "This question already has a different response.",
           );
         }
-        return replay;
+        return { item: replay, replayed: true };
       }
       const { text, inputOrigin } = validateAdmission(inventory);
       if (
@@ -243,10 +287,16 @@ export class QuestionRequestService {
         attachmentIds: [],
         taskReferences: [],
         source: {
-          kind: "question_response",
           ...plan,
-          inputOrigin,
           expectedThreadRevision: inventory.thread.revision,
+          ...(inputOrigin.kind === "agent_question_response"
+            ? {
+                kind: "agent_control" as const,
+                inputOrigin,
+                initiatingAgentThreadId: inputOrigin.sourceThreadId,
+                completionCallback: { id: randomUUID(), callerThreadId: inputOrigin.sourceThreadId },
+              }
+            : { kind: "question_response" as const, inputOrigin }),
         },
         now: Date.now(),
       });
@@ -261,9 +311,11 @@ export class QuestionRequestService {
       ) {
         throw new DomainError("conflict", "This question is no longer open.");
       }
-      return queued.item;
+      return queued;
     })();
-    const snapshot = this.#publish(scope, threadId);
+    // An agent replay reads only the durable receipt. It cannot wake another turn.
+    const replayOnly = agent !== undefined && replayed;
+    const snapshot = replayOnly ? this.list(scope, threadId) : this.#publish(scope, threadId);
     // Capture the authoritative admission before asynchronous dispatch can change
     // its state. Replayed terminal inputs must not reappear as pending in clients.
     const queuedInput =
@@ -288,9 +340,11 @@ export class QuestionRequestService {
     });
     // Input admission is already authoritative. Dispatch failure is handled by
     // queue recovery and cannot turn an accepted response into an HTTP failure.
-    void this.input.dispatch
-      .dispatchAdmitted(scope, threadId)
-      .catch(() => undefined);
+    if (!replayOnly) {
+      void this.input.dispatch
+        .dispatchAdmitted(scope, threadId)
+        .catch(() => undefined);
+    }
     return result;
   }
 

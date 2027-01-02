@@ -127,6 +127,10 @@ native permission decisions and choice questions. Pi uses the decision panel
 for supported mutating-tool approvals. Grok does not currently expose a
 blocking-interaction UI.
 
+When one thread creates another to do work, you can
+[delegate eligible Claude and Codex requests](tool-policies.md#handle-requests-from-workers)
+to the coordinating thread. This requires a separate grant on that thread.
+
 ## Let an agent use Sedes tools
 
 Use **Thread actions > Agent tools…** to choose the exact Sedes application

@@ -1,3 +1,4 @@
+import { createDelegatedRequestToolDefinitions, type DelegatedRequestTools } from "../tools/delegated-request-tools.js";
 import { createTurnPublishSummaryToolDefinition } from "../tools/turn-publish-summary-tool.js";
 import type { TurnSummaryService } from "../../domain/turn-summary-service.js";
 import { createAutomationListToolDefinition, createAutomationDeleteToolDefinition } from "../tools/automation-management-tools.js";
@@ -134,6 +135,7 @@ export function createCanonicalAgentToolDefinitions(input: {
   readonly savedAgents?: SavedAgentCanonicalToolService;
   readonly threadGroupDirectory?: ThreadGroupDirectoryReader;
   readonly threadControl?: AgentThreadControlToolServices;
+  readonly delegatedRequests?: DelegatedRequestTools;
   readonly webSearch?: WebSearchExecutor;
   readonly threadWorktrees?: AgentThreadWorktreeService;
   readonly quota?: QuotaService;
@@ -214,6 +216,7 @@ export function createCanonicalAgentToolDefinitions(input: {
           createThreadGroupCreateToolDefinition(input.threadControl),
         ]
       : []),
+    ...(input.delegatedRequests ? createDelegatedRequestToolDefinitions(input.delegatedRequests) : []),
     ...(input.turnSummaries ? [createTurnPublishSummaryToolDefinition(input.turnSummaries)] : []),
     ...serviceBackedDefinitions,
     ...(input.quota ? [createQuotaGetToolDefinition(input.quota)] : []),

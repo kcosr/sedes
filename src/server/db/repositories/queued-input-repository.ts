@@ -620,6 +620,9 @@ export class QueuedInputRepository {
             readonly resolvedSteerTarget?: SteerTarget;
             readonly expectedThreadRevision: number;
             readonly initiatingAgentThreadId: string;
+            readonly inputOrigin?: Extract<DeliveryInputOrigin, {
+              kind: "agent_request" | "agent_question_response";
+            }>;
             readonly completionCallback?: {
               readonly id: string;
               readonly callerThreadId: string;
@@ -674,6 +677,16 @@ export class QueuedInputRepository {
       : "inputOrigin" in input.source && input.source.inputOrigin
         ? deliveryInputOriginSchema.parse(input.source.inputOrigin)
         : null;
+    if (
+      (inputOrigin?.kind === "agent_request" || inputOrigin?.kind === "agent_question_response") &&
+      (input.source.kind !== "agent_control" ||
+        input.source.initiatingAgentThreadId !== inputOrigin.sourceThreadId ||
+        inputOrigin.sourceThreadId === applicationThreadId ||
+        input.selectedSkillId != null ||
+        (inputOrigin.kind === "agent_question_response") !== !!input.source.completionCallback)
+    ) {
+      throw new DomainError("invalid_transition", "Delegated input requires a matching source and callback policy.");
+    }
     if (inputOrigin?.kind === "realtime_voice" && inputOrigin.requestId !== input.mutationId) {
       throw new DomainError("bad_request", "Realtime voice provenance must match the input operation.");
     }
@@ -1986,6 +1999,7 @@ export class QueuedInputRepository {
             UPDATE queued_inputs
             SET state = 'failed', resolved_at = ?, next_attempt_at = NULL,
               diagnostic = ?, failure_reason = 'not_sent',
+              failure_acknowledged_at = CASE WHEN json_extract(input_origin_json, '$.kind') = 'agent_request' THEN ? END,
               non_blocking_failure = (completion_callback_id IS NOT NULL OR (batch_size > 1 AND is_user_input = 0))
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ?
@@ -1998,6 +2012,7 @@ export class QueuedInputRepository {
         .run(
           input.now,
           input.diagnostic,
+          input.now,
           scope.tenantId,
           scope.principalId,
           applicationThreadId,
@@ -2254,11 +2269,13 @@ export class QueuedInputRepository {
           reconciliation_token = NULL, retry_anchor = NULL,
           delivery_mode = NULL, backend_correlation = NULL, diagnostic = ?,
           failure_reason = ?, non_blocking_failure = ?,
+          failure_acknowledged_at = CASE WHEN json_extract(input_origin_json, '$.kind') = 'agent_request' THEN ? END,
           steer_original_operation_id = reconciliation_token
         WHERE tenant_id = ? AND owner_principal_id = ?
           AND application_thread_id = ? AND id = ? AND state = ?
           AND delivery_mode = 'steer' AND reconciliation_token = ?
-      `).run(input.now, input.diagnostic, failureReason, failureReason === null ? 1 : 0, scope.tenantId, scope.principalId,
+      `).run(input.now, input.diagnostic, failureReason, failureReason === null ? 1 : 0,
+        failureReason === "not_sent" ? input.now : null, scope.tenantId, scope.principalId,
         applicationThreadId, id, input.expectedState, input.steerOperationId);
       if (changed.changes !== 1) {
         throw new DomainError("invalid_transition", conflict);
@@ -2501,6 +2518,9 @@ export class QueuedInputRepository {
           "invalid_transition",
           "Only an unacknowledged failed queued input can be retried explicitly.",
         );
+      }
+      if (failed.inputOrigin?.kind === "agent_request" || failed.inputOrigin?.kind === "agent_question_response") {
+        throw new DomainError("invalid_transition", "Delegated inputs cannot be retried as new operations.");
       }
       const report = hasAgentResult(failed);
       if (report !== (input.agentResultsOnly === true) || (report && failed.failureReason !== "not_sent") ||
@@ -3195,7 +3215,8 @@ export class QueuedInputRepository {
         diagnostic,
         reason,
         nonBlocking ? 1 : 0,
-        item.immediateSubmitOnly && reason === "not_sent" ? now : null,
+        // A terminal notice failure must not block the worker's eventual result.
+        item.inputOrigin?.kind === "agent_request" || (item.immediateSubmitOnly && reason === "not_sent") ? now : null,
         scope.tenantId,
         scope.principalId,
         applicationThreadId,
@@ -3303,11 +3324,15 @@ export class QueuedInputRepository {
       sourceThreadRevision = automatic?.expectedThreadRevision;
       automaticRetryExecutionSource = automatic?.executionSource;
       automaticRetryRoutedPolicy = automatic?.routedPolicy;
+      const delegated = parsed.kind === "agent_request" || parsed.kind === "agent_question_response";
       if (
-        (parsed.kind !== "question_response" && parsed.kind !== "page_response" && parsed.kind !== "automatic_retry" &&
+        (!delegated && parsed.kind !== "question_response" && parsed.kind !== "page_response" && parsed.kind !== "automatic_retry" &&
           parsed.kind !== "thread_notification" && parsed.kind !== "realtime_voice") ||
         (parsed.kind === "realtime_voice" && (parsed.requestId !== row.mutationId || row.isUserInput !== 1)) ||
-        row.initiatingAgentThreadId !== null ||
+        (delegated
+          ? row.isUserInput !== 0 || row.initiatingAgentThreadId !== parsed.sourceThreadId ||
+            row.applicationThreadId === parsed.sourceThreadId || row.selectedSkillId !== null
+          : row.initiatingAgentThreadId !== null) ||
         callbackId !== null ||
         row.initiatingToolClientId !== null ||
         row.triggerKind !== "user" ||

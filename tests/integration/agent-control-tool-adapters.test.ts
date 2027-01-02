@@ -27,6 +27,7 @@ import {
   CanonicalInlineAgentToolService,
 } from "../../src/server/agent-tools/invocation/canonical-inline-agent-tool-service.js";
 import { createThreadCreateToolDefinition } from "../../src/server/agent-tools/tools/thread-management-tools.js";
+import type { DelegatedRequestTools } from "../../src/server/agent-tools/tools/delegated-request-tools.js";
 import type { AgentThreadControlToolServices } from "../../src/server/agent-tools/tools/thread-control-tools.js";
 import { SourceScopedAgentToolService } from "../../src/server/agent-tools/application/source-scoped-agent-tool-service.js";
 import { AgentToolEnvironmentAuthorityResolver } from "../../src/server/agent-tools/environment/environment-authority.js";
@@ -126,7 +127,7 @@ type SettledTurn = {
   }[];
 };
 
-function fixture() {
+function fixture(delegatedRequests?: DelegatedRequestTools) {
   const sources = new Map(
     Object.entries(sourceThreadIds).map(([backend, sourceThreadId]) => [
       sourceThreadId,
@@ -367,6 +368,7 @@ function fixture() {
   const canonical = new CanonicalInlineAgentToolService({
     application,
     threadControl: controls,
+    delegatedRequests,
     threadGroupDirectory: {
       listDirectoryPage(requestScope) {
         expect(requestScope).toEqual(scope);
@@ -510,7 +512,7 @@ describe("agent control tools through canonical adapters", () => {
         )
         .send({
           toolId: "thread.messages",
-          schemaVersion: 6,
+          schemaVersion: 7,
           requestId: `messages-${backend}`,
           input: { threadId: childThreadId },
         })
@@ -549,7 +551,7 @@ describe("agent control tools through canonical adapters", () => {
           value.canonical.invoke(
             {
               toolId: "thread.messages",
-              schemaVersion: 6,
+              schemaVersion: 7,
               requestId: "pi-native-messages",
               input: { threadId: childThreadId },
             },
@@ -630,7 +632,7 @@ describe("agent control tools through canonical adapters", () => {
             toolId === "thread.create"
               ? 7
               : toolId === "thread.messages"
-                ? 6
+                ? 7
                 : toolId === "thread.send"
                   ? 5
                 : 1,
@@ -780,8 +782,54 @@ describe("agent control tools through canonical adapters", () => {
     expect(value.turns.get(targetThreadId)).toEqual([]);
   });
 
+  it("checks exact worker request tool IDs on every HTTP call", async () => {
+    const service = {
+      requests: vi.fn().mockResolvedValue({ requests: [], hasMore: false }),
+      decide: vi.fn().mockResolvedValue({ status: "completed" }),
+      answer: vi.fn().mockResolvedValue({ status: "completed" }),
+    };
+    const value = fixture(service);
+    const sourceThreadId = sourceThreadIds.codex_app_server;
+    const policy = value.policies.get(sourceThreadId)!;
+    policy.enabled = true;
+    const invoke = (toolId: string, input: object) => request(value.app)
+      .post("/api/agent-tool-invocations")
+      .set(SEDES_AGENT_TOOL_SOURCE_CAPABILITY_HEADER, value.sourceCapabilities.get(sourceThreadId)!)
+      .send({ toolId, input, schemaVersion: 1, requestId: "request" });
+    const read = { threadId: childThreadId };
+    const target = { ...read, handle: "opaque", mutationId: "042f1293-cc70-4d2d-961f-dc7ac916b1b5" };
+    const decision = { ...target, decision: "deny", reason: "Unclear target" };
+    const answer = { ...target, response: {
+      kind: "inbox", revision: 2, answers: [{ questionIndex: 2, answer: "Use main." }],
+    } };
+    await invoke("thread.requests", read).expect(403);
+    policy.enabledToolIds.push("thread.requests");
+    await invoke("thread.requests", read).expect(200);
+    await invoke("thread.approval.decide", decision).expect(403);
+    await invoke("thread.question.answer", answer).expect(403);
+    policy.enabledToolIds.push("thread.question.answer");
+    await invoke("thread.question.answer", answer).expect(200);
+    await invoke("thread.approval.decide", decision).expect(403);
+    expect(service.decide).not.toHaveBeenCalled();
+    policy.enabledToolIds.push("thread.approval.decide");
+    await invoke("thread.approval.decide", decision).expect(200);
+    expect(service.decide).toHaveBeenCalledWith(decision, expect.objectContaining({
+      subject: expect.objectContaining({ kind: "thread_agent", sourceThreadId }),
+      environmentAuthority: expect.objectContaining({
+        resolvedResourceRefs: [expect.objectContaining({ kind: "thread", id: childThreadId })],
+      }),
+    }));
+  });
+
   it("discovers and composes the controls through the compiled CLI", async () => {
-    const value = fixture();
+    const value = fixture({
+      requests: async () => ({
+        requests: [{ kind: "approval", blocking: true, handle: "command", command: "git status" }],
+        hasMore: false,
+      }),
+      decide: async () => ({ status: "completed" }),
+      answer: async () => ({ status: "completed" }),
+    });
     const sourceThreadId = sourceThreadIds.claude_agent_sdk;
     value.policies.get(sourceThreadId)!.enabled = true;
     const root = await mkdtemp(path.join(os.tmpdir(), "agent-control-cli-"));
@@ -935,6 +983,20 @@ describe("agent control tools through canonical adapters", () => {
         "thread", "set-state", "--thread-id", targetThreadId, "--lifecycle", "parked", "--json",
       ], "individual")).stdout)).toEqual({ threadId: targetThreadId, lifecycle: "parked" });
       const named = async (...args: string[]) => JSON.parse((await run([...args, "--json"], "individual")).stdout);
+      value.policies.get(sourceThreadId)!.enabledToolIds.push(
+        "thread.requests", "thread.approval.decide", "thread.question.answer",
+      );
+      const pending = await named("thread", "requests", "--thread-id", targetThreadId);
+      expect(pending.requests[0]).toMatchObject({ kind: "approval", command: "git status" });
+      expect(await named(
+        "thread", "approval", "decide", "--thread-id", targetThreadId, "--handle", pending.requests[0].handle,
+        "--mutation-id", "c10aeb85-a0a1-418e-9666-a31c5e19b1ac", "--decision", "allow_once", "--reason", "Check status",
+      )).toEqual({ status: "completed" });
+      expect(await named(
+        "thread", "question", "answer", "--thread-id", targetThreadId, "--handle", "question",
+        "--mutation-id", "e0682fae-dbd3-421a-9bf7-e58788699b32", "--response-json",
+        JSON.stringify({ kind: "questionnaire", answers: [{ questionId: "q", answer: { kind: "text", value: "Yes" } }] }),
+      )).toEqual({ status: "completed" });
       expect(await named("thread", "set-pinned", "--pinned", "false")).toEqual({ threadId: sourceThreadId, pinned: false });
       expect(await named("thread-group", "create", "--name", "Review")).toEqual({ threadId: sourceThreadId, groupId });
       expect(await named("thread-group", "list")).toEqual({ items: [{ id: groupId, name: "Review" }] });

@@ -88,6 +88,9 @@ import { ConversationTurnBookmarkRepository } from "../../src/server/db/reposito
 import { CannedPromptRepository } from "../../src/server/db/repositories/canned-prompt-repository.js";
 import { ThreadGroupRepository } from "../../src/server/db/repositories/thread-group-repository.js";
 import { ThreadForceResetRepository } from "../../src/server/db/repositories/thread-force-reset-repository.js";
+import { DelegationRepository } from "../../src/server/db/repositories/delegation-repository.js";
+import { ThreadAgentToolPolicyRepository } from "../../src/server/db/repositories/thread-agent-tool-policy-repository.js";
+import { requestTools } from "../../src/shared/protocol/delegation.js";
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { PrincipalApplicationPreferenceRepository } from "../../src/server/db/repositories/principal-application-preference-repository.js";
 import { WorkspaceFileRootRepository } from "../../src/server/db/repositories/workspace-file-root-repository.js";
@@ -1348,6 +1351,15 @@ async function fixture(
   const app = createNormalizedApp({
     ...(options.authentication ? { authentication: options.authentication } : {}),
     clientControls,
+    delegation: new DelegationRepository(
+      repository,
+      new ThreadAgentToolPolicyRepository(database, {
+        eligibleToolIds: new Set(requestTools),
+        presentationOptions: () => [{ surface: "native", modes: ["progressive", "individual"] }],
+      }),
+      new ConversationOperationRepository(database),
+      () => {},
+    ),
     ...(options.realtimeVoice ? { realtimeVoice: options.realtimeVoice } : {}),
     ...(options.terminals ? { terminals: options.terminals } : {}),
     usage: new UsageService(database, {enabled: options.experimentalUsageEnabled ?? false,
@@ -2506,6 +2518,47 @@ describe("normalized HTTP application contract", () => {
       ).toEqual(terminalConflict);
       expect(current.repository.isWorkspaceRemoved(current.owner, opened.body.id),
       ).toBe(false);
+    } finally { current.close(); }
+  });
+
+  it("scopes delegation to the signed-in user, validates revisions and rejects extra authority", async () => {
+    const current = await fixture();
+    try {
+      const workspace = await current.mutate(request(current.app).post("/api/workspaces/open")).send({
+        environmentId: current.environmentId, path: current.workspacePath, project: { kind: "new", name: "workspace" },
+      }).expect(201);
+      const create = async (title: string) => (await current.mutate(request(current.app).post("/api/threads")).send({
+        workspaceId: workspace.body.id, configuration: { kind: "custom", targetId: current.profile.id },
+        executionWorkspace: { kind: "direct" }, title,
+      }).expect(201)).body.threadId as string;
+      const threadId = await create("Coordinator");
+      const endpoint = `/api/threads/${threadId}/delegation`;
+      const settings = { mode: "off", revision: 0, missingTools: requestTools, recent: [] };
+      const changed = { ...settings, mode: "notify", revision: 1 };
+      const input = { mode: "notify", expectedRevision: 0 };
+      await current.withHost(request(current.app).get(endpoint)).expect("Cache-Control", "no-store").expect(200, settings);
+      await current.withHost(request(current.app).put(endpoint)).send(input).expect(403);
+      for (const invalid of [
+        { ...input, principalId: current.owner.principalId },
+        { ...input, tenantId: current.owner.tenantId },
+        { ...input, threadId },
+        { ...input, missingTools: [] },
+        { ...input, expectedRevision: -1 },
+        { ...input, mode: "always" },
+        { mode: "decide" },
+      ]) {
+        await current.mutate(request(current.app).put(endpoint)).send(invalid).expect(400);
+      }
+      await current.withHost(request(current.app).get(endpoint)).set("X-Test-Foreign-Principal", "yes").expect(404);
+      await current.mutate(request(current.app).put(endpoint)).set("X-Test-Foreign-Principal", "yes").send(input).expect(404);
+      const disabled = await current.mutate(request(current.app).put(endpoint)).send({ ...input, mode: "decide" }).expect(400);
+      expect(disabled.body.error.code).toBe("invalid_transition");
+      await current.mutate(request(current.app).put(endpoint)).send(input).expect("Cache-Control", "no-store").expect(200, changed);
+      await current.mutate(request(current.app).put(endpoint)).send({ mode: "off", expectedRevision: 0 }).expect(409);
+      await current.withHost(request(current.app).get(endpoint)).expect(200, changed);
+      await current.withHost(request(current.app).get(`/api/threads/${await create("Peer")}/delegation`)).expect(200, settings);
+      await current.mutate(request(current.app).put(endpoint)).send({ mode: "off", expectedRevision: 1 })
+        .expect(200, { ...settings, revision: 2 });
     } finally { current.close(); }
   });
 

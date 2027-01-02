@@ -48,3 +48,23 @@ describe("ApiClient tool policy pages", () => {
     await expect(new ApiClient().listToolPolicySets()).rejects.toThrow("did not advance");
   });
 });
+
+describe("ApiClient worker requests", () => {
+  it("loads the per-thread grant and sends only the selected mode and expected revision", async () => {
+    const grant = { mode: "off", revision: 0, missingTools: [], recent: [] };
+    const changed = { ...grant, mode: "notify", revision: 1 };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(response(grant))
+      .mockResolvedValueOnce(response({clientProtocolVersion:SEDES_CLIENT_PROTOCOL_VERSION,version:SEDES_VERSION,csrfToken:"a".repeat(32),providerPulseEnabled:false,experimentalUsageEnabled:false}))
+      .mockResolvedValueOnce(response(changed));
+    vi.stubGlobal("fetch", fetch);
+    const api = new ApiClient();
+    expect(await api.getThreadDelegation(policy.id)).toEqual(grant);
+    const input = { mode: "notify" as const, expectedRevision: 0 };
+    expect(await api.setThreadDelegation(policy.id, input)).toEqual(changed);
+    const path = `/api/threads/${policy.id}/delegation`;
+    expect(String(fetch.mock.calls[0]![0])).toContain(path);
+    expect(String(fetch.mock.calls[2]![0])).toContain(path);
+    expect(fetch.mock.calls[2]![1]).toMatchObject({ method: "PUT", body: JSON.stringify(input) });
+  });
+});

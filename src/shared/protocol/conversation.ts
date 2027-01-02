@@ -300,11 +300,15 @@ export const realtimeVoiceInputOriginSchema = z.strictObject({
 });
 export type RealtimeVoiceInputOrigin = z.infer<typeof realtimeVoiceInputOriginSchema>;
 
+const agentSourceShape = {
+  sourceThreadId: z.string().min(1).max(160),
+  sourceThreadLabel: boundedDisplayTextSchema,
+};
+
 const agentResultOriginSchema = z.strictObject({
   kind: z.literal("agent_result"),
   callbackId: z.string().min(1).max(160),
-  sourceThreadId: z.string().min(1).max(160),
-  sourceThreadLabel: boundedDisplayTextSchema,
+  ...agentSourceShape,
 });
 
 export const deliveryInputOriginSchema = z.discriminatedUnion("kind", [
@@ -315,8 +319,17 @@ export const deliveryInputOriginSchema = z.discriminatedUnion("kind", [
   realtimeVoiceInputOriginSchema,
   z.strictObject({
     kind: z.literal("agent_message"),
-    sourceThreadId: z.string().min(1).max(160),
-    sourceThreadLabel: boundedDisplayTextSchema,
+    ...agentSourceShape,
+  }),
+  z.strictObject({
+    kind: z.literal("agent_request"),
+    ...agentSourceShape,
+    noticeId: z.uuid(),
+  }),
+  questionResponseOriginSchema.extend({
+    kind: z.literal("agent_question_response"),
+    ...agentSourceShape,
+    revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   }),
   agentResultOriginSchema,
 ]);
@@ -1158,6 +1171,24 @@ export function requireQueuedBatch(
   }
 }
 
+/** Queue summaries and detail reads must agree on the origin of application inputs. */
+export function matchesQueuedInputOrigin(origin: string, inputOrigin?: DeliveryInputOrigin): boolean {
+  switch (origin) {
+    case "agent_control":
+      return inputOrigin?.kind === "agent_message" || inputOrigin?.kind === "agent_request" ||
+        inputOrigin?.kind === "agent_question_response";
+    case "user":
+      return !inputOrigin || inputOrigin.kind === "question_response" ||
+        inputOrigin.kind === "page_response" || inputOrigin.kind === "realtime_voice";
+    case "automatic_retry":
+    case "thread_notification":
+    case "agent_result":
+      return inputOrigin?.kind === origin;
+    default:
+      return inputOrigin === undefined;
+  }
+}
+
 export const queuedInputSummarySchema = z
   .strictObject({
     id: z.string().min(1).max(160),
@@ -1246,25 +1277,14 @@ export const queuedInputSummarySchema = z
         path: ["origin"],
       });
     }
-    const expectedInputOriginKind =
-      item.origin === "automatic_retry" || item.origin === "thread_notification"
-        ? item.origin
-        : item.origin === "agent_result"
-        ? "agent_result"
-        : item.origin === "agent_control"
-          ? "agent_message"
-          : item.origin === "user" &&
-              (item.inputOrigin?.kind === "question_response" ||
-                item.inputOrigin?.kind === "page_response" ||
-                item.inputOrigin?.kind === "realtime_voice")
-            ? item.inputOrigin.kind
-            : undefined;
     if (item.batchMembers) {
       requireQueuedBatch(item.batchMembers, { ...item, queuedInputId: item.id }, context);
     }
     if (item.batchMembers
       ? item.inputOrigin !== undefined || item.attachmentCount !== 0 || item.taskCount !== 0
-      : item.inputOrigin?.kind !== expectedInputOriginKind) {
+      : !matchesQueuedInputOrigin(item.origin, item.inputOrigin) ||
+        (item.origin === "agent_control" && item.inputOrigin && "sourceThreadId" in item.inputOrigin &&
+          item.inputOrigin.sourceThreadId !== item.initiatingAgentThreadId)) {
       context.addIssue({
         code: "custom",
         message: "Agent input provenance must match its queued input origin.",

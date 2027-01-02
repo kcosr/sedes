@@ -718,8 +718,11 @@ Migration 208 creates a per-user rule library. Migration 209 sets bold to off
 on existing rules, preserving their order and revisions. Question highlighting
 stays on each client.
 
-Upgrade the server and clients together for client protocol 230 and native
+Upgrade the server and clients together for client protocol 231 and native
 voice bridge 35. Rebuild Android and Electron clients and reload browser tabs.
+Protocol 231 and migration 217 add per-thread controls for
+[worker requests](../user/tool-policies.md#handle-requests-from-workers)
+and record which agent responded. Delegation starts off for every thread.
 Protocol 230 and migration 216 add the account setting for
 [unread replies from helpers](../user/settings.md#unread-replies-from-helpers).
 It starts off for new and existing accounts. Existing acknowledgments and

@@ -93,6 +93,73 @@ not automatically restore it or let the agent enable it.
 CLI access edits apply to subsequent requests. Native-tool and presentation
 changes require an idle thread. Work already admitted may finish.
 
+## Handle requests from workers
+
+A thread that coordinates a review can get a notice when a worker pauses,
+answer questions, or decide a one-time command request while you are away.
+The worker still sends its final result through the usual callback.
+
+1. In the coordinating thread, open **Thread actions → Agent tools…**.
+   Under **Threads**, enable **Create thread** and **Send message (starts
+   model work)** for the handoff. Enable the tools for the level you want
+   below, then save.
+2. Open **Thread actions → Worker requests…**, choose a level and save.
+   This setting starts **Off** for each thread, including forks. Only you
+   can change it. Saving a tool policy never grants this permission.
+3. Ask the coordinator to create a worker and send it the review with a
+   result callback. For example, “Create a reviewer and ask it to check
+   the tests. Answer questions from the task. Leave cleanup commands for me.”
+
+| Level | Extra tools to enable under Threads |
+| --- | --- |
+| Notify only | None |
+| Answer questions | Worker requests, Answer worker questions |
+| Answer questions and decide one-time tool requests | Worker requests, Answer worker questions, Decide worker approval |
+
+**Notify only** works without any of the three request tools. The notice
+identifies the worker and says that human input is needed. If you remove a
+reply tool later, the coordinator still gets notices for those requests.
+**Off** stops these notices and leaves the final result callback in place.
+
+Only enable replies for a coordinator you trust. Worker questions and, at
+the highest level, complete commands can enter the coordinator’s provider
+history. **Allow once** can run commands that change or delete files.
+**Deny** lets the worker try another approach. The coordinator’s provider
+may still ask you for permission.
+
+The worker must be a separate thread the coordinator created. Its direct
+message with a callback must have started the work. Sending a follow-up to
+an existing peer or joining the same Group grants no access. Project and
+environment limits still apply. If a worker takes your own Steer into the
+turn, handle requests from that turn directly. A message waiting in the
+queue cannot withdraw an approval. To intervene while a prompt is open,
+answer it directly or turn off the grant.
+
+Sedes can notify the coordinator only when it can match the request to the handoff.
+For example, requests from Claude’s own background subagents go directly to
+you. A separate Sedes worker can still send notices for its foreground work.
+
+Each send can wake the coordinator up to eight times for blocking requests.
+The last notice explains the limit. Additional requests remain visible to
+you and eligible for inspection. Your normal notification settings apply.
+
+Eligible requests include Claude and Codex questionnaires and one-time
+command approvals. Claude may report a blocked path, including a scratch
+directory outside the workspace. The coordinator sees that path with the
+command. Codex must offer both one-time approval and decline. The coordinator
+cannot save a proposed rule, accept extra permissions or cancel a turn.
+The coordinator can also answer eligible Codex
+[follow-up questions](provider-features.md#follow-up-questions) after the
+worker finishes. Those questions do not wake the coordinator separately.
+You still handle secret questions, incomplete commands, sign-ins and
+requests for lasting permissions.
+
+You can answer directly while a request is open. The first accepted response
+wins. Open **Worker requests…** on either thread to see recent decisions,
+who responded and any reason they gave. To revoke access, select **Off** on
+the coordinator and save, even during a turn. Work already approved may
+finish.
+
 ## Scoped discovery and direct requests
 
 Lists and searches return only the part of the requested collection within

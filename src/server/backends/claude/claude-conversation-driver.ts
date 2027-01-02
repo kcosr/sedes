@@ -951,7 +951,7 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
             input.scope,
             input.sourceBinding.applicationThreadId,
             input.sourceBinding.backendConversationId,
-          ).filter(({ nativeToolUseId }) => retainedProjection.nativeToolUseIds.has(nativeToolUseId)),
+          ).filter(({ nativeToolUseId }) => retainedProjection.toolOwnersByNativeId.has(nativeToolUseId)),
           omittedTasks: verification.omittedTasks,
         }),
       });

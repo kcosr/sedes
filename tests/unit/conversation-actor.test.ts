@@ -5563,6 +5563,36 @@ describe("ConversationActorManager", () => {
     },
   );
 
+  it("checks a delegated response inside the actor mailbox immediately before submitting it", async () => {
+    const { manager, driver, handle } = fixture();
+    const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    handle.respond.mockImplementationOnce(async () => { await held; return undefined; });
+    try {
+      const first = acquired.actor.respond({
+        applicationOperationId: "first", interactionId: "first-request", kind: "cancel",
+      });
+      await vi.waitFor(() => expect(handle.respond).toHaveBeenCalledOnce());
+      let granted = true;
+      const second = acquired.actor.respond({
+        applicationOperationId: "second", interactionId: "second-request", kind: "decision",
+        selectedActionId: "allow_once", delegated: true,
+      }, () => {
+        if (!granted) throw new Error("revoked");
+      });
+      granted = false;
+      release();
+      await first;
+      await expect(second).rejects.toThrow("revoked");
+      expect(handle.respond).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      acquired.release();
+      await manager.close();
+    }
+  });
+
   it("serializes mutations with driver events and replaces atomically after invalidation", async () => {
     const { driver, handle, manager } = fixture();
     handle.establishmentSnapshots.push(snapshot("idle", "authoritative"));

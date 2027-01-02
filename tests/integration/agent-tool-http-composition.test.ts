@@ -759,7 +759,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
       await associated(request(app).post("/api/agent-tool-invocations"))
         .send({
           toolId: "thread.messages",
-          schemaVersion: 6,
+          schemaVersion: 7,
           requestId: "messages-request",
           input: { threadId: thread.thread.id },
         })
@@ -850,7 +850,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
           }),
         }),
       );
-      expect(canonical.registry.get("thread.messages", 6)).toBeDefined();
+      expect(canonical.registry.get("thread.messages", 7)).toBeDefined();
       expect(canonical.registry.get("thread.send", 5)).toBeDefined();
       expect(canonical.registry.get("thread.fork", 1)).toBeDefined();
 

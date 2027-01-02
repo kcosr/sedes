@@ -35,6 +35,8 @@ import { EnvironmentVariablesService } from "./environment-variables/environment
 import { antigravityOwners } from "./configuration-admin/configuration-ownership.js";
 import { fencePriorLifecycleForStop } from "./configuration-admin/configuration-lifecycle-fencing.js";
 import { QuestionRequestService } from "./domain/question-request-service.js";
+import { DelegatedRequestService } from "./domain/delegated-request-service.js";
+import { DelegationRepository } from "./db/repositories/delegation-repository.js";
 import { randomUUID } from "node:crypto";
 import { QuestionRequestRepository } from "./db/repositories/question-request-repository.js";
 import type { Server } from "node:http";
@@ -592,6 +594,7 @@ export async function startProductionApplication(
     );
     await outputArtifacts.initialize();
     let threadNotifications: ThreadNotificationRouter | undefined;
+    let delegatedRequests: DelegatedRequestService | undefined;
     const notificationRepository = new NotificationRepository(database);
     const notifications = new NotificationService({
       repository: notificationRepository,
@@ -599,11 +602,16 @@ export async function startProductionApplication(
         const observed = actors?.observeInputRuntime(eventScope, threadId, turnId);
         return notificationTurnPolicy(notificationRepository.database,eventScope,threadId,turnId ?? observed?.activeTurnId,observed,correlations);
       },
-      route: (eventScope, event, key, dispatch, revision, providerReply) => threadNotifications?.automatic(
-        eventScope, event, key, dispatch, revision,
-        !providerReply && event.thread && event.turn
-          ? mutations?.activity.originForTurn(eventScope, event.thread.id, event.turn.id) ?? null : null,
-        providerReply),
+      route: (eventScope, event, key, dispatch, revision, providerReply) => {
+        const recipient = dispatch.settings.recipientThreadId;
+        if (event.thread && event.interaction && recipient &&
+            delegatedRequests?.coversNotification(eventScope, event.thread.id, event.interaction.id, recipient)) return;
+        return threadNotifications?.automatic(
+          eventScope, event, key, dispatch, revision,
+          !providerReply && event.thread && event.turn
+            ? mutations?.activity.originForTurn(eventScope, event.thread.id, event.turn.id) ?? null : null,
+          providerReply);
+      },
 
       onError: (message) =>
         reportBackgroundError("Notification script")(new Error(message)),
@@ -1357,12 +1365,16 @@ export async function startProductionApplication(
       deliveryInputSnapshots,
       retentionMilliseconds: config.conversationRetentionMilliseconds,
       runtimeBudget: config.conversationRuntimeBudget,
-      onBlockingRequest: (eventScope, threadId, interaction) =>
-        blockingRequests.observeUnbound(interactions, eventScope, threadId, interaction),
+      onBlockingRequest: (eventScope, threadId, interaction) => {
+        blockingRequests.observeUnbound(interactions, eventScope, threadId, interaction);
+        if (!interactions?.hasActiveBindingForThread(eventScope, threadId) && delegatedRequests) {
+          completionCallbackDispatcher.onWorkerRequestsChanged(eventScope, threadId);
+        }
+      },
       onHistoricalQuestion: (eventScope, threadId, sourceItemId) =>
         questions?.remember(eventScope, threadId, sourceItemId),
-      onNonblockingQuestions: (eventScope, threadId, sourceItemId, payload) =>
-        questions?.observe(eventScope, threadId, sourceItemId, payload),
+      onNonblockingQuestions: (eventScope, threadId, sourceItemId, payload, turnId) =>
+        questions?.observe(eventScope, threadId, sourceItemId, payload, turnId),
       onSteerStatusChanged: (eventScope, threadId, input) => {
         // Publishing a queue transition may reacquire the actor.
         threadRuntimeFollowUp.defer(async () => {
@@ -1490,7 +1502,14 @@ export async function startProductionApplication(
           blockingRequests.observe(eventScope, interaction.threadId, requestIdentity);
         } finally {
           notificationLifecycle.interactionOpened(eventScope, interaction);
+          if (delegatedRequests) completionCallbackDispatcher.onWorkerRequestsChanged(eventScope, interaction.threadId);
         }
+      },
+      onDelegationChanged(eventScope, interaction) {
+        if (delegatedRequests) completionCallbackDispatcher.onWorkerRequestsChanged(eventScope, interaction.threadId);
+      },
+      onResolved(eventScope, threadId) {
+        if (delegatedRequests) completionCallbackDispatcher.onWorkerRequestsChanged(eventScope, threadId);
       },
     });
     resources.defer(
@@ -1656,6 +1675,8 @@ export async function startProductionApplication(
     });
     let observeAutomationQueue: AutomationQueueRunObserver | undefined;
     queueDispatcher = new QueuedInputDispatcher({
+      listAgentRequests: (eventScope, workerId) => delegatedRequests?.listAgentRequests(eventScope, workerId),
+      onWorkerRequestsChanged: (eventScope, workerId) => completionCallbackDispatcher.onWorkerRequestsChanged(eventScope, workerId),
       repository: queueRepository,
       gateway: queueGateway,
       onQueueSettling: (eventScope, threadId) => completionCallbackDispatcher.admitOnSettlement(eventScope, threadId),
@@ -1723,6 +1744,7 @@ export async function startProductionApplication(
     });
     resources.defer("automatic retry activity subscription", unsubscribeAutomaticRetryActivity);
     questions = new QuestionRequestService({
+      onAdmitted: (eventScope, request, turnId) => delegatedRequests?.associateQuestion(eventScope, request, turnId),
       repository: questionRepository,
       inventory: inventoryRepository,
       queue: queueRepository,
@@ -1753,6 +1775,10 @@ export async function startProductionApplication(
     });
     const completionCallbackDispatcher = new ThreadCompletionCallbackDispatcher(
       {
+        async acquireRequestWorker(eventScope, workerId) {
+          return delegatedRequests?.acquireRequestWorker(eventScope, workerId);
+        },
+        listAgentRequests: (eventScope, workerId) => delegatedRequests?.listAgentRequests(eventScope, workerId),
         scheduleSettleRefresh,
         onResultDelivered(eventScope, { callback, applicationTurnId, outcome }) {
           const id = callback.targetThreadId;
@@ -2430,7 +2456,14 @@ export async function startProductionApplication(
         return presentation.quotaModelId;
       },
     });
+    const delegation = new DelegationRepository(inventoryRepository, agentToolPolicies, operationRepository,
+      eventScope => threadRuntimeFollowUp.defer(() => completionCallbackDispatcher.deliverReady(eventScope)));
+    delegatedRequests = new DelegatedRequestService({
+      settings: delegation, inventory: inventoryRepository, interactions, actors, runtimes,
+      questions, mutations, installationKey: toolProvenanceKey,
+    });
     const canonicalAgentTools = new CanonicalInlineAgentToolService({
+      delegatedRequests,
       quota,
       turnSummaries,
       clientControls: clientControlTools,
@@ -4340,6 +4373,7 @@ export async function startProductionApplication(
       clientControls,
       realtimeVoice,
       questions,
+      delegation,
       cannedPrompts,
       threads,
       history,

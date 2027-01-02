@@ -51,6 +51,12 @@ import {
   restoreProjectRequestSchema,
   restoreProjectResultSchema,
 } from "../shared/protocol/projects.js";
+import {
+  delegationSettingsSchema,
+  updateDelegationSchema,
+  type DelegationSettings,
+  type UpdateDelegation,
+} from "../shared/protocol/delegation.js";
 import { projectIdSchema, mutationIdSchema } from "../shared/protocol/domain.js";
 import { MAXIMUM_DRAFT_REQUEST_BYTES } from "../shared/protocol/api.js";
 import { abandonedInputOperationsRequestSchema, abandonedInputOperationsResultSchema, directInputRequestBodySchema, threadInputContextSchema, MAX_DIRECT_INPUT_REQUEST_BYTES } from "../shared/protocol/thread-input.js";
@@ -400,6 +406,10 @@ export interface NormalizedAppDependencies {
   readonly applicationSnapshots: ApplicationSnapshotPublicationBoundary;
   readonly principalPreferences: PrincipalApplicationPreferenceService;
   readonly notifications: NotificationService;
+  readonly delegation?: {
+    read(scope: RequestScope, threadId: string): DelegationSettings;
+    update(scope: RequestScope, threadId: string, input: UpdateDelegation): DelegationSettings;
+  };
   readonly questions: QuestionRequestService;
   readonly cannedPrompts: CannedPromptService;
   readonly threads: ThreadApplicationService;
@@ -1754,6 +1764,28 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
       }
     }),
   );
+
+  const { delegation } = dependencies;
+  if (delegation) {
+    const presentDelegation = (settings: DelegationSettings) => {
+      const result = delegationSettingsSchema.safeParse(settings);
+      if (!result.success) throw new Error("delegation_settings_unpresentable", { cause: result.error });
+      return result.data;
+    };
+    routes.get("/api/threads/:threadId/delegation", async (request, response) => {
+      const requestScope = await scope(request);
+      const { threadId } = threadRouteParametersSchema.parse(request.params);
+      response.setHeader("Cache-Control", "no-store");
+      response.json(presentDelegation(delegation.read(requestScope, threadId)));
+    });
+    routes.put("/api/threads/:threadId/delegation", async (request, response) => {
+      const requestScope = await scope(request);
+      const { threadId } = threadRouteParametersSchema.parse(request.params);
+      const input = updateDelegationSchema.parse(request.body);
+      response.setHeader("Cache-Control", "no-store");
+      response.json(presentDelegation(delegation.update(requestScope, threadId, input)));
+    });
+  }
 
   routes.get("/api/threads/:threadId/questions", async (request, response) => {
     const requestScope = await scope(request);

@@ -174,6 +174,7 @@ import { ConversationBindingRepository } from "../../src/server/db/repositories/
 import { ConversationCreationRepository } from "../../src/server/db/repositories/conversation-creation-repository.js";
 import { ConversationDraftRepository } from "../../src/server/db/repositories/conversation-draft-repository.js";
 import { DeliveryInputSnapshotRepository } from "../../src/server/db/repositories/delivery-input-snapshot-repository.js";
+import { DelegationRepository } from "../../src/server/db/repositories/delegation-repository.js";
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { ComposerAttachmentRepository } from "../../src/server/db/repositories/composer-attachment-repository.js";
 import { OutputImageArtifactRepository } from "../../src/server/db/repositories/output-image-artifact-repository.js";
@@ -6530,6 +6531,7 @@ async function main(): Promise<void> {
   }));
   app.use(
     createNormalizedApp({
+      delegation: new DelegationRepository(inventoryRepository, agentToolPolicyDependencies.agentTools, operationRepository, () => {}),
       policySets,
       usage,
       environmentVariables,

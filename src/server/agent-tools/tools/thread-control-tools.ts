@@ -120,23 +120,24 @@ const boundedDisplayTextSchema = Type.Object(
   },
   { additionalProperties: false, maxProperties: 2 },
 );
-const deliveryInputOriginSchema = Type.Object(
-  {
+const agentSource = {
+  sourceThreadId: targetIdentifierSchema,
+  sourceThreadLabel: boundedDisplayTextSchema,
+};
+const deliveryInputOriginSchema = Type.Union([
+  Type.Object({
     kind: Type.String({
-      enum: ["agent_message", "agent_result"],
-      maxLength: 13,
+      enum: ["agent_message", "agent_request", "agent_question_response"],
+      maxLength: 23,
     }),
-    callbackId: Type.Optional(targetIdentifierSchema),
-    sourceThreadId: targetIdentifierSchema,
-    sourceThreadLabel: boundedDisplayTextSchema,
-  },
-  {
-    additionalProperties: false,
-    maxProperties: 4,
-    description:
-      "Authenticated inter-agent provenance. callbackId is present only for agent_result.",
-  },
-);
+    ...agentSource,
+  }, { additionalProperties: false, maxProperties: 3 }),
+  Type.Object({
+    kind: Type.String({ enum: ["agent_result"], maxLength: 12 }),
+    callbackId: targetIdentifierSchema,
+    ...agentSource,
+  }, { additionalProperties: false, maxProperties: 4 }),
+], { description: "Authenticated inter-agent provenance. Only final results carry a callbackId." });
 const messageSchema = Type.Object(
   {
     role: Type.String({ enum: ["user", "assistant"], maxLength: 9 }),

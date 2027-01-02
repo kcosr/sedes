@@ -1,3 +1,4 @@
+import type { DelegatedRequestTools } from "../tools/delegated-request-tools.js";
 import type { TurnSummaryService } from "../../domain/turn-summary-service.js";
 import type { RealtimeVoiceReplyTools } from "../../domain/realtime-voice-reply-tools-port.js";
 import type { ClientControlToolService } from "../tools/client-control-tools.js";
@@ -336,6 +337,7 @@ export class CanonicalInlineAgentToolService {
     readonly savedAgents?: SavedAgentCanonicalToolService;
     readonly threadGroupDirectory?: ThreadGroupDirectoryReader;
     readonly threadControl?: AgentThreadControlToolServices;
+    readonly delegatedRequests?: DelegatedRequestTools;
     readonly webSearch?: import("../tools/web-search-tool.js").WebSearchExecutor;
     readonly threadWorktrees?: AgentThreadWorktreeService;
     readonly additionalDefinitions?: readonly AgentToolDefinition[];

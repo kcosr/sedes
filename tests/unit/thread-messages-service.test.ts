@@ -513,6 +513,10 @@ describe("ThreadMessagesService", () => {
     const send = { retryOfId: null, applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1", backendCorrelation: "send" };
     const read = () => h.service.list(scope, "thread-1", { afterOperationId: "send" });
     await expect(read()).rejects.toMatchObject({ code: "not_found" });
+    for (const kind of ["agent_request", "agent_question_response"]) {
+      h.sendRecords.queue.findByMutationId.mockReturnValue({ ...send, state: "accepted", inputOrigin: { kind } });
+      await expect(read()).rejects.toMatchObject({ code: "not_found" });
+    }
     h.sendRecords.queue.findByMutationId.mockReturnValue({ ...send, state: "pending" });
     await expect(read()).rejects.toMatchObject({ code: "invalid_transition", retryable: true });
     h.sendRecords.queue.findByMutationId.mockReturnValue({ ...send, state: "accepted", initiatingAgentThreadId: "different-caller" });
@@ -600,24 +604,34 @@ describe("ThreadMessagesService", () => {
         },
         content: [{ kind: "text", text: { text: "Research result" } }],
       };
-      const harness = fixture(
-        state(
-          [turn("turn-1", status, 0, [answer.id, agentMessage.id])],
-          [answer, agentMessage],
-        ),
-      );
+      const source = { sourceThreadId: "other-thread", sourceThreadLabel: { text: "Research" } };
+      const notice: ConversationItem = {
+        ...agentMessage, id: "notice",
+        origin: { kind: "agent_request", ...source, noticeId: "33333333-3333-4333-8333-333333333333" },
+      };
+      const agentAnswer: ConversationItem = {
+        ...answer, id: "agent-answer",
+        origin: {
+          kind: "agent_question_response", ...source, revision: 1, requestId: "request-2", sourceItemId: "question",
+          answers: [{ questionIndex: 0, question: "Proceed?", answer: "Yes" }],
+        },
+      };
+      const items = [answer, agentMessage, notice, agentAnswer];
+      const harness = fixture(state([turn("turn-1", status, 0, items.map(item => item.id))], items));
       const page = await harness.service.list(scope, "thread-1");
       const messages =
         status === "in_progress"
           ? page.activeTurn!.messages
           : page.turns[0]!.messages;
-      expect(messages).toHaveLength(2);
+      expect(messages).toHaveLength(4);
       expect(messages[0]).toMatchObject({
         role: "user",
         text: { text: "Proceed? Yes" },
       });
       expect(messages[0]).not.toHaveProperty("origin");
       expect(messages[1]).toMatchObject({ origin: agentMessage.origin });
+      expect(messages[2]).toHaveProperty("origin", { kind: "agent_request", ...source });
+      expect(messages[3]).toHaveProperty("origin", { kind: "agent_question_response", ...source });
       const definition = createThreadMessagesToolDefinition({
         messages: harness.rawService,
         conversations: { sendDirect: vi.fn(), rename: vi.fn() },

@@ -1273,7 +1273,7 @@ and clear include an integer revision and therefore use the generic typed
 `sedes tool invoke` form; the current ergonomic resolver supports string
 positionals only.
 
-`thread.messages@6` keeps settled-turn pagination unchanged. A request without
+`thread.messages@7` keeps settled-turn pagination unchanged. A request without
 a cursor also returns `activeTurn` from the same conversation snapshot: null
 when there is no active turn, or a bounded chronological tail of ordinary user
 and assistant messages whose normalized items are completed even though the
@@ -1362,6 +1362,32 @@ presentation. Progressive skills remain explicit-only.
 `npm run dev` does not build the provider CLI. Run
 `env -u NODE_ENV npm run build` in a fresh source checkout before expecting CLI
 presentation.
+
+### Worker requests
+
+The signed-in principal controls a revisioned, default-off grant on the
+coordinator thread. Forks and policy sets do not copy it. Read and response
+access also require the corresponding tools and resource scope. The server
+joins the immutable worker creation record to a direct, outstanding callback
+and the inputs consumed on the proven turn. A mixed turn can notify the
+originating coordinator but cannot authorize a response.
+
+`thread.requests` returns bounded context and a handle scoped to the
+request, coordinator, worker, policy and grant revisions. Its optional
+`noticeId` filters the list. `thread.approval.decide` requires a reason
+and `allow_once` or `deny`. `thread.question.answer` accepts a complete
+[blocking questionnaire](blocking-interactions.md#delegated-responses)
+or a revision and original question indices for an eligible inbox request.
+Each response uses a mutation UUID. An inbox question retains the original
+send association after completion. Its answer starts a new delivery with
+agent attribution and a separate result callback.
+
+For an active worker without viewers, the actor can acquire a broker binding.
+The dispatcher records a separate notice for each callback and request,
+coalesces pending requests and queues at most eight wakes per send. It
+checks freshness before delivery. A notice carries metadata only and
+confers no authority. It preserves the final callback and human alerts.
+Inbox questions have no separate wake.
 
 ### Durable callback lifecycle
 

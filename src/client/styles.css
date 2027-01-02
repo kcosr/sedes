@@ -5382,7 +5382,7 @@ textarea:disabled {
   opacity: 1;
 }
 
-.chat-history-entry:is([data-origin="agent_message"], [data-origin="agent_result"]) .chat-history-tick {
+.chat-history-entry:is([data-origin="agent_message"], [data-origin="agent_result"], [data-origin="agent_request"], [data-origin="agent_question_response"]) .chat-history-tick {
   color: var(--info);
 }
 

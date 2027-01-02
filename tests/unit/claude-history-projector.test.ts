@@ -83,6 +83,24 @@ describe("Claude completed local command history", () => {
 });
 
 describe("Claude assistant response classification", () => {
+  it("proves an unresolved main tool's turn and excludes subagents, results and reused IDs", () => {
+    const bash = { type: "tool_use", id: "call", name: "Bash", input: { command: "pwd" } };
+    const running = [
+      user(uuid(1), "Check"),
+      assistant(uuid(2), [bash]),
+      { ...assistant(uuid(3), [{ ...bash, id: "subcall" }]), parent_tool_use_id: "other" },
+    ];
+    const active = projectClaudeHistory(running);
+    expect(active.toolOwnersByNativeId).toEqual(new Map([
+      ["call", { backendTurnId: active.snapshot.orderedBackendTurnIds[0], toolName: "Bash" }],
+    ]));
+    const completed = [...running, user(uuid(4), [{ type: "tool_result", tool_use_id: "call", content: "done" }]),
+      assistant(uuid(5), [{ type: "text", text: "Done." }])];
+    expect(projectClaudeHistory(completed).toolOwnersByNativeId.get("call")).toBeNull();
+    const reused = projectClaudeHistory([...completed, user(uuid(6), "Again"), assistant(uuid(7), [bash])]);
+    expect(reused.toolOwnersByNativeId.get("call")).toBeNull();
+  });
+
   function fragment(index: number, id: string | undefined, content: unknown, stopReason: string | null) {
     return {
       ...assistant(uuid(index), content),
@@ -2606,7 +2624,7 @@ describe("Claude image reads", () => {
       result(3, "toolu-1", "The file was read.")]);
     const [, view] = ordered(completed.snapshot);
     expect(view).toEqual({ ...streaming, status: "completed" });
-    expect(completed.nativeToolUseIds).toEqual(new Set(["toolu-1"]));
+    expect(completed.toolOwnersByNativeId).toEqual(new Map([["toolu-1", null]]));
     expect(completed.usage?.counters).toMatchObject({ toolCalls: 1, toolResults: 1 });
     // A text result is not an image: completed, with nothing to publish.
     expect(completed.pendingViewedImages).toEqual([]);

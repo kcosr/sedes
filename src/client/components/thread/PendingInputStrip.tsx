@@ -525,7 +525,7 @@ export function PendingInputStrip({
     const stateLabel = statusLabel(item);
     const preview =
       item.inputOrigin?.kind === "thread_notification" ? notificationEventLabel(item.inputOrigin.event) :
-      item.inputOrigin?.kind === "question_response"
+      item.inputOrigin?.kind === "question_response" || item.inputOrigin?.kind === "agent_question_response"
         ? item.inputOrigin.answers
             .map(({ question, answer }) => `${question}: ${answer}`)
             .join(" · ")

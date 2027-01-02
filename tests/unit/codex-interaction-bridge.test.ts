@@ -5,6 +5,7 @@ import {
   CodexInteractionBridgeError,
 } from "../../src/server/backends/codex/codex-interaction-bridge.js";
 import { CodexServerRequestRouter } from "../../src/server/backends/codex/codex-server-request-router.js";
+import { codexBackendTurnId } from "../../src/server/backends/codex/codex-history-projector.js";
 import type {
   CodexInboundServerRequest,
   CodexServerRequestHandler,
@@ -81,6 +82,99 @@ function fixture(input?: {
 }
 
 describe("CodexInteractionBridge", () => {
+  const backendTurnId = codexBackendTurnId("thread-1", "turn-1");
+  const ordinary = {
+    threadId: "thread-1", turnId: "turn-1", itemId: "item-1", startedAtMs: 1,
+    kind: "command", command: "npm test", cwd: "/workspace", environmentId: null,
+  };
+
+  it.each([
+    { selectedActionId: "accept", params: {} },
+    { selectedActionId: "accept", params: { proposedExecpolicyAmendment: ["npm"] } },
+    { selectedActionId: "decline", params: { availableDecisions: ["accept", "decline",
+      { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["npm"] } }] } },
+  ])("offers only one-use decisions even with optional policy amendments (#%#)", async ({ selectedActionId, params }) => {
+    const current = fixture();
+    const pending = current.invoke("item/commandExecution/requestApproval", 1, { ...ordinary, ...params });
+    await vi.waitFor(() => expect(current.events).toHaveLength(1));
+    const interaction = current.opened();
+    expect(interaction.delegation).toEqual({
+      backendTurnId, kind: "command", command: ordinary.command, cwd: ordinary.cwd, allowActionId: "accept", denyActionId: "decline",
+    });
+    const response = {
+      applicationOperationId: "op", interactionId: interaction.backendInteractionId,
+      kind: "decision" as const, delegated: true as const, selectedActionId,
+    };
+    for (const forbidden of ["cancel", "acceptForSession", "acceptWithExecpolicyAmendment:4", "acceptWithExecpolicyAmendment:2"]) {
+      expect(() => current.bridge.respond({ ...response, selectedActionId: forbidden })).toThrow("codex_interaction_response_invalid");
+    }
+    const confirmation = current.bridge.respond(response);
+    await expect(pending).resolves.toEqual({ decision: selectedActionId });
+    current.bridge.observeProviderResolved(1, 1);
+    await confirmation;
+  });
+
+  it.each([
+    { command: null, commandActions: [{ type: "unknown", command: "pwd" }] },
+    { command: "echo $MY_API_KEY" },
+    { command: "é".repeat(8_193) },
+    { cwd: "/workspace/" + "a".repeat(4_096) },
+    { environmentId: "remote" },
+    { additionalPermissions: { fileSystem: { write: ["/outside"] } } },
+    { availableDecisions: ["accept", "cancel"] },
+    { proposedNetworkPolicyAmendments: [{ host: "blocked.example", action: "deny" }] },
+    { availableDecisions: ["accept", "decline", {
+      applyNetworkPolicyAmendment: { network_policy_amendment: { host: "blocked.example", action: "allow" } },
+    }] },
+  ])("keeps unsupported command variants available for a human (#%#)", async params => {
+    const current = fixture();
+    const pending = current.invoke("item/commandExecution/requestApproval", 1, { ...ordinary, ...params });
+    await vi.waitFor(() => expect(current.events).toHaveLength(1));
+    const opened = current.opened();
+    expect(opened.delegation).toEqual({ backendTurnId, kind: "human_only" });
+    const response = {
+      applicationOperationId: "op", interactionId: opened.backendInteractionId, kind: "decision" as const, selectedActionId: "accept",
+    };
+    expect(() => current.bridge.respond({ ...response, delegated: true })).toThrow();
+    const confirmation = current.bridge.respond(response);
+    await expect(pending).resolves.toEqual({ decision: "accept" });
+    current.bridge.observeProviderResolved(1, 1);
+    await confirmation;
+  });
+
+  it("requires every delegated choice, Other note and free-text answer before releasing the request", async () => {
+    const current = fixture();
+    const pending = current.invoke("item/tool/requestUserInput", 1, {
+      threadId: "thread-1", turnId: "turn-1", itemId: "item-1", isBlocking: true,
+      questions: [
+        { id: "tier", header: "Tier", question: "Which tier?", isOther: true, isSecret: false,
+          options: [{ label: "Test", description: "Shared test environment" }] },
+        { id: "branch", header: "Branch", question: "Which branch?", isOther: false, isSecret: false, options: null },
+      ],
+    });
+    await vi.waitFor(() => expect(current.events).toHaveLength(1));
+    const interaction = current.opened();
+    expect(interaction.delegation).toEqual({ backendTurnId, kind: "questionnaire" });
+    const base = {
+      applicationOperationId: "op", interactionId: interaction.backendInteractionId,
+      kind: "questionnaire" as const, delegated: true as const,
+    };
+    const other = { kind: "single_choice" as const, selectedOptionId: "question:0:other" };
+    const branch = { questionId: "branch", answer: { kind: "text" as const, value: "main" } };
+    for (const answers of [[branch], [{ questionId: "tier", answer: other }, branch],
+      [{ questionId: "tier", answer: { kind: "unanswered" as const } }, branch]]) {
+      expect(() => current.bridge.respond({ ...base, answers })).toThrow();
+    }
+    const confirmation = current.bridge.respond({ ...base, answers: [
+      { questionId: "tier", answer: { ...other, note: "Preview" } }, branch,
+    ] });
+    await expect(pending).resolves.toEqual({ answers: {
+      tier: { answers: ["None of the above", "user_note: Preview"] }, branch: { answers: ["user_note: main"] },
+    } });
+    current.bridge.observeProviderResolved(1, 1);
+    await confirmation;
+  });
+
   it("retains the request identity for replay and distinguishes a fresh transport reusing its RPC ID", async () => {
     const params = {
       conversationId: "thread-1", callId: "call", approvalId: "approval",
@@ -141,6 +235,7 @@ describe("CodexInteractionBridge", () => {
     await vi.waitFor(() => expect(current.events).toHaveLength(1));
     const interaction = current.opened();
     expect(interaction.kind).toBe("form");
+    expect(interaction.delegation).toEqual({ backendTurnId, kind: "human_only" });
     expect(() =>
       current.bridge.respond({
         applicationOperationId: "invalid",
@@ -430,6 +525,7 @@ describe("CodexInteractionBridge", () => {
     await vi.waitFor(() => expect(current.events).toHaveLength(3));
     const fileInteraction = current.opened();
     expect(fileInteraction).toMatchObject({
+      delegation: { backendTurnId, kind: "human_only" },
       kind: "decision",
       cancellable: false,
       actions: expect.arrayContaining([
@@ -482,6 +578,7 @@ describe("CodexInteractionBridge", () => {
     expect(interaction).toMatchObject({
       kind: "decision",
       title: { text: "Terminal input approval" },
+      delegation: { backendTurnId, kind: "human_only" },
       message: {
         text: expect.stringContaining(
           "Terminal input needs broader permissions",
@@ -678,6 +775,7 @@ describe("CodexInteractionBridge", () => {
     await vi.waitFor(() => expect(current.events).toHaveLength(3));
     const amendedInteraction = current.opened();
     expect(amendedInteraction).toMatchObject({
+      delegation: { backendTurnId, kind: "human_only" },
       kind: "decision",
       cancellable: false,
       actions: [
@@ -861,6 +959,8 @@ describe("CodexInteractionBridge", () => {
       kind: "decision" as const,
       selectedActionId: "turn",
     };
+    expect(interaction.delegation).toEqual({ backendTurnId, kind: "human_only" });
+    expect(() => current.bridge.respond({ ...response, delegated: true })).toThrow();
     expect(current.bridge.reconcile(response)).toEqual({
       outcome: "not_applied",
     });
@@ -1034,6 +1134,7 @@ describe("CodexInteractionBridge", () => {
     expect(interaction).toMatchObject({
       kind: "questionnaire",
       secret: true,
+      delegation: { backendTurnId, kind: "human_only" },
       questions: [
         {
           backendQuestionId: "environment",

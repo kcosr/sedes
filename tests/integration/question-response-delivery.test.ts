@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type Database from "better-sqlite3";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
@@ -8,7 +9,10 @@ import {
 } from "../../src/server/db/migrate.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { QuestionRequestService } from "../../src/server/domain/question-request-service.js";
-import { QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
+import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
+import { UserInputRevisionRepository } from "../../src/server/db/repositories/user-input-revision-repository.js";
+import { projectQueuedInputPresentation } from "../../src/server/conversations/queued-input-projection.js";
+import { DEFAULT_QUEUE_RETRY_POLICY, QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { QuestionRequestRepository } from "../../src/server/db/repositories/question-request-repository.js";
 import { SingleUserIdentityProvider } from "../../src/server/identity/identity-provider.js";
@@ -71,6 +75,7 @@ const migratedThread = databaseSnapshotFixture((version: number) => {
     { workspaceId: workspace.id },
     200,
   ).thread.id;
+  const coordinator = legacy.createThread(scope, { workspaceId: workspace.id }, 220).thread.id;
   applyBackendNormalizationMigration(database, {
     configuration,
     quiescentCutoverConfirmed: true,
@@ -82,16 +87,17 @@ const migratedThread = databaseSnapshotFixture((version: number) => {
       (migration) => migration.version <= version,
     ),
   );
-  return { database, data: { scope, threadId } };
+  return { database, data: { scope, threadId, coordinator } };
 });
 function fixture(version = Number.POSITIVE_INFINITY) {
-  const { database, data: { scope, threadId } } = migratedThread(version);
+  const { database, data: { scope, threadId, coordinator } } = migratedThread(version);
   databases.push(database);
   const inventory = new InventoryRepository(database);
   return {
     database,
     scope,
     threadId,
+    coordinator,
     inventory,
     repository: new QuestionRequestRepository(database, inventory),
   };
@@ -199,4 +205,147 @@ describe("question response delivery intent", () => {
       }
     },
   );
+});
+
+function delegatedFixture() {
+  const f = fixture();
+  const { database, inventory, repository, scope, threadId, coordinator } = f;
+  const bindings = new ConversationBindingRepository(database);
+  for (const id of [threadId, coordinator]) {
+    bindings.bindDiscoveredConversation(scope, id, { backendConversationId: `session-${id}`, now: 400 });
+  }
+  const queue = new QueuedInputRepository(database);
+  const callbacks = new ThreadCompletionCallbackRepository(database);
+  const userInput = new UserInputRevisionRepository(database);
+  const onAdmitted = vi.fn(() => { expect(database.inTransaction).toBe(true); });
+  const withConversation = vi.fn(async (_scope, _id, operation) => operation({ authoritativelySettled: true }));
+  const service = new QuestionRequestService({
+    repository, inventory, queue,
+    gateway: { withConversation },
+    dispatch: { dispatchAdmitted: vi.fn(async () => undefined) },
+    publish: vi.fn(),
+    onAdmitted,
+    onOpened: vi.fn(),
+  });
+  return { ...f, queue, callbacks, userInput, service, onAdmitted, withConversation };
+}
+
+describe("delegated queue admission", () => {
+  it("binds a question to its turn and atomically queues an attributed answer with a new callback", async () => {
+    const { scope, threadId, coordinator, queue, callbacks, service, onAdmitted, withConversation, userInput } = delegatedFixture();
+    const before = userInput.capture(scope, threadId, []);
+    const payload = { questions: [{ title: "Color?", options: ["Red", "Blue"] }, { title: "Why?", options: null }] };
+    service.observe(scope, threadId, "item", payload, "turn");
+    const request = service.list(scope, threadId).requests[0]!;
+    expect(onAdmitted).toHaveBeenCalledWith(scope, request, "turn");
+    const mutationId = randomUUID();
+    const assertAuthority = vi.fn();
+    const answers = [{ questionIndex: 1, answer: "Readable" }, { questionIndex: 0, answer: "Blue" }];
+    const respond = (source = coordinator, revision = request.revision, entries = answers) =>
+      service.respondForAgent(scope, threadId, request.id, { revision, answers: entries }, source, assertAuthority, mutationId);
+    const first = await respond();
+    expect(service.list(scope, threadId).requests).toEqual([]);
+    expect(assertAuthority).toHaveBeenCalledTimes(2);
+    expect(first.queuedInput).toMatchObject({
+      origin: "agent_control", initiatingAgentThreadId: coordinator, deliveryOperationId: mutationId,
+      inputOrigin: {
+        kind: "agent_question_response", requestId: request.id, revision: request.revision,
+        sourceThreadId: coordinator, sourceItemId: "item",
+        answers: [{ questionIndex: 0, question: "Color?", answer: "Blue" }, { questionIndex: 1, question: "Why?", answer: "Readable" }],
+      },
+    });
+    const admitted = queue.findByMutationId(scope, threadId, mutationId)!;
+    expect(admitted.isUserInput).toBe(0);
+    expect(admitted.text).toContain(`[sourceThreadId=${coordinator}]:\nQuestion: Color?\nAnswer: Blue`);
+    expect(admitted.text).not.toContain("User responded");
+    expect(projectQueuedInputPresentation(admitted, 1, mutationId).inputOrigin).toEqual(first.queuedInput?.inputOrigin);
+    const callback = callbacks.findForTargetOperation(scope, threadId, mutationId);
+    expect(callback).toMatchObject({ callerThreadId: coordinator, state: "registered" });
+    expect(await respond(coordinator, request.revision, [...answers].reverse())).toEqual(first);
+    const claim = queue.claimHead(scope, threadId, "anchor", Date.now())!;
+    queue.markAccepted(scope, threadId, claim.id, { expectedState: "dispatching", acceptedAt: Date.now() });
+    expect(await respond()).toMatchObject({ deliveryState: "accepted", queuedInput: null, deliveryOperationId: mutationId });
+    expect(service.input.dispatch.dispatchAdmitted).toHaveBeenCalledOnce();
+    await expect(respond(threadId)).rejects.toMatchObject({ code: "conflict" });
+    await expect(respond(coordinator, request.revision + 1)).rejects.toMatchObject({ code: "conflict" });
+    await expect(respond(coordinator, request.revision, [answers[0]!])).rejects.toMatchObject({ code: "conflict" });
+    expect(withConversation).toHaveBeenCalledTimes(1);
+    expect(queue.list(scope, threadId)).toHaveLength(1);
+    expect(callbacks.findForTargetOperation(scope, threadId, mutationId)).toEqual(callback);
+    expect(userInput.capture(scope, threadId, [])).toEqual(before);
+  });
+
+  it("preserves other inbox questions and fences stale human and agent replies by revision", async () => {
+    const { scope, threadId, coordinator, queue, callbacks, service } = delegatedFixture();
+    service.observe(scope, threadId, "item", {
+      questions: [{ title: "Color?", options: null }, { title: "Size?", options: null }],
+    }, "turn");
+    const request = service.list(scope, threadId).requests[0]!;
+    const stale = { revision: request.revision, answers: [{ questionIndex: 0, answer: "Blue" }] };
+    const first = await service.respondForAgent(scope, threadId, request.id,
+      { revision: request.revision, answers: [{ questionIndex: 1, answer: "Wide" }] }, coordinator, vi.fn(), randomUUID());
+    expect(first.requests).toMatchObject([{ revision: 2, questions: [{ index: 0, title: "Color?" }] }]);
+    await expect(service.respond(scope, threadId, request.id, stale)).rejects.toMatchObject({ code: "conflict" });
+    const second = randomUUID();
+    await expect(service.respondForAgent(scope, threadId, request.id, stale, coordinator, vi.fn(), second))
+      .rejects.toMatchObject({ code: "conflict" });
+    expect(callbacks.findForTargetOperation(scope, threadId, second)).toBeUndefined();
+    const final = await service.respond(scope, threadId, request.id, { ...stale, revision: 2 });
+    expect(final.requests).toEqual([]);
+    expect(queue.list(scope, threadId).map(item => item.inputOrigin?.kind))
+      .toEqual(["agent_question_response", "question_response"]);
+  });
+
+  it("leaves the question open and registers no callback if authority changed while acquiring the runtime", async () => {
+    const { scope, threadId, coordinator, queue, callbacks, service, database } = delegatedFixture();
+    service.observe(scope, threadId, "source", { questions: [{ title: "Proceed?", options: null }] }, "turn");
+    const request = service.list(scope, threadId).requests[0]!;
+    const mutationId = randomUUID();
+    await expect(service.respondForAgent(scope, threadId, request.id,
+      { revision: request.revision, answers: [{ questionIndex: 0, answer: "Yes" }] }, coordinator, () => {
+        if (database.inTransaction) throw new Error("Revoked");
+      }, mutationId)).rejects.toThrow("Revoked");
+    expect(service.list(scope, threadId).requests).toEqual([request]);
+    expect(queue.list(scope, threadId)).toEqual([]);
+    expect(callbacks.findForTargetOperation(scope, threadId, mutationId)).toBeUndefined();
+  });
+
+  it.each(["submit", "pending steer", "dispatched steer"])("keeps failed %s notices from stalling later results", (stage) => {
+    const mode = stage === "submit" ? "submit" : "steer";
+    const { scope, threadId, coordinator, queue, callbacks, inventory, userInput } = delegatedFixture();
+    const before = userInput.capture(scope, coordinator, []);
+    const mutationId = randomUUID();
+    const { item } = queue.enqueue(scope, coordinator, {
+      mutationId, text: "Review needs input", contextExcerpts: [], attachmentIds: [], taskReferences: [], now: 500,
+      source: {
+        kind: "agent_control", initiatingAgentThreadId: threadId, resolvedDeliveryMode: mode,
+        expectedThreadRevision: inventory.getThread(scope, coordinator).thread.revision,
+        ...(mode === "steer" ? { resolvedSteerTarget: { kind: "turn" as const, turnId: "turn" } } : {}),
+        inputOrigin: { kind: "agent_request", noticeId: randomUUID(), sourceThreadId: threadId, sourceThreadLabel: { text: "Reviewer" } },
+      },
+    });
+    expect(item.inputOrigin?.kind).toBe("agent_request");
+    expect(callbacks.findForTargetOperation(scope, coordinator, mutationId)).toBeUndefined();
+    expect(userInput.capture(scope, coordinator, [])).toEqual(before);
+    if (mode === "submit") {
+      queue.claimHead(scope, coordinator, "anchor", 510);
+      queue.handleCleanFailure(scope, coordinator, item.id, {
+        expectedState: "dispatching", retryable: false, diagnostic: "Closed", failureReason: "not_sent",
+        now: 520, retryPolicy: DEFAULT_QUEUE_RETRY_POLICY,
+      });
+    } else if (stage === "pending steer") {
+      queue.failPendingRequestedSteer(scope, coordinator, item.id, { now: 520, diagnostic: "Closed" });
+    } else {
+      queue.reserveHeadForSteer(scope, coordinator, item.id, {
+        steerOperationId: mutationId, target: item.resolvedSteerTarget!,
+        expectedThreadRevision: inventory.getThread(scope, coordinator).thread.revision, now: 510,
+      });
+      queue.failSteerNotSent(scope, coordinator, item.id, {
+        steerOperationId: mutationId, expectedState: "dispatching", now: 520, diagnostic: "Closed",
+      });
+    }
+    expect(queue.get(scope, coordinator, item.id)).toMatchObject({ state: "failed", failureAcknowledgedAt: 520 });
+    expect(queue.listActive(scope, coordinator)).toEqual([]);
+    expect(queue.hasSteerBlockingInput(scope, coordinator)).toBe(false);
+  });
 });

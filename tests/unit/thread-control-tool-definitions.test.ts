@@ -161,7 +161,7 @@ describe("thread control tool definitions", () => {
     expect(
       registry.list().map(({ id, schemaVersion }) => [id, schemaVersion]),
     ).toEqual([
-      ["thread.messages", 6],
+      ["thread.messages", 7],
       ["thread.send", 5],
       ["thread.fork", 1],
       ["thread.archive", 2],
@@ -372,13 +372,13 @@ describe("thread control tool definitions", () => {
     registry.register(createThreadSetStateToolDefinition(value));
 
     expect(
-      registry.validatesInput("thread.messages", 6, {
+      registry.validatesInput("thread.messages", 7, {
         threadId: "thread-1",
         pageSize: 25,
       }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.messages", 6, {
+      registry.validatesInput("thread.messages", 7, {
         threadId: "thread-1",
         pageSize: 26,
       }),
@@ -479,7 +479,7 @@ describe("thread control tool definitions", () => {
       }),
     ).toBe(true);
     expect(
-      registry.validatesOutput("thread.messages", 6, {
+      registry.validatesOutput("thread.messages", 7, {
         turns: [
           {
             id: "application-turn-id-up-to-one-hundred-and-sixty-characters",
@@ -487,6 +487,15 @@ describe("thread control tool definitions", () => {
             status: "completed",
             forkable: true,
             messages: [
+              ...["agent_request", "agent_question_response"].map(kind => ({
+                role: "user",
+                origin: {
+                  kind,
+                  sourceThreadId: "worker-thread",
+                  sourceThreadLabel: { text: "Research agent" },
+                },
+                text: { text: "Worker input" },
+              })),
               {
                 role: "user",
                 origin: {
@@ -533,7 +542,7 @@ describe("thread control tool definitions", () => {
       }),
     ).toBe(true);
     expect(
-      registry.validatesOutput("thread.messages", 6, {
+      registry.validatesOutput("thread.messages", 7, {
         turns: [
           {
             id: "turn-1",
@@ -552,6 +561,27 @@ describe("thread control tool definitions", () => {
         activeTurn: null,
       }),
     ).toBe(false);
+  });
+
+  it("keeps private request and question metadata out of thread message provenance", () => {
+    const registry = new AgentToolRegistry();
+    registry.register(createThreadMessagesToolDefinition(services()));
+    for (const origin of [
+      { kind: "agent_request", noticeId: "private" },
+      { kind: "agent_request", callbackId: "final-only" },
+      { kind: "agent_question_response", answers: [] },
+    ]) {
+      expect(registry.validatesOutput("thread.messages", 7, {
+        turns: [{
+          id: "turn-1", revision: 1, status: "completed", forkable: true,
+          messages: [{
+            role: "user", text: { text: "Worker input" },
+            origin: { ...origin, sourceThreadId: "worker-thread", sourceThreadLabel: { text: "Worker" } },
+          }],
+        }],
+        nextCursor: null, activeTurn: null,
+      })).toBe(false);
+    }
   });
 
   it("describes thread message ordering, turn paging, cursor lifetime, and omitted-only text", () => {
@@ -835,5 +865,124 @@ describe("thread control tool definitions", () => {
       state: "completed",
       output: { status: "delivery_accepted", operationId: "operation-1" },
     });
+  });
+});
+
+describe("delegated worker requests", () => {
+  const target = {
+    threadId: "thread-1",
+    handle: "opaque-request",
+    mutationId: "9cc5070a-a170-4f2e-baaa-39dd402b8f77",
+  };
+  const decision = { ...target, decision: "allow_once", reason: "The user requested this check." };
+  const text = { questionId: "q1", answer: { kind: "text", value: "Use main." } };
+  const choice = { questionId: "q2", answer: { kind: "single_choice", selectedOptionId: "o1", note: "Yes." } };
+  const questionnaire = { ...target, response: { kind: "questionnaire", answers: [text, choice] } };
+  const inbox = {
+    ...target,
+    response: { kind: "inbox", revision: 3, answers: [{ questionIndex: 4, answer: "Yes" }] },
+  };
+
+  function setup() {
+    const service = {
+      requests: vi.fn().mockResolvedValue({ requests: [], hasMore: false }),
+      decide: vi.fn().mockResolvedValue({ status: "completed" }),
+      answer: vi.fn().mockResolvedValue({ status: "admitted", deliveryOperationId: "op", deliveryState: "pending" }),
+    };
+    const canonical = new CanonicalInlineAgentToolService({
+      application: { readThreadStatus: async () => undefined },
+      delegatedRequests: service,
+    });
+    const caller = context();
+    const invoke = (toolId: string, input: object) => canonical.invoke(
+      { toolId, schemaVersion: 1, input, requestId: "request-1" },
+      {
+        scope: { tenantId: caller.tenantId, principalId: caller.principalId },
+        subject: caller.subject,
+        defaults: caller.defaults,
+        policyIdentity: caller.policyIdentity,
+        environmentAuthority: caller.environmentAuthority,
+        adapter: "http",
+        signal: caller.abortSignal,
+      },
+    );
+    return { canonical, service, invoke };
+  }
+
+  it("binds the coordinator from trusted context across reads, decisions, questionnaires and partial inbox replies", async () => {
+    const { canonical, service, invoke } = setup();
+    const read = { threadId: "thread-1", noticeId: "notice" };
+    service.requests.mockResolvedValue({
+      requests: [
+        { kind: "human_only", blocking: true },
+        { kind: "approval", blocking: true, handle: target.handle, command: "git status", cwd: "/workspace" },
+        { kind: "approval", blocking: true, handle: "check", command: "ls /tmp/review", blockedPath: "/tmp/review" },
+        {
+          kind: "questionnaire", blocking: true, handle: "question",
+          questions: [
+            { id: "q1", header: "Branch", prompt: "Which branch?", input: { kind: "text" } },
+            { id: "q2", header: "Review", prompt: "Review?", input: {
+              kind: "single_choice", options: [{ id: "o1", label: "Yes" }], allowNote: true,
+            } },
+          ],
+        },
+        { kind: "inbox", blocking: false, handle: "inbox", revision: 3,
+          questions: [{ index: 4, title: "Complete?", options: null }] },
+      ],
+      hasMore: false,
+    });
+    const trusted = expect.objectContaining({ subject: context().subject, policyIdentity: context().policyIdentity });
+    for (const [toolId, input, method] of [
+      ["thread.requests", read, service.requests],
+      ["thread.approval.decide", decision, service.decide],
+      ["thread.approval.decide", { ...decision, decision: "deny" }, service.decide],
+      ["thread.question.answer", questionnaire, service.answer],
+      ["thread.question.answer", inbox, service.answer],
+    ] as const) {
+      expect(() => canonical.prepareInlineInvocation("http", "principal_client", {
+        toolId, schemaVersion: 1, requestId: "request-1", input,
+      })).toThrow(expect.objectContaining({ code: "permission_denied" }));
+      await expect(invoke(toolId, input)).resolves.toMatchObject({ state: "completed" });
+      expect(method).toHaveBeenLastCalledWith(input, trusted);
+      await expect(invoke(toolId, { ...input, threadId: "controller-thread" }))
+        .rejects.toMatchObject({ code: "permission_denied" });
+    }
+  });
+
+  it("rejects forged authority, stale shapes and invalid responses before dispatch", async () => {
+    const { invoke, service, canonical } = setup();
+    for (const input of [{}, { threadId: "thread-1", sourceThreadId: "spoof" }, { threadId: "thread-1", grant: true }]) {
+      await expect(invoke("thread.requests", input)).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    for (const override of [
+      { decision: "allow_for_session" }, { decision: "cancel" }, { reason: " " }, { reason: "x".repeat(513) },
+      { mutationId: "x".repeat(36) }, { handle: "x".repeat(513) }, { callbackId: "not-authority" },
+    ]) {
+      await expect(invoke("thread.approval.decide", { ...decision, ...override })).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    for (const response of [
+      { kind: "questionnaire", answers: [text, text] },
+      { kind: "questionnaire", answers: [{ questionId: "q1", answer: { kind: "unanswered" } }] },
+      { kind: "questionnaire", answers: [{ questionId: "q1", answer: { kind: "text", value: "  " } }] },
+      { kind: "questionnaire", answers: inbox.response.answers },
+      { kind: "inbox", answers: inbox.response.answers },
+      { ...inbox.response, answers: [...inbox.response.answers, ...inbox.response.answers] },
+      { ...inbox.response, answers: [{ questionIndex: 1, answer: "😀".repeat(5000) }] },
+    ]) {
+      await expect(invoke("thread.question.answer", { ...target, response })).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    expect(canonical.registry.validatesOutput("thread.requests", 1, {
+      requests: [{ kind: "human_only", blocking: true, handle: "sensitive" }], hasMore: false,
+    })).toBe(false);
+    expect(canonical.registry.validatesOutput("thread.requests", 1, {
+      requests: [{ kind: "human_only", blocking: true, blockedPath: "/private" }], hasMore: false,
+    })).toBe(false);
+    expect(canonical.registry.validatesOutput("thread.requests", 1, {
+      requests: [{ kind: "approval", blocking: true, handle: "check", command: "ls", blockedPath: "x".repeat(4097) }],
+      hasMore: false,
+    })).toBe(false);
+    expect(service.requests).not.toHaveBeenCalled();
+    expect(service.decide).not.toHaveBeenCalled();
+    expect(service.answer).not.toHaveBeenCalled();
   });
 });

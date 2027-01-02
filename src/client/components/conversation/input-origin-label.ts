@@ -10,6 +10,12 @@ export function inputOriginLabel(origin: DeliveryInputOrigin, includeSource = tr
   if (origin.kind === "realtime_voice") return "Realtime voice";
   if (origin.kind === "question_response") return "Question answered";
   if (origin.kind === "page_response") return `Page response · ${origin.title} · Revision ${origin.revision}`;
-  const label = { agent_message: "Agent message", agent_result: "Agent result", thread_notification: "Thread notification" }[origin.kind];
+  const label = {
+    agent_message: "Agent message",
+    agent_result: "Agent result",
+    agent_request: "Agent needs input",
+    agent_question_response: "Agent answer",
+    thread_notification: "Thread notification",
+  }[origin.kind];
   return includeSource ? `${label} · ${origin.sourceThreadLabel.text}` : label;
 }

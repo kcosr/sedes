@@ -167,6 +167,7 @@ describe("Sedes CLI", () => {
       threadCreation: {} as NonNullable<Dependencies["threadCreation"]>,
       savedAgents: {} as NonNullable<Dependencies["savedAgents"]>,
       threadControl: {} as NonNullable<Dependencies["threadControl"]>,
+      delegatedRequests: {} as NonNullable<Dependencies["delegatedRequests"]>,
       threadGroupDirectory: {} as NonNullable<Dependencies["threadGroupDirectory"]>,
       threadWorktrees: {} as NonNullable<Dependencies["threadWorktrees"]>,
       webSearch: {} as NonNullable<Dependencies["webSearch"]>,

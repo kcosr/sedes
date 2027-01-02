@@ -93,7 +93,7 @@ export function UserMessagePresentation({
       </details>
     );
   }
-  if (origin?.kind === "question_response") {
+  if (origin?.kind === "question_response" || origin?.kind === "agent_question_response") {
     return (
       <details
         className="agent-input-disclosure question-transcript-disclosure"
@@ -114,8 +114,15 @@ export function UserMessagePresentation({
             size={14}
           />
           <span className="agent-input-disclosure-label">
-            {origin.answers.length === 1 ? "Question answered" : "Questions answered"}
+            {origin.kind === "agent_question_response" ? inputOriginLabel(origin, false)
+              : origin.answers.length === 1 ? "Question answered" : "Questions answered"}
           </span>
+          {origin.kind === "agent_question_response" && (
+            <span className="agent-input-disclosure-source">
+              {origin.sourceThreadLabel.text}
+              <TruncationNotice truncation={origin.sourceThreadLabel.truncation} />
+            </span>
+          )}
           {origin.answers.length > 1 && (
             <span className="question-disclosure-count">{origin.answers.length}</span>
           )}

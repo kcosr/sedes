@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { CanUseTool } from "@anthropic-ai/claude-agent-sdk";
 import type { BackendConversationEvent } from "../../src/shared/protocol/backend.js";
 import { ClaudeInteractionBridge } from "../../src/server/backends/claude/claude-interaction-bridge.js";
+import {
+  claudeRuntimeCanUseToolRequestSchema,
+  claudeRuntimeCanUseToolResponseSchema,
+} from "../../src/server/backends/claude/worker/claude-runtime-v5.js";
 
 type InteractionEvent = Extract<
   BackendConversationEvent,
@@ -44,6 +48,151 @@ function fixture() {
 }
 
 describe("ClaudeInteractionBridge", () => {
+  const owner = (toolName = "Bash", backendTurnId = "turn-1") =>
+    new Map([["tool-use-1", { toolName, backendTurnId }]]);
+
+  it.each(["allow_once", "deny"])("delegates %s after the worker's exact tool call arrives", async selectedActionId => {
+    const current = fixture();
+    const command = "cd /tmp && rm -rf scratch/x";
+    const request = {
+      queryId: "11111111-1111-4111-8111-111111111111", toolName: "Bash", input: { command },
+      options: {
+        toolUseID: "tool-use-1", requestId: "request-1", blockedPath: "/tmp/scratch/x",
+        suggestions: [{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "Bash" }] }],
+      } satisfies Omit<PermissionOptions, "signal">,
+    };
+    expect(claudeRuntimeCanUseToolRequestSchema.parse(request)).toEqual(request);
+    const result = current.bridge.canUseTool(request.toolName, request.input, current.options(request.options));
+    const interactionId = current.opened().backendInteractionId;
+    const response = { applicationOperationId: "op", interactionId, kind: "decision" as const, delegated: true as const, selectedActionId };
+    expect(current.opened().delegation).toBeUndefined();
+    await expect(current.bridge.respond(response)).rejects.toThrow("claude_interaction_response_invalid");
+    current.bridge.observeToolOwners(owner());
+    current.bridge.observeToolOwners(owner());
+    expect(current.events).toHaveLength(2);
+    expect(current.bridge.pendingInteractions()[0]).toMatchObject({
+      backendInteractionId: interactionId,
+      delegation: { kind: "command", backendTurnId: "turn-1", command, blockedPath: "/tmp/scratch/x",
+        allowActionId: "allow_once", denyActionId: "deny" },
+    });
+    await expect(current.bridge.respond({ ...response, selectedActionId: "allow_for_session" })).rejects.toThrow();
+    await current.respond(response);
+    expect(claudeRuntimeCanUseToolResponseSchema.parse(await result)).toEqual(selectedActionId === "allow_once"
+      ? { behavior: "allow", toolUseID: "tool-use-1" }
+      : { behavior: "deny", toolUseID: "tool-use-1", message: "Coordinator denied permission.", interrupt: false });
+    await expect(current.bridge.canUseTool(request.toolName, request.input, current.options(request.options)))
+      .resolves.toEqual(await result);
+    await expect(current.bridge.canUseTool("Bash", { command: "different" }, current.options(request.options)))
+      .resolves.toMatchObject({ behavior: "deny", message: "Permission request changed." });
+  });
+
+  it("keeps unseen IDs human-only once the handle has exhausted its ownership budget", async () => {
+    const current = fixture();
+    current.bridge.observeToolOwners(new Map(Array.from({ length: 16_384 }, (_, i) => [`prior-${i}`, null])));
+    current.bridge.observeToolOwners(owner());
+    const result = current.bridge.canUseTool("Bash", { command: "pwd" }, current.options());
+    expect(current.opened().delegation).toBeUndefined();
+    current.bridge.close();
+    await result;
+  });
+
+  it("never retargets an existing permission to a reused ID after a projection rolls forward", async () => {
+    const current = fixture();
+    current.bridge.observeToolOwners(owner());
+    const result = current.bridge.canUseTool("Bash", { command: "pwd" }, current.options());
+    expect(current.opened().delegation?.kind).toBe("command");
+    current.bridge.observeToolOwners(new Map());
+    current.bridge.observeToolOwners(owner("Bash", "turn-2"));
+    expect(current.bridge.pendingInteractions()[0]?.delegation).toBeUndefined();
+    expect(current.events).toHaveLength(2);
+    await expect(current.bridge.respond({
+      applicationOperationId: "stale", interactionId: current.opened().backendInteractionId,
+      kind: "decision", delegated: true, selectedActionId: "allow_once",
+    })).rejects.toThrow();
+    current.bridge.close();
+    await result;
+  });
+
+  it.each(["request-1", "request-2"])("revokes delegation on conflicting callbacks for a single tool-use ID (%s)", async requestId => {
+    const current = fixture();
+    current.bridge.observeToolOwners(owner());
+    const first = current.bridge.canUseTool("Bash", { command: "pwd" }, current.options());
+    const second = current.bridge.canUseTool("Bash", { command: "date" }, current.options({ requestId }));
+    expect(current.bridge.pendingCount()).toBe(requestId === "request-1" ? 1 : 2);
+    expect(current.bridge.pendingInteractions().every(request => !request.delegation)).toBe(true);
+    current.bridge.close();
+    await Promise.all([first, second]);
+  });
+
+  it.each([
+    { options: { defaultToNo: true } },
+    { options: { matchedAskRule: { source: "user", toolName: "Bash" } } },
+    { options: { blockedPath: "/tmp/scratch", decisionReason: "safetyCheck" } },
+    { options: { blockedPath: "/tmp/scratch", matchedAskRule: { source: "user", toolName: "Bash" } } },
+    { options: { blockedPath: "/tmp/scratch", defaultToNo: true } },
+    { options: { blockedPath: "/tmp/[redacted]" } },
+    { options: { blockedPath: "/tmp/.ssh/key" } },
+    { options: { blockedPath: "/tmp/credentials.json" } },
+    { options: { blockedPath: "/tmp/" + "é".repeat(2_048) } },
+    { options: { blockedPath: "/tmp/scratch\nelsewhere" } },
+    { options: { agentID: "child" } },
+    { input: { dangerouslyDisableSandbox: true } },
+    { input: { run_in_background: true } },
+    { input: { command: "é".repeat(8_193) } },
+    { input: { command: "curl -H 'Authorization: Bearer value' example.org" } },
+    { input: { command: "echo [redacted]" } },
+  ])("withholds incomplete, sensitive or guarded permissions (#%#)", async ({ options, input }) => {
+    const current = fixture();
+    current.bridge.observeToolOwners(owner());
+    const result = current.bridge.canUseTool("Bash", { command: "pwd", ...input }, current.options(options));
+    expect(current.opened().delegation).toEqual(options?.agentID
+      ? undefined : { kind: "human_only", backendTurnId: "turn-1" });
+    current.bridge.close();
+    await result;
+  });
+
+  it("delegates a complete AskUserQuestion batch without a human classification", async () => {
+    const current = fixture();
+    current.bridge.observeToolOwners(owner("AskUserQuestion"));
+    const questions = [
+      { question: "Region?", options: [{ label: "EU", description: "Europe" }] },
+      { question: "Branch?", options: [] },
+    ];
+    const pending = current.bridge.canUseTool("AskUserQuestion", { questions }, current.options());
+    const opened = current.opened();
+    expect(opened.delegation).toEqual({ kind: "questionnaire", backendTurnId: "turn-1" });
+    if (opened.kind !== "questionnaire" || opened.questions[0]?.input.kind !== "single_choice") throw new Error();
+    const response = {
+      applicationOperationId: "op", interactionId: opened.backendInteractionId, kind: "questionnaire" as const, delegated: true as const,
+      answers: [{ questionId: "Region?", answer: { kind: "single_choice" as const,
+        selectedOptionId: opened.questions[0].input.options[0]!.backendOptionId, note: "For tests" } }],
+    };
+    await expect(current.bridge.respond(response)).rejects.toThrow();
+    await current.respond({ ...response, answers: [...response.answers,
+      { questionId: "Branch?", answer: { kind: "text", value: "main" } }] });
+    await expect(pending).resolves.toEqual({
+      behavior: "allow", toolUseID: "tool-use-1",
+      updatedInput: { questions, answers: { "Region?": "EU: For tests", "Branch?": "main" } },
+    });
+  });
+
+  it.each([
+    { question: "Access token?", options: [] },
+    { question: "Value?", secret: true, options: [] },
+    { question: "Value?", options: [{ label: "A", preview: "extra instructions" }] },
+    { question: "Value?", options: [{ label: "A" }, { label: "A" }] },
+    { question: "Value?", multiSelect: true, options: [{ label: "A" }] },
+    { question: "x".repeat(10_000), options: [] },
+  ])("keeps a whole ambiguous or sensitive question batch with the human (#%#)", async question => {
+    const current = fixture();
+    current.bridge.observeToolOwners(owner("AskUserQuestion"));
+    const pending = current.bridge.canUseTool("AskUserQuestion",
+      { questions: [{ question: "Branch?", options: [] }, question] }, current.options());
+    expect(current.opened().delegation).toEqual({ kind: "human_only", backendTurnId: "turn-1" });
+    current.bridge.close();
+    await pending;
+  });
+
   it.each([{}, { command: "pwd" }])(
     "defaults a guarded approval to deny without a primary approval action",
     async (input) => {

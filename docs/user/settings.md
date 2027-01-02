@@ -399,6 +399,11 @@ future events. An archived main stays main, and an ungrouped worker still
 qualifies. The recipient never sends to itself. If it is also the group’s
 main thread, no member of that group forwards a **Main only** event.
 
+If the recipient also handles [worker requests](tool-policies.md#handle-requests-from-workers),
+Sedes skips duplicate forwarding for blocking requests covered by the
+coordinator’s notices. Script, Voice and notifications to other recipients
+keep their own settings.
+
 **Turn completed → Send to thread** also sends a new reply Claude writes after a background subagent it launched finishes successfully. Two separate parent replies can each reach the recipient, even with every client closed. Source **Script** and **Voice** still require a submitted turn. The recipient can publish a summary of either kind of reply.
 
 Sedes must observe the subagent launch through the parent’s final reply. A server restart, a gap in the backend connection, or idle or pressure eviction can break that observation. Opening the thread later shows the reply without sending a notification. Use **Notify** on its footer to send it yourself.

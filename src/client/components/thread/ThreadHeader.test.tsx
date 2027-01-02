@@ -25,6 +25,7 @@ import type {
   ApplicationClientState,
   ApplicationClientStore,
 } from "../../stores/ApplicationClientStore.js";
+import type { DelegationSettings } from "../../../shared/protocol/delegation.js";
 import type { ThreadClientStore } from "../../stores/ThreadClientStore.js";
 import { UsageQueryCache } from "../../stores/UsageQueryCache.js";
 import type {
@@ -310,6 +311,8 @@ function fixture(
           },
         ],
       })),
+      getThreadDelegation: vi.fn(),
+      setThreadDelegation: vi.fn(),
       updateThreadPreferredWorktree: vi.fn(),
       deleteLinkedWorktree: vi.fn(),
     },
@@ -1258,6 +1261,63 @@ describe("ThreadHeader agent tools", () => {
     expect(screen.getByRole("dialog", { name: "Agent tools" })).toBeVisible();
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(actions).toHaveFocus());
+  });
+});
+
+describe("ThreadHeader worker requests", () => {
+  async function openWorkerRequests() {
+    const menu = await openThreadActions();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Worker requests…" }));
+    return within(await screen.findByRole("dialog", { name: "Worker requests" }));
+  }
+
+  it("shows both threads in the audit and allows revocation while running with tools disabled", async () => {
+    const { applicationStore: { api } } = renderHeader({ runState: "running" });
+    const settings: DelegationSettings = {
+      mode: "decide", revision: 5, missingTools: ["thread.requests"],
+      recent: [{
+        workerThreadId: "thread-2", workerTitle: "Reviewer",
+        responderThreadId: "thread-1", responderTitle: "Coordinator",
+        decision: "deny", status: "accepted", reason: "Unclear cleanup target",
+        createdAt: "2026-12-21T12:31:00.000Z",
+      }],
+    };
+    vi.mocked(api.getThreadDelegation).mockResolvedValue(settings);
+    vi.mocked(api.setThreadDelegation).mockResolvedValue({ ...settings, mode: "off", revision: 6 });
+    const dialog = await openWorkerRequests();
+    expect(await dialog.findByRole("radio", { name: /decide one-time/ })).toBeChecked();
+    expect(api.getThreadDelegation).toHaveBeenCalledWith("thread-1", expect.any(AbortSignal));
+    expect(dialog.getByRole("listitem")).toHaveTextContent("Deny · Accepted");
+    expect(dialog.getByRole("listitem")).toHaveTextContent("Coordinator responded to Reviewer");
+    expect(dialog.getByRole("listitem")).toHaveTextContent("Unclear cleanup target");
+    await userEvent.click(dialog.getByRole("radio", { name: "Off" }));
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    expect(api.setThreadDelegation).toHaveBeenCalledWith("thread-1", { mode: "off", expectedRevision: 5 });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Thread actions" })).toHaveFocus());
+  });
+
+  it("shows the required tools, shares command exposure explicitly and never retries a stale grant", async () => {
+    const { applicationStore: { api } } = renderHeader();
+    const settings: DelegationSettings = { mode: "off", revision: 0, missingTools: ["thread.approval.decide"], recent: [] };
+    vi.mocked(api.getThreadDelegation).mockResolvedValueOnce(settings)
+      .mockResolvedValueOnce({ ...settings, mode: "notify", revision: 1 });
+    vi.mocked(api.setThreadDelegation).mockRejectedValue(new Error("Grant changed elsewhere."));
+    const dialog = await openWorkerRequests();
+    expect(await dialog.findByRole("radio", { name: "Off" })).toBeChecked();
+    await userEvent.click(dialog.getByRole("radio", { name: /decide one-time/ }));
+    expect(dialog.getByText(/commands can enter/)).toBeVisible();
+    expect(dialog.getByRole("status")).toHaveTextContent("thread.approval.decide");
+    expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+    await userEvent.click(dialog.getByRole("radio", { name: "Answer questions" }));
+    expect(dialog.getByText("thread.requests · thread.question.answer")).toBeVisible();
+    expect(api.setThreadDelegation).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    expect(api.setThreadDelegation).toHaveBeenCalledWith("thread-1", { mode: "questions", expectedRevision: 0 });
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Grant changed elsewhere.");
+    expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+    await userEvent.click(dialog.getByRole("button", { name: "Reload" }));
+    expect(await dialog.findByRole("radio", { name: "Notify only" })).toBeChecked();
+    expect(api.setThreadDelegation).toHaveBeenCalledTimes(1);
   });
 });
 

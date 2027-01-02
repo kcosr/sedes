@@ -2867,6 +2867,14 @@ cursor itself.
 
 ## Interactions, input, and interruption
 
+A backend opting into [delegated worker requests](blocking-interactions.md#delegated-responses)
+must prove the originating turn, preserve the complete request and map both
+one-time permission outcomes explicitly. Treat late or contradictory evidence,
+replays with changed content, nested agents, additional permissions, secret
+fields and turn cancellation as separate test cases. Never infer delegation
+from UI action roles, destructive flags, current activity or text in a message.
+Omitting delegation evidence keeps response authority with the human.
+
 Background work is a separate, thread- and runtime-generation-owned observation
 from main-turn readiness. The optional normalized `backgroundActivity` snapshot
 and `background_activity_changed` event carry bounded category counts and a

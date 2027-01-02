@@ -51,6 +51,7 @@ import {
   deliveryInputOriginSchema,
   deliveryBatchMembersSchema,
   requireQueuedBatch,
+  matchesQueuedInputOrigin,
   MAXIMUM_USER_MESSAGE_CONTENT_PARTS,
   queuedInputSummariesSchema,
   queuedInputSummarySchema,
@@ -1414,18 +1415,7 @@ export const queuedInputPresentationSchema = z.strictObject({
       message: "A queued input requires either original member content or one message body." });
   }
   requireAuthoredThreadReferenceBody(input.content, input.origin === "user" && input.inputOrigin === undefined, context);
-  const expectedOrigin = input.origin === "automatic_retry" || input.origin === "thread_notification"
-    ? input.origin
-    : input.origin === "agent_result"
-    ? "agent_result"
-    : input.origin === "agent_control"
-      ? "agent_message"
-      : input.origin === "user" &&
-          (input.inputOrigin?.kind === "question_response" ||
-            input.inputOrigin?.kind === "page_response" || input.inputOrigin?.kind === "realtime_voice")
-        ? input.inputOrigin.kind
-        : undefined;
-  if (input.batchMembers ? input.inputOrigin !== undefined : input.inputOrigin?.kind !== expectedOrigin) {
+  if (input.batchMembers ? input.inputOrigin !== undefined : !matchesQueuedInputOrigin(input.origin, input.inputOrigin)) {
     context.addIssue({
       code: "custom",
       message: "Input provenance must match its delivery origin.",

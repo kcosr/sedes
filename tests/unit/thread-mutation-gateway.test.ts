@@ -963,10 +963,21 @@ describe("ThreadMutationGateway direct agent control", () => {
     vi.spyOn(subject.gateway.input.queue, "findAdmittedInput").mockReturnValue({
       state, resolvedDeliveryMode: mode, failureReason, dispatchStartedAt, failureAcknowledgedAt, text: "Continue independently.",
       initiatingAgentThreadId: "controller-thread", initiatingToolClientId: null,
+      inputOrigin: { kind: "agent_message", sourceThreadId: "controller-thread", sourceThreadLabel: { text: "Coordinator" } },
     } as NonNullable<ReturnType<typeof subject.gateway.input.queue.findAdmittedInput>>);
     await expect(send(subject)).resolves.toEqual({ ...expected, operationId: "agent-send-1" });
     expect(subject.enqueue).not.toHaveBeenCalled();
     expect(subject.acquireRuntime).not.toHaveBeenCalled();
+  });
+
+  it.each(["agent_request", "agent_question_response"] as const)("does not replay %s as an agent direct send", async kind => {
+    const subject = fixture({runState: "idle"});
+    vi.spyOn(subject.gateway.input.queue, "findAdmittedInput").mockReturnValue({
+      text: "Continue independently.", initiatingAgentThreadId: "controller-thread", initiatingToolClientId: null,
+      inputOrigin: { kind, sourceThreadId: "controller-thread", sourceThreadLabel: { text: "Coordinator" } },
+    } as NonNullable<ReturnType<typeof subject.gateway.input.queue.findAdmittedInput>>);
+    await expect(send(subject)).rejects.toMatchObject({code: "conflict"});
+    expect(subject.enqueue).not.toHaveBeenCalled();
   });
 
   it("keeps the admission fenced when its execution owner is replaced", async () => {

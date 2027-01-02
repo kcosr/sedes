@@ -159,6 +159,7 @@ export type ConversationActorEvent =
     }
   | {
       readonly type: "nonblocking_questions";
+      readonly turnId: string;
       readonly sourceItemId: string;
       readonly payload: NonblockingQuestionsPayload;
     }
@@ -1406,6 +1407,7 @@ export class ConversationActor {
     readonly sourceTurnStatus?: ConversationTurn["status"];
     readonly firstInput?: { readonly operationId?: string };
     readonly inputOperationIds: readonly string[];
+    readonly unverifiedInput?: true;
     readonly blockingInteractionIds: readonly string[];
     readonly backendCapabilities: BackendCapabilityDocument;
   } | undefined {
@@ -1421,11 +1423,13 @@ export class ConversationActor {
     const turn = turnId ? (live ? this.#projector.projectedTurn(turnId) : state.timeline.turnsById[turnId]) : undefined;
     let firstInput: ConversationItem | undefined;
     const inputOperationIds: string[] = [];
+    let unverifiedInput = false;
     for (const id of turn?.orderedItemIds ?? []) {
       const item = live ? this.#projector.projectedItem(id) : state.timeline.itemsById[id];
       if (item?.kind !== "user_message") continue;
       firstInput ??= item;
       if (item.deliveryOperationId) inputOperationIds.push(item.deliveryOperationId);
+      if (!item.deliveryOperationId || item.batchMembers) unverifiedInput = true;
     }
     return {
       generation: state.timeline.generation,
@@ -1440,6 +1444,7 @@ export class ConversationActor {
         ...(firstInput.deliveryOperationId ? { operationId: firstInput.deliveryOperationId } : {}),
       } } : {}),
       inputOperationIds,
+      ...(unverifiedInput ? { unverifiedInput: true as const } : {}),
       blockingInteractionIds: [...this.#pendingInteractions.keys()].sort(),
       backendCapabilities: state.backendCapabilities,
     };
@@ -1702,8 +1707,8 @@ export class ConversationActor {
     return this.#enqueue(() => this.#handle.reconcileAction(input));
   }
 
-  respond(input: InteractionResponseInput): Promise<void> {
-    return this.#runStartingMutation(() => this.#handle.respond(input));
+  respond(input: InteractionResponseInput, assertReady?: () => void): Promise<void> {
+    return this.#runStartingMutation(() => this.#handle.respond(input), { assertReady });
   }
 
   reconcileInteractionResponse(
@@ -2419,6 +2424,7 @@ export class ConversationActor {
           ) {
             this.#publish({
               type: "nonblocking_questions",
+              turnId: event.item.turnId,
               sourceItemId: event.item.nonblockingQuestions.sourceItemId,
               payload: { questions: event.item.nonblockingQuestions.questions },
             });

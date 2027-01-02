@@ -1,10 +1,16 @@
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { loadE2ERunContext } from "./run-context.js";
 import type { Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 import { configurationSnapshotSchema } from "../../src/shared/protocol/configuration-admin.js";
 import { normalizedApplicationSnapshotSchema } from "../../src/shared/protocol/application.js";
 import { normalizedThreadSnapshotSchema } from "../../src/shared/protocol/conversation.js";
 import { savedAgentOptionsResultSchema, type NormalizedAgentConfigurationOverrides } from "../../src/shared/protocol/saved-agents.js";
-import { capture, expectNoPageOverflow, openSedesWorkspace, openSettingsPage, returnFromSettings, repositoryLabel, selectProjectIfNeeded, selectRadixOption } from "./helpers";
+import {
+  capture, expectNoPageOverflow, openSedesWorkspace, openSettingsPage, openWorkspaceDirectory,
+  returnFromSettings, repositoryLabel, selectProjectIfNeeded, selectRadixOption,
+} from "./helpers";
 
 async function sessionToken(page: Page): Promise<string> {
   const response = await page.request.get("/api/application/session");
@@ -351,4 +357,74 @@ test("policy sets replace inherited tools across levels and snapshot new threads
   expect((await snapshot()).agentTools.resourceScope).toEqual(initial.agentTools.resourceScope);
   // Only the deliberate missing-reference previews may report 404; no unrelated failure is allowed.
   expect(browserDiagnostics.allowNetworkFailures).toBe(false);
+});
+
+test("worker requests need a separate per-thread grant after enabling agent tools", async ({ page }, testInfo) => {
+  const workspace = path.join(loadE2ERunContext().workspacesDirectory, "worker-requests");
+  await mkdir(workspace, { recursive: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openWorkspaceDirectory(page, workspace);
+  const application = normalizedApplicationSnapshotSchema.parse(await (await page.request.get("/api/application/snapshot")).json());
+  const location = application.workspaces.find(item => item.available && item.label.text === path.basename(workspace))!;
+  const target = application.executionTargets.find(item => item.available && item.environmentId === location.environmentId && item.backend.brand === "pi")!;
+  const created = await page.request.post("/api/threads", {
+    headers: { "X-CSRF-Token": await sessionToken(page) },
+    data: {
+      workspaceId: location.id, title: "Coordinator", configuration: { kind: "custom", targetId: target.id },
+      executionWorkspace: { kind: "direct" }, toolPolicySelection: { kind: "disabled" },
+      toolPresentation: { surface: "native", mode: "progressive" },
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { threadId } = await created.json();
+  await page.goto(`/threads/${threadId}`);
+  const actions = page.getByRole("button", { name: "Thread actions", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Worker requests", exact: true });
+  const open = async () => {
+    await actions.click();
+    await page.getByRole("menuitem", { name: "Worker requests…", exact: true }).click();
+    await expect(dialog).toBeVisible();
+  };
+  const off = dialog.getByRole("radio", { name: "Off" });
+  const decide = dialog.getByRole("radio", { name: /decide one-time tool requests/ });
+  const save = dialog.getByRole("button", { name: "Save" });
+  await open();
+  await expect(off).toBeChecked();
+  await decide.click();
+  await expect(dialog.getByRole("status")).toContainText("Decide worker approval");
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await actions.click();
+  await page.getByRole("menuitem", { name: /^Agent tools…/ }).click();
+  const tools = page.getByRole("dialog", { name: "Agent tools", exact: true });
+  await tools.getByRole("switch", { name: "Enable agent tools" }).check();
+  await tools.getByRole("button", { name: "Threads", exact: true }).click();
+  for (const name of ["Create thread", "Send message (starts model work)", "Worker requests", "Answer worker questions", "Decide worker approval"]) {
+    await tools.getByRole("checkbox", { name, exact: true }).check();
+  }
+  await tools.getByRole("button", { name: "Save", exact: true }).click();
+  await tools.getByRole("button", { name: "Save changes" }).click();
+  await expect(tools).toBeHidden();
+
+  await open();
+  await expect(off).toBeChecked();
+  await decide.click();
+  await expect(dialog.getByText(/commands can enter/)).toBeVisible();
+  await expect(save).toBeEnabled();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(save).toBeInViewport();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "worker-requests-mobile.png");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.reload();
+  await open();
+  await expect(decide).toBeChecked();
+  await off.click();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  const current = await page.request.get(`/api/threads/${threadId}/delegation`);
+  expect(await current.json()).toMatchObject({ mode: "off", revision: 2, missingTools: [] });
 });

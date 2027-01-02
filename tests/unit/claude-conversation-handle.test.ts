@@ -3448,6 +3448,49 @@ describe("ClaudeConversationHandle", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it.each(["direct", "retained"])("ties a %s Bash permission to the exact projected tool, in either delivery order", async mode => {
+    const provider = fixture();
+    const retained = mode === "retained" ? retainedRuntime(provider, [], undefined, { reattached: false }) : undefined;
+    const { handle } = createHandle(provider, vi.fn(), { runtimeClient: retained?.runtime });
+    await handle.establishProjection({ signal: new AbortController().signal });
+    const events: BackendConversationEvent[] = [];
+    const unsubscribe = handle.subscribe(event => events.push(event));
+    try {
+      const submitted = handle.submit({
+        applicationOperationId: OPERATION_ID, mutationId: "review", source: { kind: "user" },
+        reconciliationToken: "review", text: "Run tests", contextExcerpts: [], attachments: [], taskContexts: [],
+      });
+      const prompt = await provider.prompt()[Symbol.asyncIterator]().next();
+      provider.messages.push(prompt.value as SDKMessage);
+      await submitted;
+      const backendTurnId = (await handle.history({ limit: 10 })).orderedBackendTurnIds.at(-1)!;
+      const input = { command: "npm test" };
+      const call = {
+        type: "assistant", uuid: "33333333-3333-4333-8333-333333333333", session_id: SESSION_ID, parent_tool_use_id: null,
+        message: { role: "assistant", id: "msg-review", stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 1 },
+          content: [{ type: "tool_use", id: "call", name: "Bash", input }] },
+      } as unknown as SDKMessage;
+      if (retained) await retained.replayRetained([call]);
+      const pending = provider.options().canUseTool!("Bash", input, {
+        signal: new AbortController().signal, requestId: "permission", toolUseID: "call",
+      });
+      if (!retained) {
+        expect(events.find(event => event.type === "interaction_opened")?.interaction.delegation).toBeUndefined();
+        provider.messages.push(call);
+      }
+      const opened = () => events.filter(event => event.type === "interaction_opened").at(-1)?.interaction;
+      await vi.waitFor(() => expect(opened()?.delegation).toMatchObject({ backendTurnId, kind: "command", command: input.command }));
+      await handle.respond({
+        applicationOperationId: "decide", interactionId: opened()!.backendInteractionId,
+        kind: "decision", selectedActionId: "allow_once", delegated: true,
+      });
+      await expect(pending).resolves.toEqual({ behavior: "allow", toolUseID: "call" });
+    } finally {
+      unsubscribe();
+      await handle.close();
+    }
+  });
+
   it("does not duplicate an interaction opened after the projection fence", async () => {
     const provider = fixture();
     const { handle } = createHandle(provider);

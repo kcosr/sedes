@@ -1040,6 +1040,10 @@ transcript remains available while you answer.
   the turn. An open note or Other editor uses Escape to close or clear itself,
   and the unanswered-question confirmation uses it to return to the questions.
 
+For a review the agent assigned to another thread, you can
+[let the coordinator handle worker requests](tool-policies.md#handle-requests-from-workers).
+You can still answer directly while a request is pending.
+
 Sedes imposes no interaction timeout. An attended approval mode remains
 attended, including during automations. For exact behavior, see
 [Blocking interactions](../internals/blocking-interactions.md).

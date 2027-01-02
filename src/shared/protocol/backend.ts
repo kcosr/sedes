@@ -546,7 +546,30 @@ export type BackendCapabilityDocument = z.infer<
   typeof backendCapabilityDocumentSchema
 >;
 
+/** Server-only proof of the consuming turn and the adapter's exact one-use actions. */
+const driverInteractionDelegationSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    backendTurnId: z.string().min(1).max(512),
+    kind: z.literal("command"),
+    command: z.string().min(1).max(16_384),
+    cwd: z.string().min(1).max(4_096).optional(),
+    blockedPath: z.string().min(1).max(4_096).optional(),
+    allowActionId: z.string().min(1).max(512),
+    denyActionId: z.string().min(1).max(512),
+  }),
+  z.strictObject({
+    backendTurnId: z.string().min(1).max(512),
+    kind: z.literal("questionnaire"),
+  }),
+  z.strictObject({
+    backendTurnId: z.string().min(1).max(512),
+    kind: z.literal("human_only"),
+  }),
+]);
+export type DriverInteractionDelegation = z.infer<typeof driverInteractionDelegationSchema>;
+
 const driverInteractionBaseShape = {
+  delegation: driverInteractionDelegationSchema.optional(),
   invocation: interactionInvocationSchema.optional(),
   backendInteractionId: z.string().min(1).max(512),
   /** Stable across replay of this request. Supply when its response routing ID can change or be reused. */
@@ -737,6 +760,16 @@ export const driverInteractionSchema = z
         }
       }),
   ])
+  .refine((interaction) => {
+    const evidence = interaction.delegation;
+    if (!evidence || evidence.kind === "human_only") return true;
+    if (interaction.secret) return false;
+    if (evidence.kind === "questionnaire") return interaction.kind === "questionnaire";
+    return interaction.kind === "decision" &&
+      evidence.allowActionId !== evidence.denyActionId &&
+      interaction.actions.some(action => action.backendActionId === evidence.allowActionId) &&
+      interaction.actions.some(action => action.backendActionId === evidence.denyActionId);
+  }, {message: "Delegation must match a non-secret interaction and its offered actions.", path: ["delegation"]})
   .superRefine(requireBoundedInteraction);
 export type DriverInteraction = z.infer<typeof driverInteractionSchema>;
 
@@ -781,12 +814,14 @@ export const interactionResponseInputSchema = z
       applicationOperationId: z.string().min(1).max(160),
       interactionId: z.string().min(1).max(512),
       kind: z.literal("decision"),
+      delegated: z.literal(true).optional(),
       selectedActionId: z.string().min(1).max(512),
     }),
     z.strictObject({
       applicationOperationId: z.string().min(1).max(160),
       interactionId: z.string().min(1).max(512),
       kind: z.literal("questionnaire"),
+      delegated: z.literal(true).optional(),
       answers: z
         .array(backendQuestionnaireAnswerSchema)
         .min(1)

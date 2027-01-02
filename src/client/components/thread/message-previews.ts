@@ -57,7 +57,7 @@ export function userMessagePreviews(item: UserMessageItem): UserMessagePreviews 
   // only where the source is already displayed separately.
   const previews: UserMessagePreviews = {
     userPreview: collapsePreview(text, userPreviewLimit) || "Message",
-    ...((kind === "agent_message" || kind === "agent_result") && {
+    ...((kind === "agent_message" || kind === "agent_result" || kind === "agent_request" || kind === "agent_question_response") && {
       agentPreview: collapsePreview(
         markdownPreview(kind === "agent_result" ? stripAgentResultHeader(text) : text),
         userPreviewLimit,
@@ -70,7 +70,7 @@ export function userMessagePreviews(item: UserMessageItem): UserMessagePreviews 
 
 function messageTextForPreview(item: UserMessageItem): string {
   if (item.batchMembers) return displayedUserMessages(item).map(userMessagePreview).join(" · ");
-  if (item.origin?.kind === "question_response") {
+  if (item.origin?.kind === "question_response" || item.origin?.kind === "agent_question_response") {
     return item.origin.answers
       .map(({ question, answer }) => `${question}: ${answer}`)
       .join(" · ");

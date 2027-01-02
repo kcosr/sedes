@@ -24,6 +24,7 @@ import {
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "../domain/errors.js";
 import { reportBackgroundError } from "../report-background-error.js";
+import { AgentRequestNotices, type ListAgentRequests } from "./agent-request-notices.js";
 import { projectQueuedInputSummaries } from "./queued-input-projection.js";
 import type {
   QueuedInputConversation,
@@ -120,10 +121,10 @@ class ImmediateClaimUnavailable extends Error {}
 
 /** Raised only before a native call, including inside the actor's effect fence. */
 class QueueDeliveryPaused extends BackendError {
-  constructor() {
+  constructor(safeMessage = "Stop paused this input before delivery.") {
     super({
       category: "invalid_state", retryable: false, crossedSubmissionBoundary: false,
-      safeMessage: "Stop paused this input before delivery.",
+      safeMessage,
     });
   }
 }
@@ -181,6 +182,8 @@ function safeDiagnostic(value: string): string {
  */
 export class QueuedInputDispatcher {
   readonly #repository: QueuedInputRepository;
+  readonly #notices: AgentRequestNotices;
+  readonly #onWorkerRequestsChanged?: (scope: RequestScope, workerThreadId: string) => void;
   readonly #pauses: QueuePauseRepository;
   readonly #completion: SubmissionCompletionRepository;
   readonly #operations: ConversationOperationRepository;
@@ -211,6 +214,8 @@ export class QueuedInputDispatcher {
 
   constructor(input: {
     readonly repository: QueuedInputRepository;
+    readonly listAgentRequests?: ListAgentRequests;
+    readonly onWorkerRequestsChanged?: (scope: RequestScope, workerThreadId: string) => void;
     readonly gateway: QueuedInputConversationGateway;
     readonly publisher: QueueEventPublisher;
     readonly onDurableInputChanged: QueueDurableInputObserver;
@@ -224,6 +229,8 @@ export class QueuedInputDispatcher {
     readonly scheduler?: QueueDispatchScheduler;
   }) {
     this.#repository = input.repository;
+    this.#notices = new AgentRequestNotices(input.repository, input.listAgentRequests ?? (() => undefined));
+    this.#onWorkerRequestsChanged = input.onWorkerRequestsChanged;
     this.#pauses = new QueuePauseRepository(input.repository.database);
     this.#completion = new SubmissionCompletionRepository(
       input.repository.database,
@@ -286,8 +293,22 @@ export class QueuedInputDispatcher {
     await recovery;
   }
 
-  #assertQueueOpen(scope: RequestScope, threadId: string): void {
-    if (this.#pauses.isHeld(scope, threadId)) throw new QueueDeliveryPaused();
+  #assertQueueOpen(scope: RequestScope, item: QueuedInputRecord): void {
+    if (this.#pauses.isHeld(scope, item.applicationThreadId)) throw new QueueDeliveryPaused();
+    if (!this.#notices.current(scope, item)) {
+      throw new QueueDeliveryPaused("The delegated request is no longer current.");
+    }
+  }
+
+  /** May run only on a pending item after restoring an unsent reservation.
+   * A human can answer one request in a group while the provider prepares
+   * delivery. Re-plan the surviving requests after releasing the stale group. */
+  #withdrawStaleNotice(scope: RequestScope, item: QueuedInputRecord): boolean {
+    const origin = item.inputOrigin;
+    if (origin?.kind !== "agent_request" || this.#notices.current(scope, item)) return false;
+    this.#notices.withdraw(scope, item.applicationThreadId, item.id, this.#clock.now());
+    this.#onWorkerRequestsChanged?.(scope, origin.sourceThreadId);
+    return true;
   }
 
   async enqueue(
@@ -915,7 +936,7 @@ export class QueuedInputDispatcher {
               attachmentDelivery = await conversation.materializeAttachments(
                 prepared.reservation.item.attachments,
               );
-              this.#assertQueueOpen(scope, applicationThreadId);
+              this.#assertQueueOpen(scope, prepared.reservation.item);
               const startedRecord = this.#operations.markSteerSubmissionStarted(
                 scope,
                 prepared.receipt.mutationId,
@@ -941,7 +962,7 @@ export class QueuedInputDispatcher {
             try {
               const accepted = await conversation.steer(
                 queuedSteerInput(started, prepared.reservation.item, target, attachmentDelivery),
-                () => this.#assertQueueOpen(scope, applicationThreadId),
+                () => this.#assertQueueOpen(scope, prepared.reservation.item),
               );
               if (
                 accepted.reconciliationToken !== started.reconciliationToken ||
@@ -1143,6 +1164,7 @@ export class QueuedInputDispatcher {
             now,
           },
         );
+        if (this.#withdrawStaleNotice(scope, item)) return this.#repository.get(scope, receipt.threadId, item.id);
         // Commit the retry deadline with receipt release so neither a wake
         // nor a restart can redispatch a transient failure on the old state.
         return retryDiagnostic === undefined ? item : this.#repository.retryUnsentSteer(
@@ -1268,12 +1290,14 @@ export class QueuedInputDispatcher {
         const state = await conversation.inputState?.();
         if (!state?.authoritative || state.runState !== "running" || !state.steerSupported) return missingSteerEvidence;
         const item = this.#repository.get(scope, threadId, id);
+        if (!this.#notices.current(scope, item)) return missingSteerEvidence;
         const delivery = await conversation.materializeAttachments(item.attachments);
         const current = await conversation.steerTarget?.({ admittedTarget: target });
         const operationId = randomUUID();
         if (current?.kind !== "turn" || current.turnId !== target.turnId || blocked() ||
             !this.#repository.reserveSteerResend(scope, threadId, id, mutationId, operationId)) return missingSteerEvidence;
         const assertCurrent = () => {
+          this.#assertQueueOpen(scope, item);
           const live = this.#repository.steerRecovery(scope, threadId, id, mutationId);
           if (live?.resendAllowed !== 1 || live.resendId !== operationId || blocked()) {
             throw new DomainError("invalid_transition", "The Steer retry is no longer current.");
@@ -1972,9 +1996,9 @@ export class QueuedInputDispatcher {
           ? {}
           : { inputOrigin: claimed.inputOrigin }),
       };
-      this.#assertQueueOpen(scope, applicationThreadId);
+      this.#assertQueueOpen(scope, claimed);
       accepted = await conversation.submit(request, canSubmitImmediately,
-        () => this.#assertQueueOpen(scope, applicationThreadId));
+        () => this.#assertQueueOpen(scope, claimed));
     } catch (error) {
       outcome = this.#classifySubmissionFailure(
         scope,
@@ -2070,9 +2094,11 @@ export class QueuedInputDispatcher {
     this.#scheduleCurrentHead(scope, applicationThreadId);
     // A failed report may have released a waiting Submit without starting
     // a turn. There will be no settlement event to wake that next message.
-    if (!accepted && isAgentResultInput(claimed) &&
-        this.#repository.get(scope, applicationThreadId, claimed.id).nonBlockingFailure === 1) {
-      this.schedulePendingDispatch(scope, applicationThreadId);
+    if (!accepted && (isAgentResultInput(claimed) || claimed.inputOrigin?.kind === "agent_request")) {
+      const current = this.#repository.get(scope, applicationThreadId, claimed.id);
+      if (current.state === "cancelled" || current.nonBlockingFailure === 1 || current.failureAcknowledgedAt !== null) {
+        this.schedulePendingDispatch(scope, applicationThreadId);
+      }
     }
     return outcome;
   }
@@ -2114,7 +2140,7 @@ export class QueuedInputDispatcher {
         return "unconfirmed";
       }
       if (error.category === "invalid_state" && !error.withdrawn) {
-        this.#repository.handleInvalidState(
+        const restored = this.#repository.handleInvalidState(
           scope,
           applicationThreadId,
           claimed.id,
@@ -2125,6 +2151,7 @@ export class QueuedInputDispatcher {
             pausedBeforeDispatch: error instanceof QueueDeliveryPaused,
           },
         );
+        if (restored.state === "pending" && this.#withdrawStaleNotice(scope, restored)) return "not_sent";
       } else {
         this.#repository.handleCleanFailure(
           scope,

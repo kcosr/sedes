@@ -1,3 +1,4 @@
+import type { DelegatedRequestTools } from "../tools/delegated-request-tools.js";
 import type { TurnSummaryService } from "../../domain/turn-summary-service.js";
 import { createHash } from "node:crypto";
 import type { WorkpadAgentToolService } from "../tools/workpad-agent-tool-service.js";
@@ -64,6 +65,8 @@ const historicalArtifactHashes: Readonly<Record<string, string>> =
       "1668d8c98989df34d9a5c0ae3b9a4193b1559f4e81ad165f8b9dbee1af64adcf",
     "automation.set_state.v3.json":
       "50cec86d7d5aa6d865c7be6ed5fda0a1042d475b72b39702fc52a63471621534",
+    "thread.messages.v6.json":
+      "effb779835acd7fef5158a4e2467dad3a151bf6746084dee977927a27960dcd6",
     "thread.messages.v5.json":
       "5dae8cd480de85c410ccf9405d442559a25145d097db34ad4e11c3bdf3c159df",
     "thread.send.v4.json":
@@ -205,6 +208,7 @@ function definitions(): readonly AgentToolDefinition[] {
     savedAgents: artifactSavedAgents,
     threadGroupDirectory: unavailableDomainService<ThreadGroupDirectoryReader>("group_directory"),
     threadControl: artifactThreadControl,
+    delegatedRequests: unavailableDomainService<DelegatedRequestTools>("delegated_requests"),
     webSearch: artifactWebSearch,
     threadWorktrees: artifactThreadWorktrees,
     quota: unavailableDomainService<QuotaService>("quota_service"),

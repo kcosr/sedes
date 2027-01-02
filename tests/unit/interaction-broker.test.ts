@@ -27,6 +27,9 @@ class InteractionBroker extends ProductionInteractionBroker {
     readonly onOpened?: NonNullable<
       ConstructorParameters<typeof ProductionInteractionBroker>[0]
     >["onOpened"];
+    readonly onResolved?: NonNullable<
+      ConstructorParameters<typeof ProductionInteractionBroker>[0]
+    >["onResolved"];
   }) {
     super(input);
     this.#publisher = input.publisher;
@@ -334,6 +337,34 @@ describe("InteractionBroker", () => {
     expect(onOpened).toHaveBeenCalledTimes(2);
   });
 
+  it("observes each provider and browser resolution once with other requests still pending", async () => {
+    const publisher = { opened: vi.fn(), resolved: vi.fn() };
+    const remaining: string[][] = [];
+    const onResolved = vi.fn((eventScope: typeof scope, threadId: string) => {
+      remaining.push(broker.listPending(eventScope, threadId).map(request => request.id));
+      throw new Error("observer failed");
+    });
+    const broker: InteractionBroker = new InteractionBroker({ publisher, onResolved });
+    const conversation = new FakeConversation();
+    const binding = broker.bind(scope, "thread-1", conversation);
+    conversation.emit(opened());
+    conversation.emit(opened("second"));
+    conversation.emit(opened("third"));
+    const [, second, third] = broker.listPending(scope, "thread-1");
+    conversation.emit(backendResolved());
+    conversation.emit(backendResolved());
+    await broker.respond(scope, "thread-1", "operation", second!.id, { kind: "cancel" });
+    conversation.emit({
+      type: "backend_event", generation: "generation-1",
+      event: { type: "interaction_resolved", backendInteractionId: "second" },
+    });
+    binding.detach();
+    expect(remaining).toEqual([[second!.id, third!.id], [third!.id]]);
+    expect(onResolved.mock.calls).toEqual([[scope, "thread-1"], [scope, "thread-1"]]);
+    expect(publisher.resolved).toHaveBeenCalledTimes(2);
+    await broker.close();
+  });
+
   it("isolates observer failure and mutations from provider publication and settlement", async () => {
     const onOpened = vi.fn((_scope, interaction) => {
       interaction.title.text = "mutated";
@@ -451,6 +482,10 @@ describe("InteractionBroker", () => {
         interaction: {
           backendInteractionId: "backend-decision",
           kind: "decision",
+          delegation: {
+            kind: "command", backendTurnId: "turn", command: "pwd", blockedPath: "/scratch/private",
+            allowActionId: "backend-allow", denyActionId: "backend-deny",
+          },
           sourceLabel: { text: "Terminal" },
           title: { text: "Command approval" },
           openedAt: "2026-07-30T15:00:00.000Z",
@@ -477,6 +512,9 @@ describe("InteractionBroker", () => {
       throw new Error("decision expected");
     }
     expect(interaction.actions[0]!.id).not.toBe("backend-allow");
+    expect(interaction).not.toHaveProperty("delegation");
+    expect(broker.listForDelegation(scope, "thread-1")[0]?.delegation)
+      .toMatchObject({ kind: "command", blockedPath: "/scratch/private" });
     expect(() =>
       broker.prepareResponse(scope, "thread-1", "operation", interaction.id, {
         kind: "decision",
@@ -503,11 +541,20 @@ describe("InteractionBroker", () => {
       publisher: { opened: vi.fn(), resolved: vi.fn() },
     });
     broker.bind(scope, "thread-1", conversation);
-    conversation.emit(questionnaireOpened());
+    const event = questionnaireOpened();
+    if (event.type !== "backend_event" || event.event.type !== "interaction_opened") throw new Error("fixture");
+    // Even an over-permissive adapter cannot delegate a batch with a secret member.
+    event.event.interaction = {
+      ...event.event.interaction, secret: false, delegation: { kind: "questionnaire", backendTurnId: "turn" },
+    };
+    conversation.emit(event);
+    expect(broker.listForDelegation(scope, "thread-1")[0]?.delegation?.kind).toBe("human_only");
     const [interaction] = broker.listPending(scope, "thread-1");
     if (!interaction || interaction.kind !== "questionnaire") {
       throw new Error("questionnaire expected");
     }
+    expect(() => broker.mapDelegatedResponse(scope, "thread-1", interaction.id,
+      { kind: "questionnaire", answers: [] }, vi.fn())).toThrow("does not offer");
     const [choice, secret] = interaction.questions;
     if (
       !choice ||

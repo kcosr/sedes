@@ -107,6 +107,19 @@ export type BackendActionOperationRecord = {
   readonly createdAt: number;
 };
 
+const responseDelegationSchema = z.strictObject({
+  responderThreadId: z.string().min(1).max(160),
+  grantRevision: z.number().int().nonnegative(),
+  decision: z.enum(["allow_once", "deny", "questionnaire"]),
+  reason: z.string().max(4096).optional(),
+});
+
+export type ResponseDelegation = z.infer<typeof responseDelegationSchema>;
+export type DelegatedResponseSummary = Omit<ResponseDelegation, "grantRevision"> & {
+  readonly threadId: string;
+  readonly createdAt: number;
+};
+
 export type InteractionResponseOperationRecord = {
   readonly tenantId: string;
   readonly principalId: string;
@@ -114,6 +127,7 @@ export type InteractionResponseOperationRecord = {
   readonly operationId: string;
   readonly applicationOperationId: string;
   readonly interactionId: string;
+  readonly delegation?: ResponseDelegation;
   readonly response?: RespondOperation["response"];
   readonly backendResponse?: InteractionResponseInput;
   readonly state: "prepared" | "uncertain" | "accepted";
@@ -204,6 +218,7 @@ type InteractionResponseResult = {
   readonly version: 1;
   readonly applicationOperationId: string;
   readonly interactionId: string;
+  readonly delegation?: ResponseDelegation;
   readonly response?: RespondOperation["response"];
   readonly backendResponse?: InteractionResponseInput;
 };
@@ -236,6 +251,20 @@ export const automaticallyCheckedSteerSql = `(
 
 function fingerprint(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function responseFingerprint(threadId: string, input: {
+  interactionId: string;
+  delegation?: ResponseDelegation;
+  response?: RespondOperation["response"];
+}) {
+  // Browser action IDs disappear after settlement. A delegated command's
+  // semantic choice is already in the grant-bound decision, unlike answers.
+  return fingerprint([
+    "conversation_interaction_response", threadId, input.interactionId,
+    ...(input.delegation ? [responseDelegationSchema.parse(input.delegation)] : []),
+    input.delegation && input.delegation.decision !== "questionnaire" ? null : input.response,
+  ]);
 }
 
 /** A separate receipt key preserves the original queued operation's identity. */
@@ -567,6 +596,7 @@ function parseInteractionResponse(
   const result = JSON.parse(
     row.resultJson,
   ) as Partial<InteractionResponseResult>;
+  const delegation = result?.delegation;
   const expectedKeys =
     row.resultCode === "accepted"
       ? ["applicationOperationId", "interactionId", "version"]
@@ -577,10 +607,12 @@ function parseInteractionResponse(
           "response",
           "version",
         ];
+  if (delegation !== undefined) expectedKeys.push("delegation");
   if (
     typeof result !== "object" ||
     result === null ||
-    Object.keys(result).sort().join("\0") !== expectedKeys.join("\0") ||
+    (delegation !== undefined && !responseDelegationSchema.safeParse(delegation).success) ||
+    Object.keys(result).sort().join("\0") !== expectedKeys.sort().join("\0") ||
     result.version !== 1 ||
     result.applicationOperationId !== row.mutationId ||
     typeof result.interactionId !== "string" ||
@@ -619,6 +651,9 @@ function parseInteractionResponse(
     if (
       !parsedBackendResponse.success ||
       parsedBackendResponse.data.applicationOperationId !== row.mutationId ||
+      (("delegated" in backendResponse && backendResponse.delegated === true) !== !!delegation) ||
+      (delegation && (backendResponse.kind !== parsedOperation.data.response.kind ||
+        backendResponse.kind !== (delegation.decision === "questionnaire" ? "questionnaire" : "decision"))) ||
       JSON.stringify(parsedBackendResponse.data) !==
         JSON.stringify(backendResponse)
     ) {
@@ -634,6 +669,7 @@ function parseInteractionResponse(
     operationId: row.mutationId,
     applicationOperationId: result.applicationOperationId,
     interactionId: result.interactionId,
+    ...(delegation && { delegation }),
     ...(row.resultCode === "accepted"
       ? {}
       : {
@@ -723,17 +759,14 @@ export class ConversationOperationRepository {
     input: {
       readonly operationId: string;
       readonly interactionId: string;
-      readonly response: RespondOperation["response"];
+      /** Only a replay of a semantic decision may omit the broker action. */
+      readonly response: RespondOperation["response"] | undefined;
+      readonly delegation?: ResponseDelegation;
       readonly backendResponse?: InteractionResponseInput;
       readonly now: number;
     },
   ): InteractionResponseOperationRecord {
-    const requestFingerprint = fingerprint([
-      "conversation_interaction_response",
-      threadId,
-      input.interactionId,
-      input.response,
-    ]);
+    const requestFingerprint = responseFingerprint(threadId, input);
     return this.database.transaction(() => {
       const existing = this.#findReceipt(scope, input.operationId);
       if (existing) {
@@ -749,10 +782,15 @@ export class ConversationOperationRepository {
         }
         return parseInteractionResponse(existing);
       }
+      if (!input.response) throw new Error("interaction_response_missing");
+      if (this.findRejectedInteractionResponse(scope, threadId, input.operationId)?.delegation) {
+        throw new DomainError("conflict", "That delegated response was retired. Review the request again.");
+      }
       const result: InteractionResponseResult = {
         version: 1,
         applicationOperationId: input.operationId,
         interactionId: input.interactionId,
+        ...(input.delegation && { delegation: input.delegation }),
         response: input.response,
         backendResponse:
           input.backendResponse ??
@@ -817,6 +855,22 @@ export class ConversationOperationRepository {
     return parseInteractionResponse(row);
   }
 
+  recentDelegatedResponses(scope: RequestScope, threadId: string): DelegatedResponseSummary[] {
+    const rows = prepareCached(this.database, `
+      SELECT ${rowColumns} FROM mutation_receipts
+      WHERE tenant_id = ? AND principal_id = ?
+        AND operation_kind = 'conversation_interaction_response' AND result_code = 'accepted'
+        AND json_type(result_json, '$.delegation') = 'object'
+        AND (thread_id = ? OR json_extract(result_json, '$.delegation.responderThreadId') = ?)
+      ORDER BY created_at DESC, mutation_id DESC LIMIT 10
+    `).all(scope.tenantId, scope.principalId, threadId, threadId) as ReceiptRow[];
+    return rows.map(row => {
+      const { threadId, createdAt, delegation } = parseInteractionResponse(row);
+      const { responderThreadId, decision, reason } = delegation!;
+      return { threadId, createdAt, responderThreadId, decision, ...(reason !== undefined && { reason }) };
+    });
+  }
+
   markInteractionResponseStarted(
     scope: RequestScope,
     operationId: string,
@@ -854,6 +908,7 @@ export class ConversationOperationRepository {
           version: 1,
           applicationOperationId: current.applicationOperationId,
           interactionId: current.interactionId,
+          ...(current.delegation && { delegation: current.delegation }),
         } satisfies InteractionResponseResult),
         scope.tenantId,
         scope.principalId,
@@ -869,14 +924,10 @@ export class ConversationOperationRepository {
       readonly operationId: string;
       readonly interactionId: string;
       readonly response: RespondOperation["response"];
+      readonly delegation?: ResponseDelegation;
     },
   ): boolean {
-    const requestFingerprint = fingerprint([
-      "conversation_interaction_response",
-      threadId,
-      input.interactionId,
-      input.response,
-    ]);
+    const requestFingerprint = responseFingerprint(threadId, input);
     const result = prepareCached(this.database,
         `
           UPDATE mutation_receipts
@@ -893,6 +944,7 @@ export class ConversationOperationRepository {
           version: 1,
           applicationOperationId: input.operationId,
           interactionId: input.interactionId,
+          ...(input.delegation && { delegation: input.delegation }),
         } satisfies InteractionResponseResult),
         scope.tenantId,
         scope.principalId,
@@ -908,6 +960,23 @@ export class ConversationOperationRepository {
     operationId: string,
   ): void {
     this.#rejectControl(scope, operationId, "conversation_interaction_response");
+  }
+
+  /** Late evidence must not retire a subsequent attempt or an accepted or
+   * force-reset receipt, even if the old provider call is still in flight. */
+  rejectDelegatedInteractionResponseIfUncertain(
+    scope: RequestScope,
+    threadId: string,
+    input: Omit<RespondOperation, "kind"> & { delegation?: ResponseDelegation },
+  ): boolean {
+    return this.database.transaction(() => {
+      const row = this.#findReceipt(scope, input.operationId);
+      if (!input.delegation || row?.operationKind !== "conversation_interaction_response" ||
+          row.threadId !== threadId || row.resultCode !== "uncertain" ||
+          row.requestFingerprint !== responseFingerprint(threadId, input)) return false;
+      this.rejectInteractionResponseProvenNotApplied(scope, input.operationId);
+      return true;
+    })();
   }
 
   listUncertainInteractionResponses(

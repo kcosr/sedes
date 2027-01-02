@@ -20,11 +20,16 @@ import type {
   InteractionResponseInput,
 } from "../contracts.js";
 import { isRecord } from "../../../shared/json-guards.js";
+import { canDelegateCommand, canDelegateQuestionnaire, matchesDelegation, safeDelegationPath, safeDelegationText } from "../delegated-interaction.js";
+import type { ClaudeToolOwners } from "./claude-history-projector.js";
 
 const ALLOW_ONCE_ACTION_ID = "allow_once";
 const ALLOW_FOR_SESSION_ACTION_ID = "allow_for_session";
 const DENY_ACTION_ID = "deny";
 const MAXIMUM_RESOLVED_PERMISSIONS = 1_024;
+// Never evict an earlier tool ID and then treat a replay as a fresh request.
+// Beyond this handle's evidence budget, unknown IDs stay human-only.
+const MAXIMUM_TRACKED_TOOL_IDS = 16_384;
 const MAXIMUM_SESSION_PERMISSION_UPDATES = 64;
 const MAXIMUM_SESSION_PERMISSION_ENTRIES = 256;
 const MAXIMUM_SESSION_PERMISSION_TEXT = 4_096;
@@ -37,11 +42,16 @@ type InteractionEvent = Extract<
 
 type PermissionOptions = Parameters<CanUseTool>[2];
 
+type PermissionIntent = { kind: "command"; command: string; blockedPath?: string } | { kind: "questionnaire" | "human_only" };
+
 interface PendingPermission {
   readonly nativeKey: string;
   readonly backendInteractionId: string;
   readonly toolUseID: string;
-  readonly interaction: DriverInteraction;
+  readonly toolName: string;
+  readonly requestFingerprint?: string;
+  intent?: PermissionIntent;
+  interaction: DriverInteraction;
   readonly promise: Promise<PermissionResult>;
   readonly resolve: (result: PermissionResult) => void;
   readonly removeAbortListener: () => void;
@@ -50,9 +60,7 @@ interface PendingPermission {
   settlement?: PendingPermissionSettlement;
 }
 
-interface PendingPermissionSettlement {
-  readonly responseFingerprint: string;
-  readonly providerResult: PermissionResult;
+interface PendingPermissionSettlement extends ResolvedPermission {
   readonly delivery: Promise<void>;
   readonly resolveDelivery: () => void;
   readonly rejectDelivery: (error: unknown) => void;
@@ -77,6 +85,7 @@ interface AskUserQuestionPresentation {
 }
 
 interface ResolvedPermission {
+  readonly delegatedRequestFingerprint?: string;
   readonly responseFingerprint: string;
   readonly providerResult: PermissionResult;
 }
@@ -102,6 +111,10 @@ export class ClaudeInteractionBridge {
   readonly #pendingByNativeKey = new Map<string, PendingPermission>();
   readonly #pendingByInteractionId = new Map<string, PendingPermission>();
   readonly #resolved = new Map<string, ResolvedPermission>();
+  // The live projection rolls forward. Remember prior use outside its window
+  // so a reused ID cannot gain authority by waiting for the earlier turn to age out.
+  readonly #firstTurnByToolId = new Map<string, string | null>();
+  #toolOwners: ClaudeToolOwners = new Map();
   #closed = false;
 
   constructor(input: {
@@ -123,6 +136,53 @@ export class ClaudeInteractionBridge {
     return [...this.#pendingByInteractionId.values()].map(({ interaction }) =>
       structuredClone(interaction),
     );
+  }
+
+  #rememberToolOwner(id: string, turn: string | null): void {
+    if (this.#firstTurnByToolId.size < MAXIMUM_TRACKED_TOOL_IDS || this.#firstTurnByToolId.has(id)) {
+      this.#firstTurnByToolId.set(id, turn);
+    }
+  }
+
+  observeToolOwners(owners: ClaudeToolOwners): void {
+    this.#toolOwners = owners;
+    for (const [id, owner] of owners) {
+      const previous = this.#firstTurnByToolId.get(id);
+      if (!owner || (previous !== undefined && previous !== owner.backendTurnId)) {
+        this.#rememberToolOwner(id, null);
+      } else if (previous === undefined) {
+        this.#rememberToolOwner(id, owner.backendTurnId);
+      }
+    }
+    // Either the assistant block or the permission callback can arrive first.
+    for (const pending of this.#pendingByInteractionId.values()) {
+      if (!pending.settlement && this.#refreshDelegation(pending)) {
+        this.#emit({ type: "interaction_opened", interaction: pending.interaction });
+      }
+    }
+  }
+
+  #refreshDelegation(pending: PendingPermission): boolean {
+    const { intent, toolUseID, interaction } = pending;
+    if (!intent) return false;
+    const owner = this.#toolOwners.get(toolUseID);
+    if (!owner || owner.toolName !== pending.toolName ||
+        this.#firstTurnByToolId.get(toolUseID) !== owner.backendTurnId) {
+      if (!interaction.delegation) return false;
+      pending.intent = undefined;
+      const { delegation: _previous, ...rest } = interaction;
+      pending.interaction = rest;
+      return true;
+    }
+    if (interaction.delegation) return false;
+    const backendTurnId = owner.backendTurnId;
+    pending.interaction = {
+      ...interaction,
+      delegation: intent.kind === "command"
+        ? { ...intent, backendTurnId, allowActionId: ALLOW_ONCE_ACTION_ID, denyActionId: DENY_ACTION_ID }
+        : { kind: intent.kind, backendTurnId },
+    };
+    return true;
   }
 
   async respond(input: InteractionResponseInput): Promise<void> {
@@ -165,6 +225,7 @@ export class ClaudeInteractionBridge {
       rejectDelivery = reject;
     });
     pending.settlement = {
+      delegatedRequestFingerprint: "delegated" in input && input.delegated ? pending.requestFingerprint : undefined,
       responseFingerprint: fingerprint,
       providerResult: result,
       delivery,
@@ -268,10 +329,19 @@ export class ClaudeInteractionBridge {
 
     const nativeKey = permissionKey(options.requestId, options.toolUseID);
     const existing = this.#pendingByNativeKey.get(nativeKey);
-    if (existing) return existing.promise;
-
     const backendInteractionId = `claude-permission:${nativeKey}`;
     const resolved = this.#resolved.get(backendInteractionId);
+    const requestFingerprint = permissionFingerprint(toolName, toolInput, options);
+    const delegated = (existing?.settlement ?? resolved)?.delegatedRequestFingerprint;
+    if (delegated && requestFingerprint !== delegated) {
+      return { behavior: "deny", toolUseID: options.toolUseID, interrupt: false, message: "Permission request changed." };
+    }
+    if (existing) {
+      if (!existing.settlement && existing.requestFingerprint !== requestFingerprint) {
+        this.#invalidateOwner(existing);
+      }
+      return existing.promise;
+    }
     if (resolved) return resolved.providerResult;
     const askUserQuestion =
       toolName === "AskUserQuestion"
@@ -323,6 +393,11 @@ export class ClaudeInteractionBridge {
       nativeKey,
       backendInteractionId,
       toolUseID: options.toolUseID,
+      toolName,
+      requestFingerprint,
+      intent: options.agentID !== undefined ? undefined : requestFingerprint
+        ? permissionIntent(toolName, toolInput, options, interaction)
+        : { kind: "human_only" },
       interaction,
       promise,
       resolve,
@@ -331,10 +406,14 @@ export class ClaudeInteractionBridge {
       ...(askUserQuestion ? { askUserQuestion: askUserQuestion.state } : {}),
       ...(sessionPermissionUpdates ? { sessionPermissionUpdates } : {}),
     };
+    for (const other of this.#pendingByInteractionId.values()) {
+      if (other.toolUseID === pending.toolUseID) this.#invalidateOwner(other);
+    }
+    this.#refreshDelegation(pending);
     this.#pendingByNativeKey.set(nativeKey, pending);
     this.#pendingByInteractionId.set(backendInteractionId, pending);
     try {
-      this.#emit({ type: "interaction_opened", interaction });
+      this.#emit({ type: "interaction_opened", interaction: pending.interaction });
     } catch {
       this.#settle(
         pending,
@@ -345,15 +424,27 @@ export class ClaudeInteractionBridge {
     return promise;
   }
 
+  #invalidateOwner(pending: PendingPermission): void {
+    this.#rememberToolOwner(pending.toolUseID, null);
+    if (!pending.settlement && this.#refreshDelegation(pending)) {
+      this.#emit({ type: "interaction_opened", interaction: pending.interaction });
+    }
+  }
+
+  #removePending(pending: PendingPermission): void {
+    this.#rememberToolOwner(pending.toolUseID, null);
+    this.#pendingByNativeKey.delete(pending.nativeKey);
+    this.#pendingByInteractionId.delete(pending.backendInteractionId);
+    pending.removeAbortListener();
+  }
+
   #settle(
     pending: PendingPermission,
     result: PermissionResult,
     emitResolved = true,
   ): void {
     if (this.#pendingByNativeKey.get(pending.nativeKey) !== pending) return;
-    this.#pendingByNativeKey.delete(pending.nativeKey);
-    this.#pendingByInteractionId.delete(pending.backendInteractionId);
-    pending.removeAbortListener();
+    this.#removePending(pending);
     if (emitResolved) {
       try {
         this.#emit({
@@ -378,10 +469,9 @@ export class ClaudeInteractionBridge {
     ) {
       return;
     }
-    this.#pendingByNativeKey.delete(pending.nativeKey);
-    this.#pendingByInteractionId.delete(pending.backendInteractionId);
-    pending.removeAbortListener();
+    this.#removePending(pending);
     this.#rememberResolved(pending.backendInteractionId, {
+      delegatedRequestFingerprint: settlement.delegatedRequestFingerprint,
       responseFingerprint: settlement.responseFingerprint,
       providerResult: settlement.providerResult,
     });
@@ -405,10 +495,23 @@ export class ClaudeInteractionBridge {
     ) {
       return;
     }
-    this.#pendingByNativeKey.delete(pending.nativeKey);
-    this.#pendingByInteractionId.delete(pending.backendInteractionId);
-    pending.removeAbortListener();
+    this.#removePending(pending);
     settlement.rejectDelivery(error);
+  }
+}
+
+/** An SDK callback replay may reuse both routing IDs. Never reuse an agent
+ * decision for changed tool arguments, prompts or policy hints. */
+function permissionFingerprint(
+  toolName: string,
+  input: Record<string, unknown>,
+  { signal: _signal, ...options }: PermissionOptions,
+): string | undefined {
+  if (toolName !== "Bash" && toolName !== "AskUserQuestion") return undefined;
+  try {
+    return createHash("sha256").update(JSON.stringify([toolName, input, options])).digest("base64url");
+  } catch {
+    return undefined;
   }
 }
 
@@ -419,6 +522,45 @@ function permissionKey(requestId: string, toolUseID: string): string {
     .update(toolUseID)
     .digest("hex")
     .slice(0, 40);
+}
+
+function permissionIntent(
+  toolName: string,
+  input: Record<string, unknown>,
+  options: PermissionOptions,
+  interaction: DriverInteraction,
+): PermissionIntent {
+  const humanOnly = { kind: "human_only" } as const;
+  if (
+    options.defaultToNo || options.matchedAskRule || options.mcpServer ||
+    (options.blockedPath !== undefined && (toolName !== "Bash" || !safeDelegationPath(options.blockedPath))) ||
+    /(?:ask[ _-]?rule|permission[ _-]?rule|permissions\.ask|safety[ _-]?check)/iu.test(options.decisionReason ?? "") ||
+    [options.title, options.displayName, options.description, options.decisionReason]
+      .some(text => text !== undefined && !safeDelegationText(text))
+  ) return humanOnly;
+  // Read the actual argument, never the formatted display (nested strings can
+  // be shortened before that display's outer truncation flag is computed).
+  if (
+    toolName === "Bash" && canDelegateCommand(interaction, input.command, undefined) &&
+    Object.keys(input).every(key => ["command", "description", "timeout", "run_in_background", "dangerouslyDisableSandbox"].includes(key)) &&
+    (input.description === undefined || (typeof input.description === "string" &&
+      Buffer.byteLength(input.description) <= 16_384 && safeDelegationText(input.description))) &&
+    (input.timeout === undefined || (typeof input.timeout === "number" && Number.isFinite(input.timeout))) &&
+    (input.run_in_background === undefined || input.run_in_background === false) &&
+    (input.dangerouslyDisableSandbox === undefined || input.dangerouslyDisableSandbox === false)
+  ) return { kind: "command", command: input.command, ...(options.blockedPath ? { blockedPath: options.blockedPath } : {}) };
+
+  // Multi-select is rendered as free text and previews are omitted by the
+  // normalized UI. Neither is a complete delegable choice set.
+  if (
+    toolName === "AskUserQuestion" && canDelegateQuestionnaire(interaction) &&
+    hasExactKeys(input, ["questions"]) && Array.isArray(input.questions) &&
+    input.questions.every(question => isRecord(question) && !question.multiSelect &&
+      Object.keys(question).every(key => ["question", "header", "options", "multiSelect"].includes(key)) &&
+      Array.isArray(question.options) && question.options.every(option =>
+        isRecord(option) && Object.keys(option).every(key => ["label", "description"].includes(key))))
+  ) return { kind: "questionnaire" };
+  return humanOnly;
 }
 
 function presentPermission(
@@ -712,6 +854,14 @@ function providerResult(
   input: InteractionResponseInput,
   pending: PendingPermission,
 ): PermissionResult {
+  if (!matchesDelegation(pending.interaction, input)) {
+    throw new ClaudeInteractionBridgeError("claude_interaction_response_invalid");
+  }
+  if (input.kind === "decision" && input.delegated) {
+    return input.selectedActionId === ALLOW_ONCE_ACTION_ID
+      ? { behavior: "allow", toolUseID: pending.toolUseID }
+      : { behavior: "deny", message: "Coordinator denied permission.", interrupt: false, toolUseID: pending.toolUseID };
+  }
   if (pending.askUserQuestion) {
     return askUserQuestionResult(input, pending);
   }
@@ -866,7 +1016,7 @@ function askUserQuestionResult(
     return denied(pending.toolUseID, "Invalid question response.");
   }
 
-  const answers: Record<string, string> = {};
+  const answers: Record<string, string> = Object.create(null);
   for (const question of state.questions) {
     const submittedAnswer = submitted.get(question.id)?.answer;
     if (!submittedAnswer || submittedAnswer.kind === "unanswered") {
@@ -904,7 +1054,7 @@ function askUserQuestionResult(
     behavior: "allow",
     updatedInput: { ...state.originalInput, answers },
     toolUseID: pending.toolUseID,
-    decisionClassification: "user_temporary",
+    ...(input.delegated ? {} : { decisionClassification: "user_temporary" as const }),
   };
 }
 

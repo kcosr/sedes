@@ -142,6 +142,10 @@ export function assertClaudeMessageItemPayload(item: BackendItem): void {
   }
 }
 
+type ClaudeToolOwner = { readonly backendTurnId: string; readonly toolName: string };
+/** All main-thread tool IDs. Settled and reused IDs have no live owner. */
+export type ClaudeToolOwners = ReadonlyMap<string, ClaudeToolOwner | null>;
+
 export interface ClaudeHistoryProjection {
   readonly usageTurns: readonly BackendTurn[];
   readonly snapshot: BackendConversationSnapshot;
@@ -156,8 +160,7 @@ export interface ClaudeHistoryProjection {
   readonly nativeUserMessageUuidByBackendTurnId: ReadonlyMap<string, string>;
   /** Visible external context identities never count as Sedes input acceptance. */
   readonly externalInputUuidsByBackendTurnId: ReadonlyMap<string, ReadonlySet<string>>;
-  /** Main-thread tool calls in the entire supplied transcript, including older pages. */
-  readonly nativeToolUseIds: ReadonlySet<string>;
+  readonly toolOwnersByNativeId: ClaudeToolOwners;
   /** Last terminal assistant UUID, used only for provider receipt correlation. */
   readonly terminalAssistantUuidByBackendTurnId: ReadonlyMap<string, string>;
   /** True retained chain leaf for an exact inclusive native fork. */
@@ -279,8 +282,7 @@ interface ProjectedTimeline {
   readonly inheritedUsage?: {readonly forkOperationId: string; readonly turns: readonly {readonly backendTurnId: string; readonly sourceBackendTurnId: string}[]};
   readonly nativeUserMessageUuidByBackendTurnId: ReadonlyMap<string, string>;
   readonly externalInputUuidsByBackendTurnId: ReadonlyMap<string, ReadonlySet<string>>;
-  /** Main-thread tool calls in the entire supplied transcript, including older pages. */
-  readonly nativeToolUseIds: ReadonlySet<string>;
+  readonly toolOwnersByNativeId: ClaudeToolOwners;
   readonly terminalAssistantUuidByBackendTurnId: ReadonlyMap<string, string>;
   readonly terminalCheckpointUuidByBackendTurnId: ReadonlyMap<string, string>;
   readonly authenticatedForkContextBoundaryOperationIds: ReadonlySet<string>;
@@ -473,7 +475,7 @@ export function projectClaudeLatestSnapshot(
     nativeUserMessageUuidByBackendTurnId:
       timeline.nativeUserMessageUuidByBackendTurnId,
     externalInputUuidsByBackendTurnId: timeline.externalInputUuidsByBackendTurnId,
-    nativeToolUseIds: timeline.nativeToolUseIds,
+    toolOwnersByNativeId: timeline.toolOwnersByNativeId,
     terminalAssistantUuidByBackendTurnId:
       timeline.terminalAssistantUuidByBackendTurnId,
     terminalCheckpointUuidByBackendTurnId:
@@ -674,6 +676,7 @@ function buildTimeline(
   const turnsById: Record<string, BackendTurn> = {};
   const itemsById: Record<string, BackendItem> = {};
   const toolItemsByNativeId = new Map<string, string>();
+  const toolOwnersByNativeId = new Map<string, ClaudeToolOwner | null>();
   const nativeUserMessageUuidByBackendTurnId = new Map<string, string>();
   const externalInputUuidsByBackendTurnId = new Map<string, Set<string>>();
   const terminalAssistantUuidByBackendTurnId = new Map<string, string>();
@@ -994,6 +997,7 @@ function buildTimeline(
         if (block.type !== "tool_result") continue;
         toolResults += 1;
         applyToolResult(current, itemsById, message, blockIndex, block, completedImageReads);
+        if (toolOwnersByNativeId.has(block.toolUseId)) toolOwnersByNativeId.set(block.toolUseId, null);
       }
     } else {
       let responseGroups = responseGroupsByTurn.get(current.backendTurnId);
@@ -1095,6 +1099,8 @@ function buildTimeline(
           }
           current.toolItemIdByNativeId.set(block.id, backendItemId);
           toolItemsByNativeId.set(block.id, backendItemId);
+          toolOwnersByNativeId.set(block.id, toolOwnersByNativeId.has(block.id)
+            ? null : { backendTurnId: current.backendTurnId, toolName: block.name });
           if (itemsById[backendItemId]!.semanticKind === "viewed_image") imageReadToolUseIds.add(block.id);
           current.unresolvedToolIds.add(block.id);
         } else if (block.type === "image") {
@@ -1180,6 +1186,9 @@ function buildTimeline(
     )
     .digest("base64url")
     .slice(0, 32);
+  for (const [id, owner] of toolOwnersByNativeId) {
+    if (owner && turnsById[owner.backendTurnId]?.status !== "in_progress") toolOwnersByNativeId.set(id, null);
+  }
   return {
     orderedBackendTurnIds,
     turnsById,
@@ -1189,7 +1198,7 @@ function buildTimeline(
     externalInputUuidsByBackendTurnId,
     backendTurnIdByMessageUuid,
     ...(inheritedUsage ? {inheritedUsage} : {}),
-    nativeToolUseIds: new Set(toolItemsByNativeId.keys()),
+    toolOwnersByNativeId,
     terminalAssistantUuidByBackendTurnId,
     terminalCheckpointUuidByBackendTurnId,
     authenticatedForkContextBoundaryOperationIds,

@@ -49,7 +49,8 @@ type TerminalTurnStatus = Exclude<ConversationTurn["status"], "in_progress">;
 type ThreadMessageOrigin = Extract<
   DeliveryInputOrigin,
   { readonly kind: "agent_message" | "agent_result" }
->;
+> | Pick<Extract<DeliveryInputOrigin, { kind: "agent_request" | "agent_question_response" }>,
+  "kind" | "sourceThreadId" | "sourceThreadLabel">;
 
 interface SendRecords {
   readonly queue: Pick<QueuedInputRepository, "findByMutationId" | "hasFailedSteerReceipt">;
@@ -85,6 +86,7 @@ function resolveSendAnchor(
   if (senderId !== owner.ownerId) return missingAnchor();
   let operationId = sendId;
   if ("state" in send) {
+    if (send.inputOrigin?.kind === "agent_request" || send.inputOrigin?.kind === "agent_question_response") return missingAnchor();
     if (send.retryOfId !== null || queuedSendDisposition(send) === "aborted") return missingAnchor();
     if (send.state === "failed" && !records.queue.hasFailedSteerReceipt(scope, threadId, send.id)) return missingAnchor();
     if (send.state !== "accepted") return pendingAnchor();
@@ -308,7 +310,9 @@ function rawMessage(item: ConversationItem): RawMessage | undefined {
   const origin =
     item.origin?.kind === "agent_message" || item.origin?.kind === "agent_result"
       ? item.origin
-      : undefined;
+      : item.origin?.kind === "agent_request" || item.origin?.kind === "agent_question_response"
+        ? { kind: item.origin.kind, sourceThreadId: item.origin.sourceThreadId, sourceThreadLabel: item.origin.sourceThreadLabel }
+        : undefined;
   return {
     id: item.id,
     role: "user",

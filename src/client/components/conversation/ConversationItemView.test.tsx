@@ -1113,6 +1113,31 @@ describe("normalized conversation renderers", () => {
     expect(summary).toHaveTextContent("Review the lifecycle changes");
   });
 
+  it("labels delegated requests and answers with the source agent after reload", () => {
+    const source = { sourceThreadId: "review", sourceThreadLabel: { text: "Reviewer" } };
+    const message = {
+      ...common, kind: "user_message", deliveryOperationId: "agent-input",
+      content: [{ kind: "text", text: { text: "Review needs input" } }],
+    };
+    const notice = conversationItemSchema.parse({ ...message, origin: {
+      kind: "agent_request", ...source, noticeId: "22222222-2222-4222-8222-222222222222",
+    } });
+    const answer = conversationItemSchema.parse({ ...message, origin: {
+      kind: "agent_question_response", ...source, requestId: "request", sourceItemId: "item", revision: 1,
+      answers: [{ questionIndex: 0, question: "Region?", answer: "West" }],
+    } });
+    const { container, rerender } = render(<ConversationItemView item={notice} />);
+    const summary = () => container.querySelector("details > summary");
+    expect(summary()).toHaveTextContent("Agent needs input");
+    expect(summary()).toHaveTextContent("Reviewer");
+    rerender(<ConversationItemView item={answer} />);
+    expect(summary()).toHaveTextContent("Agent answer");
+    expect(summary()).toHaveTextContent("Reviewer");
+    expect(summary()).toHaveTextContent("Region?");
+    expect(container.querySelector("dd")).toHaveTextContent("West");
+    expect(screen.queryByText("You")).toBeNull();
+  });
+
   it("restores a compact question response from persisted origin metadata", () => {
     const wireItem = {
       ...common,

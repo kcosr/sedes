@@ -145,6 +145,31 @@ available; it never fabricates an empty questionnaire response. A local note or
 Other editor consumes Escape first when its visible behavior says it will close
 or clear that editor.
 
+### Delegated responses
+
+For an opted-in [coordinator](agent-tools.md#worker-requests) the server can
+resolve a live interaction through the same broker, operation receipts and
+actor mailbox as a human response. One response can win. The mailbox checks
+the exact request and current authority before submission. Reconciliation
+can confirm a prior response. An uncertain agent decision is never resent
+automatically. A confirmed non-application requires a fresh decision.
+
+Adapter evidence stays server-side. Codex supplies a turn for ordinary
+command approval with both accept and decline, and for non-secret user
+input. A separately offered rule can coexist with the plain command choices.
+File changes, write-stdin, permission grants, amendment actions, extra
+privileges and MCP elicitations stay human-only. Claude correlates the
+tool-use item to its originating turn, including evidence arriving after
+the request. Each Claude handle remembers at most 16,384 distinct tool-use
+IDs across its projections. Once full, unseen IDs get only the human alert
+because the handle can no longer establish their origin without forgetting
+earlier use. Preserve any reported blocked path in the command disclosure.
+Eligible Bash decisions use allow once or a non-interrupting
+deny. AskUserQuestion and Codex questionnaires require a complete answer
+set. Provider-native subagents and incomplete or sensitive disclosures
+remain with the human. Pi SDK, Pi native, Grok, OpenCode, Antigravity and
+the in-memory backend supply no delegated worker evidence.
+
 ## Secrets
 
 Questionnaire secrecy is per question. Secret text and notes are masked while

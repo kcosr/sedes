@@ -1,6 +1,7 @@
 import { ThreadPlaybackMenu } from "../../voice/ThreadPlaybackMenu.js";
 import { leaveArchivedThread } from "../../operations/thread-archive.js";
 import { useThreadRename, ThreadRenameEditor } from "../../operations/thread-rename.js";
+import { ThreadDelegationDialog } from "./ThreadDelegationDialog.js";
 import { ThreadEnvironmentVariables } from "../environment-variables/ThreadEnvironmentVariables.js";
 import { runThreadCreation, runThreadFork } from "../../operations/thread-creation.js";
 import {
@@ -64,6 +65,7 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  ShieldCheck,
   Shrink,
   Split,
   Undo2,
@@ -260,6 +262,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   const [parkChoicesOpen, setParkChoicesOpen] = useState(false);
   const [sessionStatsOpen, setSessionStatsOpen] = useState(false);
   const [agentToolsOpen, setAgentToolsOpen] = useState(false);
+  const [delegationOpen, setDelegationOpen] = useState(false);
   const [environmentVariablesOpen, setEnvironmentVariablesOpen] = useState(false);
   const [workspaceDeleteTarget, setWorkspaceDeleteTarget] =
     useState<IsolatedWorkspace>();
@@ -790,6 +793,10 @@ export const ThreadHeader = memo(function ThreadHeader({
                       </DropdownMenuItemDescription>
                     </span>
                   </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => closeActionsBefore(() => setDelegationOpen(true))}>
+                    <ShieldCheck aria-hidden="true" />
+                    Worker requests…
+                  </DropdownMenuItem>
                   <DropdownMenuItem
                     aria-label="Environment variables…"
                     onSelect={() =>
@@ -1125,6 +1132,17 @@ export const ThreadHeader = memo(function ThreadHeader({
         <p className="thread-pin-error" role="alert" id={`thread-pin-error-${snapshot.thread.id}`}>
           {pinError}
         </p>
+      )}
+      {active && delegationOpen && (
+        <ThreadDelegationDialog
+          key={snapshot.thread.id}
+          api={applicationStore.api}
+          threadId={snapshot.thread.id}
+          title={snapshot.thread.title.text || "Untitled thread"}
+          agentTools={snapshot.agentTools}
+          onClose={() => setDelegationOpen(false)}
+          returnFocusRef={actionsTrigger}
+        />
       )}
       {active && environmentVariablesOpen && <ThreadEnvironmentVariables key={snapshot.thread.id} api={applicationStore.api} threadId={snapshot.thread.id}
         title={snapshot.thread.title.text || "Untitled thread"} onClose={() => setEnvironmentVariablesOpen(false)} returnFocusRef={actionsTrigger}

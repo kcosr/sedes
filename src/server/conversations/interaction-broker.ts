@@ -12,7 +12,7 @@ import {
   backendInteractionSchema,
   type BackendInteraction,
 } from "../../shared/protocol/conversation.js";
-import type { ThreadInteractionResponse } from "../../shared/protocol/api.js";
+import { threadInteractionResponseSchema, type ThreadInteractionResponse } from "../../shared/protocol/api.js";
 import {
   PAYLOAD_LIMITS,
 } from "../../shared/protocol/payload.js";
@@ -30,8 +30,20 @@ import type {
 
 export interface InteractionConversation {
   subscribe(listener: ConversationActorListener): Unsubscribe;
-  respond(input: InteractionResponseInput): Promise<void>;
+  respond(input: InteractionResponseInput, assertReady?: () => void): Promise<void>;
 }
+
+/** Private to the service that checks the originating send. The turn and
+ * stable request identity never go to a browser or tool result. */
+export type DelegationCandidate = {
+  readonly interaction: BackendInteraction;
+  readonly requestIdentity: string;
+  readonly delegation?: DriverInteraction["delegation"];
+};
+
+export type DelegatedInteractionResponse =
+  | { readonly kind: "decision"; readonly decision: "allow_once" | "deny" }
+  | Extract<ThreadInteractionResponse, { kind: "questionnaire" }>;
 
 export interface InteractionBrokerPublisher {
   /** Report failed exact cleanup without broadening it into a session Stop. */
@@ -68,6 +80,7 @@ export type PreparedInteractionResponse =
       readonly owner: "provider";
       readonly persistence: "durable";
       readonly backendResponse: InteractionResponseInput;
+      readonly assertReady?: () => void;
     }
   | {
       readonly owner: "provider";
@@ -86,7 +99,8 @@ interface PendingInteractionBase {
 interface PendingProviderInteraction extends PendingInteractionBase {
   readonly owner: "provider";
   readonly backendInteractionId: string;
-  readonly driverInteraction: DriverInteraction;
+  driverInteraction: DriverInteraction;
+  delegationRevoked?: true;
   readonly optionIds?: ReadonlyMap<string, string>;
   readonly actionIds?: ReadonlyMap<string, string>;
   readonly questionnaireIds?: QuestionnaireIdentityMaps;
@@ -98,6 +112,28 @@ interface PendingProviderInteraction extends PendingInteractionBase {
 }
 
 type PendingInteraction = PendingProviderInteraction;
+
+function delegationCandidate(pending: PendingInteraction): DelegationCandidate {
+  const interaction = structuredClone(pending.interaction);
+  const requestIdentity = blockingRequestWakeIdentity(pending.driverInteraction);
+  const evidence = pending.driverInteraction.delegation;
+  if (!evidence) return { interaction, requestIdentity };
+  const humanOnly = {
+    interaction, requestIdentity,
+    delegation: { kind: "human_only" as const, backendTurnId: evidence.backendTurnId },
+  };
+  if (pending.delegationRevoked || interaction.secret) return humanOnly;
+  if (evidence.kind === "questionnaire" && interaction.kind === "questionnaire") {
+    return { interaction, requestIdentity, delegation: { ...evidence } };
+  }
+  if (evidence.kind !== "command" || interaction.kind !== "decision") return humanOnly;
+  const actionId = (nativeId: string) =>
+    interaction.actions.find(({ id }) => pending.actionIds?.get(id) === nativeId)?.id;
+  const allowActionId = actionId(evidence.allowActionId);
+  const denyActionId = actionId(evidence.denyActionId);
+  if (!allowActionId || !denyActionId || allowActionId === denyActionId) return humanOnly;
+  return { interaction, requestIdentity, delegation: { ...evidence, allowActionId, denyActionId } };
+}
 
 const MAX_PENDING_INTERACTIONS_PER_THREAD = 32;
 
@@ -386,6 +422,14 @@ export class InteractionBroker {
         interaction: BackendInteraction,
         requestIdentity: string,
       ) => void;
+      /** Called when late evidence establishes or withdraws turn ownership. */
+      readonly onDelegationChanged?: (
+        scope: RequestScope,
+        interaction: BackendInteraction,
+        requestIdentity: string,
+      ) => void;
+      /** Called after each resolution while the remaining requests are visible. */
+      readonly onResolved?: (scope: RequestScope, applicationThreadId: string) => void;
     } = {},
   ) {}
 
@@ -461,6 +505,14 @@ export class InteractionBroker {
     scope: RequestScope,
     applicationThreadId: string,
   ): BackendInteraction[] {
+    return this.#ownedPending(scope, applicationThreadId).map(({ interaction }) => structuredClone(interaction));
+  }
+
+  listForDelegation(scope: RequestScope, applicationThreadId: string): DelegationCandidate[] {
+    return this.#ownedPending(scope, applicationThreadId).map(delegationCandidate);
+  }
+
+  #ownedPending(scope: RequestScope, applicationThreadId: string) {
     return [...this.#pending.values()]
       .filter(
         (pending) =>
@@ -471,8 +523,7 @@ export class InteractionBroker {
         (left, right) =>
           Date.parse(left.interaction.openedAt) -
           Date.parse(right.interaction.openedAt),
-      )
-      .map(({ interaction }) => structuredClone(interaction));
+      );
   }
 
   hasActiveBindingForThread(scope: RequestScope, applicationThreadId: string): boolean {
@@ -565,6 +616,70 @@ export class InteractionBroker {
       sameScope(pending.scope, scope) &&
       pending.applicationThreadId === applicationThreadId
     );
+  }
+
+  /** A late provider acknowledgement can arrive without a resolution event.
+   * Only close the exact browser request owned by the durable receipt. */
+  acknowledgeDelegatedResponse(scope: RequestScope, applicationThreadId: string, interactionId: string): void {
+    const pending = this.#pending.get(interactionId);
+    if (pending && sameScope(pending.scope, scope) && pending.applicationThreadId === applicationThreadId) {
+      this.#resolveBackend(scope, applicationThreadId, pending.generation, pending.backendInteractionId);
+    }
+  }
+
+  /** Narrow the caller's semantic choice to this request's one-shot actions.
+   * The ordinary response path still validates and maps every nested ID. */
+  mapDelegatedResponse(
+    scope: RequestScope,
+    applicationThreadId: string,
+    interactionId: string,
+    response: DelegatedInteractionResponse,
+    assertAdmission: (candidate: DelegationCandidate) => void,
+  ): { response: ThreadInteractionResponse; assertReady: () => void } {
+    this.#assertOpen();
+    const pending = this.#pending.get(interactionId);
+    if (!pending || pending.settling || !sameScope(pending.scope, scope) ||
+        pending.applicationThreadId !== applicationThreadId) {
+      throw new DomainError("not_found", "The request is no longer open.");
+    }
+    const candidate = delegationCandidate(pending);
+    const { interaction, delegation } = candidate;
+    let mapped: ThreadInteractionResponse;
+    if (delegation?.kind === "command" && response.kind === "decision" &&
+        (response.decision === "allow_once" || response.decision === "deny")) {
+      mapped = { kind: "decision", selectedActionId: response.decision === "allow_once"
+        ? delegation.allowActionId : delegation.denyActionId };
+    } else if (delegation?.kind === "questionnaire" && interaction.kind === "questionnaire" &&
+               response.kind === "questionnaire") {
+      mapped = threadInteractionResponseSchema.parse(response);
+      for (const { questionId, answer } of response.answers) {
+        const input = interaction.questions.find(q => q.id === questionId)?.input;
+        if (answer.kind === "unanswered" || (answer.kind === "text" && !answer.value.trim()) ||
+            (answer.kind === "single_choice" && input?.kind === "single_choice" &&
+              input.other?.id === answer.selectedOptionId && !answer.note?.trim())) {
+          throw new DomainError("invalid_transition", "Answer every question completely or leave the request for the user.");
+        }
+      }
+    } else {
+      throw new DomainError("invalid_transition", "The request does not offer that delegated response.");
+    }
+    const owner = pending.driverInteraction;
+    const assertReady = () => {
+      if (this.#closed || this.#pending.get(interactionId) !== pending || pending.delegationRevoked ||
+          pending.driverInteraction !== owner ||
+          !this.hasActiveBindingForThread(scope, applicationThreadId)) {
+        throw new DomainError("invalid_transition", "The delegated request changed before submission.");
+      }
+      try {
+        assertAdmission(delegationCandidate(pending));
+      } catch (error) {
+        // Failure in this synchronous guard always precedes submission.
+        if (error instanceof DomainError) throw error;
+        throw new DomainError("invalid_transition", "The request no longer has delegation authority.");
+      }
+    };
+    assertReady();
+    return { response: mapped, assertReady };
   }
 
   prepareResponse(
@@ -870,6 +985,7 @@ export class InteractionBroker {
     prepared: PreparedInteractionResponse,
   ): Promise<void> {
     this.#assertOpen();
+    const assertReady = prepared.persistence === "durable" ? prepared.assertReady : undefined;
     const response = prepared.backendResponse;
     const browserInteractionId = this.#byBackend.get(
       backendKey(scope, applicationThreadId, response.interactionId),
@@ -896,7 +1012,10 @@ export class InteractionBroker {
     ) {
       throw new Error("interaction_response_persistence_mismatch");
     }
-    await this.#settle(pending, response, true);
+    if (("delegated" in response && response.delegated === true) !== !!assertReady) {
+      throw new DomainError("invalid_transition", "The response lacks its matching submission authority.");
+    }
+    await this.#settle(pending, response, true, assertReady);
   }
 
   async respond(
@@ -1053,9 +1172,19 @@ export class InteractionBroker {
       const existing = this.#pending.get(existingId);
       if (existing?.owner === "provider") {
         existing.generation = generation;
-        if (!isDeepStrictEqual(existing.driverInteraction, driverInteraction)) {
+        const { delegation: previous, ...priorRequest } = existing.driverInteraction;
+        const { delegation: next, ...nextRequest } = driverInteraction;
+        if (!isDeepStrictEqual(priorRequest, nextRequest)) {
+          existing.delegationRevoked = true;
           void this.#cancelForCleanup(existing, true);
           return;
+        }
+        // The permission can precede the associated tool-use event. Only
+        // refine an unowned request. Never transfer authority after a match.
+        if (!isDeepStrictEqual(previous, next)) {
+          if (previous) existing.delegationRevoked = true;
+          existing.driverInteraction = structuredClone(driverInteraction);
+          this.#observeOpened(existing, true);
         }
         this.#safePublishOpened(existing);
         return;
@@ -1102,9 +1231,10 @@ export class InteractionBroker {
   }
 
   /** First acceptance only; snapshot/reconnect publication is not a new request. */
-  #observeOpened(pending: PendingInteraction): void {
+  #observeOpened(pending: PendingInteraction, delegationChanged = false): void {
     try {
-      this.observers.onOpened?.(
+      const observer = delegationChanged ? this.observers.onDelegationChanged : this.observers.onOpened;
+      observer?.(
         { ...pending.scope },
         structuredClone(pending.interaction),
         blockingRequestWakeIdentity(pending.driverInteraction),
@@ -1204,6 +1334,7 @@ export class InteractionBroker {
     pending: PendingProviderInteraction,
     response: InteractionResponseInput,
     publish: boolean,
+    assertReady?: () => void,
   ): Promise<void> {
     if (
       pending.settling ||
@@ -1215,7 +1346,7 @@ export class InteractionBroker {
       );
     }
     const settlement = this.#trackOwnerOperation(pending, () =>
-      this.#performSettlement(pending, response, publish),
+      this.#performSettlement(pending, response, publish, assertReady),
     );
     pending.settling = settlement;
     try {
@@ -1229,9 +1360,11 @@ export class InteractionBroker {
     pending: PendingProviderInteraction,
     response: InteractionResponseInput,
     publish: boolean,
+    assertReady?: () => void,
   ): Promise<void> {
     try {
-      await pending.conversation.respond(response);
+      if (assertReady) await pending.conversation.respond(response, assertReady);
+      else await pending.conversation.respond(response);
     } catch (error) {
       if (
         this.#responsePersistence(pending, response) === "ephemeral" &&
@@ -1356,6 +1489,13 @@ export class InteractionBroker {
     generation: string,
     interactionId: string,
   ): void {
+    // A provider event and a submitted response can settle the same request.
+    // Only the path that removed it reaches here. Detaching is not a resolution.
+    try {
+      this.observers.onResolved?.({ ...scope }, applicationThreadId);
+    } catch {
+      // A passive observer cannot prevent the browser from seeing settlement.
+    }
     const publisher = this.#bindings.get(
       ownerKey(scope, applicationThreadId),
     )?.publisher;

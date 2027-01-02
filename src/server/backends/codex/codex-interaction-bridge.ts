@@ -1,4 +1,6 @@
 import { normalizeCodexElicitationForm } from "./codex-elicitation-form.js";
+import { codexBackendTurnId } from "./codex-history-projector.js";
+import { canDelegateCommand, canDelegateQuestionnaire, matchesDelegation } from "../delegated-interaction.js";
 import { createHash } from "node:crypto";
 import { boundValue } from "../../conversations/payload-policy.js";
 import {
@@ -218,6 +220,9 @@ export class CodexInteractionBridge {
       );
     }
     const fingerprint = responseFingerprint(input, pending.interaction.secret);
+    if (!matchesDelegation(pending.interaction, input)) {
+      throw new CodexInteractionBridgeError("codex_interaction_response_invalid");
+    }
     let result: unknown;
     try {
       result = pending.toProviderResponse(input);
@@ -335,6 +340,8 @@ export class CodexInteractionBridge {
       );
     }
     const presented = presentRequest(request, backendInteractionId, this.#nativeNamespace, this.#now);
+    const delegation = requestDelegation(request, presented.interaction);
+    if (delegation) presented.interaction.delegation = delegation;
     return new Promise((resolve, reject) => {
       const abort = () => {
         const current = this.#pending.get(backendInteractionId);
@@ -482,6 +489,38 @@ export class CodexInteractionBridge {
     }
     this.#responses.set(interactionId, observation);
   }
+}
+
+function requestDelegation(
+  request: CodexRoutedServerRequest,
+  interaction: DriverInteraction,
+): DriverInteraction["delegation"] {
+  const { nativeThreadId, nativeTurnId, nativeItemId } = request.route;
+  if (!nativeTurnId) return undefined;
+  const backendTurnId = codexBackendTurnId(nativeThreadId, nativeTurnId);
+  if (nativeItemId && request.method === "item/tool/requestUserInput" && canDelegateQuestionnaire(interaction)) {
+    return { kind: "questionnaire", backendTurnId };
+  }
+  if (nativeItemId && request.method === "item/commandExecution/requestApproval") {
+    const params = request.params;
+    const decisions = params.availableDecisions ?? defaultCommandDecisions(request);
+    if (
+      params.kind === "command" && params.environmentId === null &&
+      params.additionalPermissions == null && params.networkApprovalContext == null &&
+      !params.proposedNetworkPolicyAmendments?.length &&
+      // A separately offered "remember" choice does not change what plain
+      // accept and decline do. Network approvals remain human-only.
+      decisions.every(decision => typeof decision === "string" || "acceptWithExecpolicyAmendment" in decision) &&
+      decisions.includes("accept") && decisions.includes("decline") &&
+      params.cwd && canDelegateCommand(interaction, params.command, params.cwd)
+    ) {
+      return {
+        kind: "command", backendTurnId, command: params.command, cwd: params.cwd,
+        allowActionId: "accept", denyActionId: "decline",
+      };
+    }
+  }
+  return { kind: "human_only", backendTurnId };
 }
 
 function presentRequest(

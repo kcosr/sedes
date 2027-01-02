@@ -1,6 +1,7 @@
 import { createSidecarFramedCarrier } from "../helpers/persistent-sidecar-framed-fixture.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { ClaudeInteractionBridge } from "../../src/server/backends/claude/claude-interaction-bridge.js";
+import { projectClaudeHistory } from "../../src/server/backends/claude/claude-history-projector.js";
 import { ClaudePersistentRuntimeClient } from "../../src/server/backends/claude/runtime/claude-remote-runtime-client.js";
 import type { ClaudePersistentCommand, ClaudePersistentEvent } from "../../src/server/backends/claude/runtime/claude-persistent-runtime-wire.js";
 import type { SidecarRuntimeChannel } from "../../src/server/sidecar/runtime-channel.js";
@@ -387,6 +388,49 @@ it("keeps the session and permission pending when recovery acquires an already c
     expect(bridge.pendingCount()).toBe(1);
     expect(onFailure).not.toHaveBeenCalled();
     expect(recovered.execute.mock.calls.some(([command]) => command.action === "respond_permission")).toBe(false);
+  } finally { await client.close(); }
+});
+
+it("can receive late tool ownership while a remote permission is waiting, then deliver a single delegated answer", async () => {
+  const { client, options } = setup();
+  const bridge = new ClaudeInteractionBridge({ emit: vi.fn() });
+  const user = { type: "user", session_id: SESSION_ID, uuid: PROBE_ID, parent_tool_use_id: null, parent_agent_id: null,
+    message: { role: "user", content: "Review" } };
+  const backendTurnId = projectClaudeHistory([user]).snapshot.orderedBackendTurnIds[0]!;
+  const session = client.createSession({
+    ...options, canUseTool: bridge.canUseTool,
+    onPermissionResponseDelivered: identity => bridge.permissionResponseDelivered(identity),
+    onPermissionResponseDeliveryFailed: identity => bridge.permissionResponseDeliveryFailed(identity),
+    onMessage: message => { bridge.observeToolOwners(projectClaudeHistory([user, message]).toolOwnersByNativeId); },
+  });
+  try {
+    await session.start();
+    const connection = connectionState.instances[0]!;
+    const input = { command: "npm test" };
+    const identity = { requestId: "permission", toolUseID: "tool" };
+    connection.listener!({ sessionId: SESSION_ID, sequence: 1, payload: { kind: "permission", request: {
+      queryId: SESSION_ID, toolName: "Bash", input, options: identity,
+    } } });
+    expect(bridge.pendingInteractions()[0]?.delegation).toBeUndefined();
+    connection.listener!({ sessionId: SESSION_ID, sequence: 2, payload: { kind: "message", message: {
+      type: "assistant", uuid: "33333333-3333-4333-8333-333333333333", session_id: SESSION_ID,
+      parent_tool_use_id: null, parent_agent_id: null, message: { role: "assistant", usage: {},
+        content: [{ type: "tool_use", id: "tool", name: "Bash", input }] },
+    } } });
+    await session.flushMessages!();
+    const opened = bridge.pendingInteractions()[0]!;
+    expect(opened.delegation).toMatchObject({ kind: "command", command: input.command, backendTurnId });
+    const delivery = bridge.respond({
+      applicationOperationId: "decision", interactionId: opened.backendInteractionId,
+      kind: "decision", delegated: true, selectedActionId: "allow_once",
+    });
+    await vi.waitFor(() => expect(connection.execute).toHaveBeenCalledWith(expect.objectContaining({
+      action: "respond_permission", request: { sessionId: SESSION_ID, ...identity, response: { behavior: "allow", toolUseID: "tool" } },
+    })));
+    expect(bridge.pendingCount()).toBe(1);
+    connection.listener!({ sessionId: SESSION_ID, sequence: 3, payload: { kind: "permission_delivered", ...identity } });
+    await delivery;
+    expect(bridge.pendingCount()).toBe(0);
   } finally { await client.close(); }
 });
 

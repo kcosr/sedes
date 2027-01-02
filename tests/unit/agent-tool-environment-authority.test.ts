@@ -201,7 +201,7 @@ describe("agent-tool environment authority", () => {
   });
 
   it("declares an explicit disposition for the complete canonical catalog", () => {
-    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(101);
+    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(104);
     expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES.find(tool => tool.id === "client.open_url")).toMatchObject({
       callerEligibility: ["thread_agent"], environmentAuthority: { kind: "source_only" },
       effects: { application: "write", external: "durable_side_effect" },
@@ -270,6 +270,19 @@ describe("agent-tool environment authority", () => {
         { kind: "thread", id: "thread-a", environmentId: "env-a" },
       ]);
       expect(reachesOutsideEveryEnvironment(plan)).toBe(false);
+    },
+  );
+
+  it.each(["thread.requests", "thread.approval.decide", "thread.question.answer"])(
+    "resolves %s against the worker and does not grant access to principal clients",
+    (toolId) => {
+      const input = request(toolId, { threadId: "thread-b" });
+      expect(input.tool.callerEligibility).toEqual(["thread_agent"]);
+      const plan = new AgentToolEnvironmentAuthorityResolver(reader).resolve(input);
+      expect(plan.targetEnvironmentIds).toEqual(["env-b"]);
+      expect(plan.resolvedResourceRefs).toMatchObject([
+        { kind: "thread", id: "thread-b", environmentId: "env-b" },
+      ]);
     },
   );
 

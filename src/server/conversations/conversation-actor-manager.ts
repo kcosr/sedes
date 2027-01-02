@@ -187,6 +187,7 @@ export interface ConversationInputRuntimeObservation {
   readonly sourceTurnStatus?: string;
   readonly firstInput?: { readonly operationId?: string };
   readonly inputOperationIds?: readonly string[];
+  readonly unverifiedInput?: true;
   readonly blockingInteractionIds: readonly string[];
   readonly backendCapabilities: BackendCapabilityDocument;
 }
@@ -344,6 +345,7 @@ type NonblockingQuestionObserver = (
   threadId: string,
   sourceItemId: string,
   payload: NonblockingQuestionsPayload,
+  turnId: string,
 ) => void;
 
 type TurnSettlementObserver = (
@@ -593,6 +595,7 @@ export class ConversationActorManager {
         : {}),
       ...(observed.firstInput ? { firstInput: observed.firstInput } : {}),
       inputOperationIds: observed.inputOperationIds,
+      ...(observed.unverifiedInput ? { unverifiedInput: true as const } : {}),
       blockingInteractionIds: observed.blockingInteractionIds,
       backendCapabilities: observed.backendCapabilities,
     };
@@ -1959,6 +1962,7 @@ export class ConversationActorManager {
               input.binding.applicationThreadId,
               event.sourceItemId,
               event.payload,
+              event.turnId,
             );
           }
         },

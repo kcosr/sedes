@@ -19,13 +19,15 @@ import { queuedSendDisposition, QueuedInputRepository, type QueuedInputRecord } 
 import { ThreadActivityService } from "./thread-activity-service.js";
 import { runningSteerTarget } from "./steer-target.js";
 import { directInputRuntimeReady, initialThreadSettingsReady, queueableRunState } from "./thread-input-readiness.js";
-import type {
-  ThreadDeliveryMutationResult,
-  ThreadApplicationMutationResult,
-  ThreadApplicationOperation,
-  ThreadQueueMutationResult,
+import {
+  threadInteractionResponseSchema,
+  type ThreadDeliveryMutationResult,
+  type ThreadApplicationMutationResult,
+  type ThreadApplicationOperation,
+  type ThreadQueueMutationResult,
 } from "../../shared/protocol/api.js";
 import { hasDeliverableComposerInput } from "../../shared/protocol/conversation.js";
+import { interactionResponseInputSchema } from "../../shared/protocol/backend.js";
 import {
   BackendError,
   type BackendMutationReconciliation,
@@ -35,6 +37,8 @@ import {
 import type {
   BackendActionOperationRecord,
   ConversationOperationRepository,
+  InteractionResponseOperationRecord,
+  ResponseDelegation,
 } from "../db/repositories/conversation-operation-repository.js";
 import type { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
 import type { InventoryRepository } from "../db/repositories/inventory-repository.js";
@@ -49,6 +53,8 @@ import type { ConversationLifecycleService, FirstSendResult } from "./conversati
 import type { ThreadForkService } from "./thread-fork-service.js";
 import type { QueuedInputConversationGateway } from "./queued-input-conversation-gateway.js";
 import type {
+  DelegatedInteractionResponse,
+  DelegationCandidate,
   InteractionBroker,
   PreparedInteractionResponse,
 } from "./interaction-broker.js";
@@ -89,6 +95,27 @@ function transientAdmission(message: string): DomainError {
 
 type PerformRequest = Extract<ThreadApplicationOperation, { readonly kind: "perform" }>;
 type RenameRequest = Extract<ThreadApplicationOperation, { readonly kind: "rename" }>;
+type RespondRequest = Extract<ThreadApplicationOperation, { kind: "respond" }>;
+type AgentResponse = Omit<ResponseDelegation, "decision"> & {
+  readonly operationId: string;
+  readonly interactionId: string;
+  readonly response: DelegatedInteractionResponse;
+};
+type PrivateAgentResponse = Pick<RespondRequest, "kind" | "operationId" | "interactionId"> & {
+  readonly agent: "reconcile" | {
+    readonly input: AgentResponse;
+    readonly assertAdmission: (candidate: DelegationCandidate) => void;
+  };
+};
+type GatewayOperation = ThreadApplicationOperation | PrivateAgentResponse;
+
+function replayResponse(record: InteractionResponseOperationRecord): RespondRequest | PrivateAgentResponse {
+  const { operationId, interactionId, response } = record;
+  if (!response) throw new Error("uncertain_interaction_response_payload_missing");
+  return record.delegation
+    ? { kind: "respond", operationId, interactionId, agent: "reconcile" }
+    : { kind: "respond", operationId, interactionId, response };
+}
 export type ThreadPerformAction = PerformRequest["operation"] | { readonly action: "rename"; readonly title: string };
 type BackendActionRequest = Omit<PerformRequest, "kind" | "operation"> & { readonly operation: ThreadPerformAction };
 
@@ -814,10 +841,24 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     throw new Error("unexpected_thread_rename_result");
   }
 
+  async respondForAgent(
+    scope: RequestScope,
+    applicationThreadId: string,
+    input: AgentResponse,
+    assertAdmission: (candidate: DelegationCandidate) => void,
+  ) {
+    const result = await this.#dispatchMutation(scope, applicationThreadId, {
+      kind: "respond", operationId: input.operationId, interactionId: input.interactionId,
+      agent: { input: structuredClone(input), assertAdmission },
+    });
+    if (result.status === "completed" || result.status === "recovery_required") return result;
+    throw new Error("unexpected_agent_response_result");
+  }
+
   #dispatchMutation(
     scope: RequestScope,
     applicationThreadId: string,
-    operation: ThreadApplicationOperation,
+    operation: GatewayOperation,
     assertAuthority?: () => void,
   ): Promise<ThreadApplicationMutationResult> {
     if (this.#closing) {
@@ -1042,6 +1083,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         const queued = this.input.queue.findAdmittedInput(scope, targetThreadId, mutationId);
         if (queued) {
           if (queued.text !== input.message || queued.initiatingAgentThreadId !== (initiator.kind === "thread_agent" ? initiator.sourceThreadId : null) ||
+              (initiator.kind === "thread_agent" && queued.inputOrigin?.kind !== "agent_message") ||
               queued.initiatingToolClientId !== (initiator.kind === "principal_client" ? initiator.clientId : null) ||
               (existingCallback?.callerThreadId ?? undefined) !== caller) {
             throw new DomainError("conflict", "The tool-control mutation ID was reused with different input.");
@@ -1220,15 +1262,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       scope,
     )) {
       try {
-        if (!operation.response) {
-          throw new Error("uncertain_interaction_response_payload_missing");
-        }
-        await this.mutate(scope, operation.threadId, {
-          kind: "respond",
-          operationId: operation.operationId,
-          interactionId: operation.interactionId,
-          response: operation.response,
-        });
+        await this.#dispatchMutation(scope, operation.threadId, replayResponse(operation));
       } catch {
         // The exact response remains recoverable by the closed recovery
         // operation if a live backend interaction still owns it.
@@ -1298,7 +1332,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   async #mutate(
     scope: RequestScope,
     applicationThreadId: string,
-    operation: ThreadApplicationOperation,
+    operation: GatewayOperation,
     assertAuthority?: () => void,
   ): Promise<ThreadApplicationMutationResult> {
     // The target may have moved while waiting for earlier mailbox operations.
@@ -1623,72 +1657,81 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   async #respond(
     scope: RequestScope,
     applicationThreadId: string,
-    operation: Extract<
-      ThreadApplicationOperation,
-      { readonly kind: "respond" }
-    >,
-    preparedResponse?: PreparedInteractionResponse,
+    operation: RespondRequest | PrivateAgentResponse,
   ): Promise<ThreadApplicationMutationResult> {
-    const existing = this.input.operations.findInteractionResponse(
-      scope,
-      operation.operationId,
-    );
-    if (existing && existing.interactionId !== operation.interactionId) {
-      throw new DomainError(
-        "conflict",
-        "The operation ID is already used by another interaction response.",
-      );
+    const { operationId, interactionId } = operation;
+    const existing = this.input.operations.findInteractionResponse(scope, operationId);
+    if (existing && (existing.threadId !== applicationThreadId ||
+        existing.interactionId !== interactionId || !!existing.delegation !== ("agent" in operation))) {
+      throw new DomainError("conflict", "The operation ID is already used by another interaction response.");
     }
-    const prepared =
-      existing === undefined
-        ? (preparedResponse ??
-          this.input.interactions.prepareResponse(
-            scope,
-            applicationThreadId,
-            operation.operationId,
-            operation.interactionId,
-            operation.response,
-          ))
-        : undefined;
+
+    let delegation: ResponseDelegation | undefined;
+    let response: RespondRequest["response"] | undefined;
+    let assertReady: (() => void) | undefined;
+    if (!("agent" in operation)) {
+      response = operation.response;
+    } else if (operation.agent === "reconcile") {
+      // Recovery has no grant. It may inspect a retained attempt, never start one.
+      if (!existing) throw new DomainError("not_found", "The response is no longer available.");
+      if (existing.state === "accepted") return { status: "completed" };
+      delegation = existing.delegation;
+      response = existing.response;
+    } else {
+      const { input, assertAdmission } = operation.agent;
+      const { responderThreadId, grantRevision, reason } = input;
+      delegation = {
+        responderThreadId, grantRevision,
+        decision: input.response.kind === "decision" ? input.response.decision : "questionnaire",
+        ...(reason !== undefined && { reason }),
+      };
+      if (existing) {
+        // Verify the complete semantic replay against the receipt, even
+        // when the provider no longer owns the interaction.
+        if (input.response.kind === "questionnaire") response = threadInteractionResponseSchema.parse(input.response);
+      } else {
+        ({ response, assertReady } = this.input.interactions.mapDelegatedResponse(
+          scope, applicationThreadId, interactionId, input.response, assertAdmission,
+        ));
+      }
+    }
+    const prepared = !existing && response
+      ? this.input.interactions.prepareResponse(scope, applicationThreadId, operationId, interactionId, response)
+      : undefined;
     if (prepared?.persistence === "ephemeral") {
+      if (delegation) throw new DomainError("invalid_transition", "This request must be answered by the user.");
       return this.#respondEphemeral(scope, applicationThreadId, prepared);
     }
-    const receipt = this.input.operations.prepareRecoverableInteractionResponse(
-      scope,
-      applicationThreadId,
-      {
-        operationId: operation.operationId,
-        interactionId: operation.interactionId,
-        response: operation.response,
-        ...(prepared ? { backendResponse: prepared.backendResponse } : {}),
-        now: this.#now(),
-      },
-    );
+    const receipt = this.input.operations.prepareRecoverableInteractionResponse(scope, applicationThreadId, {
+      operationId, interactionId, response,
+      ...(delegation && { delegation }),
+      ...(prepared && { backendResponse: delegation
+        ? interactionResponseInputSchema.parse({ ...prepared.backendResponse, delegated: true })
+        : prepared.backendResponse }),
+      now: this.#now(),
+    });
     if (receipt.state === "accepted") {
       this.#ownAcceptedInteractionPublication(scope, applicationThreadId);
       return { status: "completed" };
     }
-    const backendResponse =
-      receipt.backendResponse ??
-      (() => {
-        throw new Error("interaction_response_backend_payload_missing");
-      })();
+    const { backendResponse, response: retainedResponse } = receipt;
+    if (!backendResponse || !retainedResponse) {
+      throw new Error("interaction_response_backend_payload_missing");
+    }
     if (receipt.state === "uncertain") {
-      if (!receipt.backendResponse) {
-        throw new Error(
-          "uncertain_interaction_response_backend_payload_missing",
-        );
-      }
       const reconciliation = await this.#reconcileInteractionResponse(
         scope,
         applicationThreadId,
-        receipt.backendResponse,
+        backendResponse,
       );
       if (reconciliation === "accepted") {
         this.input.operations.acceptInteractionResponse(
           scope,
           operation.operationId,
         );
+        if (receipt.delegation) {
+          this.input.interactions.acknowledgeDelegatedResponse(scope, applicationThreadId, interactionId);
+        }
         this.#ownAcceptedInteractionPublication(scope, applicationThreadId);
         return { status: "completed" };
       }
@@ -1698,6 +1741,16 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         return { status: "recovery_required", retryable: true };
       }
     }
+    if (receipt.delegation && !assertReady) {
+      // Neither startup, an explicit recovery, nor a tool retry may submit
+      // the old decision when it was never sent or proved unapplied.
+      this.input.operations.rejectInteractionResponseProvenNotApplied(scope, operationId);
+      this.input.onInteractionResponseSettled?.(scope, applicationThreadId);
+      await this.#publishThreadSnapshot(scope, applicationThreadId);
+      await this.#changed(scope, applicationThreadId);
+      if ("agent" in operation && operation.agent === "reconcile") return { status: "completed" };
+      throw new DomainError("conflict", "The delegated response was not applied. Review the request again.");
+    }
     this.input.operations.markInteractionResponseStarted(
       scope,
       operation.operationId,
@@ -1706,7 +1759,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       await this.input.interactions.respondPrepared(
         scope,
         applicationThreadId,
-        { owner: "provider", persistence: "durable", backendResponse },
+        { owner: "provider", persistence: "durable", backendResponse, ...(assertReady && { assertReady }) },
       );
     } catch (error) {
       if (
@@ -1724,7 +1777,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         this.#ownLateInteractionResponseReconciliation(
           scope,
           applicationThreadId,
-          operation,
+          { operationId, interactionId, response: retainedResponse, ...(delegation && { delegation }) },
           error.lateMutationReconciliation,
         );
       }
@@ -1786,28 +1839,22 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   #ownLateInteractionResponseReconciliation(
     scope: RequestScope,
     applicationThreadId: string,
-    operation: Extract<
-      ThreadApplicationOperation,
-      { readonly kind: "respond" }
-    >,
+    operation: Omit<RespondRequest, "kind"> & { readonly delegation?: ResponseDelegation },
     reconciliation: Promise<{
       readonly outcome: "accepted" | "not_applied" | "unknown";
     }>,
   ): void {
     this.#ownDetachedPublication(async () => {
       const result = await reconciliation;
-      if (result.outcome !== "accepted") return;
-      const accepted =
-        this.input.operations.acceptInteractionResponseIfUncertain(
-          scope,
-          applicationThreadId,
-          {
-            operationId: operation.operationId,
-            interactionId: operation.interactionId,
-            response: operation.response,
-          },
-        );
-      if (!accepted) return;
+      if (result.outcome === "accepted") {
+        if (!this.input.operations.acceptInteractionResponseIfUncertain(scope, applicationThreadId, operation)) return;
+        if (operation.delegation) {
+          this.input.interactions.acknowledgeDelegatedResponse(scope, applicationThreadId, operation.interactionId);
+        }
+      } else if (result.outcome !== "not_applied" || !operation.delegation ||
+          !this.input.operations.rejectDelegatedInteractionResponseIfUncertain(scope, applicationThreadId, operation)) {
+        return;
+      }
       this.input.onInteractionResponseSettled?.(scope, applicationThreadId);
       await this.#publishThreadSnapshot(scope, applicationThreadId);
       await this.#changed(scope, applicationThreadId);
@@ -1892,9 +1939,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       // response first; another non-Steer uncertainty still fences replay.
       const response = this.input.operations.findUncertainInteractionResponseForThread(scope, applicationThreadId);
       if (response && !this.input.operations.hasUncertainNonSteerOperation(scope, applicationThreadId, response.operationId)) {
-        if (!response.response) throw new Error("uncertain_interaction_response_payload_missing");
-        return this.#respond(scope, applicationThreadId, { kind: "respond", operationId: response.operationId,
-          interactionId: response.interactionId, response: response.response });
+        return this.#respond(scope, applicationThreadId, replayResponse(response));
       }
       const steer = this.input.operations.getSteer(
         scope,
@@ -1954,15 +1999,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         scope,
         unresolved.mutationId,
       );
-      if (!response.response) {
-        throw new Error("uncertain_interaction_response_payload_missing");
-      }
-      return this.#respond(scope, applicationThreadId, {
-        kind: "respond",
-        operationId: response.operationId,
-        interactionId: response.interactionId,
-        response: response.response,
-      });
+      return this.#respond(scope, applicationThreadId, replayResponse(response));
     }
     throw new DomainError(
       "invalid_transition",

@@ -29,6 +29,11 @@ export { FakeOutboundClaudeSdkFacade as OfficialClaudeSdkFacade };
 
 export const OUTBOUND_CLAUDE_FIXTURE_LOG = ".outbound-claude-events.jsonl";
 export const OUTBOUND_CLAUDE_PERMISSION_PROMPT = "[outbound-permission]";
+export const DELEGATED_LAUNCH = "Launch a review on fixture target ";
+export const DELEGATED_RELEASE = "request-review-permission";
+export const DELEGATED_FINISH = "finish-delegated-review";
+const DELEGATED_WORKER = "Offline review worker";
+const DELEGATED_PROMPT = OUTBOUND_CLAUDE_PERMISSION_PROMPT + " Check the review checkout.";
 export const BACKGROUND_LAUNCH = "Launch the two fixture subagents.";
 export const BACKGROUND_STATUS = "Report while the two fixture subagents run.";
 export const BACKGROUND_RELEASE = "complete-fixture-subagents";
@@ -137,6 +142,10 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
     const children = [1, 2].map(index => ({
       taskId: `agent-fixture-${index}`, runId: randomUUID(), toolUseId: `toolu_launch-${index}`,
     }));
+    const waitForGate = async (gate: string) => {
+      while (!closed && !existsSync(path.join(cwd, gate))) await delay(10);
+      return !closed;
+    };
     const run = async () => {
       while (!closed) {
         const next = await Promise.race([iterator.next(), didClose]);
@@ -160,7 +169,11 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
         let response = "Offline outbound Claude response.";
         const text = typeof prompt.message.content === "string" ? prompt.message.content : JSON.stringify(prompt.message.content);
         const backgroundNotice = text.startsWith('{"deliveryId":') && text.includes('"sourceThreadTitle":"Two background reviews"');
-        const nativeLifecycle = backgroundNotice || text === BACKGROUND_LAUNCH || text === BACKGROUND_STATUS;
+        const delegatedLaunch = text.startsWith(DELEGATED_LAUNCH);
+        const requestNotice = text.startsWith("Agent needs input\n") && text.includes(DELEGATED_WORKER);
+        const delegatedWorker = text.endsWith(DELEGATED_PROMPT);
+        const nativeLifecycle = backgroundNotice || text === BACKGROUND_LAUNCH || text === BACKGROUND_STATUS ||
+          delegatedLaunch || delegatedWorker || requestNotice;
         const lifecycle = (state: "queued" | "started" | "completed") => emit({ type: "command_lifecycle",
           command_uuid: operationId, state, uuid: randomUUID(), session_id: sessionId } as unknown as SDKMessage);
         if (nativeLifecycle) {
@@ -169,6 +182,37 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
           emit({ type: "system", subtype: "session_state_changed", state: "running", uuid: randomUUID(), session_id: sessionId });
         }
         emit({ ...prompt, session_id: sessionId });
+        if (delegatedLaunch || requestNotice) {
+          const invoke = async (name: string, body: object) => {
+            const { stdout } = await promisify(execFile)("sedes",
+              ["tool", "invoke", name, "--input-json", JSON.stringify(body), "--json"],
+              { env: input.options.env, cwd, timeout: 15_000 });
+            return JSON.parse(stdout);
+          };
+          if (delegatedLaunch) {
+            const { threadId } = await invoke("thread.create", {
+              title: DELEGATED_WORKER,
+              configuration: { kind: "custom", targetId: text.slice(DELEGATED_LAUNCH.length),
+                backendOverrides: [{ id: "model", value: "claude-sonnet-5" }, { id: "reasoning_effort", value: "low" }] },
+            });
+            const { callbackId } = await invoke("thread.send", { threadId, message: DELEGATED_PROMPT, callback: true });
+            response = "Started review " + threadId + " with callback " + callbackId + ".";
+          } else {
+            const { threadId, requests } = JSON.parse(text.split("\n")[1]!);
+            const result = await invoke("thread.requests", { threadId, noticeId: requests[0].noticeId });
+            const request = result.requests[0];
+            if (request?.kind !== "approval" || request.command !== "printf outbound-fixture") {
+              throw new Error("outbound_claude_fixture_unexpected_approval");
+            }
+            const { status } = await invoke("thread.approval.decide", {
+              threadId, handle: request.handle, decision: "allow_once", mutationId: randomUUID(),
+              reason: "The offline command prints a fixed test string.",
+            });
+            response = "Reviewed fixture command. Decision " + status + ".";
+          }
+        }
+        // Make the caller finish its own turn before this approval opens.
+        if (delegatedWorker && !await waitForGate(DELEGATED_RELEASE)) return;
         if (text.includes(OUTBOUND_CLAUDE_PERMISSION_PROMPT)) {
           if (!input.options.canUseTool) throw new Error("outbound_claude_fixture_permission_callback_missing");
           const toolUseID = `outbound-tool-${randomUUID()}`;
@@ -182,6 +226,7 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
           if (closed) return;
           if (!permission) throw new Error("outbound_claude_fixture_permission_result_missing");
           log("permission_resolved", { operationId, behavior: permission.behavior });
+          if (delegatedWorker && !await waitForGate(DELEGATED_FINISH)) return;
           response = permission.behavior === "allow" ? "Offline permission approved." : "Offline permission denied.";
           emit({ type: "user", uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
             message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseID, content: response, is_error: permission.behavior !== "allow" }] } });
@@ -220,10 +265,6 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
         currentTurn = undefined;
         if (text === BACKGROUND_STATUS) {
           // The test releases both jobs only after the two submitted replies reach the recipient.
-          const waitForGate = async (gate: string) => {
-            while (!closed && !existsSync(path.join(cwd, gate))) await delay(10);
-            return !closed;
-          };
           if (!await waitForGate(BACKGROUND_RELEASE)) return;
           const queuedTogether = existsSync(path.join(cwd, BACKGROUND_QUEUE_BOTH));
           emit(backgroundAgentNotice(sessionId, children[0]!));

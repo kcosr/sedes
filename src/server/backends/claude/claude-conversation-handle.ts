@@ -3048,6 +3048,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
       turnOffset,
       userMessageOrdinalBase,
     });
+    this.#interactions.observeToolOwners(this.#projection.toolOwnersByNativeId);
     const activeId = this.#projection.snapshot.orderedBackendTurnIds.at(-1);
     if (this.#providerTurn?.inputUuids && activeId) {
       this.#providerTurn.inputUuids = this.#externalProviderInputs(activeId);

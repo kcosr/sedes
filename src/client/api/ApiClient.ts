@@ -34,6 +34,12 @@ import {
 import { PAGE_DOWNLOAD_MAX_BYTES, pageDownloadFileName } from "../../shared/page-download.js";
 import { attachmentContentDisposition, SEDES_DOWNLOAD_REVISION_HEADER } from "../../shared/downloads.js";
 import {
+  delegationSettingsSchema,
+  updateDelegationSchema,
+  type DelegationSettings,
+  type UpdateDelegation,
+} from "../../shared/protocol/delegation.js";
+import {
   environmentVariablesPreviewQuerySchema,
   environmentVariablesPreviewResultSchema,
   threadEnvironmentVariablesResultSchema,
@@ -1199,6 +1205,15 @@ export class ApiClient {
   getUsageFacets(request: UsageFacetRequest, signal?: AbortSignal): Promise<UsageFacetResponse> {
     const body = usageFacetRequestSchema.parse(request);
     return this.#mutation("/api/usage/facets", usageFacetResponseSchema, {method: "POST", body: JSON.stringify(body), signal});
+  }
+
+  getThreadDelegation(threadId: string, signal?: AbortSignal): Promise<DelegationSettings> {
+    return this.#request(`/api/threads/${encodeURIComponent(threadId)}/delegation`, { signal }, delegationSettingsSchema);
+  }
+
+  setThreadDelegation(threadId: string, input: UpdateDelegation): Promise<DelegationSettings> {
+    return this.#mutation(`/api/threads/${encodeURIComponent(threadId)}/delegation`, delegationSettingsSchema,
+      { method: "PUT", body: JSON.stringify(updateDelegationSchema.parse(input)) });
   }
 
   getThreadEnvironmentVariables(threadId: string, signal?: AbortSignal): Promise<ThreadEnvironmentVariablesResult> {

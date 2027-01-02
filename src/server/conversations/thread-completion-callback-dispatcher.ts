@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { SteerTarget } from "../../shared/protocol/conversation.js";
 import { BackendError } from "../backends/contracts.js";
 import { QueuePauseRepository } from "../db/repositories/queue-pause-repository.js";
@@ -15,6 +16,7 @@ import {
 } from "../db/repositories/thread-completion-callback-repository.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "../domain/errors.js";
+import { AgentRequestNotices, agentRequestText, type ListAgentRequests } from "./agent-request-notices.js";
 import { boundDisplayText } from "./payload-policy.js";
 import type {
   QueueDispatchScheduler,
@@ -22,6 +24,7 @@ import type {
 } from "./queued-input-dispatcher.js";
 import type { QueuedInputConversationGateway } from "./queued-input-conversation-gateway.js";
 
+type AcquireRequestWorker = (scope: RequestScope, workerThreadId: string) => Promise<(() => void) | undefined>;
 type DeliveredResult = (scope: RequestScope, result: ReadyThreadCompletionCallback) => void;
 
 type CallbackQueue = Pick<QueuedInputDispatcher, "whenRecovered" | "enqueueAdmitted" | "dispatchAdmitted">;
@@ -80,6 +83,10 @@ type CallbackAdmission = {
  * queue. The queue remains the only owner of provider delivery and recovery.
  */
 export class ThreadCompletionCallbackDispatcher {
+  readonly #notices?: AgentRequestNotices;
+  readonly #acquireRequestWorker?: AcquireRequestWorker;
+  readonly #observingWorkers = new Map<string, Promise<void>>();
+  readonly #waitingWorkers = new Set<string>();
   readonly #callbacks: ThreadCompletionCallbackRepository;
   readonly #inventory: InventoryRepository;
   readonly #repository: QueuedInputRepository;
@@ -101,6 +108,8 @@ export class ThreadCompletionCallbackDispatcher {
 
   constructor(input: {
     readonly callbacks: ThreadCompletionCallbackRepository;
+    readonly listAgentRequests?: ListAgentRequests;
+    readonly acquireRequestWorker?: AcquireRequestWorker;
     readonly inventory: InventoryRepository;
     readonly repository: QueuedInputRepository;
     readonly gateway: QueuedInputConversationGateway;
@@ -119,6 +128,8 @@ export class ThreadCompletionCallbackDispatcher {
       throw new Error("completion_callback_dispatcher_database_mismatch");
     }
     this.#callbacks = input.callbacks;
+    this.#acquireRequestWorker = input.acquireRequestWorker;
+    if (input.listAgentRequests) this.#notices = new AgentRequestNotices(input.repository, input.listAgentRequests);
     this.#inventory = input.inventory;
     this.#repository = input.repository;
     this.#completions = new SubmissionCompletionRepository(input.repository.database);
@@ -146,19 +157,77 @@ export class ThreadCompletionCallbackDispatcher {
     await this.#queue.whenRecovered(scope);
     if (this.#closed) return;
     const heads = this.#callbacks.readyCallerHeads(scope);
+    const workers = this.#notices?.workers(scope) ?? [];
     const keys = new Set([...heads.keys()].map(id => waitKey(scope, id)));
-    for (const key of this.#waiting.keys()) {
-      if (key.startsWith(waitKey(scope, "")) && !keys.has(key)) this.#clearWait(key);
+    for (const [key, wait] of this.#waiting) {
+      if (key.startsWith(waitKey(scope, "")) && !keys.has(key) && !this.#notices?.hasPending(scope, wait.callbackId)) {
+        this.#clearWait(key);
+      }
     }
     // Serialize only within one caller. A slow target lookup or Submit must
     // not hold up results for unrelated callers, including a later wake.
-    const results = await Promise.allSettled([...heads].map(([threadId, callbackId]) =>
-      this.#serializeCaller(scope, threadId, () => this.#materializeCaller(scope, threadId, callbackId)),
-    ));
+    const results = await Promise.allSettled([
+      ...[...heads].map(([threadId, callbackId]) =>
+        this.#serializeCaller(scope, threadId, () => this.#materializeCaller(scope, threadId, callbackId)),
+      ),
+      ...workers.map(worker => this.#deliverWorker(scope, worker)),
+    ]);
     const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
     if (failures.length > 0) {
       throw new AggregateError(failures, "One or more completion callbacks could not be materialized.");
     }
+  }
+
+  /** An actor can signal several live requests in one snapshot. Admit them
+   * together after the current mailbox operation without waiting on it. */
+  onWorkerRequestsChanged(scope: RequestScope, workerThreadId: string): void {
+    if (!this.#notices || this.#closed || this.#observingWorkers.has(waitKey(scope, workerThreadId))) return;
+    void this.#deliverWorker(scope, workerThreadId).catch(this.#onRetryError);
+  }
+
+  /** A worker may have blocked before the grant was enabled. Recovery and
+   * live events share one acquisition, including events emitted on binding. */
+  #deliverWorker(scope: RequestScope, workerThreadId: string): Promise<void> {
+    const key = waitKey(scope, workerThreadId);
+    const prior = this.#observingWorkers.get(key);
+    if (prior) return prior;
+    const task = Promise.resolve().then(async () => {
+      let release: (() => void) | undefined;
+      try {
+        await this.#queue.whenRecovered(scope);
+        if (this.#closed) return;
+        release = await this.#acquireRequestWorker?.(scope, workerThreadId);
+      } catch (error) {
+        this.#scheduleRetry(scope);
+        this.#onRetryError(error);
+        return;
+      } finally {
+        // A resolution during admission must be able to withdraw the wake.
+        this.#observingWorkers.delete(key);
+      }
+      try {
+        if (this.#closed) return;
+        const heads = this.#observeWorker(scope, workerThreadId);
+        await Promise.all([...heads].map(([caller, id]) => this.#serializeCaller(scope, caller, () =>
+          this.#materializeCaller(scope, caller, id),
+        )));
+      } finally {
+        release?.();
+      }
+    });
+    this.#observingWorkers.set(key, task);
+    return task;
+  }
+
+  #observeWorker(scope: RequestScope, workerThreadId: string): Map<string, string> {
+    const key = waitKey(scope, workerThreadId);
+    const { heads, cancelled, waiting } = this.#notices!.observe(scope, workerThreadId, this.#now());
+    if (waiting) this.#waitingWorkers.add(key);
+    else this.#waitingWorkers.delete(key);
+    for (const caller of cancelled) {
+      void this.#queue.dispatchAdmitted(scope, caller).catch(this.#onRetryError);
+    }
+    return heads;
   }
 
   /** Called inside Stop settlement. Inspect committed reports even if the
@@ -178,6 +247,7 @@ export class ThreadCompletionCallbackDispatcher {
   /** The queue and actor signal changes without awaiting work on their own mailboxes. */
   onInputStateChanged(scope: RequestScope, threadId: string): void {
     const key = waitKey(scope, threadId);
+    if (this.#waitingWorkers.has(key)) this.onWorkerRequestsChanged(scope, threadId);
     const wait = this.#waiting.get(key);
     if (this.#closed || !wait || wait.wakePending || wait.planning?.phase === "checked") return;
     wait.wakePending = true;
@@ -237,7 +307,7 @@ export class ThreadCompletionCallbackDispatcher {
     }
     this.#retryTimers.clear();
     for (const key of this.#waiting.keys()) this.#clearWait(key);
-    await Promise.allSettled(this.#callerTails.values());
+    await Promise.allSettled([...this.#observingWorkers.values(), ...this.#callerTails.values()]);
   }
 
   async #materializeCaller(
@@ -248,12 +318,13 @@ export class ThreadCompletionCallbackDispatcher {
     // A preceding pass, or Force Reset, may have resolved the selected head
     // while this pass waited for the caller's mailbox.
     if (this.#callbacks.find(scope, callbackId)?.state !== "registered") {
-      const next = this.#callbacks.listReadyForMaterialization(scope, threadId)[0];
+      const next = this.#callbacks.listReadyForMaterialization(scope, threadId)[0]?.callback.id ??
+        this.#notices?.pending(scope, threadId)[0]?.[0]?.callbackId;
       if (!next) {
         this.#clearWait(key);
         return;
       }
-      callbackId = next.callback.id;
+      callbackId = next;
     }
     try {
       const plan = await this.#plan(scope, threadId, callbackId, trigger);
@@ -370,6 +441,41 @@ export class ThreadCompletionCallbackDispatcher {
         if (plan === "stopped" && !this.#pauses.summary(scope, threadId)) throw error;
         retry = true;
         break;
+      }
+    }
+    // Interim wakes share the caller's planning fence but never consume
+    // the final callback, even on a partial queue admission.
+    if (this.#notices && !retry) {
+      for (const group of this.#notices.pending(scope, threadId)) {
+        if (delivery === "deferred") wait = true;
+        if (!delivery || delivery === "deferred" || revision === undefined) break;
+        const { workerThreadId, noticeId } = group[0]!;
+        const sourceThreadLabel = boundDisplayText(this.#inventory.getThread(scope, workerThreadId).thread.title);
+        const id = randomUUID();
+        const mode = delivery.mode === "submit" ? "queue" : delivery.mode;
+        try {
+          this.#queue.enqueueAdmitted(scope, threadId, {
+            id, mutationId: id, text: agentRequestText(this.#repository.database, scope, group, sourceThreadLabel.text),
+            contextExcerpts: [], attachmentIds: [], taskReferences: [], now: this.#now(),
+            source: {
+              kind: "agent_control",
+              initiatingAgentThreadId: workerThreadId,
+              expectedThreadRevision: revision,
+              resolvedDeliveryMode: mode,
+              ...(delivery.mode === "steer" ? { resolvedSteerTarget: delivery.target } : {}),
+              inputOrigin: { kind: "agent_request", sourceThreadId: workerThreadId, sourceThreadLabel, noticeId },
+            },
+          });
+        } catch (error) {
+          if (!(error instanceof DomainError) ||
+              (error.code !== "conflict" && !(error instanceof SteerBlockedByEarlierInputError))) throw error;
+          if (plan === "stopped" && !this.#pauses.summary(scope, threadId)) throw error;
+          retry = true;
+          break;
+        }
+        this.#notices.assign(scope, group, id);
+        dispatch = mode;
+        revision = this.#repository.getThreadRevision(scope, threadId);
       }
     }
     return { materialized, dispatch, wait, retry };
